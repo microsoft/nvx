@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
+import nvx  # noqa: E402
 from nvx_tools import (  # noqa: E402
     azurelinux,
     benchmark,
@@ -26,6 +27,7 @@ from nvx_tools import (  # noqa: E402
     ubuntu,
 )
 from nvx_tools.build_constants import (  # noqa: E402
+    AlpineBuildConstants,
     BuildConstants,
     GuestRustBuildConstants,
     InitramfsBuildConstants,
@@ -34,6 +36,106 @@ from nvx_tools.build_constants import (  # noqa: E402
 
 
 class GuestBuildTests(unittest.TestCase):
+    def test_unsupported_arm_guest_refuses_before_any_docker_action(self):
+        args = nvx.parse_args(
+            ["build-initramfs", "--architecture", "aarch64", "--guest", "azurelinux"]
+        )
+        with (
+            patch.object(nvx, "build_docker_initramfs") as docker,
+            self.assertRaisesRegex(common.ScriptError, "Alpine only"),
+        ):
+            args.handler(args)
+        docker.assert_not_called()
+
+    def test_arm_apk_manifest_refuses_foreign_packages_without_sealing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "root"
+            installed = root / "lib" / "apk" / "db" / "installed"
+            installed.parent.mkdir(parents=True)
+            output = Path(temporary) / "initramfs.cpio.gz"
+            installed.write_text("P:busybox\nV:1\nA:x86_64\n")
+            with self.assertRaisesRegex(common.ScriptError, "architecture"):
+                build._write_apk_manifest(root, output, {}, "aarch64")
+            manifest = output.with_name(
+                output.name + BuildConstants.PACKAGE_MANIFEST_SUFFIX
+            )
+            self.assertFalse(manifest.exists())
+            installed.write_text("P:busybox\nV:1\nA:aarch64\n\nP:data\nV:1\nA:noarch\n")
+            build._write_apk_manifest(root, output, {}, "aarch64")
+            self.assertEqual(
+                json.loads(manifest.read_text())["architecture"], "aarch64"
+            )
+
+    def test_arm_guest_install_uses_only_the_matching_prebuilt_inventory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "root"
+            (root / "sbin").mkdir(parents=True)
+            (root / "etc").mkdir()
+            binaries = Path(temporary) / "binaries"
+            binaries.mkdir()
+            hashes: dict[str, str] = {}
+            for name in GuestRustBuildConstants.ARM_BINARIES:
+                path = binaries / name
+                path.write_bytes(f"ARM fixture {name}".encode())
+                hashes[name] = common.sha256_file(path)
+            result = guest_binaries.GuestBinaryBuildResult(
+                "a" * 64, hashes, architecture="aarch64"
+            )
+            with (
+                patch.dict(os.environ, {"NVX_GUEST_BINARIES": str(binaries)}),
+                patch.object(
+                    build, "inspect_guest_binaries", return_value=result
+                ) as inspect,
+                patch.object(build, "build_guest_binaries") as compile_guest,
+            ):
+                helpers = build._install_guest_files(
+                    build_config.InitramfsBuildConfig(architecture="aarch64"),
+                    root,
+                    guests.guest_descriptor("alpine"),
+                )
+            inspect.assert_called_once_with(binaries, architecture="aarch64")
+            compile_guest.assert_not_called()
+            for name, digest in hashes.items():
+                self.assertEqual(common.sha256_file(root / "sbin" / name), digest)
+                self.assertEqual(helpers[name]["binary_sha256"], digest)
+            self.assertFalse((root / "sbin" / "nvx-mmio-write").exists())
+            self.assertFalse((root / "sbin" / "nvx-time-probe").exists())
+
+    def test_arm_alpine_prepare_keeps_archive_namespace_and_loader_together(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config = build_config.InitramfsBuildConfig(
+                architecture="aarch64", work=Path(temporary) / "work"
+            )
+
+            def prepare_files(
+                command: Sequence[str | os.PathLike[str]], **_kwargs: object
+            ) -> None:
+                if command[0] == "tar":
+                    (Path(command[-1]) / "etc").mkdir(parents=True)
+
+            with (
+                patch.object(build, "download_verified") as download,
+                patch.object(build, "require_tool", return_value="tar"),
+                patch.object(build, "run_checked", side_effect=prepare_files) as run,
+            ):
+                root = build._prepare_alpine_root(config)
+            download.assert_called_once_with(
+                AlpineBuildConstants.ARM_MINIROOTFS_URL,
+                config.work / AlpineBuildConstants.ARM_MINIROOTFS_NAME,
+                AlpineBuildConstants.ARM_MINIROOTFS_SHA256,
+            )
+            self.assertEqual(
+                run.call_args_list[1].args[0][0], root / "lib" / "ld-musl-aarch64.so.1"
+            )
+            selected = build_config.BuildConfig.initramfs_config(
+                "alpine", architecture="aarch64"
+            )
+            self.assertEqual(selected.work.parent, BuildConstants.BUILD_DIR / "aarch64")
+            self.assertEqual(
+                selected.output,
+                BuildConstants.BUILD_DIR / "aarch64" / "initramfs.cpio.gz",
+            )
+
     def test_guest_artifact_inputs_cover_every_rust_binary_source(self):
         rust_sources = set(guest_binaries.guest_binary_source_files())
         inputs = {
@@ -106,7 +208,10 @@ class GuestBuildTests(unittest.TestCase):
             installed.append(destination)
             return {}
 
-        def stage_binaries(output: Path) -> guest_binaries.GuestBinaryBuildResult:
+        def stage_binaries(
+            output: Path, *, architecture: str
+        ) -> guest_binaries.GuestBinaryBuildResult:
+            self.assertEqual(architecture, "x86_64")
             output.mkdir()
             binaries: dict[str, str] = {}
             for name in GuestRustBuildConstants.BINARIES:
@@ -269,7 +374,10 @@ class GuestBuildTests(unittest.TestCase):
                 },
             )
 
-            def stage_binaries(output: Path) -> guest_binaries.GuestBinaryBuildResult:
+            def stage_binaries(
+                output: Path, *, architecture: str
+            ) -> guest_binaries.GuestBinaryBuildResult:
+                self.assertEqual(architecture, "x86_64")
                 output.mkdir()
                 for name, payload in payloads.items():
                     (output / name).write_bytes(payload)
@@ -285,7 +393,8 @@ class GuestBuildTests(unittest.TestCase):
                 )
 
             rust_build.assert_called_once_with(
-                work / GuestRustBuildConstants.OUTPUT_DIRECTORY_NAME
+                work / GuestRustBuildConstants.OUTPUT_DIRECTORY_NAME,
+                architecture="x86_64",
             )
             for name, payload in payloads.items():
                 with self.subTest(helper=name):
@@ -341,7 +450,7 @@ class GuestBuildTests(unittest.TestCase):
                     guests.guest_descriptor("alpine"),
                 )
 
-            inspect.assert_called_once_with(prebuilt)
+            inspect.assert_called_once_with(prebuilt, architecture="x86_64")
             rust_build.assert_not_called()
             for name in GuestRustBuildConstants.BINARIES:
                 with self.subTest(helper=name):

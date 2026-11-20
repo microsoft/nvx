@@ -425,6 +425,7 @@ class InitPseudoMountTests(unittest.TestCase):
         existing_type: str,
         stat_status: int = 0,
         exit_returns: bool = False,
+        architecture: str = "x86_64",
     ) -> subprocess.CompletedProcess[str]:
         shell = _posix_shell()
         if shell is None:
@@ -437,10 +438,12 @@ class InitPseudoMountTests(unittest.TestCase):
             function = (
                 _shell_function(source, "mount_pseudo")
                 .replace("/dev/port", port)
+                .replace("/bin/busybox uname", "uname")
                 .replace("/bin/busybox mknod", "test_mknod")
                 .replace("/sbin/nvx-exit", "test_exit")
             )
             script = (
+                f"uname() {{ printf '%s\\n' '{architecture}'; }}\n"
                 f"mount() {{ return {mount_status}; }}\n"
                 f"stat() {{ printf '%s\\n' '{existing_type}'; "
                 f"return {stat_status}; }}\n"
@@ -475,17 +478,28 @@ class InitPseudoMountTests(unittest.TestCase):
     def test_wrong_filesystem_stops_before_later_boot_steps(self):
         for filesystem in ("proc", "sysfs"):
             for existing in ("tmpfs", "rootfs", ""):
-                with self.subTest(filesystem=filesystem, existing=existing):
-                    result = self._run(
-                        filesystem, mount_status=1, existing_type=existing
-                    )
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn(
-                        f"NVX-INIT-ERROR: cannot mount {filesystem}", result.stderr
-                    )
-                    self.assertIn("CREATE-PORT -m 600 ", result.stdout)
-                    self.assertIn(" c 1 4\nEXIT 1\n", result.stdout)
-                    self.assertNotIn("CONTINUED", result.stdout)
+                for architecture in ("x86_64", "aarch64"):
+                    with self.subTest(
+                        filesystem=filesystem,
+                        existing=existing,
+                        architecture=architecture,
+                    ):
+                        result = self._run(
+                            filesystem,
+                            mount_status=1,
+                            existing_type=existing,
+                            architecture=architecture,
+                        )
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(
+                            f"NVX-INIT-ERROR: cannot mount {filesystem}", result.stderr
+                        )
+                        if architecture == "x86_64":
+                            self.assertIn("CREATE-PORT -m 600 ", result.stdout)
+                            self.assertIn(" c 1 4\nEXIT 1\n", result.stdout)
+                        else:
+                            self.assertEqual(result.stdout, "EXIT 1\n")
+                        self.assertNotIn("CONTINUED", result.stdout)
 
     def test_unreadable_filesystem_stops(self):
         result = self._run("proc", mount_status=1, existing_type="", stat_status=1)

@@ -22,6 +22,21 @@ def _dynamic_entries(*entries: tuple[int, int]) -> bytes:
 class StaticElfTests(unittest.TestCase):
     """The ELF check of the guest binaries, which run without a dynamic loader."""
 
+    def test_static_executables_must_match_the_selected_guest_machine(self):
+        x86 = self._write("x86", _elf_file(stack_flags=6))
+        arm_bytes = bytearray(_elf_file(stack_flags=6))
+        struct.pack_into("<H", arm_bytes, 18, 183)
+        arm = self._write("arm", bytes(arm_bytes))
+        with contextlib.redirect_stdout(io.StringIO()):
+            elf.check_static_executables([x86], expected_machine=62)
+            elf.check_static_executables([arm], expected_machine=183)
+            for path, machine in ((x86, 183), (arm, 62)):
+                with (
+                    self.subTest(path=path, machine=machine),
+                    self.assertRaisesRegex(common.ScriptError, "wrong ELF machine"),
+                ):
+                    elf.check_static_executables([path], expected_machine=machine)
+
     INTERPRETER = (3, b"/lib/ld-musl-x86_64.so.1\0")
     NEEDED = (2, _dynamic_entries((1, 1), (0, 0)))
 

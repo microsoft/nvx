@@ -345,6 +345,9 @@ class KernelBuildTests(unittest.TestCase):
             {
                 "toolchain": GuestRustBuildConstants.TOOLCHAIN,
                 "target": GuestRustBuildConstants.TARGET,
+                "architectures": {
+                    "aarch64": {"target": GuestRustBuildConstants.ARM_TARGET}
+                },
             },
         )
 
@@ -740,6 +743,7 @@ class KernelBuildTests(unittest.TestCase):
                 work=root / "work-debug",
                 output=output_directory / KernelBuildConstants.DEBUG_BINARY_NAME,
                 debug=True,
+                jobs=1,
             )
 
             with patch.object(BuildConstants, "REPO_ROOT", root):
@@ -758,9 +762,15 @@ class KernelBuildTests(unittest.TestCase):
                     "prepare_kernel_source",
                     return_value=(source, source_fingerprint),
                 ),
-                patch.object(build, "run_checked", side_effect=run_build),
+                patch.object(build, "run_checked", side_effect=run_build) as run,
             ):
                 build.build_kernel(config)
+            self.assertTrue(
+                any(
+                    "-j1" in call.args[0] and call.args[0][-1] == "vmlinux"
+                    for call in run.call_args_list
+                )
+            )
 
             generated = (
                 output_directory / KernelBuildConstants.DEBUG_CONFIG_NAME

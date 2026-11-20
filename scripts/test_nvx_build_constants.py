@@ -230,6 +230,16 @@ class BuildConstantsTests(unittest.TestCase):
             {
                 "toolchain": GuestRustBuildConstants.TOOLCHAIN,
                 "target": GuestRustBuildConstants.TARGET,
+                "architectures": {
+                    "aarch64": {"target": GuestRustBuildConstants.ARM_TARGET}
+                },
+            },
+        )
+        self.assertEqual(
+            manifest["alpine"]["architectures"]["aarch64"],
+            {
+                "minirootfs_url": AlpineBuildConstants.ARM_MINIROOTFS_URL,
+                "minirootfs_sha256": AlpineBuildConstants.ARM_MINIROOTFS_SHA256,
             },
         )
         for guest in ("alpine", "ubuntu", "azurelinux"):

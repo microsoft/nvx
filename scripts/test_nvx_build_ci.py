@@ -560,11 +560,11 @@ class BuildCiTests(unittest.TestCase):
         dockerfile = (BuildConstants.REPO_ROOT / "docker" / "Dockerfile").read_text(
             encoding="utf-8"
         )
-        self.assertIn(
-            "FROM base AS kernel-debug\n"
-            "RUN python3 scripts/nvx.py build-kernel --debug\n",
-            dockerfile,
-        )
+        debug_stage = dockerfile.split("FROM base AS kernel-debug\n", 1)[1].split(
+            "\nFROM ", 1
+        )[0]
+        self.assertIn('set -- --jobs "$NVX_KERNEL_JOBS"', debug_stage)
+        self.assertIn('python3 scripts/nvx.py build-kernel --debug "$@"', debug_stage)
         self.assertIn(
             f"FROM scratch AS {DockerBuildConstants.DEBUG_KERNEL_TARGET}", dockerfile
         )
