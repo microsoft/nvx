@@ -352,7 +352,25 @@ class CiConfigurationTests(unittest.TestCase):
             / "action.yml"
         ).read_text(encoding="utf-8")
 
-        self.assertEqual(package_action.count("archive-release"), 2)
+        package_steps = yaml.safe_load(package_action)["runs"]["steps"]
+        arm_condition = "runner.os == 'Windows' && inputs.architecture == 'aarch64'"
+        self.assertEqual(
+            sum(
+                step.get("run", "").count("archive-release")
+                for step in package_steps
+                if step.get("if") != arm_condition
+            ),
+            2,
+        )
+        arm_archive = [
+            step
+            for step in package_steps
+            if step.get("if") == arm_condition
+            and "archive-release" in step.get("run", "")
+        ]
+        self.assertEqual(len(arm_archive), 1)
+        self.assertEqual(arm_archive[0]["shell"], "python {0}")
+        self.assertIn('"--architecture", "aarch64"', arm_archive[0]["run"])
         self.assertIn(
             "python scripts\\nvx.py materialize-kernel-provenance-inputs",
             package_action,

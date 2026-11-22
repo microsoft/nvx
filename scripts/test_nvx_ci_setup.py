@@ -444,8 +444,17 @@ class CiConfigurationTests(unittest.TestCase):
             sum(
                 configuration.count("uses: ./.github/actions/validate-nvx")
                 for configuration in configurations.values()
+            )
+            - _workflow_job(workflow, "nvx-cli-windows-arm64").count(
+                "uses: ./.github/actions/validate-nvx"
             ),
             len(ci.REQUIRED_CI_CLI_JOBS),
+        )
+        self.assertEqual(
+            _workflow_job(workflow, "nvx-cli-windows-arm64").count(
+                "uses: ./.github/actions/validate-nvx"
+            ),
+            1,
         )
         # A hypervisor job waits for the nvx build that it uses, if any,
         # but never for the CLI tests, so that it starts as soon as the build

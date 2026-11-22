@@ -10,6 +10,7 @@ import unittest
 from contextlib import ExitStack, redirect_stdout
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -76,6 +77,137 @@ class MicrovmTestParserTests(unittest.TestCase):
 
         self.assertEqual(args.guest, "ubuntu")
         self.assertIsNone(args.memory_mib)
+
+    def test_arm_boot_requires_observed_cpu_and_kernel_ram_not_requested_arguments(
+        self,
+    ):
+        prefix = "NVX-GUEST-RESOURCES "
+        valid = "online=2 memtotal_kib=120000 kernel_memory=131072K\n"
+        for name, output, passing in (
+            ("observed", prefix + valid, True),
+            ("cpu", prefix + valid.replace("online=2", "online=1"), False),
+            ("kernel-ram", prefix + valid.replace("131072K", "131071K"), False),
+            ("usable-zero", prefix + valid.replace("120000", "0"), False),
+            ("usable-over-total", prefix + valid.replace("120000", "131073"), False),
+            ("missing", "", False),
+        ):
+            with (
+                self.subTest(name=name),
+                patch.object(
+                    microvm_tests, "run_guest_script", return_value={"output": output}
+                ),
+            ):
+                if passing:
+                    microvm_tests.run_guest_boot(
+                        Path("openvmm"),
+                        Path("Image"),
+                        Path("initrd"),
+                        "whp",
+                        microvm_tests.guest_descriptor("alpine"),
+                        memory_mib=128,
+                        timeout=30,
+                        log_path=Path("owned.log"),
+                        processors=2,
+                        architecture="aarch64",
+                    )
+                else:
+                    with self.assertRaises(RuntimeError):
+                        microvm_tests.run_guest_boot(
+                            Path("openvmm"),
+                            Path("Image"),
+                            Path("initrd"),
+                            "whp",
+                            microvm_tests.guest_descriptor("alpine"),
+                            memory_mib=128,
+                            timeout=30,
+                            log_path=Path("owned.log"),
+                            processors=2,
+                            architecture="aarch64",
+                        )
+
+    def test_guest_architecture_never_defaults_to_the_native_host(self):
+        with patch.object(microvm_tests.platform, "machine", return_value="ARM64"):
+            args = nvx.parse_args(["test-microvm", "--backend", "whp"])
+        self.assertEqual(args.architecture, "x86_64")
+        self.assertFalse(args.cold_only)
+
+    def test_arm_restore_selection_is_refused_before_artifact_admission(self):
+        for scenario, cold_only in (
+            ("filesystem-snapshot", True),
+            ("filesystem-shares", False),
+        ):
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "whp",
+                    "--architecture",
+                    "aarch64",
+                    "--scenario",
+                    scenario,
+                    *(["--cold-only"] if cold_only else []),
+                ]
+            )
+            with (
+                self.subTest(scenario=scenario),
+                patch.object(microvm_tests, "sys", SimpleNamespace(platform="win32")),
+                patch.object(microvm_tests.platform, "machine", return_value="ARM64"),
+                patch.object(
+                    microvm_tests, "validate_openvmm_test_backend"
+                ) as validate_backend,
+                patch.object(microvm_tests, "require_file") as require_file,
+            ):
+                with self.assertRaisesRegex(common.ScriptError, "unsupported cold/ARM"):
+                    microvm_tests.run(args)
+                validate_backend.assert_called_once_with("whp")
+                require_file.assert_not_called()
+
+    def test_arm_mixed_projection_reports_its_deferred_tail(self):
+        def admitted_file(path: Path, _description: str) -> Path:
+            return path
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "whp",
+                    "--architecture",
+                    "aarch64",
+                    "--scenario",
+                    "filesystem-shares",
+                    "--cold-only",
+                    "--output-dir",
+                    str(output),
+                ]
+            )
+            with (
+                patch.object(microvm_tests, "sys", SimpleNamespace(platform="win32")),
+                patch.object(microvm_tests.platform, "machine", return_value="ARM64"),
+                patch.object(
+                    microvm_tests, "validate_openvmm_test_backend"
+                ) as validate_backend,
+                patch.object(microvm_tests, "require_file", side_effect=admitted_file),
+                patch.object(microvm_tests, "_run_scenarios") as run_scenarios,
+                redirect_stdout(io.StringIO()) as stdout,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+            validate_backend.assert_called_once_with("whp")
+            header = json.loads(
+                (output / microvm_tests.REPORT_NAME).read_text().splitlines()[0]
+            )
+            self.assertEqual(
+                (header["architecture"], header["scope"]), ("aarch64", "cold")
+            )
+            self.assertEqual(header["deferred_restore_tails"], ["filesystem-shares"])
+            self.assertIn(
+                "snapshot tails NOT RUN: filesystem-shares", stdout.getvalue()
+            )
+            self.assertEqual(run_scenarios.call_args.kwargs["kernel"].name, "Image")
+            self.assertEqual(
+                run_scenarios.call_args.kwargs["initrd"].parent.name, "aarch64"
+            )
 
 
 class RunnerTests(unittest.TestCase):
@@ -825,6 +957,8 @@ class RunnerTests(unittest.TestCase):
                     "--backend",
                     "kvm",
                     *(f"--scenario={scenario}" for scenario in scenarios),
+                    "--guest-test-elf",
+                    "guest-libtest",
                     "--processors",
                     "1",
                     "2",
@@ -865,6 +999,8 @@ class RunnerTests(unittest.TestCase):
                     "--backend",
                     "whp",
                     *(f"--scenario={scenario}" for scenario in scenarios),
+                    "--guest-test-elf",
+                    "guest-libtest",
                     "--processors",
                     "2",
                     "1",

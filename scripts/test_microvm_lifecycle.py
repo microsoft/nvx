@@ -917,7 +917,7 @@ class LifecycleTests(unittest.TestCase):
             self.skipTest("POSIX shell is unavailable")
 
         script = microvm_tests._read_script("lifecycle.sh")
-        prologue, separator, _ = script.partition("\nprintf '\\013' | dd")
+        prologue, separator, _ = script.partition("\narchitecture=")
         self.assertTrue(separator)
         prologue = prologue.replace("nvx-exit", "record_exit")
         result = subprocess.run(
@@ -1016,6 +1016,41 @@ class LifecycleTests(unittest.TestCase):
                         result.stdout.splitlines(),
                         [f"NVX-LIFECYCLE-FAIL code={code}"],
                     )
+
+    def test_lifecycle_arm_early_console_checks_do_not_accept_x86_messages(self):
+        shell = _posix_shell()
+        if shell is None:
+            self.skipTest("POSIX shell is unavailable")
+        script = microvm_tests._read_script("lifecycle.sh")
+        start = script.index("check_early_console() {\n")
+        end = script.index("\n}\n", start) + len("\n}\n")
+        function = script[start:end]
+        enabled = "bootconsole [nvx-mmio0] enabled"
+        disabled = "bootconsole [nvx-mmio0] disabled"
+        for log, code in (
+            (f"{enabled}\n{disabled}\n", 0),
+            ("bootconsole [earlyxe90] enabled\nbootconsole [earlyxe90] disabled\n", 44),
+            (f"{enabled}\n", 45),
+            (
+                f'{enabled}\n{disabled}\nUnknown kernel command line parameters "earlycon=nvx-mmio"\n',
+                46,
+            ),
+        ):
+            with self.subTest(code=code):
+                result = subprocess.run(
+                    [shell],
+                    input=(
+                        "set -eu\nearly_console=nvx-mmio0\n"
+                        'fail() { exit "$1"; }\n'
+                        f"dmesg() {{ cat <<'NVX_LOG'\n{log}NVX_LOG\n}}\n"
+                        f"{function}check_early_console\n"
+                    ),
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, code, result.stderr)
 
 
 if __name__ == "__main__":

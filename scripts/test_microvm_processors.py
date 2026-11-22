@@ -301,7 +301,9 @@ class ProcessorTests(unittest.TestCase):
 
     def test_smp_lapic_remains_an_explicit_scenario(self):
         # #286 keeps `test-microvm --scenario smp-lapic` for local use.
-        self.assertEqual(microvm_tests.MICROVM_EXPLICIT_SCENARIOS, ("smp-lapic",))
+        self.assertEqual(
+            microvm_tests.MICROVM_EXPLICIT_SCENARIOS, ("smp-lapic", "layered-boot")
+        )
         args = nvx.parse_args(
             ["test-microvm", "--backend", "kvm", "--scenario", "smp-lapic"]
         )

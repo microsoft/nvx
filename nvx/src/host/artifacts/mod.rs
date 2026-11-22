@@ -47,7 +47,7 @@ pub(crate) use self::guest::Guest;
 #[cfg(all(feature = "cli", windows))]
 pub(crate) use self::identity::check_arm64_pe;
 #[cfg(feature = "cli")]
-pub(crate) use self::identity::is_sha256_digest;
+pub(crate) use self::identity::{check_release_architecture, is_sha256_digest};
 #[cfg(feature = "cli")]
 pub(crate) use self::require::{require_artifact, require_existing};
 

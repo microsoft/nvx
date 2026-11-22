@@ -876,10 +876,12 @@ class SandboxSmokeProfileTests(unittest.TestCase):
             + body
         )
 
-        def run(*arguments: str) -> subprocess.CompletedProcess[str]:
+        def run(
+            *arguments: str, architecture: str = "x86_64"
+        ) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
                 [self.shell, "-s", "--", *arguments],
-                input=script,
+                input=f"uname() {{ echo {architecture}; }}\n" + script,
                 text=True,
                 capture_output=True,
                 check=False,
@@ -897,7 +899,7 @@ class SandboxSmokeProfileTests(unittest.TestCase):
                 "check_devices ",
                 "check_device_creation ",
                 "check_machine_id ",
-                "check_ports ",
+                "check_ports x86_64",
                 "check_cgroup ",
                 "check_image ",
                 "NVX-UBUNTU-SANDBOX-PROFILE-OK uid=65534 gid=65534",
@@ -907,6 +909,24 @@ class SandboxSmokeProfileTests(unittest.TestCase):
                 "check_share /tools ro",
                 "check_shares_isolated /workspace /tools",
                 "NVX-UBUNTU-SANDBOX-OK uid=65534 gid=65534",
+            ],
+        )
+        arm = run(
+            "entry",
+            "limits",
+            "33554432",
+            "8",
+            "/workspace",
+            "rw",
+            "/tools",
+            architecture="aarch64",
+        )
+        self.assertEqual(arm.returncode, 0, arm.stderr)
+        self.assertEqual(
+            arm.stdout.splitlines(),
+            [
+                line.replace("check_ports x86_64", "check_ports aarch64")
+                for line in result.stdout.splitlines()
             ],
         )
         result = run("/workspace")
@@ -926,7 +946,7 @@ class SandboxSmokeProfileTests(unittest.TestCase):
                 "check_devices ",
                 "check_device_creation ",
                 "check_machine_id ",
-                "check_ports ",
+                "check_ports x86_64",
                 "check_image ",
                 "NVX-UBUNTU-SANDBOX-PROFILE-OK uid=65534 gid=65534",
                 "check_entry ",
@@ -938,6 +958,114 @@ class SandboxSmokeProfileTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("limits requires MEMORY_MAX and PIDS_MAX", result.stderr)
         self.assertNotIn("NVX-UBUNTU-SANDBOX-OK", result.stdout)
+
+    def test_arm_raw_device_check_requires_private_devices_and_actual_refusal(self):
+        devices = {
+            f"/dev/{name}": self._fixture(f"raw-{name}", "")
+            for name in ("nvx-platform", "mem", "port")
+        }
+        for path in devices.values():
+            Path(path).unlink()
+        descriptors = self.root / "fds"
+        descriptors.mkdir()
+        (descriptors / "0").symlink_to("/dev/null")
+        (descriptors / "1").symlink_to("/dev/null")
+        (descriptors / "2").symlink_to("/dev/null")
+        replacements = {**devices, "/proc/$$/fd": descriptors.as_posix()}
+        read_control = (
+            'dd() { case "$*" in *"if=/dev/zero"*) return 0 ;; '
+            "*) return STATUS ;; esac; }\n"
+        )
+        for status, message in (
+            (1, None),
+            (0, "ended with status 0"),
+            (139, "ended with status 139"),
+        ):
+            with self.subTest(status=status):
+                result = self._run(
+                    ("check_ports",),
+                    read_control.replace("STATUS", str(status))
+                    + "check_ports aarch64\necho checked",
+                    replacements,
+                )
+                if message is None:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "checked\n")
+                else:
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn(message, result.stderr)
+        result = self._run(
+            ("check_ports",), "dd() { return 1; }\ncheck_ports aarch64", replacements
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("permitted private-device read did not work", result.stderr)
+        empty = self.root / "empty-fds"
+        empty.mkdir()
+        for directory, message in (
+            (self.root / "missing-fds", "descriptor view is unavailable"),
+            (empty, "cannot inspect the workload stdout descriptor"),
+        ):
+            result = self._run(
+                ("check_ports",),
+                read_control.replace("STATUS", "1") + "check_ports aarch64",
+                {**devices, "/proc/$$/fd": directory.as_posix()},
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(message, result.stderr)
+        result = self._run(
+            ("check_ports",),
+            read_control.replace("STATUS", "1")
+            + 'readlink() { echo "pipe:[owned-positive]"; }\ncheck_ports aarch64',
+            {**devices, "/proc/$$/fd": empty.as_posix()},
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("descriptor scan did not cover stdout", result.stderr)
+        for command, message in (
+            ("return 1", "cannot inspect the workload stdout descriptor"),
+            ("return 0", "stdout descriptor has no target"),
+        ):
+            result = self._run(
+                ("check_ports",),
+                read_control.replace("STATUS", "1")
+                + f"readlink() {{ {command}; }}\ncheck_ports aarch64",
+                replacements,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(message, result.stderr)
+        stable = descriptors / "3"
+        stable.symlink_to("/dev/null")
+        result = self._run(
+            ("check_ports",),
+            read_control.replace("STATUS", "1")
+            + f'readlink() {{ [ "$1" != "{stable.as_posix()}" ] || return 1; command readlink "$@"; }}\n'
+            + "check_ports aarch64",
+            replacements,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot inspect workload descriptor", result.stderr)
+        stable.unlink()
+        leak = descriptors / "3"
+        leak.symlink_to(devices["/dev/nvx-platform"])
+        result = self._run(
+            ("check_ports",),
+            read_control.replace("STATUS", "1") + "check_ports aarch64",
+            replacements,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("inherited raw-device descriptor", result.stderr)
+        leak.unlink()
+        exposed = Path(devices["/dev/nvx-platform"])
+        exposed.write_bytes(b"owned sentinel, not a real device")
+        result = self._run(
+            ("check_ports",),
+            read_control.replace("STATUS", "1") + "check_ports aarch64",
+            replacements,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"can see raw device {exposed.as_posix()}", result.stderr)
+        result = self._run(("check_ports",), "check_ports ppc64")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unsupported workload architecture ppc64", result.stderr)
 
 
 if __name__ == "__main__":

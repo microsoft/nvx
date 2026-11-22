@@ -274,7 +274,7 @@ class GuestBuildTests(unittest.TestCase):
                 self.assertEqual(common.sha256_file(root / "sbin" / name), digest)
                 self.assertEqual(helpers[name]["binary_sha256"], digest)
             self.assertFalse((root / "sbin" / "nvx-mmio-write").exists())
-            self.assertFalse((root / "sbin" / "nvx-time-probe").exists())
+            self.assertTrue((root / "sbin" / "nvx-time-probe").exists())
 
     def test_arm_alpine_prepare_keeps_archive_namespace_and_loader_together(self):
         with tempfile.TemporaryDirectory() as temporary:
