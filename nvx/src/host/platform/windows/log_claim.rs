@@ -373,16 +373,10 @@ pub(crate) fn log_claim_held(path: &Path, identity: (u64, u64)) -> io::Result<bo
         return Ok(processes > 0);
     }
     drop(log);
-    let exclusive = OpenOptions::new()
-        .read(true)
-        .share_mode(0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path);
-    match exclusive {
-        Ok(file) if opened_file_identity(&file)? == identity => Ok(false),
-        Ok(_) => Err(replaced()),
-        Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => Ok(true),
-        Err(error) => Err(error),
+    match open_unshared(path)? {
+        Some(file) if opened_file_identity(&file)? == identity => Ok(false),
+        Some(_) => Err(replaced()),
+        None => Ok(true),
     }
 }
 
@@ -392,14 +386,21 @@ pub(crate) fn log_claim_held(path: &Path, identity: (u64, u64)) -> io::Result<bo
 /// caller of its launch, if it keeps a handle of the log, still runs. The open follows no link.
 #[cfg(feature = "cli")]
 pub(crate) fn log_released(path: &Path) -> io::Result<bool> {
-    let exclusive = OpenOptions::new()
+    Ok(open_unshared(path)?.is_some())
+}
+
+/// Opens the log at `path` for reading, sharing nothing and following no link: returns `None`
+/// when the open fails with a sharing violation, as it does while any process holds the log open.
+#[cfg(feature = "cli")]
+fn open_unshared(path: &Path) -> io::Result<Option<fs::File>> {
+    match OpenOptions::new()
         .read(true)
         .share_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path);
-    match exclusive {
-        Ok(_) => Ok(true),
-        Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => Ok(false),
+        .open(path)
+    {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => Ok(None),
         Err(error) => Err(error),
     }
 }
