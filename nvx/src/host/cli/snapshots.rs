@@ -294,7 +294,7 @@ impl TryFrom<String> for Name {
 }
 
 #[derive(Debug)]
-pub(crate) struct Store {
+pub(super) struct Store {
     root: StateDir,
     entries: StateDir,
     locks: StateDir,
@@ -302,7 +302,7 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    pub(crate) fn create(root: &Path) -> Result<Self> {
+    pub(super) fn create(root: &Path) -> Result<Self> {
         let root = StateDir::create(&std::path::absolute(root).map_err(Exit::from_os_error)?)?;
         Ok(Self {
             entries: StateDir::create(&root.dir().join("snapshots"))?,
@@ -314,7 +314,7 @@ impl Store {
 
     /// Opens an existing store, private to the current user, as [`create`](Self::create) makes
     /// it, without creating anything.
-    pub(crate) fn open(root: &Path) -> Result<Self> {
+    pub(super) fn open(root: &Path) -> Result<Self> {
         let root = StateDir::open(&std::path::absolute(root).map_err(Exit::from_os_error)?)?;
         Ok(Self {
             entries: StateDir::open(&root.dir().join("snapshots"))?,
@@ -356,19 +356,19 @@ impl Store {
 }
 
 #[derive(Debug)]
-pub(crate) struct LockedSnapshot<'a> {
+pub(super) struct LockedSnapshot<'a> {
     store: &'a Store,
     dir: PathBuf,
     _lock: LockedState,
 }
 
 impl LockedSnapshot<'_> {
-    pub(crate) fn stage(&self) -> Result<StateDir> {
+    pub(super) fn stage(&self) -> Result<StateDir> {
         self.store.check()?;
         StateDir::create(&temporary_path(&self.store.staging.dir().join("snapshot"))?)
     }
 
-    pub(crate) fn open(&self) -> Result<Snapshot> {
+    pub(super) fn open(&self) -> Result<Snapshot> {
         self.store.check()?;
         Snapshot::open(&self.dir).map_err(Into::into)
     }
@@ -378,7 +378,7 @@ impl LockedSnapshot<'_> {
     /// changes the links of the snapshot's files. Refuses a view that is a link or holds anything
     /// else, which it leaves, and anything else in place of the socket, and, before it removes
     /// anything, a VM directory in the store, whose view could be a snapshot's own files.
-    pub(crate) fn remove_view(&self, vm: &VmDir) -> Result {
+    pub(super) fn remove_view(&self, vm: &VmDir) -> Result {
         outside_store(self.store.root.dir(), vm.path())?;
         let foreign = |path: &Path| {
             Exit::error(
@@ -421,7 +421,7 @@ impl LockedSnapshot<'_> {
         }
     }
 
-    pub(crate) fn publish(&self, staged: StateDir) -> Result<Snapshot> {
+    pub(super) fn publish(&self, staged: StateDir) -> Result<Snapshot> {
         self.store.check()?;
         if staged.dir().parent() != Some(self.store.staging.dir()) {
             return Err(Exit::error(
