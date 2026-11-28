@@ -52,7 +52,7 @@ pub(crate) struct ReadyListener {
 impl ReadyListener {
     /// Binds the first instance of the fresh endpoint that the VM directory selected.
     pub(crate) fn bind(endpoint: &str) -> io::Result<Self> {
-        let name = wide(endpoint.replace('/', "\\"));
+        let name = pipe_name(endpoint);
         let pipe =
             with_owner_only_attributes(&CurrentUser::get()?, FILE_ALL_ACCESS, 0, |attributes| {
                 // SAFETY: the name is NUL-terminated, and the attributes hold a valid descriptor.
@@ -171,15 +171,17 @@ impl ReadyListener {
     }
 }
 
-/// Connects to a named pipe served by the process `expected_pid`.
-pub(crate) fn connect_endpoint(
-    endpoint: &str,
-    expected_pid: u32,
-    timeout: Duration,
-) -> io::Result<Box<dyn Transport>> {
-    let name = wide(endpoint.replace('/', "\\"));
-    // SAFETY: the name is NUL-terminated; SQOS identification prevents the server from
-    // impersonating this client.
+/// Returns the NUL-terminated name of the named pipe at `endpoint`, whose `/` separators Win32
+/// takes as `\`.
+fn pipe_name(endpoint: &str) -> Vec<u16> {
+    wide(endpoint.replace('/', "\\"))
+}
+
+/// Opens the client end of the named pipe `name`, a [`pipe_name`], for reading and writing, with
+/// `flags` besides SQOS identification, which keeps the server from impersonating this client.
+/// Fails with the Win32 error code of the open.
+fn open_pipe_client(name: &[u16], flags: u32) -> Result<OwnedHandle, u32> {
+    // SAFETY: `pipe_name` NUL-terminates the name, and every pointer argument is null or valid.
     let handle = unsafe {
         CreateFileW(
             name.as_ptr(),
@@ -187,13 +189,33 @@ pub(crate) fn connect_endpoint(
             0,
             ptr::null(),
             OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+            flags | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
             ptr::null_mut(),
         )
     };
-    let Some(pipe) = owned(handle) else {
-        let error = last_error();
-        if error == ERROR_PIPE_BUSY {
+    owned(handle).ok_or_else(last_error)
+}
+
+/// Returns the process that serves the named pipe whose client end is `pipe`.
+fn pipe_server_pid(pipe: &OwnedHandle) -> io::Result<u32> {
+    let mut server = 0u32;
+    // SAFETY: the handle is a connected pipe client and the output pointer is valid.
+    if unsafe { GetNamedPipeServerProcessId(raw(pipe), &mut server) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(server)
+}
+
+/// Connects to a named pipe served by the process `expected_pid`.
+pub(crate) fn connect_endpoint(
+    endpoint: &str,
+    expected_pid: u32,
+    timeout: Duration,
+) -> io::Result<Box<dyn Transport>> {
+    let name = pipe_name(endpoint);
+    let pipe = match open_pipe_client(&name, FILE_FLAG_OVERLAPPED) {
+        Ok(pipe) => pipe,
+        Err(ERROR_PIPE_BUSY) => {
             let wait = u32::try_from(timeout.as_millis())
                 .unwrap_or(u32::MAX)
                 .max(1);
@@ -204,13 +226,9 @@ pub(crate) fn connect_endpoint(
                 "control endpoint is busy",
             ));
         }
-        return Err(io::Error::from_raw_os_error(error as i32));
+        Err(error) => return Err(io::Error::from_raw_os_error(error as i32)),
     };
-    let mut server = 0u32;
-    // SAFETY: the handle is a connected pipe client and the output pointer is valid.
-    if unsafe { GetNamedPipeServerProcessId(raw(&pipe), &mut server) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let server = pipe_server_pid(&pipe)?;
     if server != expected_pid {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -256,32 +274,13 @@ pub(crate) fn endpoint_server_pid_until(
     endpoint: &str,
     deadline: Instant,
 ) -> io::Result<Option<u32>> {
-    let name = wide(endpoint.replace('/', "\\"));
+    let name = pipe_name(endpoint);
     loop {
         time_left(Some(deadline))?;
-        // SAFETY: the name is NUL-terminated; SQOS identification prevents impersonation.
-        let handle = unsafe {
-            CreateFileW(
-                name.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                0,
-                ptr::null(),
-                OPEN_EXISTING,
-                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-                ptr::null_mut(),
-            )
-        };
-        if let Some(pipe) = owned(handle) {
-            let mut server = 0u32;
-            // SAFETY: the handle is a connected pipe client and the output pointer is valid.
-            if unsafe { GetNamedPipeServerProcessId(raw(&pipe), &mut server) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            return Ok(Some(server));
-        }
-        match last_error() {
-            ERROR_FILE_NOT_FOUND => return Ok(None),
-            ERROR_PIPE_BUSY => {
+        match open_pipe_client(&name, 0) {
+            Ok(pipe) => return pipe_server_pid(&pipe).map(Some),
+            Err(ERROR_FILE_NOT_FOUND) => return Ok(None),
+            Err(ERROR_PIPE_BUSY) => {
                 /// Bounds each busy-pipe wait to 100 ms before rechecking the endpoint and
                 /// the caller's deadline.
                 const MAX_PIPE_WAIT_MS: u128 = 100;
@@ -300,7 +299,7 @@ pub(crate) fn endpoint_server_pid_until(
                     }
                 }
             }
-            error => return Err(io::Error::from_raw_os_error(error as i32)),
+            Err(error) => return Err(io::Error::from_raw_os_error(error as i32)),
         }
     }
 }
