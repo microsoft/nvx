@@ -1098,6 +1098,19 @@ fn what_a_link_under_the_name_of_a_logs_job_leads_to_is_not_the_logs() {
 
 #[cfg(feature = "cli")]
 #[test]
+fn a_log_is_released_once_no_process_holds_it_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("vmm.log");
+    let log = fs::File::create(&path).unwrap();
+    assert!(!log_released(&path).unwrap());
+    drop(log);
+    assert!(log_released(&path).unwrap());
+    let missing = log_released(&directory.path().join("missing.log")).unwrap_err();
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+}
+
+#[cfg(feature = "cli")]
+#[test]
 fn a_vmm_never_starts_outside_a_job_that_a_claim_check_takes_for_its_logs() {
     let directory = tempfile::tempdir().unwrap();
     let log = fs::File::create(directory.path().join("vmm.log")).unwrap();
