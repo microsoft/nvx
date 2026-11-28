@@ -608,23 +608,24 @@ fn read_partitions<S: ReadAt + ?Sized>(
     Ok(partitions)
 }
 
+/// Returns the `N` bytes at `offset` of `bytes`, which holds them.
+fn field_at<const N: usize>(bytes: &[u8], offset: usize) -> [u8; N] {
+    let mut field = [0; N];
+    field.copy_from_slice(&bytes[offset..offset + N]);
+    field
+}
+
 /// Returns the little-endian `u32` at `offset` of `bytes`, which holds it.
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {
-    let mut field = [0; 4];
-    field.copy_from_slice(&bytes[offset..offset + 4]);
-    u32::from_le_bytes(field)
+    u32::from_le_bytes(field_at(bytes, offset))
 }
 
 /// Returns the little-endian `u64` at `offset` of `bytes`, which holds it.
 fn u64_at(bytes: &[u8], offset: usize) -> u64 {
-    let mut field = [0; 8];
-    field.copy_from_slice(&bytes[offset..offset + 8]);
-    u64::from_le_bytes(field)
+    u64::from_le_bytes(field_at(bytes, offset))
 }
 
 /// Returns the GUID at `offset` of `bytes`, which holds it in the layout of EFI GUIDs.
 fn guid_at(bytes: &[u8], offset: usize) -> Uuid {
-    let mut field = [0; 16];
-    field.copy_from_slice(&bytes[offset..offset + 16]);
-    Uuid::from_bytes_le(field)
+    Uuid::from_bytes_le(field_at(bytes, offset))
 }

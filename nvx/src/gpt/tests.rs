@@ -1121,3 +1121,15 @@ fn errors_describe_the_check_and_keep_their_cause() {
     assert!(std::error::Error::source(&error).is_some());
     assert!(std::error::Error::source(&GptError::Signature).is_none());
 }
+
+#[test]
+fn fields_are_the_bytes_at_their_offset_in_their_layout() {
+    let bytes: Vec<u8> = (0..32).collect();
+    assert_eq!(field_at::<3>(&bytes, 5), [5, 6, 7]);
+    assert_eq!(u32_at(&bytes, 1), 0x0403_0201);
+    assert_eq!(u64_at(&bytes, 8), 0x0f0e_0d0c_0b0a_0908);
+    assert_eq!(
+        guid_at(&bytes, 16).to_string(),
+        "13121110-1514-1716-1819-1a1b1c1d1e1f"
+    );
+}
