@@ -158,6 +158,59 @@ fn removals_refuse_live_records_and_keep_foreign_files() {
     assert!(!state.join(StateFile::Lock.name()).exists());
 }
 
+/// Only the name that Linux's NFS client gives a removed file that is still open, `.nfs` and 24
+/// lowercase hexadecimal digits, keeps the emptied directory as NVX's: another entry whose name
+/// starts with `.nfs`, even with hexadecimal digits alone, is foreign at once, rather than waited
+/// for until the removal times out.
+#[test]
+fn removals_keep_foreign_files_whose_names_start_with_nfs() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = state_dir(&directory);
+    std::fs::write(state.join(CONFIG_NAME), "{}").unwrap();
+    std::fs::create_dir(state.join(".nfs-user-data")).unwrap();
+    let files = [".nfsrc", ".nfs1"];
+    for name in files {
+        std::fs::write(state.join(name), "keep").unwrap();
+    }
+    let lock = LifecycleLock::acquire(&state, 10.0, false).unwrap();
+    let error = lock.remove(1.0).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::ForeignFiles));
+    let message = error.message().unwrap();
+    assert!(
+        message.starts_with("sandbox state directory contains files not owned by NVX: "),
+        "{message}"
+    );
+    for name in [".nfs-user-data", ".nfsrc", ".nfs1"] {
+        assert!(message.contains(name), "{message}");
+    }
+    assert!(state.join(".nfs-user-data").is_dir());
+    for name in files {
+        assert_eq!(std::fs::read_to_string(state.join(name)).unwrap(), "keep");
+    }
+    assert!(!state.join(CONFIG_NAME).exists());
+}
+
+/// A removed file that Linux's NFS client keeps under the name that it gives it, `.nfs` and 24
+/// lowercase hexadecimal digits, until its last handle closes, keeps the emptied directory: the
+/// removal waits for it to go, then removes the directory.
+#[test]
+fn removals_wait_for_a_file_that_nfs_keeps_for_its_last_handle() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = state_dir(&directory);
+    std::fs::write(state.join(CONFIG_NAME), "{}").unwrap();
+    // As Linux names one: 16 hexadecimal digits of the file's ID, then 8 of a counter.
+    let renamed = state.join(".nfs000000000012d68700000001");
+    std::fs::write(&renamed, "lock").unwrap();
+    let lock = LifecycleLock::acquire(&state, 10.0, false).unwrap();
+    let closer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::fs::remove_file(renamed).unwrap();
+    });
+    lock.remove(10.0).unwrap();
+    closer.join().unwrap();
+    assert!(!state.exists());
+}
+
 #[test]
 fn removal_cleans_owned_temporaries_without_touching_a_neighbour() {
     let directory = tempfile::tempdir().unwrap();

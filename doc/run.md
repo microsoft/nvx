@@ -1885,11 +1885,15 @@ removes them with NVX's other files. A
 transition that leaves a state directory without `config.json`, such as one of
 a sandbox that was never provisioned, removes `sandbox.lock` as it releases the
 lock. These are the rules of the CLI's own store of a sandbox. On NFS, where a
-removed file that is still open, such as a lock file, stays as `.nfs*` until
-its last handle closes, and
+removed file that is still open, such as a lock file, stays until its last
+handle closes under the name that Linux's NFS client gives it, `.nfs` and 24
+lowercase hexadecimal digits, and
 on Windows file systems without POSIX deletion such as ReFS, where a removed
 lock file stays under its name, such files keep the emptied directory, so
-`deprovision` then releases the lock before it removes the directory. A
+`deprovision` then releases the lock before it removes the directory, and waits
+up to `--timeout` seconds for them to go. Any other entry, even one whose name
+starts with `.nfs`, such as `.nfs-data`, is a file that NVX does not own, and
+`deprovision` fails at once with `foreign-files`. A
 transition that waited while `deprovision` removed the sandbox then fails as
 for a sandbox that is not provisioned, except `provision`, which provisions the
 state directory again. A `provision` that takes the lock after `deprovision`
