@@ -42,20 +42,27 @@ const PROFILE_HOST_UNKNOWN: &str = "E_PROFILE_HOST_UNKNOWN";
 const FALLBACK_MARKER: &str = "NVX-CPU-PROFILE-FALLBACK:";
 /// NVX's issue form that requests a built-in CPU profile for a CPU.
 const REQUEST_URL: &str = "https://github.com/microsoft/nvx/issues/new?template=cpu-profile.yml";
+/// The CPUID vendor string of Intel's CPUs.
+const INTEL_VENDOR: &str = "GenuineIntel";
+/// The CPUID vendor string of AMD's CPUs.
+const AMD_VENDOR: &str = "AuthenticAMD";
 /// The vendors whose CPUs host profiles serve, by their CPUID vendor strings, each with its name
 /// and the issue that tracks built-in profiles for more of its CPUs.
 const HOST_PROFILE_VENDORS: [(&str, &str, &str); 2] = [
     (
-        "GenuineIntel",
+        INTEL_VENDOR,
         "Intel",
         "https://github.com/microsoft/nvx/issues/408",
     ),
     (
-        "AuthenticAMD",
+        AMD_VENDOR,
         "AMD",
         "https://github.com/microsoft/nvx/issues/409",
     ),
 ];
+/// The last stepping that a CPU can report: the largest value of the signature's stepping field,
+/// so that a generation that covers steppings 0 through it covers every stepping of its models.
+const LAST_STEPPING: u32 = SignatureField::STEPPING.max();
 
 /// A CPU model of a generation.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -75,7 +82,7 @@ impl CpuModel {
     fn describe(&self) -> String {
         let name = format!("{}/{}", self.family, self.model);
         match self.steppings {
-            [0, 15] => name,
+            [0, LAST_STEPPING] => name,
             [first, last] => format!("{name} steppings {first}-{last}"),
         }
     }
@@ -165,6 +172,47 @@ fn describe_generations(catalog: &[Profile]) -> String {
     generations.join(", ")
 }
 
+/// A bit field of the processor signature that CPUID leaf 1 returns in EAX: `width` bits from bit
+/// `shift`, as Intel's SDM (volume 2A, CPUID, "Version Information") and AMD's APM (volume 3,
+/// CPUID Fn0000_0001_EAX) lay it out.
+#[derive(Clone, Copy, Debug)]
+struct SignatureField {
+    /// The field's lowest bit.
+    shift: u32,
+    /// The field's number of bits.
+    width: u32,
+}
+
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+impl SignatureField {
+    /// The stepping, bits 3:0.
+    const STEPPING: Self = Self { shift: 0, width: 4 };
+    /// The base model, bits 7:4.
+    const MODEL: Self = Self { shift: 4, width: 4 };
+    /// The base family, bits 11:8.
+    const FAMILY: Self = Self { shift: 8, width: 4 };
+    /// The extended model, bits 19:16, the high bits of an extended display model.
+    const EXTENDED_MODEL: Self = Self {
+        shift: 16,
+        width: 4,
+    };
+    /// The extended family, bits 27:20, which an extended display family adds.
+    const EXTENDED_FAMILY: Self = Self {
+        shift: 20,
+        width: 8,
+    };
+
+    /// Returns the largest value that the field holds.
+    const fn max(self) -> u32 {
+        (1 << self.width) - 1
+    }
+
+    /// Returns the field's value in `signature`.
+    const fn read(self, signature: u32) -> u32 {
+        (signature >> self.shift) & self.max()
+    }
+}
+
 /// A host CPU, as CPUID identifies it. Only x86-64 hosts have CPUID, so elsewhere, nothing
 /// identifies one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +249,16 @@ impl HostCpu {
     /// and AMD only for family 15.
     #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     fn from_cpuid(mut cpuid: impl FnMut(u32) -> [u32; 4]) -> Self {
+        /// The CPUID leaf that returns the highest basic leaf in EAX and the vendor string in
+        /// EBX, EDX, and ECX.
+        const VENDOR_LEAF: u32 = 0;
+        /// The CPUID leaf that returns the processor signature in EAX.
+        const SIGNATURE_LEAF: u32 = 1;
+        /// The base family whose display family adds the extended family, and whose display
+        /// model every vendor extends.
+        const EXTENDED_BASE_FAMILY: u32 = 0xf;
+        /// The base family whose display model Intel, and Intel alone, extends too.
+        const INTEL_EXTENDED_MODEL_FAMILY: u32 = 6;
         /// CPUID's extended-function query returns the maximum supported extended leaf in EAX.
         const EXTENDED_FUNCTIONS: u32 = 0x8000_0000;
         /// The first of the three CPUID leaves holding the brand string in EAX/EBX/ECX/EDX order.
@@ -208,9 +266,13 @@ impl HostCpu {
         /// The last brand-string leaf, which must be supported before reading the whole string.
         const BRAND_LAST_LEAF: u32 = 0x8000_0004;
 
-        let [max_basic, ebx, ecx, edx] = cpuid(0);
+        let [max_basic, ebx, ecx, edx] = cpuid(VENDOR_LEAF);
         let vendor = register_text(&[ebx, edx, ecx]);
-        let signature = if max_basic >= 1 { cpuid(1)[0] } else { 0 };
+        let signature = if max_basic >= SIGNATURE_LEAF {
+            cpuid(SIGNATURE_LEAF)[0]
+        } else {
+            0
+        };
         let brand = if cpuid(EXTENDED_FUNCTIONS)[0] >= BRAND_LAST_LEAF {
             let registers: Vec<u32> = (BRAND_FIRST_LEAF..=BRAND_LAST_LEAF)
                 .flat_map(&mut cpuid)
@@ -219,17 +281,19 @@ impl HostCpu {
         } else {
             String::new()
         };
-        let stepping = signature & 0xf;
-        let base_model = (signature >> 4) & 0xf;
-        let base_family = (signature >> 8) & 0xf;
-        let family = if base_family == 0xf {
-            base_family + ((signature >> 20) & 0xff)
+        let stepping = SignatureField::STEPPING.read(signature);
+        let base_model = SignatureField::MODEL.read(signature);
+        let base_family = SignatureField::FAMILY.read(signature);
+        let family = if base_family == EXTENDED_BASE_FAMILY {
+            base_family + SignatureField::EXTENDED_FAMILY.read(signature)
         } else {
             base_family
         };
-        let extended = base_family == 0xf || (base_family == 6 && vendor == "GenuineIntel");
+        let extended = base_family == EXTENDED_BASE_FAMILY
+            || (base_family == INTEL_EXTENDED_MODEL_FAMILY && vendor == INTEL_VENDOR);
         let model = if extended {
-            (((signature >> 16) & 0xf) << 4) | base_model
+            (SignatureField::EXTENDED_MODEL.read(signature) << SignatureField::MODEL.width)
+                | base_model
         } else {
             base_model
         };
@@ -321,7 +385,7 @@ pub(super) fn guidance(
         .iter()
         .find(|(vendor, ..)| *vendor == host.vendor);
     match cpu_profile {
-        None | Some("auto") => {}
+        None | Some(AUTO_PROFILE) => {}
         Some(HOST_PROFILE) if vendor.is_none() => {}
         Some(_) => return None,
     }

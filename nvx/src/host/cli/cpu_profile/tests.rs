@@ -204,6 +204,24 @@ fn cpuid_identifies_the_cpu_as_openvmm_does() {
     assert_eq!((p6.family, p6.model, p6.stepping), (6, 22, 1));
 }
 
+#[test]
+fn signature_fields_read_their_bits() {
+    // Genoa's signature: extended family 0x0a, extended model 1, family 0xf, model 1, stepping 1.
+    let signature = 0x00a1_0f11;
+    let fields = [
+        (SignatureField::STEPPING, 0x1, 0xf),
+        (SignatureField::MODEL, 0x1, 0xf),
+        (SignatureField::FAMILY, 0xf, 0xf),
+        (SignatureField::EXTENDED_MODEL, 0x1, 0xf),
+        (SignatureField::EXTENDED_FAMILY, 0x0a, 0xff),
+    ];
+    for (field, value, max) in fields {
+        assert_eq!(field.read(signature), value, "{field:?}");
+        assert_eq!(field.max(), max, "{field:?}");
+        assert_eq!(field.read(u32::MAX), max, "{field:?}");
+    }
+}
+
 /// Returns the host CPU as the host OS reports it, without its brand string: the first
 /// processor of `/proc/cpuinfo` on Linux, and `PROCESSOR_IDENTIFIER` on Windows, such as
 /// `Intel64 Family 6 Model 85 Stepping 4, GenuineIntel`.
