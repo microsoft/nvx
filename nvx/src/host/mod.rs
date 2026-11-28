@@ -69,7 +69,7 @@ pub mod cli;
 pub mod config;
 pub mod filesystem;
 pub mod network;
-pub(crate) mod paths;
+mod paths;
 pub(crate) mod platform;
 pub mod process;
 pub mod report;
@@ -77,8 +77,8 @@ pub mod restore;
 #[cfg(feature = "cli")]
 mod restore_driver;
 pub mod runtime;
-pub(crate) mod sandbox;
-pub(crate) mod seal;
+mod sandbox;
+mod seal;
 #[cfg(feature = "cli")]
 pub(crate) mod session;
 pub mod snapshot;
@@ -88,6 +88,6 @@ mod spawn;
 mod sys;
 #[cfg(test)]
 pub(crate) mod tests;
-pub(crate) mod transport;
+mod transport;
 pub mod vm;
 mod vm_directory;
