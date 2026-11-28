@@ -173,3 +173,55 @@ fn planned_boot_shares_keep_table_sources_targets_access_and_file_kind() {
     assert!(line.contains("nvx_share=0,/workspace,ro"));
     assert!(line.contains("nvx_share=0/single.txt,/config/single.txt,ro,file"));
 }
+
+#[test]
+fn caller_share_tokens_are_refused_in_any_spelling_with_or_without_shares() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("share");
+    std::fs::create_dir(&directory).unwrap();
+    let mappings = [Mapping {
+        name: "--mount",
+        path: &directory,
+        target: Target::Guest("/data"),
+        read_only: true,
+    }];
+    let none = |name| PathList { name, paths: &[] };
+    let plan = crate::host::filesystem::plan(&ExportRequest {
+        mappings: &mappings,
+        denied: none("--mount-deny"),
+        allowed: none("--mount-allow"),
+        write: none("--mount-write"),
+        owner: Owner::Vmm,
+        reserved: ReservedTargets::BLOCKLESS_ROOT,
+    })
+    .unwrap()
+    .unwrap()
+    .description;
+    for (line, name) in [
+        ("nvx_share=0,/etc/nvx-extra,ro", "nvx_share"),
+        ("quiet nvx_share=0,/run,rw loglevel=3", "nvx_share"),
+        ("nvx_mode=one-shot\tnvx_share=0,/data,ro", "nvx_share"),
+        ("nvx-share=0,/data,ro", "nvx-share"),
+        ("nvx_share=", "nvx_share"),
+        ("nvx_share", "nvx_share"),
+    ] {
+        for export in [None, Some(&plan)] {
+            let error = render(line, export).unwrap_err();
+            assert_eq!(error.kind(), crate::ErrorKind::Unsupported, "{line}");
+            let message = error.to_string();
+            assert!(message.contains(name), "{line}: {message}");
+            assert!(message.contains("--mount"), "{line}: {message}");
+        }
+    }
+    for line in [
+        "nvx_shares=1",
+        "xnvx_share=1",
+        "nvx_share_count=2",
+        "NVX_SHARE=1",
+    ] {
+        assert_eq!(
+            render(line, None).unwrap(),
+            format!("{line} nvx_mode=one-shot")
+        );
+    }
+}
