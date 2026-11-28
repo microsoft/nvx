@@ -239,10 +239,27 @@ fn remaining(path: &Path) -> Result<Vec<String>> {
             // On a file system without POSIX deletion, the removed exec lock of an exec that is
             // still ending stays under its name until that exec closes it.
             let gone = name == exec_lock::NAME && platform::is_deleted(&path.join(&name));
-            (name != StateFile::Lock.name() && !gone && !name.starts_with(".nfs"))
-                .then_some(Ok(name))
+            (name != StateFile::Lock.name() && !gone && !is_nfs_renamed(&name)).then_some(Ok(name))
         })
         .collect()
+}
+
+/// The number of hexadecimal digits after `.nfs` in the name that Linux's NFS client gives a
+/// removed file that is still open: 16 of the file's ID and 8 of a counter.
+const NFS_RENAMED_DIGITS: usize = 24;
+
+/// Returns whether `name` is the name that Linux's NFS client gives a removed file that a process
+/// still holds open, such as the lock file of another transition, until its last handle closes:
+/// `.nfs` and [`NFS_RENAMED_DIGITS`] lowercase hexadecimal digits. Such a file keeps the emptied
+/// state directory until it goes, so a removal waits for it, while another entry whose name starts
+/// with `.nfs` is a file that NVX does not own.
+fn is_nfs_renamed(name: &str) -> bool {
+    name.strip_prefix(".nfs").is_some_and(|digits| {
+        digits.len() == NFS_RENAMED_DIGITS
+            && digits
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 fn foreign_files(names: Vec<String>) -> Exit {
