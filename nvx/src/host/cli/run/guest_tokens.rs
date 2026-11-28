@@ -4,17 +4,24 @@ use crate::host::filesystem::ExportPlan;
 use crate::host::sandbox::{
     has_kernel_separator, parse_named_workload_identity, parse_workload_id,
 };
+use crate::protocol::cmdline::Parameter;
 use crate::{Error, Result};
 
 /// Refusal of a workload identity that the caller's tokens name more than once.
 const REPEATED_IDENTITY: &str = "a workload identity may be specified only once";
+
+/// The name of the token that binds a planned boot share in the guest, which only the export's
+/// rows carry.
+const SHARE: &str = "nvx_share";
 
 /// Renders both blockless modes and the planned boot binds, keeping other caller tokens.
 ///
 /// The caller's tokens give each of the CLI's settings at most once: the blockless mode, with
 /// `nvx_mode=` or `nvx_lifecycle=`, and the workload identity, with `nvx_identity=` or both of
 /// `nvx_workload_uid=` and `nvx_workload_gid=`. A repeated one is refused, never resolved, and
-/// `nvx_identity=` beside either of the others repeats the identity.
+/// `nvx_identity=` beside either of the others repeats the identity. They hold no `nvx_share`
+/// token, with or without a value and in any dash spelling: the guest binds each that it reads,
+/// and only the export's rows bind its shares, at the targets that its plan checked.
 pub(super) fn render(command_line: &str, export: Option<&ExportPlan>) -> Result<String> {
     let (mut mode, mut uid, mut gid, mut identity) = (None, None, None, None);
     let mut caller = String::new();
@@ -22,6 +29,15 @@ pub(super) fn render(command_line: &str, export: Option<&ExportPlan>) -> Result<
     for part in command_line.split_inclusive(|ch: char| ch.is_ascii_whitespace()) {
         let token = part.trim_ascii_end();
         let (name, value) = token.split_once('=').unwrap_or((token, ""));
+        let parameter = Parameter {
+            name: name.as_bytes(),
+            value: None,
+        };
+        if parameter.is_named(SHARE) {
+            return Err(Error::unsupported(format!(
+                "{name} is owned by the run --mount option"
+            )));
+        }
         let (setting, repeated) = match name {
             "nvx_mode" | "nvx_lifecycle" => {
                 (&mut mode, "the blockless mode may be specified only once")
@@ -88,7 +104,7 @@ pub(super) fn render(command_line: &str, export: Option<&ExportPlan>) -> Result<
             let access = if row.read_only { "ro" } else { "rw" };
             let kind = if file { ",file" } else { "" };
             tokens.push(format!(
-                "nvx_share={},{},{access}{kind}",
+                "{SHARE}={},{},{access}{kind}",
                 row.source, row.target
             ));
         }

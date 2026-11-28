@@ -1611,7 +1611,11 @@ next cold boot removes the VM directory that one that was terminated left.
   `/run/nvx/hostfs/root`. The shares' guest targets must be absolute, must not
   overlap each other or the guest's reserved paths, such as `/run`, and must
   survive the kernel command line, and their `nvx_share=` tokens join
-  `--cmdline` within the 1024 bytes that OpenVMM leaves to them.
+  `--cmdline` within the 1024 bytes that OpenVMM leaves to them. Only those
+  tokens bind shares: a cold boot refuses an `nvx_share` token of `--cmdline`,
+  with or without a value and in any dash spelling, before it launches anything
+  and with `--dry-run` too, since the guest would bind its share at a target
+  that none of these checks saw.
   `--mount-deny`, `--mount-allow`, and `--mount-write` name host paths, which
   OpenVMM attributes to the share that holds them, and which must be absolute
   with several shares, or a shared file, unlike those of `sandbox`, which apply

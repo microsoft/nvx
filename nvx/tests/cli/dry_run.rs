@@ -889,6 +889,18 @@ fn run_dry_runs() -> Vec<DryRun> {
         .refusing(
             "boot.command_line cannot contain double quotes or a standalone -- with the OpenVMM control console",
         ),
+        // Only the shares' own tokens bind them, at the targets that `run` checked.
+        dry_run(
+            "run: share token in the command line",
+            run(&[
+                "--mount",
+                "/data,{root/share}",
+                "--cmdline",
+                "nvx_share=0,/etc/nvx-extra,ro",
+            ]),
+            cold_boot(),
+        )
+        .refusing("nvx_share"),
         dry_run(
             "run: command line starting with a dash",
             run(&["--cmdline=-x"]),
