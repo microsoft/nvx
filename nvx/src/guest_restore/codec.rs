@@ -9,7 +9,7 @@ use crate::protocol::root::{ImageFormat, Journal, OverlayMode};
 use crate::protocol::view::{MachineIdMode, View};
 use crate::uuid::Uuid;
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 #[cfg(test)]
 mod tests;
@@ -22,6 +22,10 @@ const FIELD_HEADER_LEN: usize = 2;
 const TMPFS: u8 = 1;
 /// The code of an upper that is the scratch.
 const SCRATCH: u8 = 2;
+/// The bytes of a DNS server's IPv4 address.
+const IPV4_LEN: usize = Ipv4Addr::UNSPECIFIED.octets().len();
+/// The bytes of a DNS server's IPv6 address.
+const IPV6_LEN: usize = Ipv6Addr::UNSPECIFIED.octets().len();
 
 /// A field of a record's encoding, which a refusal names: the fields in the order of their tags,
 /// as the [module](super#encoding) lists them.
@@ -105,12 +109,19 @@ impl Field {
         /// The resource field holds a four-byte CPU count followed by an eight-byte memory size,
         /// with no padding.
         const RESOURCES_LEN: usize = 12;
+        /// The image identity holds a UUID or a disk GUID, 16 bytes in the order of its canonical
+        /// text.
+        const IDENTITY_LEN: usize = 16;
+        /// A GPT image's value holds its format's one-byte code followed by its eight-byte
+        /// first-partition bound, with no padding.
+        const GPT_IMAGE_LEN: usize = 1 + size_of::<u64>();
         Some(match self {
-            Self::Restore | Self::ImageIdentity => &[16],
-            Self::Image => &[1, 9],
+            Self::Restore => &[TransactionId::LEN],
+            Self::ImageIdentity => &[IDENTITY_LEN],
+            Self::Image => &[1, GPT_IMAGE_LEN],
             Self::Upper | Self::Mappings => &[2],
             Self::Overlay | Self::Export | Self::Network | Self::MachineId => &[1],
-            Self::Dns => &[4, 16],
+            Self::Dns => &[IPV4_LEN, IPV6_LEN],
             Self::Resources => &[RESOURCES_LEN],
             Self::Proxy | Self::Hostname => return None,
         })
@@ -419,10 +430,10 @@ impl Draft {
             Field::Network => self.network = Some(value.code()?),
             Field::Dns => {
                 // A DNS server's address is IPv4 or IPv6, which its length tells apart.
-                self.dns = Some(if bytes.len() == 4 {
-                    IpAddr::from(value.take::<4>()?)
+                self.dns = Some(if bytes.len() == IPV4_LEN {
+                    IpAddr::from(value.take::<IPV4_LEN>()?)
                 } else {
-                    IpAddr::from(value.take::<16>()?)
+                    IpAddr::from(value.take::<IPV6_LEN>()?)
                 });
             }
             Field::Proxy => {
