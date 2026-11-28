@@ -12,7 +12,7 @@ use crate::error::{Error, Result};
 pub const PROCESS_COMMAND_LINE_LIMIT: usize = 32_767;
 
 /// Checks OpenVMM arguments for NULs that cannot be passed to a process.
-pub(crate) fn check_argument_nuls(arguments: &[OsString]) -> Result<()> {
+pub(in crate::host) fn check_argument_nuls(arguments: &[OsString]) -> Result<()> {
     if arguments
         .iter()
         .any(|argument| argument.to_string_lossy().contains('\0'))

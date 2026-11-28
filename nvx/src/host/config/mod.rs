@@ -31,7 +31,7 @@ use crate::protocol::root::{
 };
 use crate::protocol::view::{self, MAX_HOSTNAME_BYTES, View};
 
-pub(crate) use self::command_line::check_argument_nuls;
+pub(in crate::host) use self::command_line::check_argument_nuls;
 use self::command_line::fit_arguments;
 pub use self::command_line::{
     PROCESS_COMMAND_LINE_LIMIT, fit_process_command_line, process_command_line_units,
@@ -90,7 +90,7 @@ const CONTROL_CONSOLE_PARAMETERS: [&str; 3] = [
 const CLOCK_PARAMETERS: [&str; 2] = ["tsc_early_khz", "lapic_timer_hz"];
 
 /// The processor counts of a microVM.
-pub(crate) const PROCESSOR_COUNTS: [u32; 4] = [1, 2, 4, 8];
+pub(in crate::host) const PROCESSOR_COUNTS: [u32; 4] = [1, 2, 4, 8];
 
 /// The size of the blocks in which a restore grows a VM's memory, in MiB, of which a capture's
 /// memory capacity is a multiple.
@@ -199,7 +199,7 @@ pub struct NicConfig {
 
 impl NetworkConfig {
     /// Resolves the address that a cold launch attaches, shared by preparation and rendering.
-    pub(crate) fn cold_nic(&self) -> Result<NicConfig> {
+    pub(in crate::host) fn cold_nic(&self) -> Result<NicConfig> {
         Ok(NicConfig {
             guest_network: match self.guest_network {
                 Some(address) => address,
@@ -295,7 +295,7 @@ pub struct BlockGeometry {
 impl BlockGeometry {
     /// Explains why the geometry is invalid, if it is, as a phrase whose subject is a size, such
     /// as "length 1000 is not a nonzero multiple of its logical block size".
-    pub(crate) fn problem(&self) -> Option<String> {
+    pub(in crate::host) fn problem(&self) -> Option<String> {
         if self.logical_block_size < 512 || !self.logical_block_size.is_power_of_two() {
             Some(format!(
                 "logical block size {} is not a power of two of at least 512",
@@ -407,7 +407,7 @@ impl<'de> serde::Deserialize<'de> for Invariants {
 }
 
 /// Explains why `name` and `value` are not an invariant setting, if they are not.
-pub(crate) fn check_setting(name: &str, value: &str) -> Result<(), String> {
+pub(in crate::host) fn check_setting(name: &str, value: &str) -> Result<(), String> {
     let name_valid = (1..=Invariants::MAX_NAME_LEN).contains(&name.len())
         && name.starts_with(|first: char| first.is_ascii_lowercase())
         && name.bytes().all(|byte| {
@@ -626,7 +626,7 @@ impl VmConfig {
     /// kernel text with double quotes or the standalone `--` delimiter, as Linux splits the text at
     /// whitespace, or a complete command line beyond the Windows limit.
     /// The complete limit check runs on every host, without a reserve.
-    pub(crate) fn openvmm_arguments(
+    pub(in crate::host) fn openvmm_arguments(
         &self,
         runtime: &Runtime,
         endpoint: &str,
@@ -668,7 +668,7 @@ impl VmConfig {
     }
 
     /// Renders the console attachment shared by cold boots and restores.
-    pub(crate) fn console_backend(
+    pub(in crate::host) fn console_backend(
         &self,
         runtime: &Runtime,
         endpoint: &str,
@@ -698,7 +698,7 @@ impl VmConfig {
     }
 
     /// Renders checked devices at snapshot capacity, replacing only the captured NIC's policy.
-    pub(crate) fn restore_device_arguments(
+    pub(in crate::host) fn restore_device_arguments(
         &self,
         capacity: u32,
         nic: Option<NicConfig>,
@@ -766,7 +766,7 @@ impl VmConfig {
         not(feature = "cli"),
         allow(dead_code, reason = "only the CLI provisions sandboxes")
     )]
-    pub(crate) fn check_command_line_unreserved(&self) -> Result<()> {
+    pub(in crate::host) fn check_command_line_unreserved(&self) -> Result<()> {
         fit_arguments(&self.cold_arguments()?, 0)
     }
 
@@ -826,7 +826,7 @@ impl VmConfig {
     /// a non-raw backend. A blockless root has none.
     ///
     /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported).
-    pub(crate) fn check_block_paths(&self) -> Result<()> {
+    pub(in crate::host) fn check_block_paths(&self) -> Result<()> {
         let RootConfig::Layered(root) = &self.root else {
             return Ok(());
         };
@@ -1293,7 +1293,7 @@ impl Identifying {
 
 /// Refuses a disk path that OpenVMM's `--microvm-sandbox-block` value could not hold: one with
 /// a comma, semicolon, or improperly nested brackets. The message shows `path` as `shown`.
-pub(crate) fn reject_disk_path(path: &Path, shown: &str) -> Result<()> {
+pub(in crate::host) fn reject_disk_path(path: &Path, shown: &str) -> Result<()> {
     let depth = path
         .to_string_lossy()
         .bytes()
@@ -1344,7 +1344,7 @@ fn reject_container_backend(
     not(feature = "cli"),
     allow(dead_code, reason = "only the CLI's sandboxes refuse container images")
 )]
-pub(crate) fn reject_container_path(path: &Path, shown: &str) -> Result<()> {
+pub(in crate::host) fn reject_container_path(path: &Path, shown: &str) -> Result<()> {
     reject_container_backend(path, shown, true, false)
 }
 
@@ -1375,7 +1375,11 @@ fn boot_arguments(
 }
 
 /// Common console, control authentication, and report arguments of a cold launch.
-pub(crate) fn console_arguments(console: &str, endpoint: &str, report: &Path) -> Vec<OsString> {
+pub(in crate::host) fn console_arguments(
+    console: &str,
+    endpoint: &str,
+    report: &Path,
+) -> Vec<OsString> {
     let control = format!("listen={endpoint}");
     [
         OsStr::new("--virtio-console"),
@@ -1391,7 +1395,7 @@ pub(crate) fn console_arguments(console: &str, endpoint: &str, report: &Path) ->
 }
 
 /// Runtime options common to cold boots and restores.
-pub(crate) fn runtime_arguments(runtime: &Runtime) -> Result<Vec<OsString>> {
+pub(in crate::host) fn runtime_arguments(runtime: &Runtime) -> Result<Vec<OsString>> {
     let mut arguments = Vec::new();
     if let Some(profile) = &runtime.cpu_profile {
         if profile.is_empty() {
@@ -1426,7 +1430,7 @@ pub(crate) fn runtime_arguments(runtime: &Runtime) -> Result<Vec<OsString>> {
 }
 
 /// Refuses caller-selected endpoint names that OpenVMM's serial options cannot hold literally.
-pub(crate) fn check_endpoint(endpoint: &str, name: &str) -> Result<()> {
+pub(in crate::host) fn check_endpoint(endpoint: &str, name: &str) -> Result<()> {
     if endpoint.is_empty() || endpoint.contains(['\0', ',', '=']) {
         return Err(Error::unsupported(format!(
             "{name} must name a nonempty endpoint without a NUL, comma, or equals sign",
