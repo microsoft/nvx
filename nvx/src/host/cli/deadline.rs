@@ -36,6 +36,16 @@ impl Deadline {
         slice_of(self.remaining(), interval)
     }
 
+    /// Returns when one step of a wait that the deadline bounds ends, for a wait that takes an
+    /// [`Instant`]: the deadline's [`instant`](Self::instant), or `interval` from now if that
+    /// comes first. An `interval` beyond what an [`Instant`] holds ends the step at the deadline.
+    pub(crate) fn slice_end(self, interval: Duration) -> Instant {
+        let deadline = self.instant();
+        Instant::now()
+            .checked_add(interval)
+            .map_or(deadline, |end| end.min(deadline))
+    }
+
     /// Returns whether the deadline has passed: `time.monotonic() >= deadline`.
     pub(crate) fn passed(self) -> bool {
         self.0.is_some_and(|instant| Instant::now() >= instant)

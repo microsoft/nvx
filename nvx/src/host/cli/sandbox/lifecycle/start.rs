@@ -581,7 +581,7 @@ fn restore_guest(
                 if platform::interrupted() {
                     return Err(Exit::Interrupted);
                 }
-                let slice = deadline.instant().min(Instant::now() + RETRY_INTERVAL);
+                let slice = deadline.slice_end(RETRY_INTERVAL);
                 match session.next_exec_event(workload.request_id, Some(slice)) {
                     Ok(ExecEvent::Stdout(data)) => {
                         stdout.write_all(&data).map_err(Exit::from_os_error)?;
