@@ -3,6 +3,7 @@ use std::io::{Read, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle};
 use std::process::{Child, Command, ExitStatus, Stdio};
 
+use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -421,6 +422,27 @@ fn a_duplicated_transport_keeps_the_verified_connection_without_reconnecting() {
     assert_eq!(&response, b"response");
     drop(duplicate);
     assert_eq!(server.read(&mut response).unwrap(), 0);
+}
+
+#[test]
+fn a_pipe_client_opens_the_endpoints_pipe_and_names_its_server() {
+    let suffix = format!(
+        "nvx-pipe-client-{}-{}",
+        std::process::id(),
+        crate::host::tests::unique_suffix()
+    );
+    let endpoint = format!("//./pipe/{suffix}");
+    let name = format!(r"\\.\pipe\{suffix}");
+    assert_eq!(pipe_name(&endpoint), wide(&name));
+    assert_eq!(
+        open_pipe_client(&pipe_name(&endpoint), 0).unwrap_err(),
+        ERROR_FILE_NOT_FOUND
+    );
+    let server = control_server(&name);
+    let client = open_pipe_client(&pipe_name(&endpoint), 0).unwrap();
+    assert_eq!(pipe_server_pid(&client).unwrap(), std::process::id());
+    drop(client);
+    drop(server);
 }
 
 #[test]
