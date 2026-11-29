@@ -50,3 +50,28 @@ fn hexadecimal_text_is_read_in_either_case() {
     let identity: [u8; 16] = std::array::from_fn(|index| u8::try_from(index * 17).unwrap());
     assert_eq!(parse_hex(hex(&identity)), Some(identity));
 }
+
+#[cfg(feature = "cli")]
+#[test]
+fn lowercase_hexadecimal_text_of_a_length_is_recognized() {
+    assert!(is_lower_hex("000ab1ff", 8));
+    assert!(is_lower_hex("0123456789abcdef", 16));
+    assert!(is_lower_hex("", 0));
+    // The text that `hex` returns, two digits for each byte.
+    let identity: [u8; 16] = std::array::from_fn(|index| u8::try_from(index * 17).unwrap());
+    assert!(is_lower_hex(&hex(&identity), 2 * identity.len()));
+    // A short and a long length, an uppercase digit, a digit beyond `f`, a sign, a space, and a
+    // non-ASCII byte.
+    for text in [
+        "000ab1f",
+        "000ab1ff0",
+        "000aB1ff",
+        "000ab1fg",
+        "+00ab1ff",
+        "000ab1 f",
+        "000ab1\u{e9}",
+    ] {
+        assert!(!is_lower_hex(text, 8), "{text:?}");
+    }
+    assert!(!is_lower_hex("0", 0));
+}

@@ -3,6 +3,7 @@
 use super::error_with_cause;
 use super::lifecycle::{CONFIG_NAME, LOCK_RETRY_INTERVAL, create_state_directory};
 use crate::ErrorCode;
+use crate::hex::is_lower_hex;
 use crate::host::cli::deadline::Deadline;
 use crate::host::cli::exec_lock;
 use crate::host::cli::store::{LockedState, StateDir, StateFile, transition_in_progress};
@@ -254,12 +255,8 @@ const NFS_RENAMED_DIGITS: usize = 24;
 /// state directory until it goes, so a removal waits for it, while another entry whose name starts
 /// with `.nfs` is a file that NVX does not own.
 fn is_nfs_renamed(name: &str) -> bool {
-    name.strip_prefix(".nfs").is_some_and(|digits| {
-        digits.len() == NFS_RENAMED_DIGITS
-            && digits
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    name.strip_prefix(".nfs")
+        .is_some_and(|digits| is_lower_hex(digits, NFS_RENAMED_DIGITS))
 }
 
 fn foreign_files(names: Vec<String>) -> Exit {
