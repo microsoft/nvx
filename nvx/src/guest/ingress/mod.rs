@@ -220,8 +220,10 @@ fn run(args: &[CString], out: &mut dyn Write, err: &mut dyn Write) -> Result<(),
             return test_mode::run(directory, out).map_err(|_| CommandError::Operation);
         }
         [_, mode, gateway] if mode.as_bytes() == b"start" => return start(gateway, err),
-        [_, mode, gateway] if mode.as_bytes() == b"inherit" => sender::run_inherited(gateway),
-        [_, gateway] => sender::run(gateway),
+        [_, mode, gateway] if mode.as_bytes() == b"inherit" => {
+            sender::run(gateway, sender::Source::Inherited)
+        }
+        [_, gateway] => sender::run(gateway, sender::Source::Bound),
         _ => return Err(usage(err)),
     };
     match announced {

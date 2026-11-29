@@ -165,7 +165,7 @@ impl Error {
 
 /// Where the sender's socket comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Source {
+pub(super) enum Source {
     /// The sender opens its socket, and binds it to the highest free privileged source port.
     Bound,
     /// The sender takes the socket that it inherited as its standard input, which its starter
@@ -173,21 +173,12 @@ enum Source {
     Inherited,
 }
 
-/// Parses the gateway and runs the live sender forever, from a socket of its own.
-pub(super) fn run(gateway: &CStr) -> Result<(), Error> {
+/// Parses the gateway and runs the live sender forever, with a socket from `source`.
+pub(super) fn run(gateway: &CStr, source: Source) -> Result<(), Error> {
     let Some(destination) = parse_gateway(gateway) else {
         return Err(Error::InvalidGateway);
     };
-    run_with(&mut RealSystem::new(), destination, Source::Bound, None)
-}
-
-/// Parses the gateway and runs the live sender forever, from the socket that it inherited as its
-/// standard input, bound to a privileged source port.
-pub(super) fn run_inherited(gateway: &CStr) -> Result<(), Error> {
-    let Some(destination) = parse_gateway(gateway) else {
-        return Err(Error::InvalidGateway);
-    };
-    run_with(&mut RealSystem::new(), destination, Source::Inherited, None)
+    run_with(&mut RealSystem::new(), destination, source, None)
 }
 
 /// Parses `text` as the C program's `inet_pton(AF_INET, ...)` did: as four decimal octets of at
