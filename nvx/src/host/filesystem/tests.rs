@@ -1768,6 +1768,63 @@ fn policy_paths_hide_show_and_narrow_writes() {
 
 #[cfg(feature = "cli")]
 #[test]
+fn host_paths_cancel_a_missing_directory_before_a_parent_component() {
+    let directory = root();
+    let base = directory.path();
+    fs::create_dir_all(base.join("work/src/secret/public")).unwrap();
+    // `missing` exists nowhere: Linux reads no path through it, and Windows drops `missing\..`
+    // lexically, but every host path of the crate names the path without it.
+    let through = |path: &Path, name: &str| path.join("missing").join("..").join(name);
+    let work = base.join("work");
+    let resolved = canonical(&work);
+    let mapped = through(base, "work");
+    let mappings = [at(&mapped, "/workspace", false)];
+    let request = |denied: &[PathBuf], allowed: &[PathBuf], write: &[PathBuf]| {
+        super::plan(&ExportRequest {
+            denied: PathList {
+                name: "denied",
+                paths: denied,
+            },
+            allowed: PathList {
+                name: "allowed",
+                paths: allowed,
+            },
+            write: PathList {
+                name: "write",
+                paths: write,
+            },
+            ..plain_request(&mappings, ReservedTargets::CONTAINER_ROOT)
+        })
+    };
+    let secret = work.join("src").join("secret");
+    let planned = request(
+        &[through(&work.join("src"), "secret")],
+        &[through(&secret, "public")],
+        &[through(&work, "out")],
+    )
+    .unwrap()
+    .unwrap();
+    let child = &planned.description.children[0];
+    assert_eq!(child.root, resolved);
+    assert_eq!(child.denied, [resolved.join("src").join("secret")]);
+    assert_eq!(
+        child.allowed,
+        [resolved.join("src").join("secret").join("public")]
+    );
+    assert_eq!(child.write, [resolved.join("out")]);
+
+    // A denied path whose resolved path names no object is ignored outside the mapped paths, and
+    // refused inside them, as that path is.
+    let outside = through(&base.join("elsewhere"), "secret");
+    let planned = request(&[outside], &[], &[]).unwrap().unwrap();
+    assert!(planned.description.children[0].denied.is_empty());
+    let error = request(&[through(&work.join("gone"), "secret")], &[], &[]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+    assert!(error.message().contains("does not exist"), "{error}");
+}
+
+#[cfg(feature = "cli")]
+#[test]
 fn narrowed_writes_pin_only_what_lies_in_writable_paths() {
     let directory = root();
     let base = directory.path();

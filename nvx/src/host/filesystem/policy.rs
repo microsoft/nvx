@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::ExportChild;
 #[cfg(feature = "cli")]
-use super::host_path::{canonicalize, canonicalize_lenient, identity};
+use super::host_path::{canonicalize_existing, canonicalize_lenient, identity};
 #[cfg(feature = "cli")]
 use super::{FileIdentity, Mapped, PathList, outermost};
 #[cfg(feature = "cli")]
@@ -25,10 +25,10 @@ pub(super) fn canonicals(paths: &[PolicyPath]) -> Vec<PathBuf> {
     paths.iter().map(|path| path.canonical.clone()).collect()
 }
 
-/// Resolves the path of the list `field`, which must exist.
+/// Resolves the path of the list `field`, which must exist, as host paths resolve.
 #[cfg(feature = "cli")]
 fn resolve_policy_path(field: &str, path: &Path) -> Result<PathBuf> {
-    canonicalize(path).map_err(|error| {
+    canonicalize_existing(path).map_err(|error| {
         Error::unsupported(format!(
             "{field} entry {} is not accessible",
             path.display()

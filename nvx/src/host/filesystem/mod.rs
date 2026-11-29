@@ -359,8 +359,11 @@ pub(crate) struct ExportRequest<'a> {
 /// Plans the export of `request`, with the pins of the objects in it that a workload could move,
 /// or returns `None` if it maps nothing.
 ///
-/// Mapped paths must exist, and resolve to paths that are valid UTF-8, so two spellings of one
-/// object (links, letter case, or short names) name one object. A mapping's target, which the
+/// Every host path of the request resolves as the crate resolves host paths,
+/// [`paths::resolve`](crate::host::paths::resolve): its links resolved, and a `..` after a missing
+/// directory cancelling that directory, on every host. Mapped paths must exist, and resolve to
+/// paths that are valid UTF-8, so two spellings of one object (links, letter case, short names,
+/// or a missing directory before `..`) name one object. A mapping's target, which the
 /// request gives, must be free in the request's [`ReservedTargets`]. An object mapped twice at one
 /// target is mapped once, read-only if either mapping is. Two objects never share a target, and a
 /// target inside another mapping's must show the very object that the other mapping shows there.
@@ -623,7 +626,7 @@ fn resolve_mapping<'a>(mapping: &Mapping<'a>, reserved: ReservedTargets<'_>) -> 
         target: Target::Guest(target),
         read_only,
     } = *mapping;
-    let canonical = canonicalize(path).map_err(|error| {
+    let canonical = host_path::canonicalize_existing(path).map_err(|error| {
         Error::unsupported(format!("{name} entry {} is not accessible", path.display()))
             .with_source(error)
     })?;

@@ -20,7 +20,7 @@
 //!   verbatim prefix `\\?\` that `canonicalize` gives, and turns `\\?\UNC\` into `\\`, unless only
 //!   the verbatim path names the object, as for a name that ends in a period or a space.
 //!   [`resolve_with`] resolves a path in the same way with another canonical form of the existing
-//!   paths.
+//!   paths, as the export planner resolves the host paths of shares and of their policies.
 //! - [`is_named`] compares a file name with the name that the CLI expects, as the host's file
 //!   systems compare names: on Windows, whose file names ignore case, in any case, of letters
 //!   beyond ASCII too, and exactly elsewhere.
@@ -158,8 +158,8 @@ pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
 
 /// Returns `path` absolute and resolved as [`resolve`] resolves it, but with `canonicalize` in place
 /// of [`std::fs::canonicalize`] for each existing path, and without requiring the result to be
-/// valid Unicode: the one resolution of the crate's host paths, for callers that give existing
-/// paths a canonical form of their own.
+/// valid Unicode: the one resolution of the crate's host paths, for callers, such as the export
+/// planner, that give existing paths a canonical form of their own.
 ///
 /// Fails as `canonicalize` fails for a path for another reason than that it does not exist.
 #[cfg(feature = "cli")]
