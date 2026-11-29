@@ -149,6 +149,19 @@ fn gateways_parse_as_inet_pton_does() {
     }
 }
 
+/// Verifies that the live sender refuses an invalid gateway, whatever its socket's source, before
+/// it touches the live system.
+#[test]
+fn the_live_sender_refuses_an_invalid_gateway_from_either_source() {
+    for source in [Source::Bound, Source::Inherited] {
+        assert_eq!(
+            run(c"1.2.3", source),
+            Err(Error::InvalidGateway),
+            "{source:?}"
+        );
+    }
+}
+
 /// Verifies that only address reuse advances to the next privileged port.
 #[test]
 fn privileged_bind_retries_eaddrinuse_and_uses_the_first_free_port() {
