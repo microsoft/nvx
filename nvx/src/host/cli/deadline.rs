@@ -8,6 +8,13 @@ use super::{Result, check_interrupt};
 /// The longest that a wait sleeps between checks for Ctrl-C and for the condition it awaits.
 pub(super) const RETRY_INTERVAL: Duration = Duration::from_millis(25);
 
+/// How far ahead [`Deadline::instant`] puts a deadline that never passes: a century of 365-day
+/// years, far longer than any `nvx` process runs, so a wait until then never ends for its
+/// deadline. It is also far inside the range of an [`Instant`] on the hosts that nvx supports,
+/// so adding it to the current time does not overflow into the fallback that would end the wait
+/// at once.
+const UNBOUNDED_SPAN: Duration = Duration::from_secs(100 * 365 * 24 * 3600);
+
 /// A point in time `timeout` seconds after it was taken, or none when that is beyond what an
 /// [`Instant`] holds, which then never passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,13 +58,12 @@ impl Deadline {
         self.0.is_some_and(|instant| Instant::now() >= instant)
     }
 
-    /// Returns the deadline as an [`Instant`], which for a deadline that never passes is a
-    /// century away.
+    /// Returns the deadline as an [`Instant`], which for a deadline that never passes is
+    /// [`UNBOUNDED_SPAN`] away.
     pub(crate) fn instant(self) -> Instant {
         self.0.unwrap_or_else(|| {
             let now = Instant::now();
-            now.checked_add(Duration::from_secs(100 * 365 * 24 * 3600))
-                .unwrap_or(now)
+            now.checked_add(UNBOUNDED_SPAN).unwrap_or(now)
         })
     }
 
