@@ -296,9 +296,15 @@ impl BlockGeometry {
     /// Explains why the geometry is invalid, if it is, as a phrase whose subject is a size, such
     /// as "length 1000 is not a nonzero multiple of its logical block size".
     pub(in crate::host) fn problem(&self) -> Option<String> {
-        if self.logical_block_size < 512 || !self.logical_block_size.is_power_of_two() {
+        /// The smallest logical block size of a block device, in bytes: the 512-byte sector in
+        /// which Linux's block layer addresses every block device.
+        const MIN_LOGICAL_BLOCK_SIZE: u32 = 512;
+
+        if self.logical_block_size < MIN_LOGICAL_BLOCK_SIZE
+            || !self.logical_block_size.is_power_of_two()
+        {
             Some(format!(
-                "logical block size {} is not a power of two of at least 512",
+                "logical block size {} is not a power of two of at least {MIN_LOGICAL_BLOCK_SIZE}",
                 self.logical_block_size
             ))
         } else if self.physical_block_size < self.logical_block_size
