@@ -771,3 +771,20 @@ fn a_cold_run_removes_its_vm_directory_with_a_report_s_staging_file() {
         }
     }
 }
+
+/// `--processors` takes exactly the decimal text of each count that a microVM takes, and refuses
+/// any other value, a differently spelled supported count included, with the counts as choices.
+#[test]
+fn processors_take_exactly_the_decimal_text_of_each_microvm_count() {
+    for count in PROCESSOR_COUNTS {
+        assert_eq!(processors(&count.to_string()), Ok(count));
+    }
+    for value in ["3", "0", "16", "01", "+2", " 4", "8 ", "", "four"] {
+        assert_eq!(
+            processors(value),
+            Err(format!(
+                "invalid choice: {value:?} (choose from \"1\", \"2\", \"4\", \"8\")"
+            )),
+        );
+    }
+}
