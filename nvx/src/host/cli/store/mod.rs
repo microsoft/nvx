@@ -45,8 +45,8 @@ mod record;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub(crate) use self::locked::{LockedState, open_lock, transition_in_progress};
-pub(crate) use self::names::StateFile;
+pub(in crate::host::cli) use self::locked::{LockedState, open_lock, transition_in_progress};
+pub(in crate::host::cli) use self::names::StateFile;
 pub(in crate::host::cli) use self::names::{is_random_staging, split_staging};
 use crate::ErrorCode;
 use crate::host::cli::{Exit, Result};
@@ -67,7 +67,7 @@ fn failed(context: String) -> impl FnOnce(io::Error) -> Exit {
 
 /// A sandbox's state directory, private to the current user.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct StateDir {
+pub(in crate::host::cli) struct StateDir {
     /// The directory, as the command resolved it.
     dir: PathBuf,
 }
@@ -109,12 +109,12 @@ impl StateDir {
     }
 
     /// Returns the directory.
-    pub(crate) fn dir(&self) -> &Path {
+    pub(in crate::host::cli) fn dir(&self) -> &Path {
         &self.dir
     }
 
     /// Returns the path of `file` in the directory.
-    pub(crate) fn path(&self, file: StateFile) -> PathBuf {
+    pub(in crate::host::cli) fn path(&self, file: StateFile) -> PathBuf {
         self.dir.join(file.name())
     }
 }

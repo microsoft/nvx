@@ -18,7 +18,7 @@ use crate::{Error, Result};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct LaunchJournal {
+pub(in crate::host::cli) struct LaunchJournal {
     pub(super) vm_dir: PathBuf,
     pub(super) capability: [u8; CAPABILITY_LEN],
     pub(super) log: PathBuf,
@@ -83,7 +83,7 @@ impl LaunchJournal {
         })
     }
 
-    pub(crate) fn process(&self) -> Option<&ProcessRef> {
+    pub(super) fn process(&self) -> Option<&ProcessRef> {
         self.process.as_ref()
     }
 }
@@ -111,11 +111,11 @@ impl From<&SavedVm> for RuntimeRecord {
 }
 
 impl LockedState {
-    pub(crate) fn journal(&self) -> Result<Option<LaunchJournal>> {
+    pub(in crate::host::cli) fn journal(&self) -> Result<Option<LaunchJournal>> {
         self.read_record(StateFile::Journal)
     }
 
-    pub(crate) fn runtime(&self) -> Result<Option<SavedVm>> {
+    pub(in crate::host::cli) fn runtime(&self) -> Result<Option<SavedVm>> {
         let Some(record) = self.read_record::<RuntimeRecord>(StateFile::Runtime)? else {
             return Ok(None);
         };
@@ -134,7 +134,7 @@ impl LockedState {
         }))
     }
 
-    pub(crate) fn capability(&self) -> Result<Option<[u8; CAPABILITY_LEN]>> {
+    pub(super) fn capability(&self) -> Result<Option<[u8; CAPABILITY_LEN]>> {
         files::read(self, StateFile::Capability)?
             .map(|bytes| {
                 bytes.try_into().map_err(|_| {

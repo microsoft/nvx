@@ -16,14 +16,14 @@ use crate::{Error, ErrorKind, Result};
 
 /// A launch whose lock stays borrowed until commit or until its journal is left behind.
 #[derive(Debug)]
-pub(crate) struct Launch<'a> {
+pub(in crate::host::cli) struct Launch<'a> {
     locked: &'a mut LockedState,
     journal: LaunchJournal,
 }
 
 impl LockedState {
     /// Resolves only an uncommitted journal, before the next command can mutate state.
-    pub(crate) fn recover(&mut self, deadline: Instant) -> Result<()> {
+    pub(in crate::host::cli) fn recover(&mut self, deadline: Instant) -> Result<()> {
         if self.runtime()?.is_some() {
             return Ok(());
         }
@@ -90,7 +90,7 @@ impl LockedState {
     }
 
     /// Durably publishes the capability and complete prepared journal before the caller spawns.
-    pub(crate) fn begin_launch(
+    pub(in crate::host::cli) fn begin_launch(
         &mut self,
         prepared: &Prepared,
         runtime: &RuntimeIdentity,
@@ -154,7 +154,7 @@ fn end_process(process: &Process, deadline: Instant) -> Result<()> {
 
 impl Launch<'_> {
     /// Records only the caller's spawned process, durably, before changing the in-memory state.
-    pub(crate) fn record_process(&mut self, process: &ProcessRef) -> Result<()> {
+    pub(in crate::host::cli) fn record_process(&mut self, process: &ProcessRef) -> Result<()> {
         if self.journal.process.is_some() {
             return Err(Error::other("the launch has recorded its process already"));
         }
@@ -171,7 +171,7 @@ impl Launch<'_> {
     ///
     /// The runtime record is the commit. A failed journal removal keeps that committed record
     /// and reports the failure; it never rolls back the commit or signals the VM.
-    pub(crate) fn commit(self, saved: &SavedVm) -> Result<()> {
+    pub(in crate::host::cli) fn commit(self, saved: &SavedVm) -> Result<()> {
         if self.journal.process.as_ref() != Some(&saved.process)
             || self.journal.vm_dir != saved.vm_dir.path()
             || self.journal.endpoint != saved.endpoint
