@@ -568,7 +568,8 @@ runtime identity. Its refusals are `Unsupported`, and a time contract that is
 not eligible at `now` is `Unavailable`. `Snapshot::accepts_configuration`,
 internal to `nvx::host`, makes those of these checks that the configuration
 and the snapshot decide alone, all but the backend, CPU profile, runtime
-identity, and time, so that `snapshot restore` can refuse them before it
+identity, and time, and `Snapshot::accepts_hypervisor`, also internal, the
+backend's check alone, so that `snapshot restore` can refuse them before it
 provisions anything. `Snapshot::nic` returns the captured
 NIC's presence and address, never a network policy: each restore supplies its
 own.
@@ -1422,9 +1423,11 @@ them before anything is provisioned. Before it records the sandbox,
 `Snapshot::accepts_configuration` checks it with the processors that each
 start restores, such as memory outside the snapshot's range, an image longer
 than its placeholder, or a scratch image of another geometry than its dormant
-scratch's, which every start would refuse; each start checks again, with the
-runtime and the time, since the store may hold another snapshot of the name by
-then. A restore's guest accepts only a fresh
+scratch's, and a hypervisor other than the snapshot's backend, as
+`Snapshot::accepts_hypervisor` checks the one that each start takes from the
+sandbox's configuration: every start would refuse them; each start checks
+again, with the rest of the runtime and the time, since the store may hold
+another snapshot of the name by then. A restore's guest accepts only a fresh
 upper, so a later start refuses a scratch image once an earlier start has
 created its view, as each start does before its guest can use the image. Each
 start holds the snapshot's exclusive lock from before it links the snapshot's

@@ -1804,7 +1804,8 @@ alone exceed the 32,767 characters of a Windows command line, a limit that NVX
 applies on every host. For a sandbox of
 [`snapshot restore`](usage.md#snapshot-restore), it also refuses a
 `--memory-mib`, an image, or a scratch image that the snapshot cannot restore,
-which every `start` would refuse while the store holds that snapshot.
+and a hypervisor other than the backend that captured the snapshot, which
+every `start` would refuse while the store holds that snapshot.
 
 `provision` also binds the scratch image: its identity, kind, and length,
 which the VM's writes leave unchanged. `start` checks the binding from
