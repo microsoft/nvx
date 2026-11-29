@@ -3,11 +3,11 @@
 use std::fmt;
 
 use crate::hex::write_hex;
-use crate::protocol::outer::{decode_header, encode_header};
+use crate::protocol::outer::{OUTER_MAGIC, OUTER_VERSION, decode_header, encode_header};
 use crate::protocol::{
     CAPABILITY_LEN, OUTER_ACK, OUTER_CREDIT, OUTER_DATA, OUTER_ERROR, OUTER_GUEST_ATTACH,
-    OUTER_HEADER_LEN, OUTER_HOST_ATTACH, OUTER_MAGIC, OUTER_MAX_PAYLOAD, OUTER_MAX_RECEIVE_WINDOW,
-    OUTER_MIN_RECEIVE_WINDOW, OUTER_READY, OUTER_RESET, OUTER_VERSION, OUTER_WAIT, array,
+    OUTER_HEADER_LEN, OUTER_HOST_ATTACH, OUTER_MAX_PAYLOAD, OUTER_MAX_RECEIVE_WINDOW,
+    OUTER_MIN_RECEIVE_WINDOW, OUTER_READY, OUTER_RESET, OUTER_WAIT, array,
 };
 
 /// Type of an NVXS record, the byte at offset 6 of its header.
@@ -258,12 +258,12 @@ impl Record {
     }
 
     /// Returns the record's payload, consuming the record.
-    pub(crate) fn into_payload(self) -> Vec<u8> {
+    pub(super) fn into_payload(self) -> Vec<u8> {
         self.payload
     }
 
     /// Returns the code of an ERROR record, or `None` for another type.
-    pub(crate) fn error_code(&self) -> Option<ErrorCode> {
+    pub(super) fn error_code(&self) -> Option<ErrorCode> {
         if self.record_type == RecordType::Error {
             ErrorCode::from_code(value(&self.payload))
         } else {

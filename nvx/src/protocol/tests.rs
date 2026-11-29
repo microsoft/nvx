@@ -14,7 +14,7 @@
 use proptest::prelude::*;
 
 use super::nvxs::{RecordParser, RecordType, encode_record};
-use super::outer::{HeaderFields, decode_header, encode_header};
+use super::outer::{HeaderFields, OUTER_MAGIC, OUTER_VERSION, decode_header, encode_header};
 use super::*;
 #[cfg(all(
     feature = "cli",
