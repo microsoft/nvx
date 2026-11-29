@@ -732,7 +732,7 @@ impl Session {
                 pending.drain(..sent);
             }
             self.probe.direction.store(RECEIVING, Ordering::SeqCst);
-            let slice = deadline.instant().min(Instant::now() + RETRY_INTERVAL);
+            let slice = deadline.slice_end(RETRY_INTERVAL);
             let written = match self.session()?.next_exec_event(request_id, Some(slice)) {
                 Err(SessionError::TimedOut) if !deadline.passed() => Ok(()),
                 Err(error) => return Err(self.fail(error)),

@@ -509,14 +509,13 @@ fn request_and_wait(
     let mut session = Some(session);
     loop {
         check_interrupt()?;
-        let now = Instant::now();
+        let step = deadline.slice_end(RETRY_INTERVAL);
         if deadline.passed() {
             return Err(Exit::error(
                 ErrorCode::TimedOut,
                 "capture VM did not exit before its deadline",
             ));
         }
-        let step = until.min(now + RETRY_INTERVAL);
         let wait = match session
             .as_mut()
             .map(|session| session.capture_report(request_id, step))
