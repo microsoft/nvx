@@ -681,7 +681,8 @@ own; and the caller's `Invariants`, at most 64 settings that NVX keeps without
 interpreting them. `CaptureConfig::check` checks it without reading the host,
 and `CaptureConfig::identity` returns the `CaptureIdentity` that names the
 snapshots of a capture of a `VmConfig` on a `Runtime`: a SHA-256 digest of what
-tells captures apart, from the values alone.
+tells captures apart, from the values alone. The module's private `identity`
+submodule holds that identity and the digest that makes it.
 
 ### `nvx::host::restore`
 
