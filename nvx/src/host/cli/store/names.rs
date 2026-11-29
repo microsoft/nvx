@@ -40,7 +40,7 @@ pub(in crate::host::cli) fn split_staging(name: &str) -> Option<(&str, &str)> {
 
 /// A file that the sandbox commands keep in a state directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StateFile {
+pub(in crate::host::cli) enum StateFile {
     /// The configuration of the provisioned sandbox, which `provision` writes, `start` reads, and
     /// `deprovision` removes.
     Config,

@@ -16,7 +16,7 @@ use crate::host::{filesystem, platform};
 /// A state directory whose lock this holds, through which a lifecycle transition of its sandbox
 /// changes its files. Dropping it releases the lock.
 #[derive(Debug)]
-pub(crate) struct LockedState {
+pub(in crate::host::cli) struct LockedState {
     /// The state directory.
     state: StateDir,
     /// The locked file, whose lock lasts until this is dropped.
@@ -42,7 +42,7 @@ impl Drop for LockedState {
 }
 
 impl LockedState {
-    pub(crate) fn directory(&self) -> Result<platform::Directory> {
+    pub(in crate::host::cli) fn directory(&self) -> Result<platform::Directory> {
         let directory = platform::Directory::open(self.dir()).map_err(Exit::from_os_error)?;
         let held = platform::opened_file_id(&self.lock).map_err(Exit::from_os_error)?;
         if directory
@@ -73,7 +73,7 @@ impl StateDir {
     ///
     /// Once held, the lock recovers an interrupted launch before returning. Recovery can end a
     /// verified VM, but retains indeterminate records and reports the cause of its refusal.
-    pub(crate) fn lock(&self, deadline: Deadline) -> Result<LockedState> {
+    pub(in crate::host::cli) fn lock(&self, deadline: Deadline) -> Result<LockedState> {
         let path = self.path(StateFile::Lock);
         let mut retried_at_once = false;
         loop {
@@ -108,7 +108,7 @@ impl StateDir {
 }
 
 /// Returns the error of a transition that still waits for another past its deadline.
-pub(crate) fn transition_in_progress() -> Exit {
+pub(in crate::host::cli) fn transition_in_progress() -> Exit {
     Exit::error(
         ErrorCode::SandboxBusy,
         "another lifecycle transition of the sandbox is still in progress",
@@ -132,7 +132,7 @@ fn not_regular() -> io::Error {
 /// only for writing, and the open does not wait, as it would for a FIFO without a reader. The
 /// umask may have cleared even the current user's permission to write it, so a lock file of the
 /// current user that the user can open for writing no more is given its mode again.
-pub(crate) fn open_lock(path: &Path) -> Result<File> {
+pub(in crate::host::cli) fn open_lock(path: &Path) -> Result<File> {
     let open = || {
         let mut options = OpenOptions::new();
         options
