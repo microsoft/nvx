@@ -50,7 +50,7 @@ use crate::host::runtime::{ArtifactIdentity, Runtime, RuntimeIdentity};
 use crate::host::sandbox::distro::DISTRO_POLICY_REVISION;
 use crate::host::sandbox::scratch::{CLAIM_RELEASE_WAIT, CheckedScratch};
 use crate::host::session::{ExecEvent, SessionError};
-use crate::host::snapshot::OPENVMM_DIR;
+use crate::host::snapshot::{OPENVMM_DIR, Snapshot};
 use crate::host::vm::{self, Launched, Prepared, SavedVm, VmDir, VmOutputs};
 use crate::protocol::cmdline::{self, Parameter};
 use crate::protocol::root::RootLayout;
@@ -232,12 +232,7 @@ fn launch_locked(
     if let Some(held) = &held {
         held.remove_view(&dir)?;
         let opened = held.open()?;
-        let key = opened.key();
-        config.boot = None;
-        config.processors = match key.boot_processors() {
-            0 => key.processors(),
-            online => online,
-        };
+        config = restored_config(config, &opened);
         snapshot = Some(opened);
     }
     lock.clear_outputs()?;
@@ -1034,6 +1029,19 @@ pub(super) fn check_record(record: &str) -> Result {
         None => vm_config.check_command_line_unreserved(),
     }
     .map_err(error_with_cause)
+}
+
+/// Returns `config`, the VM configuration of a restored sandbox, as each start restores
+/// `snapshot` with it: without a boot, and with the processors that the snapshot has online, or
+/// its whole capacity when it records none online at boot.
+fn restored_config(mut config: VmConfig, snapshot: &Snapshot) -> VmConfig {
+    let key = snapshot.key();
+    config.boot = None;
+    config.processors = match key.boot_processors() {
+        0 => key.processors(),
+        online => online,
+    };
+    config
 }
 
 /// Refuses the kernel command line that a start or a run of the sandbox of `config` launches, as
