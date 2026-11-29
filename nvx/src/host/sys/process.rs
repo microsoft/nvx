@@ -14,7 +14,7 @@ use nix::sys::signal::{self, Signal};
 use nix::sys::stat::Mode;
 use nix::unistd::{Pid, setsid};
 
-use super::{Errno, poll_timeout};
+use super::{Errno, GROUP_AND_OTHER_BITS, poll_timeout};
 
 /// The highest descriptor of a standard stream: standard error.
 ///
@@ -196,7 +196,7 @@ fn clear_owner_bits_of_umask() -> io::Result<()> {
     // Reading the umask replaces it. 077 withholds at least what the final umask withholds, so a
     // file that a signal handler of the caller creates between the two calls gets no permission
     // that the final umask would not give, as it could under 0.
-    let inherited = set_umask(0o077)?;
+    let inherited = set_umask(GROUP_AND_OTHER_BITS.bits())?;
     set_umask(inherited & !libc::S_IRWXU)?;
     Ok(())
 }

@@ -480,7 +480,11 @@ fn check_file(path: &Path) -> Result<fs::Metadata> {
     {
         use std::os::unix::fs::MetadataExt;
 
-        if metadata.uid() != nix::unistd::Uid::effective().as_raw() || metadata.mode() & 0o077 != 0
+        use super::sys::GROUP_AND_OTHER_BITS;
+
+        if metadata.uid() != nix::unistd::Uid::effective().as_raw()
+            || nix::sys::stat::Mode::from_bits_truncate(metadata.mode() as nix::libc::mode_t)
+                .intersects(GROUP_AND_OTHER_BITS)
         {
             return Err(Error::io(format!(
                 "the snapshot file {} is not private to the current user",

@@ -56,9 +56,6 @@ const BOOT_ID_PATH: &str = "/proc/sys/kernel/random/boot_id";
 /// directory of its control socket.
 const STORE_DIR_MODE: Mode = Mode::S_IRWXU;
 
-/// Permission bits of a mode that grant access to the group and to others.
-const GROUP_AND_OTHER_BITS: Mode = Mode::S_IRWXG.union(Mode::S_IRWXO);
-
 /// Checks that the hypervisor device is present and accessible.
 pub(crate) fn probe_hypervisor(hypervisor: Hypervisor) -> Result<(), String> {
     let device = match hypervisor {

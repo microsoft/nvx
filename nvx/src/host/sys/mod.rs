@@ -37,6 +37,12 @@ pub(crate) use socket::{
     connect_nonblocking, peer_pid, send_nonblocking, wait_readable, wait_writable,
 };
 
+/// Permission bits of a mode that grant access to the group and to others, 0o077: those that a
+/// file or directory private to its owner leaves clear, and that a umask withholds to keep what
+/// a process creates private to its owner.
+pub(crate) const GROUP_AND_OTHER_BITS: nix::sys::stat::Mode =
+    nix::sys::stat::Mode::S_IRWXG.union(nix::sys::stat::Mode::S_IRWXO);
+
 /// Rounds a finite wait up to milliseconds and caps it at the largest poll timeout.
 /// `None` waits indefinitely.
 #[cfg(target_os = "linux")]
