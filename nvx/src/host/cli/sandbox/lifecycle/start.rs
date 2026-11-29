@@ -744,7 +744,7 @@ pub(crate) fn run(
     };
     artifacts.require()?;
     let (config, vm_config) = recorded?;
-    let name = hex(&random_bytes::<16>()?);
+    let name = hex(&random_bytes::<RUN_NAME_RANDOM_BYTES>()?);
     let path = std::env::temp_dir().join(format!("{RUN_DIRECTORY}{name}"));
     refuse_own_files(
         Some(("VM directory", &path)),
@@ -1160,17 +1160,24 @@ fn remove_vm_directory(dir: &VmDir) -> Result {
     }
 }
 
-/// The name of a run's temporary VM directory, before 32 random lowercase hexadecimal digits.
+/// The name of a run's temporary VM directory, before the lowercase hexadecimal digits of
+/// [`RUN_NAME_RANDOM_BYTES`] random bytes.
 const RUN_DIRECTORY: &str = "nvx-sandbox-run-";
+
+/// The random bytes of the name of a run's temporary VM directory, the 32 hexadecimal digits after
+/// [`RUN_DIRECTORY`], whose 128 bits keep the VM directories of concurrent runs apart. `nvx run`
+/// draws as many for its own directories, which `remove_abandoned_vm_directories` checks too.
+const RUN_NAME_RANDOM_BYTES: usize = 16;
 
 /// Removes the temporary VM directories in `parent` that runs left when they ended without
 /// removing them, as a run that is terminated does, whose OpenVMM its job ends with it on Windows:
-/// each directory whose name is `prefix` and 32 lowercase hexadecimal digits, which is private to
-/// the user, as [`VmDir::open`] requires, which holds nothing but what [`remove_vm_directory`]
-/// removes, and whose log no process holds open any longer, as [`platform::log_released`] tells,
-/// neither the run, which holds its log until it returns, nor its OpenVMM, which holds it until it
-/// exits. It leaves any other directory as it is, such as one without a log, which a run creates
-/// before its log, or one that holds a file of another name.
+/// each directory whose name is `prefix` and the 32 lowercase hexadecimal digits of
+/// [`RUN_NAME_RANDOM_BYTES`] random bytes, which is private to the user, as [`VmDir::open`]
+/// requires, which holds nothing but what [`remove_vm_directory`] removes, and whose log no
+/// process holds open any longer, as [`platform::log_released`] tells, neither the run, which
+/// holds its log until it returns, nor its OpenVMM, which holds it until it exits. It leaves any
+/// other directory as it is, such as one without a log, which a run creates before its log, or
+/// one that holds a file of another name.
 #[cfg(windows)]
 pub(crate) fn remove_abandoned_vm_directories(parent: &Path, prefix: &str) {
     let Ok(entries) = fs::read_dir(parent) else {
@@ -1181,11 +1188,7 @@ pub(crate) fn remove_abandoned_vm_directories(parent: &Path, prefix: &str) {
         let Some(digits) = name.to_str().and_then(|name| name.strip_prefix(prefix)) else {
             continue;
         };
-        if digits.len() != 32
-            || !digits
-                .bytes()
-                .all(|digit| matches!(digit, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if !crate::hex::is_lower_hex(digits, 2 * RUN_NAME_RANDOM_BYTES) {
             continue;
         }
         // A link or another reparse point is no directory of a run, which `VmDir::open` refuses

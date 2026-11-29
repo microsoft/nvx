@@ -16,6 +16,15 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Returns whether `text` is exactly `len` lowercase hexadecimal digits, as [`hex`] writes them.
+#[cfg(feature = "cli")]
+pub(crate) fn is_lower_hex(text: &str, len: usize) -> bool {
+    text.len() == len
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Parses exactly `2 * N` hexadecimal digits, in either case, into the `N` bytes that they spell.
 ///
 /// A sign, whitespace, and any other byte that is not a digit, ASCII or not, refuses the text.
