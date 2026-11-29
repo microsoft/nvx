@@ -19,6 +19,8 @@
 //!   path. On Windows, it drops the
 //!   verbatim prefix `\\?\` that `canonicalize` gives, and turns `\\?\UNC\` into `\\`, unless only
 //!   the verbatim path names the object, as for a name that ends in a period or a space.
+//!   [`resolve_with`] resolves a path in the same way with another canonical form of the existing
+//!   paths, as the export planner resolves the host paths of shares and of their policies.
 //! - [`is_named`] compares a file name with the name that the CLI expects, as the host's file
 //!   systems compare names: on Windows, whose file names ignore case, in any case, of letters
 //!   beyond ASCII too, and exactly elsewhere.
@@ -147,17 +149,34 @@ fn drive(path: &Path) -> Option<u8> {
 /// exist, and as [`text`] fails for a resolved path that is not valid Unicode.
 #[cfg(feature = "cli")]
 pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
+    let resolved = resolve_with(path, &|path| {
+        std::fs::canonicalize(path).map(without_verbatim_prefix)
+    })?;
+    text(&resolved)?;
+    Ok(resolved)
+}
+
+/// Returns `path` absolute and resolved as [`resolve`] resolves it, but with `canonicalize` in place
+/// of [`std::fs::canonicalize`] for each existing path, and without requiring the result to be
+/// valid Unicode: the one resolution of the crate's host paths, for callers, such as the export
+/// planner, that give existing paths a canonical form of their own.
+///
+/// Fails as `canonicalize` fails for a path for another reason than that it does not exist.
+#[cfg(feature = "cli")]
+pub(in crate::host) fn resolve_with(
+    path: &Path,
+    canonicalize: &dyn Fn(&Path) -> io::Result<PathBuf>,
+) -> io::Result<PathBuf> {
     let absolute = absolute(path)?;
     let mut existing = absolute.as_path();
     let mut missing = Vec::new();
     loop {
-        match std::fs::canonicalize(existing) {
-            Ok(resolved) => {
-                let mut resolved = without_verbatim_prefix(resolved);
+        match canonicalize(existing) {
+            Ok(mut resolved) => {
                 for component in missing.iter().rev() {
                     let candidate = appended(&resolved, std::iter::once(*component));
-                    match std::fs::canonicalize(&candidate) {
-                        Ok(path) => resolved = without_verbatim_prefix(path),
+                    match canonicalize(&candidate) {
+                        Ok(path) => resolved = path,
                         Err(error) if error.kind() == io::ErrorKind::NotFound => {
                             if *component == Component::ParentDir {
                                 match std::fs::symlink_metadata(&resolved) {
@@ -175,7 +194,6 @@ pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
                         Err(error) => return Err(error),
                     }
                 }
-                text(&resolved)?;
                 return Ok(resolved);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {

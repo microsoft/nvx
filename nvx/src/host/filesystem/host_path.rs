@@ -8,6 +8,8 @@ use super::FileIdentity;
 #[cfg(feature = "cli")]
 use crate::error::{Error, Result};
 #[cfg(feature = "cli")]
+use crate::host::paths;
+#[cfg(feature = "cli")]
 use crate::host::platform;
 pub(in crate::host) use crate::host::platform::is_reparse_point;
 
@@ -55,34 +57,30 @@ pub(crate) fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
     Ok(stripped)
 }
 
-/// Canonicalizes the deepest existing ancestor and appends the rest. Returns whether the
-/// complete path exists.
+/// Resolves `path` as the crate resolves every host path, [`paths::resolve_with`], with the links
+/// of its existing paths resolved as [`canonicalize`] resolves them, and returns the resolved path
+/// and whether it names an existing object: a `..` after a missing directory cancels that
+/// directory, so that `missing/../denied` names `denied`, on every host.
+///
+/// Fails as [`canonicalize`] fails for a path for another reason than that it does not exist.
 #[cfg(feature = "cli")]
 pub(super) fn canonicalize_lenient(path: &Path) -> std::io::Result<(PathBuf, bool)> {
-    let mut existing = path.to_path_buf();
-    let mut missing = Vec::new();
-    loop {
-        match canonicalize(&existing) {
-            Ok(canonical) => {
-                let exists = missing.is_empty();
-                let mut resolved = canonical;
-                for component in missing.iter().rev() {
-                    resolved.push(component);
-                }
-                return Ok((resolved, exists));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let Some(name) = existing.file_name().map(ToOwned::to_owned) else {
-                    return Err(error);
-                };
-                missing.push(name);
-                if !existing.pop() {
-                    return Err(error);
-                }
-            }
-            Err(error) => return Err(error),
-        }
+    let resolved = paths::resolve_with(path, &canonicalize)?;
+    match canonicalize(&resolved) {
+        Ok(canonical) => Ok((canonical, true)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((resolved, false)),
+        Err(error) => Err(error),
     }
+}
+
+/// Resolves `path` as [`canonicalize_lenient`] resolves it, and returns the path that
+/// [`canonicalize`] gives the object that it names, which must exist.
+///
+/// Fails as [`canonicalize`] fails, and with [`std::io::ErrorKind::NotFound`] for a path that names
+/// no object.
+#[cfg(feature = "cli")]
+pub(super) fn canonicalize_existing(path: &Path) -> std::io::Result<PathBuf> {
+    canonicalize(&paths::resolve_with(path, &canonicalize)?)
 }
 
 #[cfg(windows)]
