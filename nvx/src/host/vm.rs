@@ -583,8 +583,9 @@ impl Prepared {
 ///
 /// Fails as [`Snapshot::accepts`] does, or with
 /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for Boot on a restore, a missing
-/// boot, a refused configuration, unrepresentable Linux socket names, or a complete Windows
-/// command line beyond the portable limit.
+/// boot, a refused configuration, a block path that OpenVMM would not attach as a raw image,
+/// including, on a restore, an image whose extension is a lowercase `iso`, unrepresentable Linux
+/// socket names, or a complete Windows command line beyond the portable limit.
 /// The final check includes the actual runtime and output paths, with no reserve, on every host.
 /// Filesystem failures have kind [`ErrorKind::Io`](crate::ErrorKind::Io), retaining their source;
 /// a rollback failure is reported along with the original error.

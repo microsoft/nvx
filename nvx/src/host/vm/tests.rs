@@ -1202,6 +1202,44 @@ fn snapshot_creation_rolls_back_partial_links_and_a_render_failure_after_binding
     }
 }
 
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn snapshot_creation_refuses_a_read_only_iso_image() {
+    use crate::host::snapshot::tests::RestoreFixture;
+
+    // OpenVMM matches extensions case-sensitively and attaches `.ISO` raw.
+    for (name, refused) in [("image.iso", true), ("image.ISO", false)] {
+        let mut fixture = RestoreFixture::current(false);
+        let RootConfig::Layered(root) = &mut fixture.config.root else {
+            unreachable!()
+        };
+        let image = root.image.with_file_name(name);
+        fs::rename(&root.image, &image).unwrap();
+        let block = format!("distro:file:{},ro", image.display());
+        root.image = image;
+        let snapshot = fixture.opened();
+        let (_directory, vm) = vm_dir();
+        let result = create(&fixture.runtime, &fixture.config, Some(&snapshot), &vm);
+        if refused {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Unsupported, "{name}: {error}");
+            assert!(error.to_string().contains(".iso"), "{error}");
+            assert!(error.to_string().contains("raw image"), "{error}");
+            assert_eq!(fs::read_dir(vm.path()).unwrap().count(), 0, "{name}");
+        } else {
+            let prepared = result.unwrap();
+            assert!(
+                prepared
+                    .arguments()
+                    .iter()
+                    .any(|argument| *argument == *block),
+                "{:?}",
+                prepared.arguments()
+            );
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_same_prebound_listener_keeps_its_queue_through_both_launch_paths_without_inheritance() {
