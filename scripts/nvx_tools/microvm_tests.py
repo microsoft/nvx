@@ -2948,12 +2948,13 @@ class SnapshotCoreAcceptance(SnapshotAcceptance):
         """Checks the failed restores of the snapshot.
 
         A managed restore over a scratch image of half the dormant scratch's
-        length, which the snapshot cannot serve, is refused before any VM
-        starts: its error names the lengths of the requested scratch and of
-        the dormant one, which attributes the failure to the request, and its
-        sandbox, which a failed start keeps provisioned, holds its
-        configuration and its lock alone, where a launch leaves OpenVMM's log
-        and outcome report and the view of the snapshot. A one-off restore
+        length, which the snapshot cannot serve, is refused before it
+        provisions anything: its error names the lengths of the requested
+        scratch and of the dormant one, which attributes the failure to the
+        request, and it leaves no state directory, where a provision leaves
+        the sandbox's configuration and lock, which every start would then
+        refuse, and a launch OpenVMM's log and outcome report and the view of
+        the snapshot. A one-off restore
         over a zeroed scratch image of the dormant scratch's length, which the
         guest cannot mount as its upper, ends its VM before its workload runs,
         with nvx-init's status of a root that does not assemble,
@@ -3015,26 +3016,13 @@ class SnapshotCoreAcceptance(SnapshotAcceptance):
                 "the refusal of the short scratch image does not name the "
                 f"lengths of both scratches: {reported.message!r}"
             )
-        entries = frozenset(path.name for path in state.iterdir())
-        if entries != PROVISIONED_ENTRIES:
+        if state.exists():
+            entries = sorted(path.name for path in state.iterdir())
             raise RuntimeError(
-                f"the {short} restore left {sorted(entries)} in its sandbox's "
-                "state, not its configuration and its lock alone: it launched "
-                "a VM before it refused the scratch image"
+                f"the {short} restore left {entries} in its sandbox's state: it "
+                "provisioned the sandbox before it refused the scratch image"
             )
         self.require_processes((), f"after the {short} restore")
-        self.nvx(
-            f"{short}-deprovision",
-            "sandbox",
-            "deprovision",
-            "--state-dir",
-            str(state),
-            "--timeout",
-            str(self.timeout),
-            state=state,
-        )
-        if state.exists():
-            raise RuntimeError(f"deprovision kept the {short} sandbox's state")
         failed = self.one_off(
             zeroed,
             *options(zeroed, size),

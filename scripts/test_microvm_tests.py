@@ -3706,6 +3706,12 @@ class _FakeSnapshotCli:
             if not self.lock.acquire(timeout=timeout):
                 return busy
             self.lock.release()
+        # It refuses a scratch image that the snapshot cannot restore before it
+        # provisions, and each start checks the image again.
+        refusal = self._scratch_refusal(values)
+        provisions_first = {"provisions-before-refusing", "launches-before-refusing"}
+        if refusal is not None and not provisions_first & self.faults:
+            return refusal
         state.mkdir()
         for entry in ("config.json", "sandbox.lock"):
             (state / entry).write_text("{}", encoding="utf-8")
@@ -3715,6 +3721,23 @@ class _FakeSnapshotCli:
         if one_off and "run-keeps-its-sandbox" not in self.faults:
             shutil.rmtree(state)
         return result
+
+    def _scratch_refusal(self, values: dict[str, str]) -> _CliResult | None:
+        """Returns the CLI's refusal of the scratch image of ``values`` that
+        is not as long as the dormant scratch, or ``None``."""
+        scratch = values.get("--scratch")
+        if scratch is None or "serves-any-scratch" in self.faults:
+            return None
+        length = Path(scratch).stat().st_size
+        dormant = _SNAPSHOT_SCRATCH_MIB << 20
+        if length == dormant:
+            return None
+        geometry = "BlockGeometry {{ length: {}, logical_block_size: 512 }}"
+        return self._error(
+            "unsupported",
+            f"snapshot scratch geometry {geometry.format(length)} differs "
+            f"from the dormant scratch's {geometry.format(dormant)}",
+        )
 
     def _start(
         self,
@@ -3729,21 +3752,16 @@ class _FakeSnapshotCli:
         scratch = values.get("--scratch")
         zeroed = False
         if scratch is not None:
-            image = Path(scratch).read_bytes()
-            dormant = _SNAPSHOT_SCRATCH_MIB << 20
-            geometry = "BlockGeometry {{ length: {}, logical_block_size: 512 }}"
-            if len(image) != dormant and "serves-any-scratch" not in self.faults:
+            refusal = self._scratch_refusal(values)
+            if refusal is not None:
                 if "launches-before-refusing" in self.faults:
                     # A VM starts and exits before the refusal, and leaves its
                     # log and outcome report in the sandbox's state.
                     self.terminate(self._spawn())
-                    for name in ("openvmm.log", "outcome.json"):
-                        (state / name).write_text("{}", encoding="utf-8")
-                return self._error(
-                    "unsupported",
-                    f"snapshot scratch geometry {geometry.format(len(image))} differs "
-                    f"from the dormant scratch's {geometry.format(dormant)}",
-                )
+                    for entry in ("openvmm.log", "outcome.json"):
+                        (state / entry).write_text("{}", encoding="utf-8")
+                return refusal
+            image = Path(scratch).read_bytes()
             zeroed = not any(image) and "mounts-zeroed-scratch" not in self.faults
         if not unlocked and not self.lock.acquire(timeout=float(values["--timeout"])):
             return self._error(
@@ -4119,34 +4137,29 @@ class PublicSnapshotTests(unittest.TestCase):
         self.assertFalse(any(fake.running.values()))
         guest.assert_not_called()
         # The capture, two one-off restores, the managed restore that refuses
-        # the short scratch and its deprovision, the one-off restore over the
-        # zeroed scratch, then three managed restores at once and a one-off
-        # one that cannot wait for the lock, two execs in each managed one,
-        # and its stop and its deprovision.
+        # the short scratch before it provisions anything, the one-off restore
+        # over the zeroed scratch, then three managed restores at once and a
+        # one-off one that cannot wait for the lock, two execs in each managed
+        # one, and its stop and its deprovision.
         labels = [arguments[1] for arguments in fake.commands]
         self.assertEqual(
-            labels[:6],
+            labels[:5],
             [
                 "capture",
                 "--restore-snapshot",
                 "--restore-snapshot",
                 "restore",
-                "deprovision",
                 "--restore-snapshot",
             ],
         )
         self.assertEqual(
-            sorted(labels[6:10]),
+            sorted(labels[5:9]),
             ["--restore-snapshot", "restore", "restore", "restore"],
         )
-        self.assertEqual(labels[10:], ["exec"] * 6 + ["stop", "deprovision"] * 3)
+        self.assertEqual(labels[9:], ["exec"] * 6 + ["stop", "deprovision"] * 3)
         short = fake.commands[3]
         self.assertEqual(
             Path(str(self._option(short, "--state-dir"))).name, "short-scratch"
-        )
-        self.assertEqual(
-            self._option(fake.commands[4], "--state-dir"),
-            self._option(short, "--state-dir"),
         )
         # The three managed restores at once each take a share of their own,
         # and the last a scratch upper.
@@ -4203,7 +4216,6 @@ class PublicSnapshotTests(unittest.TestCase):
             "repeat-ram",
             "repeat-scratch",
             "short-scratch",
-            "short-scratch-deprovision",
             "zeroed-scratch",
             "busy",
             "checks.json",
@@ -4244,6 +4256,12 @@ class PublicSnapshotTests(unittest.TestCase):
             "serves-any-scratch": (
                 "short-scratch: nvx snapshot restore returned 1, expected 1 "
                 "with error[unsupported]; stdout=''; stderr='error[exited]"
+            ),
+            # A restore that records its sandbox before it refuses the scratch
+            # image leaves a sandbox that every start refuses.
+            "provisions-before-refusing": (
+                "the short-scratch restore left ['config.json', 'sandbox.lock'] in "
+                "its sandbox's state"
             ),
             "launches-before-refusing": (
                 "the short-scratch restore left ['config.json', 'openvmm.log', "

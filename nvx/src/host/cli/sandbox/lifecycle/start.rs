@@ -1031,6 +1031,25 @@ pub(super) fn check_record(record: &str) -> Result {
     .map_err(error_with_cause)
 }
 
+/// Refuses `record`, the configuration that `provision` is to record for a sandbox that restores
+/// `source`, if every restore of the snapshot would refuse it before it launches anything: if the
+/// snapshot cannot restore the VM configuration that each start restores, as
+/// [`restored_config`] gives it, whatever the runtime and the time of the restore, as
+/// [`Snapshot::accepts_configuration`] checks it, such as memory outside the snapshot's range, an
+/// image longer than its placeholder, or a scratch image of another geometry than its dormant
+/// scratch's. It reads the snapshot under its lock, which it waits for until `timeout`, as each
+/// start does, and each start checks again, since the store may hold another snapshot of the name
+/// by then.
+pub(super) fn check_restore(record: &str, source: &Source, timeout: f64) -> Result {
+    let config = read_record(record)?;
+    let store = Store::open(&source.store)?;
+    let held = store.lock(&source.snapshot, Deadline::after(timeout))?;
+    let snapshot = held.open()?;
+    snapshot
+        .accepts_configuration(&restored_config(config.vm_config()?, &snapshot))
+        .map_err(error_with_cause)
+}
+
 /// Returns `config`, the VM configuration of a restored sandbox, as each start restores
 /// `snapshot` with it: without a boot, and with the processors that the snapshot has online, or
 /// its whole capacity when it records none online at boot.
