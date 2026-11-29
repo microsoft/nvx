@@ -66,12 +66,12 @@ fn line_end_after(written: &[u8]) -> &'static str {
 }
 
 /// Writes `data` to standard output as it is, and flushes it.
-pub(super) fn write_stdout(data: &[u8]) -> io::Result<()> {
+fn write_stdout(data: &[u8]) -> io::Result<()> {
     write_all(&mut io::stdout().lock(), data)
 }
 
 /// Writes `data` to standard error as it is, and flushes it.
-pub(super) fn write_stderr(data: &[u8]) -> io::Result<()> {
+fn write_stderr(data: &[u8]) -> io::Result<()> {
     write_all(&mut io::stderr().lock(), data)
 }
 
