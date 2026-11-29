@@ -128,17 +128,17 @@ impl ArtifactDir {
     }
 
     /// Returns the path of the package manifest of a guest's initramfs.
-    pub(crate) fn package_manifest(&self, guest: Guest) -> PathBuf {
+    pub(super) fn package_manifest(&self, guest: Guest) -> PathBuf {
         self.artifact(&guest.package_manifest_name())
     }
 
     /// Returns the path of a guest's distro layer, if the guest provides one.
-    pub(crate) fn distro_layer(&self, guest: Guest) -> Option<PathBuf> {
+    pub(super) fn distro_layer(&self, guest: Guest) -> Option<PathBuf> {
         guest.distro_layer_name().map(|name| self.artifact(name))
     }
 
     /// Returns the path of the manifest of a guest's distro layer, if the guest provides one.
-    pub(crate) fn distro_manifest(&self, guest: Guest) -> Option<PathBuf> {
+    pub(super) fn distro_manifest(&self, guest: Guest) -> Option<PathBuf> {
         guest
             .distro_manifest_name()
             .map(|name| self.artifact(&name))
