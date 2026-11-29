@@ -41,7 +41,7 @@ pub(crate) fn plan_mounts(mounts: &[SandboxMount]) -> Result<Option<PlannedExpor
 
 /// Plans the export of `mounts` as [`plan_mounts`] does, without checking them against the host
 /// first, with `cwd` as the current directory.
-pub(crate) fn plan_mounts_with(
+pub(super) fn plan_mounts_with(
     mounts: &[SandboxMount],
     cwd: &dyn Fn() -> io::Result<PathBuf>,
 ) -> Result<Option<PlannedExport>> {

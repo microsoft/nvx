@@ -36,15 +36,16 @@ use std::fmt;
 #[cfg(feature = "cli")]
 pub(crate) use self::aggregate::plan_mounts;
 #[cfg(feature = "cli")]
-pub(crate) use self::host_paths::{
-    HostQueries, check_distinct_export_roots, validate_mount_host_paths,
-};
+pub(super) use self::host_paths::validate_mount_host_paths;
+#[cfg(feature = "cli")]
+pub(crate) use self::host_paths::{HostQueries, check_distinct_export_roots};
 pub(crate) use self::request::os_error;
 #[cfg(feature = "cli")]
 pub(crate) use self::request::{
-    SandboxMount, has_forbidden_character, has_irregular_component, mount_kind, parse_mount_value,
-    require_mount_owner_supported, targets_overlap, validate_mounts,
+    SandboxMount, mount_kind, parse_mount_value, require_mount_owner_supported, validate_mounts,
 };
+#[cfg(feature = "cli")]
+pub(super) use self::request::{has_forbidden_character, has_irregular_component, targets_overlap};
 
 /// The tag of OpenVMM's virtio-fs device.
 pub(crate) const MOUNT_TAG: &str = "microvm";

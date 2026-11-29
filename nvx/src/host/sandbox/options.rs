@@ -335,7 +335,7 @@ pub(crate) fn validate_run_share_targets(targets: &[&str]) -> Result<()> {
 /// This is the cheap check of every launch, which reads nothing: it applies whether or not the
 /// distro layer has a manifest, and never reads the manifest's package list. Fails with
 /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported).
-pub(crate) fn validate_sandbox_entrypoint(entrypoint: &str) -> Result<()> {
+pub(super) fn validate_sandbox_entrypoint(entrypoint: &str) -> Result<()> {
     if SYSTEMD_ENTRYPOINTS.contains(&entrypoint) {
         return Err(refused(
             "systemd entrypoints are unsupported by the sandbox security profile",
