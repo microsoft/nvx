@@ -42,6 +42,7 @@ mod locked;
 mod names;
 mod record;
 
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -51,6 +52,7 @@ pub(in crate::host::cli) use self::names::{is_random_staging, split_staging};
 use crate::ErrorCode;
 use crate::host::cli::{Exit, Result};
 use crate::host::platform;
+use crate::host::vm::VmDir;
 
 /// Builds an error mapper for a failure to `context`, such as `cannot lock PATH`, that keeps the
 /// I/O error that caused it: with the code [`ErrorCode::NotFound`] when a path does not exist, and
@@ -116,6 +118,45 @@ impl StateDir {
     /// Returns the path of `file` in the directory.
     pub(in crate::host::cli) fn path(&self, file: StateFile) -> PathBuf {
         self.dir.join(file.name())
+    }
+}
+
+/// Removes the VM directory `dir` with what its VM left in it: the files named `files`, then each
+/// entry whose name [`StateFile::owns_temporary`] accepts, such as the staging file of an outcome
+/// report that OpenVMM did not finish writing, then the directory. A file or a directory that is
+/// gone already counts as removed. Each failure is returned as `failed` maps it, with the path of
+/// the file that it concerns, or with `dir`'s for the directory's listing and removal.
+pub(in crate::host::cli) fn remove_vm_directory(
+    dir: &VmDir,
+    files: &[&str],
+    failed: impl Fn(io::Error, &Path) -> Exit,
+) -> Result {
+    let remove = |path: &Path| match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(failed(error, path)),
+    };
+    for name in files {
+        remove(&dir.path().join(name))?;
+    }
+    let entries = match fs::read_dir(dir.path()) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(failed(error, dir.path())),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| failed(error, dir.path()))?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(StateFile::owns_temporary)
+        {
+            remove(&entry.path())?;
+        }
+    }
+    match fs::remove_dir(dir.path()) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed.map_err(|error| failed(error, dir.path())),
     }
 }
 

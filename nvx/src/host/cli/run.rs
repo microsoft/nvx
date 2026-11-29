@@ -63,7 +63,7 @@ use super::sandbox::{
 use super::session::{AttachmentCancellation, Session};
 use super::shell::format_command;
 use super::snapshots::{self, Name};
-use super::store::StateFile;
+use super::store;
 use super::{Exit, Result, check_interrupt, output};
 use crate::ErrorCode;
 use crate::hex::hex;
@@ -758,44 +758,22 @@ fn cold_vm_config(
     Ok(config)
 }
 
-/// Removes the temporary VM directory of a cold run, with what its VM left in it: OpenVMM's log
-/// and outcome report, its control and boot-console sockets on Linux, and the staging file of a
-/// report that OpenVMM did not finish writing, which [`StateFile::owns_temporary`] names. A
-/// directory that is gone already, as another run on Windows removes one whose log nothing holds
-/// any longer, is removed.
+/// Removes the temporary VM directory of a cold run, with what its VM left in it, as
+/// [`store::remove_vm_directory`] does: OpenVMM's log and outcome report, its control and
+/// boot-console sockets on Linux, and the staging file of a report that OpenVMM did not finish
+/// writing. A directory that is gone already, as another run on Windows removes one whose log
+/// nothing holds any longer, is removed.
 fn remove_vm_directory(dir: &VmDir) -> Result {
-    let remove = |path: &Path| match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(Exit::from_os_error(error)),
-    };
-    for name in [
-        vm_directory::LOG,
-        vm_directory::OUTCOME,
-        vm_directory::CONTROL,
-        vm_directory::CONSOLE,
-    ] {
-        remove(&dir.path().join(name))?;
-    }
-    let entries = match fs::read_dir(dir.path()) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(Exit::from_os_error(error)),
-    };
-    for entry in entries {
-        let entry = entry.map_err(Exit::from_os_error)?;
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(StateFile::owns_temporary)
-        {
-            remove(&entry.path())?;
-        }
-    }
-    match fs::remove_dir(dir.path()) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        removed => removed.map_err(Exit::from_os_error),
-    }
+    store::remove_vm_directory(
+        dir,
+        &[
+            vm_directory::LOG,
+            vm_directory::OUTCOME,
+            vm_directory::CONTROL,
+            vm_directory::CONSOLE,
+        ],
+        |error, _| Exit::from_os_error(error),
+    )
 }
 
 fn connect_running(
