@@ -9,7 +9,7 @@ use super::FileIdentity;
 use crate::error::{Error, Result};
 #[cfg(feature = "cli")]
 use crate::host::platform;
-pub(crate) use crate::host::platform::is_reparse_point;
+pub(in crate::host) use crate::host::platform::is_reparse_point;
 
 /// Returns the stable device-and-file identity of `path` for rename detection.
 #[cfg(feature = "cli")]

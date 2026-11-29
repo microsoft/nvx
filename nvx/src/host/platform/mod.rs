@@ -33,8 +33,8 @@ use crate::error::{Error, Result};
 #[cfg(any(target_os = "linux", windows))]
 use crate::hex::parse_hex;
 
-pub(crate) mod hypervisor;
-pub(crate) mod inherit;
+pub(in crate::host) mod hypervisor;
+pub(in crate::host) mod inherit;
 #[cfg(target_os = "linux")]
 /// Linux implementations of host process, socket, and hypervisor primitives.
 mod linux;
@@ -52,7 +52,7 @@ use other as imp;
 #[cfg(windows)]
 use windows as imp;
 
-pub(crate) use imp::*;
+pub(in crate::host) use imp::*;
 
 /// Why this module refused a file for what the file is.
 #[derive(Debug)]
@@ -76,7 +76,7 @@ fn not_regular() -> io::Error {
 ///
 /// The open does not wait, as it would on Unix for a FIFO without a writer: a file that is not a
 /// regular file is refused before anything is read from it.
-pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
+pub(in crate::host) fn open_regular(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -115,7 +115,7 @@ fn refused_open(error: io::Error) -> io::Error {
 
 #[cfg(windows)]
 /// Returns whether Windows sets `FILE_ATTRIBUTE_REPARSE_POINT`, its reparse-point attribute.
-pub(crate) fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+pub(in crate::host) fn is_reparse_point(metadata: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
@@ -124,7 +124,7 @@ pub(crate) fn is_reparse_point(metadata: &fs::Metadata) -> bool {
 
 #[cfg(not(windows))]
 /// Reports no reparse points on hosts whose metadata has no such Windows attribute.
-pub(crate) fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
+pub(in crate::host) fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
     false
 }
 
@@ -140,7 +140,7 @@ pub(crate) fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
 /// against the 255 UTF-16 code units of the longest name of its file systems. On other hosts,
 /// nothing shows it.
 #[cfg(feature = "cli")]
-pub(crate) fn name_too_long(path: &Path, error: &io::Error) -> bool {
+pub(in crate::host) fn name_too_long(path: &Path, error: &io::Error) -> bool {
     if error.kind() != io::ErrorKind::InvalidFilename {
         return false;
     }
@@ -175,7 +175,7 @@ pub(crate) fn name_too_long(path: &Path, error: &io::Error) -> bool {
 }
 
 /// Returns `file`, which an open that follows no link opened, if it is a regular file.
-pub(crate) fn regular(file: File) -> io::Result<File> {
+pub(in crate::host) fn regular(file: File) -> io::Result<File> {
     let metadata = file.metadata()?;
     if !metadata.file_type().is_file() || is_reparse_point(&metadata) {
         return Err(not_regular());
@@ -185,7 +185,7 @@ pub(crate) fn regular(file: File) -> io::Result<File> {
 
 /// Reads `file` to its end, failing if it holds more than `limit` bytes, the most that `what` may
 /// hold, without reading more than one byte past the limit.
-pub(crate) fn read_at_most(file: File, limit: u64, what: &str) -> io::Result<Vec<u8>> {
+pub(in crate::host) fn read_at_most(file: File, limit: u64, what: &str) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
@@ -205,7 +205,7 @@ pub(crate) fn read_at_most(file: File, limit: u64, what: &str) -> io::Result<Vec
 /// the command ends as interrupted. Elsewhere, it reads the file as [`File::open`] and
 /// [`Read::take`] do.
 #[cfg(feature = "cli")]
-pub(crate) fn read_input_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+pub(in crate::host) fn read_input_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     #[cfg(target_os = "linux")]
     {
         read_interruptibly(path, limit)
@@ -220,11 +220,11 @@ pub(crate) fn read_input_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 
 /// Mode of a private file on Unix: readable and writable by the current user only.
 #[cfg(unix)]
-pub(crate) const PRIVATE_FILE_MODE: u32 = 0o600;
+pub(in crate::host) const PRIVATE_FILE_MODE: u32 = 0o600;
 
 /// Returns options that create a file readable only by the current user (mode 0600 on Unix)
 /// and that open no link that its path names on Unix.
-pub(crate) fn private_options() -> OpenOptions {
+pub(in crate::host) fn private_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.write(true);
     #[cfg(unix)]
@@ -242,7 +242,7 @@ pub(crate) fn private_options() -> OpenOptions {
 ///
 /// On Unix, the umask may clear bits of the mode that the file is created with, even the
 /// current user's permission to read it, so the mode is set again through the new file.
-pub(crate) fn create_new(path: &Path) -> io::Result<File> {
+pub(in crate::host) fn create_new(path: &Path) -> io::Result<File> {
     let file = private_options().create_new(true).open(path)?;
     #[cfg(unix)]
     {
@@ -258,7 +258,7 @@ pub(crate) fn create_new(path: &Path) -> io::Result<File> {
 /// The contents go to a fresh temporary file beside `path`, which is flushed to disk and then
 /// renamed over it, so a reader sees the old contents or the new ones, and a crash leaves at most
 /// the temporary file.
-pub(crate) fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
+pub(in crate::host) fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     let mut suffix = [0u8; 8];
     getrandom::fill(&mut suffix)
         .map_err(|error| Error::other("cannot name a temporary file").with_source(error))?;
@@ -288,7 +288,7 @@ pub(crate) fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
 /// On Unix, it syncs the directory. Windows has no portable way to flush a directory, so there a
 /// rename or a removal is as durable as the filesystem makes it, as OpenVMM's publication of a
 /// snapshot assumes.
-pub(crate) fn sync_dir(dir: &Path) -> Result<()> {
+pub(in crate::host) fn sync_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         File::open(dir)
@@ -389,7 +389,7 @@ fn time_left(deadline: Option<std::time::Instant>) -> io::Result<Option<Duration
 
 /// Returns the error of an owned child whose exit could not be confirmed: `wait`, the failure of
 /// the wait, if `termination` succeeded, and otherwise one error that reports both failures.
-pub(crate) fn unconfirmed_exit(termination: io::Result<()>, wait: io::Error) -> io::Error {
+pub(in crate::host) fn unconfirmed_exit(termination: io::Result<()>, wait: io::Error) -> io::Error {
     match termination {
         Ok(()) => wait,
         Err(termination) => io::Error::other(format!(
@@ -404,7 +404,7 @@ pub(crate) fn unconfirmed_exit(termination: io::Result<()>, wait: io::Error) -> 
 /// Hosts refuse to signal some processes that exited: Windows those that this user may not
 /// terminate or that already ended, and Linux another user's process until its parent reaps it.
 #[cfg(any(target_os = "linux", windows))]
-pub(crate) fn unless_exited(
+pub(in crate::host) fn unless_exited(
     result: io::Result<()>,
     exited: impl FnOnce() -> io::Result<bool>,
 ) -> io::Result<()> {
@@ -430,4 +430,4 @@ fn parse_host_id(text: &str) -> Option<[u8; 16]> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+pub(in crate::host) mod tests;
