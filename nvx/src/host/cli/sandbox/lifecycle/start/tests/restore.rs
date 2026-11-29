@@ -832,6 +832,14 @@ fn a_restored_start_refuses_a_share_of_its_snapshot_store() {
     assert!(fixture.spawned().is_empty());
 }
 
+/// A distro layer that the fixture's snapshot restores: one 4 KiB block, which fits its 4 MiB
+/// placeholder, with its block sizes.
+const RESTORED_LAYER: [u8; 4096] = [0; 4096];
+
+/// A backend that this host's operating system runs, other than the KVM of the fixture's snapshot:
+/// only a start checks the snapshot's backend, against its runtime's.
+const OTHER_BACKEND: &str = if cfg!(windows) { "whp" } else { "mshv" };
+
 /// Returns an artifact root with the fakes and provenance whose presence a start checks before
 /// it launches anything, which no start of these tests runs.
 fn artifact_root(root: &Path) -> String {
@@ -861,15 +869,15 @@ fn artifact_root(root: &Path) -> String {
 
 /// `snapshot restore` provisions a sandbox whose configuration records the snapshot, the store as
 /// the command resolved it, and the workload, an exec request that may hold whitespace and
-/// quotes, which no boot token can, and starts it as a restore of that snapshot: a start with
-/// memory that the snapshot refuses, which only a restore checks, fails before it launches or
+/// quotes, which no boot token can, and starts it as a restore of that snapshot: a start under
+/// another backend than the snapshot's, which only a start checks, fails before it launches or
 /// links anything, and leaves the sandbox provisioned.
 #[test]
 fn snapshot_restore_records_its_source_and_starts_a_restore_of_it() {
     let fixture = Fixture::new(false);
     let root = artifact_root(&fixture.state("checkout"));
     let layer = fixture.state("distro.erofs");
-    fs::write(&layer, "distro").unwrap();
+    fs::write(&layer, RESTORED_LAYER).unwrap();
     let store = fixture.root.path().join("store");
     let state = fixture.state("command");
     let workload = ["/bin/echo", "a \"restored\" sandbox"];
@@ -888,9 +896,9 @@ fn snapshot_restore_records_its_source_and_starts_a_restore_of_it() {
         "--upper",
         "ram",
         "--hypervisor",
-        if cfg!(windows) { "whp" } else { "kvm" },
+        OTHER_BACKEND,
         "--memory-mib",
-        "2176",
+        "512",
         "--entrypoint",
         workload[0],
         "--arg",
@@ -903,10 +911,9 @@ fn snapshot_restore_records_its_source_and_starts_a_restore_of_it() {
     assert!(unrecognized.is_empty(), "{unrecognized:?}");
     let error = snapshots::run(Some(&root), command).unwrap_err();
     assert_eq!(error.code(), Some(ErrorCode::Unsupported), "{error:?}");
-    let message = error.message().unwrap_or_default();
-    assert!(
-        message.contains("snapshot memory must be from boot"),
-        "{message}"
+    assert_eq!(
+        error.message(),
+        Some("snapshot backend differs from the runtime's hypervisor")
     );
     let record = read_config(&state.join(CONFIG_NAME)).unwrap();
     assert_eq!(record["source_snapshot"], "source");
@@ -977,6 +984,116 @@ fn snapshot_restore_refuses_a_share_of_its_snapshot_store_before_it_provisions()
     assert!(fixture.spawned().is_empty());
 }
 
+/// `snapshot restore` refuses a configuration that its snapshot cannot restore, whatever the
+/// runtime and the time of a restore, as every start of its sandbox would refuse it: before it
+/// records the sandbox, so that no provisioned sandbox stays behind, which a corrected restore
+/// into the same state directory would find provisioned. The fixture's snapshot boots with 512 MiB
+/// of a 2048 MiB capacity, over a 4 MiB placeholder and a 2 MiB dormant scratch.
+#[test]
+fn snapshot_restore_refuses_a_configuration_that_its_snapshot_cannot_restore_before_it_provisions()
+{
+    const MIB: u64 = 1024 * 1024;
+    let fixture = Fixture::new(false);
+    let root = artifact_root(&fixture.state("checkout"));
+    let store = fixture.root.path().join("store");
+    let state = fixture.state("command");
+    let layer = fixture.state("distro.erofs");
+    let scratch = fixture.state("scratch.ext4");
+    let restore = |memory: Option<&str>, layer_length: u64, scratch_length: Option<u64>| {
+        fs::File::create(&layer)
+            .unwrap()
+            .set_len(layer_length)
+            .unwrap();
+        let mut arguments = vec![
+            "restore".to_owned(),
+            "source".to_owned(),
+            "--store-dir".to_owned(),
+            store.display().to_string(),
+            "--state-dir".to_owned(),
+            state.display().to_string(),
+            "--layer".to_owned(),
+            format!(
+                "distro,{},11111111-1111-1111-1111-111111111111",
+                layer.display()
+            ),
+            "--hypervisor".to_owned(),
+            OTHER_BACKEND.to_owned(),
+            "--timeout".to_owned(),
+            "10".to_owned(),
+        ];
+        if let Some(memory) = memory {
+            arguments.extend(["--memory-mib".to_owned(), memory.to_owned()]);
+        }
+        match scratch_length {
+            Some(length) => {
+                fs::File::create(&scratch).unwrap().set_len(length).unwrap();
+                arguments.extend(["--scratch".to_owned(), scratch.display().to_string()]);
+            }
+            None => arguments.extend(["--upper".to_owned(), "ram".to_owned()]),
+        }
+        let (command, unrecognized) = snapshots::parse(&arguments).unwrap();
+        assert!(unrecognized.is_empty(), "{unrecognized:?}");
+        snapshots::run(Some(&root), command).unwrap_err()
+    };
+    for (memory, layer_length, scratch_length, refusal) in [
+        // The sandbox's default memory, 256 MiB, below the snapshot's boot memory.
+        (
+            None,
+            4096,
+            None,
+            "snapshot memory must be from boot 536870912 to capacity 2147483648 bytes, not \
+             268435456",
+        ),
+        (
+            Some("2176"),
+            4096,
+            None,
+            "snapshot memory must be from boot 536870912 to capacity 2147483648 bytes, not \
+             2281701376",
+        ),
+        (
+            Some("600"),
+            4096,
+            None,
+            "snapshot memory must be aligned to 128 MiB",
+        ),
+        (
+            Some("512"),
+            4 * MIB + 4096,
+            None,
+            "snapshot image length 4198400 exceeds the placeholder's 4194304 bytes",
+        ),
+        (
+            Some("512"),
+            4096,
+            Some(MIB),
+            "differs from the dormant scratch's",
+        ),
+    ] {
+        let error = restore(memory, layer_length, scratch_length);
+        assert_eq!(error.code(), Some(ErrorCode::Unsupported), "{error:?}");
+        let message = error.message().unwrap_or_default();
+        assert!(message.contains(refusal), "{message}");
+        assert!(!state.exists(), "{message}");
+    }
+    assert!(fixture.snapshot_free());
+    assert!(fixture.spawned().is_empty());
+    // Nothing stays behind, so a corrected restore into the same state directory provisions its
+    // sandbox, whose start another backend than the snapshot's then ends.
+    let error = restore(Some("512"), 4096, None);
+    assert_eq!(
+        error.message(),
+        Some("snapshot backend differs from the runtime's hypervisor")
+    );
+    assert!(state.join(CONFIG_NAME).exists());
+    let artifacts = Artifacts {
+        root: Some(root.as_str()),
+    };
+    deprovision(state.to_str().unwrap(), &artifacts, 5.0).unwrap();
+    assert!(!state.exists());
+    assert!(fixture.snapshot_free());
+}
+
 /// `snapshot restore` refuses a hypervisor that this host's operating system cannot run, which
 /// every start of its sandbox would fail on, before it opens the store or locks the snapshot, so
 /// that it reports that refusal and leaves the store as it was, whatever the snapshot.
@@ -1035,7 +1152,8 @@ fn snapshot_restore_refuses_a_state_directory_whose_restore_ready_socket_openvmm
     let fixture = Fixture::new(false);
     let root = artifact_root(&fixture.state("checkout"));
     let layer = fixture.state("distro.erofs");
-    fs::write(&layer, "distro").unwrap();
+    // A configuration that the snapshot restores, so that only the state directory is refused.
+    fs::write(&layer, RESTORED_LAYER).unwrap();
     let store = fixture.root.path().join("store");
     // `STATE/restore-ready.sock` is 108 bytes long, and `STATE/control.sock` 102.
     let parent = resolve(fixture.root.path()).unwrap();
@@ -1059,6 +1177,8 @@ fn snapshot_restore_refuses_a_state_directory_whose_restore_ready_socket_openvmm
         "ram",
         "--hypervisor",
         "kvm",
+        "--memory-mib",
+        "512",
         "--timeout",
         "10",
     ]
@@ -1078,14 +1198,14 @@ fn snapshot_restore_refuses_a_state_directory_whose_restore_ready_socket_openvmm
 
 /// `run --restore-snapshot` takes the workloads that `snapshot restore` takes, exec requests that
 /// may hold whitespace and quotes, which no boot token can: its one-off provisions the sandbox and
-/// starts a restore of the snapshot, which memory that the snapshot refuses ends before it
+/// starts a restore of the snapshot, which another backend than the snapshot's ends before it
 /// launches or links anything, and then removes the sandbox.
 #[test]
 fn a_one_off_restore_takes_the_workloads_of_snapshot_restore() {
     let fixture = Fixture::new(false);
     let root = artifact_root(&fixture.state("checkout"));
     let layer = fixture.state("distro.erofs");
-    fs::write(&layer, "distro").unwrap();
+    fs::write(&layer, RESTORED_LAYER).unwrap();
     let layer = format!(
         "distro,{},11111111-1111-1111-1111-111111111111",
         layer.display()
@@ -1104,9 +1224,9 @@ fn a_one_off_restore_takes_the_workloads_of_snapshot_restore() {
         "--upper",
         "ram",
         "--hypervisor",
-        if cfg!(windows) { "whp" } else { "kvm" },
+        OTHER_BACKEND,
         "--memory-mib",
-        "2176",
+        "512",
         "--entrypoint",
         "/bin/echo",
         "--arg",
@@ -1116,10 +1236,9 @@ fn a_one_off_restore_takes_the_workloads_of_snapshot_restore() {
     ]);
     let error = run::run(Some(&root), options).unwrap_err();
     assert_eq!(error.code(), Some(ErrorCode::Unsupported), "{error:?}");
-    let message = error.message().unwrap_or_default();
-    assert!(
-        message.contains("snapshot memory must be from boot"),
-        "{message}"
+    assert_eq!(
+        error.message(),
+        Some("snapshot backend differs from the runtime's hypervisor")
     );
     assert!(!state.exists());
     assert!(fixture.snapshot_free());

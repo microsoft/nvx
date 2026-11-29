@@ -565,7 +565,11 @@ NIC's presence, and its address, which an unnamed address inherits; the boot
 console's attachment, a listener for a console captured as one, and a listener
 or none for one captured disconnected; and the same backend, CPU profile, and
 runtime identity. Its refusals are `Unsupported`, and a time contract that is
-not eligible at `now` is `Unavailable`. `Snapshot::nic` returns the captured
+not eligible at `now` is `Unavailable`. `Snapshot::accepts_configuration`,
+internal to `nvx::host`, makes those of these checks that the configuration
+and the snapshot decide alone, all but the backend, CPU profile, runtime
+identity, and time, so that `snapshot restore` can refuse them before it
+provisions anything. `Snapshot::nic` returns the captured
 NIC's presence and address, never a network policy: each restore supplies its
 own.
 
@@ -1406,7 +1410,14 @@ The restore's NIC comes from the snapshot, which `snapshot capture --net` gives
 one, so the restore takes no `--net`: the network options of a snapshot with a
 NIC, which need `--network-profile`, are the restore's own policy at the NIC's
 address, as for `run --restore-snapshot`, and a snapshot without a NIC refuses
-them before anything is provisioned. A restore's guest accepts only a fresh
+them before anything is provisioned. Before it records the sandbox,
+`provision` also refuses a configuration that the snapshot cannot restore, as
+`Snapshot::accepts_configuration` checks it with the processors that each
+start restores, such as memory outside the snapshot's range, an image longer
+than its placeholder, or a scratch image of another geometry than its dormant
+scratch's, which every start would refuse; each start checks again, with the
+runtime and the time, since the store may hold another snapshot of the name by
+then. A restore's guest accepts only a fresh
 upper, so a later start refuses a scratch image once an earlier start has
 created its view, as each start does before its guest can use the image. Each
 start holds the snapshot's exclusive lock from before it links the snapshot's

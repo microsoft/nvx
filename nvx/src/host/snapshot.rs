@@ -235,6 +235,44 @@ impl Snapshot {
     /// refusal, with [`ErrorKind::Unavailable`](crate::ErrorKind::Unavailable) for an ineligible
     /// time contract, and with [`ErrorKind::Io`](crate::ErrorKind::Io) for disk I/O failures.
     pub fn accepts(&self, config: &VmConfig, runtime: &Runtime, now: &HostTime) -> Result<()> {
+        self.accepts_configuration(config)?;
+        if runtime.hypervisor != self.key.hypervisor() {
+            return Err(Error::unsupported(
+                "snapshot backend differs from the runtime's hypervisor",
+            ));
+        }
+        let profile = self.key.cpu_profile();
+        if !key::cpu_profile_matches(
+            &self.manifest.machine.cpu,
+            runtime.cpu_profile.as_deref().unwrap_or("auto"),
+        ) {
+            return Err(Error::unsupported(format!(
+                "snapshot CPU profile must remain {profile}"
+            )));
+        }
+        if &runtime.identity != self.key.runtime() {
+            return Err(Error::unsupported(format!(
+                "snapshot runtime identity differs in {:?}",
+                self.key.runtime().differences(&runtime.identity)
+            )));
+        }
+        let eligibility = self.manifest.time().eligibility(now);
+        if !eligibility.is_eligible() {
+            return Err(Error::unavailable(format!(
+                "snapshot time contract is {eligibility}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Checks whether this snapshot can restore `config` as [`accepts`](Self::accepts) checks it,
+    /// but for the runtime and the time: what `config` and the snapshot decide alone, which every
+    /// restore of `config` decides alike, under any runtime and at any time. These are the root,
+    /// the processors, the memory, the image, the scratch, the NIC, and the boot console.
+    ///
+    /// Reads only the requested image and scratch metadata. Fails as [`accepts`](Self::accepts)
+    /// fails for these.
+    pub(in crate::host) fn accepts_configuration(&self, config: &VmConfig) -> Result<()> {
         config.check()?;
         let RootConfig::Layered(root) = &config.root else {
             return Err(Error::unsupported(
@@ -331,32 +369,6 @@ impl Snapshot {
             return Err(Error::unsupported(
                 "snapshot boot console attachment policy does not match the requested console",
             ));
-        }
-        if runtime.hypervisor != self.key.hypervisor() {
-            return Err(Error::unsupported(
-                "snapshot backend differs from the runtime's hypervisor",
-            ));
-        }
-        let profile = self.key.cpu_profile();
-        if !key::cpu_profile_matches(
-            &self.manifest.machine.cpu,
-            runtime.cpu_profile.as_deref().unwrap_or("auto"),
-        ) {
-            return Err(Error::unsupported(format!(
-                "snapshot CPU profile must remain {profile}"
-            )));
-        }
-        if &runtime.identity != self.key.runtime() {
-            return Err(Error::unsupported(format!(
-                "snapshot runtime identity differs in {:?}",
-                self.key.runtime().differences(&runtime.identity)
-            )));
-        }
-        let eligibility = self.manifest.time().eligibility(now);
-        if !eligibility.is_eligible() {
-            return Err(Error::unavailable(format!(
-                "snapshot time contract is {eligibility}"
-            )));
         }
         Ok(())
     }

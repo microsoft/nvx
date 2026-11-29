@@ -50,7 +50,7 @@ use crate::host::runtime::{ArtifactIdentity, Runtime, RuntimeIdentity};
 use crate::host::sandbox::distro::DISTRO_POLICY_REVISION;
 use crate::host::sandbox::scratch::{CLAIM_RELEASE_WAIT, CheckedScratch};
 use crate::host::session::{ExecEvent, SessionError};
-use crate::host::snapshot::OPENVMM_DIR;
+use crate::host::snapshot::{OPENVMM_DIR, Snapshot};
 use crate::host::vm::{self, Launched, Prepared, SavedVm, VmDir, VmOutputs};
 use crate::protocol::cmdline::{self, Parameter};
 use crate::protocol::root::RootLayout;
@@ -232,12 +232,7 @@ fn launch_locked(
     if let Some(held) = &held {
         held.remove_view(&dir)?;
         let opened = held.open()?;
-        let key = opened.key();
-        config.boot = None;
-        config.processors = match key.boot_processors() {
-            0 => key.processors(),
-            online => online,
-        };
+        config = restored_config(config, &opened);
         snapshot = Some(opened);
     }
     lock.clear_outputs()?;
@@ -1034,6 +1029,38 @@ pub(super) fn check_record(record: &str) -> Result {
         None => vm_config.check_command_line_unreserved(),
     }
     .map_err(error_with_cause)
+}
+
+/// Refuses `record`, the configuration that `provision` is to record for a sandbox that restores
+/// `source`, if every restore of the snapshot would refuse it before it launches anything: if the
+/// snapshot cannot restore the VM configuration that each start restores, as
+/// [`restored_config`] gives it, whatever the runtime and the time of the restore, as
+/// [`Snapshot::accepts_configuration`] checks it, such as memory outside the snapshot's range, an
+/// image longer than its placeholder, or a scratch image of another geometry than its dormant
+/// scratch's. It reads the snapshot under its lock, which it waits for until `timeout`, as each
+/// start does, and each start checks again, since the store may hold another snapshot of the name
+/// by then.
+pub(super) fn check_restore(record: &str, source: &Source, timeout: f64) -> Result {
+    let config = read_record(record)?;
+    let store = Store::open(&source.store)?;
+    let held = store.lock(&source.snapshot, Deadline::after(timeout))?;
+    let snapshot = held.open()?;
+    snapshot
+        .accepts_configuration(&restored_config(config.vm_config()?, &snapshot))
+        .map_err(error_with_cause)
+}
+
+/// Returns `config`, the VM configuration of a restored sandbox, as each start restores
+/// `snapshot` with it: without a boot, and with the processors that the snapshot has online, or
+/// its whole capacity when it records none online at boot.
+fn restored_config(mut config: VmConfig, snapshot: &Snapshot) -> VmConfig {
+    let key = snapshot.key();
+    config.boot = None;
+    config.processors = match key.boot_processors() {
+        0 => key.processors(),
+        online => online,
+    };
+    config
 }
 
 /// Refuses the kernel command line that a start or a run of the sandbox of `config` launches, as

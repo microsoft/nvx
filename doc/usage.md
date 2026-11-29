@@ -502,12 +502,15 @@ placeholder image and dormant scratch: the image must fit the placeholder,
 with its block sizes, and a scratch upper must be as long as the dormant
 scratch. The VM keeps the processors that the snapshot had online, and
 `--memory-mib` must be a multiple of 128 between the snapshot's boot memory and
-its capacity. The snapshot's key records the runtime identity that captured
-it: the OpenVMM, kernel, and Alpine initramfs of the artifacts, and the
-versions of the CLI's contracts with its guests. A restore under another one,
-as after an upgrade that installs new artifacts, is refused, and the snapshot
-must be captured again; see [Upgrades](run.md#upgrades). A restore must also
-come within 365 days of the capture, the time ABI's
+its capacity. The command refuses an image, a scratch image, or a
+`--memory-mib` that the snapshot cannot restore with `unsupported` before it
+provisions anything, since every start of the sandbox would refuse it, and
+each start checks them again. The snapshot's key records the runtime identity
+that captured it: the OpenVMM, kernel, and Alpine initramfs of the artifacts,
+and the versions of the CLI's contracts with its guests. A restore under
+another one, as after an upgrade that installs new artifacts, is refused, and
+the snapshot must be captured again; see [Upgrades](run.md#upgrades). A
+restore must also come within 365 days of the capture, the time ABI's
 [downtime bound](design/3.2-clock-and-time.md#328-downtime-and-continuity): a
 later one fails with `unavailable` before its VM starts, and the snapshot must
 be captured again.

@@ -1300,12 +1300,12 @@ over the upper, the snapshot's two block devices, and no NIC, with a clock
 that reads the host's time and an uptime that kept the time before the capture
 and counts the downtime, and must report different random values, kernel
 UUIDs, machine IDs, and temporary file names. A `snapshot restore` over a
-scratch image of half the dormant scratch's length is refused before any VM
-starts: its error names the lengths of the requested scratch and of the
-dormant one, which attributes the failure to the request, and its sandbox,
-which a failed start keeps provisioned, must hold `config.json` and
-`sandbox.lock` alone, where a launch leaves OpenVMM's log and outcome report
-and the view of the snapshot, until `sandbox deprovision` removes it. A
+scratch image of half the dormant scratch's length is refused before it
+provisions anything: its error names the lengths of the requested scratch and
+of the dormant one, which attributes the failure to the request, and it must
+leave no state directory, where a provision leaves `config.json` and
+`sandbox.lock`, which every start would then refuse, and a launch OpenVMM's
+log and outcome report and the view of the snapshot. A
 `run --restore-snapshot` over a zeroed scratch image of the dormant scratch's
 length, which the guest cannot mount as its upper, ends its VM before its
 workload runs and frees the snapshot's lock, which the restores that follow
@@ -1801,7 +1801,10 @@ image path whose lowercase extension would make OpenVMM attach the image in a
 container format, such as `.vhd` or `.vmdk`, rather than raw; and, for a
 sandbox that boots cold, shares and network rules whose OpenVMM arguments
 alone exceed the 32,767 characters of a Windows command line, a limit that NVX
-applies on every host.
+applies on every host. For a sandbox of
+[`snapshot restore`](usage.md#snapshot-restore), it also refuses a
+`--memory-mib`, an image, or a scratch image that the snapshot cannot restore,
+which every `start` would refuse while the store holds that snapshot.
 
 `provision` also binds the scratch image: its identity, kind, and length,
 which the VM's writes leave unchanged. `start` checks the binding from

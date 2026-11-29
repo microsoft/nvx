@@ -52,9 +52,9 @@ use self::directory::provision_state_directory;
 pub(crate) use self::outcome::{
     copy_openvmm_outcome, validate_outcome_destination, write_exec_outcome,
 };
-use self::start::check_record;
 #[cfg(windows)]
 pub(crate) use self::start::remove_abandoned_vm_directories;
+use self::start::{check_record, check_restore};
 pub(crate) use self::start::{exec_workload, run, start};
 pub(crate) use self::stop::{deprovision, stop};
 
@@ -97,10 +97,12 @@ pub(crate) struct ProvisionConfig<'a> {
 ///
 /// Before it creates the state directory, it refuses the configuration if every start of the
 /// sandbox would refuse it, as [`check_record`] checks it, as a run of the same options refuses
-/// it before it launches anything. It also refuses a directory in which OpenVMM could not take
-/// the sockets of the sandbox's starts, as [`provision_state_directory`] checks them. Once it
-/// holds the sandbox's lock, it binds the scratch image again, and checks and records the
-/// configuration with that binding.
+/// it before it launches anything, and, for a sandbox that restores `source`, as
+/// [`check_restore`] checks it against the snapshot. It also refuses a directory in which OpenVMM
+/// could not take the sockets of the sandbox's starts, as [`provision_state_directory`] checks
+/// them. Once it holds the sandbox's lock, it binds the scratch image again, checks the
+/// configuration with that binding again, as before, a restored sandbox's under the snapshot's
+/// lock, which it takes while it holds the sandbox's, as each start does, and records it.
 pub(crate) fn provision(
     state_path: &str,
     layer: &SandboxLayer,
@@ -114,6 +116,9 @@ pub(crate) fn provision(
         let scratch = RecordedScratch::new(scratch)?;
         let record = serialize_launch(distro, scratch.as_ref(), config, source)?;
         check_record(&record)?;
+        if let Some(source) = source {
+            check_restore(&record, source, timeout)?;
+        }
         Ok(record)
     };
     record()?;
