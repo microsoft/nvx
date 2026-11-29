@@ -67,25 +67,25 @@ pub(crate) const LOCK_RETRY_INTERVAL: Duration = RETRY_INTERVAL;
 const OUTCOME_SCHEMA_VERSION: u64 = 1;
 
 /// The options of a launch, besides its images, that `provision` records.
-pub(crate) struct ProvisionConfig<'a> {
+pub(super) struct ProvisionConfig<'a> {
     /// `--hypervisor`, resolved.
-    pub(crate) hypervisor: &'a str,
+    pub(super) hypervisor: &'a str,
     /// `--cpu-profile`, or `None` for OpenVMM's default, `auto`.
-    pub(crate) cpu_profile: Option<&'a str>,
+    pub(super) cpu_profile: Option<&'a str>,
     /// `--memory-mib`.
-    pub(crate) memory_mib: u64,
+    pub(super) memory_mib: u64,
     /// `--cmdline`.
-    pub(crate) cmdline: &'a str,
+    pub(super) cmdline: &'a str,
     /// The RAM upper's cap, or the default when omitted.
-    pub(crate) ram_upper_percent: Option<u8>,
+    pub(super) ram_upper_percent: Option<u8>,
     /// `--hostname`.
-    pub(crate) hostname: &'a str,
+    pub(super) hostname: &'a str,
     /// `--workload-user`.
-    pub(crate) workload_identity: (u32, u32),
+    pub(super) workload_identity: (u32, u32),
     /// The export plan of the shares, with its pins, if any.
-    pub(crate) export: Option<&'a PlannedExport>,
+    pub(super) export: Option<&'a PlannedExport>,
     /// The network options, or `None` without `--net`.
-    pub(crate) network: Option<&'a NetworkRecord>,
+    pub(super) network: Option<&'a NetworkRecord>,
 }
 
 /// Records the launch of the distro layer `distro`, at the path at which it was verified, with

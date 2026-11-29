@@ -39,7 +39,7 @@ use crate::host::sandbox::options::{SandboxOperation, SandboxOptions, sandbox_mo
 use crate::protocol::export::{EXPORT_DIRECTORY, ExportMode};
 use crate::protocol::root::RootUpper;
 
-pub(crate) use self::lifecycle::ProvisionConfig;
+use self::lifecycle::ProvisionConfig;
 #[cfg(windows)]
 pub(super) use self::lifecycle::remove_abandoned_vm_directories;
 pub(super) use self::lifecycle::{copy_openvmm_outcome, validate_outcome_destination};
@@ -49,7 +49,7 @@ pub(super) use self::options::{
     path_text,
 };
 pub(crate) use self::options::{Options, path_string};
-pub(crate) use self::state::Source;
+pub(super) use self::state::Source;
 use self::state::{NetworkRecord, RecordedDistro, check_images, check_workload};
 
 /// The artifacts of a sandbox, found when an operation first needs them.
