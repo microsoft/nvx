@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::fs;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -38,7 +38,7 @@ use crate::host::cli::sandbox::{
 use crate::host::cli::session::{ExecRequest, ExecResult, Session, closes};
 use crate::host::cli::shell::format_command;
 use crate::host::cli::snapshots::Store;
-use crate::host::cli::store::StateFile;
+use crate::host::cli::store::{self, StateFile};
 use crate::host::cli::{Exit, Result, io_error, output, random_bytes};
 use crate::host::config::{COMMAND_LINE_BUDGET, RootConfig, UpperConfig, VmConfig};
 use crate::host::platform;
@@ -1123,39 +1123,18 @@ fn check_command_line(config: &Config, vm: &VmConfig) -> Result {
     Ok(())
 }
 
-/// Removes the temporary VM directory of a run, with what its VM left in it: OpenVMM's log and
-/// outcome report, its control socket on Linux, and the staging file of a report that OpenVMM
-/// did not finish writing, which [`StateFile::owns_temporary`] names. A directory that is gone
-/// already, as another run on Windows removes one whose log nothing holds any longer, is removed.
+/// The files that a sandbox's VM leaves in its VM directory besides staging files: OpenVMM's log
+/// and outcome report, and its control socket on Linux.
+const VM_FILES: [StateFile; 3] = [StateFile::Log, StateFile::Outcome, StateFile::Socket];
+
+/// Removes the temporary VM directory of a run, with what its VM left in it, as
+/// [`store::remove_vm_directory`] does: the [`VM_FILES`], and the staging file of a report that
+/// OpenVMM did not finish writing. A directory that is gone already, as another run on Windows
+/// removes one whose log nothing holds any longer, is removed.
 fn remove_vm_directory(dir: &VmDir) -> Result {
-    let remove = |path: &Path| match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_error(ErrorCode::Io, &error, path)),
-    };
-    for file in [StateFile::Log, StateFile::Outcome, StateFile::Socket] {
-        remove(&dir.path().join(file.name()))?;
-    }
-    let failed = |error: io::Error| io_error(ErrorCode::Io, &error, dir.path());
-    let entries = match fs::read_dir(dir.path()) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(failed(error)),
-    };
-    for entry in entries {
-        let entry = entry.map_err(failed)?;
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(StateFile::owns_temporary)
-        {
-            remove(&entry.path())?;
-        }
-    }
-    match fs::remove_dir(dir.path()) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        removed => removed.map_err(failed),
-    }
+    store::remove_vm_directory(dir, &VM_FILES.map(StateFile::name), |error, path| {
+        io_error(ErrorCode::Io, &error, path)
+    })
 }
 
 /// The name of a run's temporary VM directory, before the lowercase hexadecimal digits of
@@ -1203,9 +1182,7 @@ pub(crate) fn remove_abandoned_vm_directories(parent: &Path, prefix: &str) {
         let nvx_files_only = files.into_iter().all(|file| {
             file.is_ok_and(|file| {
                 file.file_name().to_str().is_some_and(|name| {
-                    [StateFile::Log, StateFile::Outcome, StateFile::Socket]
-                        .iter()
-                        .any(|owned| owned.name() == name)
+                    VM_FILES.iter().any(|owned| owned.name() == name)
                         || StateFile::owns_temporary(name)
                 })
             })

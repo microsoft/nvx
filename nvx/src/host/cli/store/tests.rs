@@ -369,3 +369,47 @@ fn lock_files_that_others_may_access_are_refused() {
     let exit = state.lock(Deadline::after(10.0)).unwrap_err();
     assert_eq!(error(exit), (ErrorCode::Io, expected));
 }
+
+/// Removing a VM directory removes the files that it names and the staging files that the store
+/// owns, counts a file or a directory that is gone already as removed, and hands the error mapper
+/// the path that each failure concerns: the file's, or the directory's for the directory itself.
+#[test]
+fn a_vm_directory_is_removed_with_its_files_and_each_failure_names_its_path() {
+    let parent = tempfile::tempdir().unwrap();
+    let path = parent.path().join("vm");
+    let remove = |files: &[&str]| {
+        let failed = std::cell::RefCell::new(Vec::new());
+        let result = remove_vm_directory(&VmDir::open(&path).unwrap(), files, |error, at| {
+            failed.borrow_mut().push(at.to_path_buf());
+            Exit::from_os_error(error)
+        });
+        (result.is_ok(), failed.into_inner())
+    };
+    crate::host::vm::create_private_dir(&path).unwrap();
+    for name in ["openvmm.log", ".tmpA1b2C3"] {
+        fs::write(path.join(name), "").unwrap();
+    }
+    assert_eq!(remove(&["openvmm.log", "outcome.json"]), (true, Vec::new()));
+    assert!(!path.exists());
+
+    crate::host::vm::create_private_dir(&path).unwrap();
+    fs::write(path.join("other"), "").unwrap();
+    assert_eq!(remove(&[]), (false, vec![path.clone()]));
+    assert!(path.join("other").exists());
+    fs::remove_file(path.join("other")).unwrap();
+
+    // A named file that cannot be removed as a file, such as a directory, stops the removal.
+    fs::create_dir(path.join("openvmm.log")).unwrap();
+    assert_eq!(
+        remove(&["openvmm.log"]),
+        (false, vec![path.join("openvmm.log")])
+    );
+    fs::remove_dir(path.join("openvmm.log")).unwrap();
+
+    let dir = VmDir::open(&path).unwrap();
+    fs::remove_dir(&path).unwrap();
+    let gone = remove_vm_directory(&dir, &["openvmm.log"], |error, _| {
+        Exit::from_os_error(error)
+    });
+    assert!(gone.is_ok(), "{gone:?}");
+}
