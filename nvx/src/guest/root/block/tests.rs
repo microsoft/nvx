@@ -20,6 +20,31 @@ fn a_partition_s_node_has_the_name_that_the_kernel_gives_it() {
 }
 
 #[test]
+fn a_superblock_is_the_bytes_at_its_offset_unless_the_device_ends_before_them() {
+    let temporary = tempfile::tempdir().unwrap();
+    let device = temporary.path().join("device");
+    let image: Vec<u8> = (0..=u8::MAX).collect();
+    fs::write(&device, &image).unwrap();
+    assert_eq!(
+        read_superblock::<4>(&device, 16).unwrap(),
+        Some([16, 17, 18, 19])
+    );
+    // The bytes that end exactly at the device's end are a superblock, and one more byte is not.
+    assert_eq!(
+        read_superblock::<4>(&device, 252).unwrap(),
+        Some([252, 253, 254, 255])
+    );
+    assert_eq!(read_superblock::<4>(&device, 253).unwrap(), None);
+    assert_eq!(read_superblock::<4>(&device, 1024).unwrap(), None);
+    assert_eq!(
+        read_superblock::<4>(&temporary.path().join("missing"), 0)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+}
+
+#[test]
 fn the_superblock_names_an_erofs_uuid_or_none() {
     let temporary = tempfile::tempdir().unwrap();
     let device = temporary.path().join("device");
