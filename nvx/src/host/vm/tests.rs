@@ -1711,6 +1711,30 @@ fn creation_rolls_back_its_log_and_never_removes_preexisting_outputs_or_inputs()
 }
 
 #[test]
+fn securing_a_new_file_makes_it_private_to_the_current_user() {
+    let (_directory, vm) = vm_dir();
+    let path = vm.path().join("new-file");
+    let file = File::create(&path).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        file.set_permissions(fs::Permissions::from_mode(0o644))
+            .unwrap();
+    }
+
+    secure_new_file(&file, "the new file").unwrap();
+
+    assert_eq!(platform::private_file_problem(&file).unwrap(), None);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
+    }
+}
+
+#[test]
 fn a_failed_removal_is_added_to_the_error_unless_the_entry_is_gone() {
     let path = Path::new("created");
     let original = || Error::unsupported("the original failure");

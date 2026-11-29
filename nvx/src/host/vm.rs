@@ -441,32 +441,7 @@ impl Prepared {
                 .with_source(error)
             })?;
         let written = (|| {
-            // The umask may have cleared even the owner's permission to read the record, which
-            // OpenVMM then could not open.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                file.set_permissions(fs::Permissions::from_mode(platform::PRIVATE_FILE_MODE))
-                    .map_err(|error| {
-                        Error::io(format!(
-                            "cannot make the activation record {} private",
-                            path.display()
-                        ))
-                        .with_source(error)
-                    })?;
-            }
-            if let Some(problem) = platform::private_file_problem(&file).map_err(|error| {
-                Error::io(format!(
-                    "cannot check the activation record {}",
-                    path.display()
-                ))
-                .with_source(error)
-            })? {
-                return Err(Error::io(format!(
-                    "the activation record {} {problem}",
-                    path.display()
-                )));
-            }
+            secure_new_file(&file, &format!("the activation record {}", path.display()))?;
             file.write_all(record)
                 .and_then(|()| file.sync_all())
                 .map_err(|error| {
@@ -677,19 +652,7 @@ pub fn create(
     let mut created_view = false;
     let mut ready = None;
     let checked = (|| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            log.set_permissions(fs::Permissions::from_mode(platform::PRIVATE_FILE_MODE))
-                .map_err(|error| {
-                    Error::io("cannot make the new VM log private").with_source(error)
-                })?;
-        }
-        if let Some(problem) = platform::private_file_problem(&log)
-            .map_err(|error| Error::io("cannot check the new VM log").with_source(error))?
-        {
-            return Err(Error::io(format!("the new VM log {problem}")));
-        }
+        secure_new_file(&log, "the new VM log")?;
         unused_output(&outputs.outcome)?;
         if !cfg!(windows) {
             unused_output(Path::new(&outputs.endpoint))?;
@@ -1209,6 +1172,28 @@ fn capture_disk(
         )));
     }
     Ok(actual)
+}
+
+/// Makes the new file `file`, which `what` names, private to the current user, and refuses it
+/// unless the host confirms that it is.
+///
+/// On Unix, the umask may have cleared bits of the mode that the file was created with, even the
+/// owner's permission to read it, which OpenVMM then could not open, so the mode is set again
+/// through the file.
+fn secure_new_file(file: &File, what: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        file.set_permissions(fs::Permissions::from_mode(platform::PRIVATE_FILE_MODE))
+            .map_err(|error| Error::io(format!("cannot make {what} private")).with_source(error))?;
+    }
+    if let Some(problem) = platform::private_file_problem(file)
+        .map_err(|error| Error::io(format!("cannot check {what}")).with_source(error))?
+    {
+        return Err(Error::io(format!("{what} {problem}")));
+    }
+    Ok(())
 }
 
 /// Adds to `error` that `what` at `path` could not be removed, unless `removal` succeeded or the
