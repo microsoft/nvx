@@ -28,7 +28,10 @@
 //!   path, and not at all if nothing else remains, unless the resolved path keeps the verbatim
 //!   prefix, through which Win32 drops nothing. A path below the directory would otherwise keep
 //!   them, which Win32 drops from no other name but for a single trailing period, and name no
-//!   directory, as `box \config.json` names none once `box ` has created `box`.
+//!   directory, as `box \config.json` names none once `box ` has created `box`. A `..` after a
+//!   component that it leaves out cancels that component, as Win32 cancels it, and not the
+//!   directory before it, so that the path differs from the one that [`resolve`] gives only in how
+//!   it spells the components that name no object.
 //! - [`is_named`] compares a file name with the name that the CLI expects, as the host's file
 //!   systems compare names: on Windows, whose file names ignore case, in any case, of letters
 //!   beyond ASCII too, and exactly elsewhere.
@@ -209,7 +212,8 @@ pub(in crate::host) fn resolve_with(
 }
 
 /// Implements [`resolve_with`], with each component of `path` that names no object spelled as
-/// `spelling` says.
+/// `spelling` says. A `..` cancels the component before it even if `spelling` leaves that
+/// component out.
 #[cfg(feature = "cli")]
 fn resolve_missing(
     path: &Path,
@@ -222,12 +226,21 @@ fn resolve_missing(
     loop {
         match canonicalize(existing) {
             Ok(mut resolved) => {
+                // Whether `spelling` left out each component after `existing` that no `..` has
+                // cancelled yet. A left-out component names the directory before it, which a
+                // `..` after it must not cancel, as Win32 does not.
+                let mut left_out = Vec::new();
                 for component in missing.iter().rev() {
+                    let parent = *component == Component::ParentDir;
+                    if parent && left_out.pop() == Some(true) {
+                        continue;
+                    }
                     let candidate = appended(&resolved, std::iter::once(*component));
+                    let mut kept = true;
                     match canonicalize(&candidate) {
                         Ok(path) => resolved = path,
                         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                            if *component == Component::ParentDir {
+                            if parent {
                                 match std::fs::symlink_metadata(&resolved) {
                                     Ok(metadata) if metadata.is_symlink() => return Err(error),
                                     Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -237,13 +250,20 @@ fn resolve_missing(
                                 }
                                 resolved.pop();
                             } else {
-                                resolved = match spelling {
-                                    Missing::Spelled => candidate,
+                                let spelled = match spelling {
+                                    Missing::Spelled => Some(candidate),
                                     Missing::Created => created(&resolved, *component),
                                 };
+                                match spelled {
+                                    Some(path) => resolved = path,
+                                    None => kept = false,
+                                }
                             }
                         }
                         Err(error) => return Err(error),
+                    }
+                    if !parent {
+                        left_out.push(!kept);
                     }
                 }
                 return Ok(resolved);
@@ -263,12 +283,13 @@ fn resolve_missing(
 }
 
 /// Returns `parent` and `component`, a component that names no object below `parent`, spelled as
-/// the host names the directory that the path creates, as [`resolve_to_create`] spells it. On
-/// Windows, Win32 normalizes a path without a verbatim prefix, and drops the trailing periods and
-/// spaces of its last name, so the component loses them, and is left out if nothing else remains.
-/// Through a verbatim path, which Win32 does not normalize, and on other hosts, it stays as it is.
+/// the host names the directory that the path creates, as [`resolve_to_create`] spells it, or
+/// `None` if the host leaves the component out, and so creates `parent`. On Windows, Win32
+/// normalizes a path without a verbatim prefix, and drops the trailing periods and spaces of its
+/// last name, so the component loses them, and is left out if nothing else remains. Through a
+/// verbatim path, which Win32 does not normalize, and on other hosts, it stays as it is.
 #[cfg(feature = "cli")]
-fn created(parent: &Path, component: Component<'_>) -> PathBuf {
+fn created(parent: &Path, component: Component<'_>) -> Option<PathBuf> {
     #[cfg(windows)]
     if let Component::Normal(name) = component
         && !is_verbatim(parent)
@@ -279,12 +300,12 @@ fn created(parent: &Path, component: Component<'_>) -> PathBuf {
             .rposition(|&unit| unit != u16::from(b'.') && unit != u16::from(b' '))
             .map_or(0, |last| last + 1);
         if kept == 0 {
-            return parent.to_path_buf();
+            return None;
         }
         let name = OsString::from_wide(&units[..kept]);
-        return appended(parent, std::iter::once(Component::Normal(&name)));
+        return Some(appended(parent, std::iter::once(Component::Normal(&name))));
     }
-    appended(parent, std::iter::once(component))
+    Some(appended(parent, std::iter::once(component)))
 }
 
 /// Returns whether `path` starts with a verbatim prefix, `\\?\`, through which Win32 takes names as
