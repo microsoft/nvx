@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::socket::{MsgFlags, getsockopt, recv, sockopt::PeerPidfd};
 
-use crate::host::platform::{PRIVATE_FILE_MODE, Transport, TransportHandle, time_left};
+use crate::host::platform::{
+    PRIVATE_FILE_MODE, READY_READ_CHUNK_BYTES, Transport, TransportHandle, time_left,
+};
 use crate::host::sys;
 
 /// The listener at which a restore awaits the restore-ready event of its VMM: a Unix
@@ -118,7 +120,7 @@ impl ReadyListener {
             connection.set_nonblocking(true)?;
             self.connection.insert(connection)
         };
-        let mut buffer = [0; 64];
+        let mut buffer = [0; READY_READ_CHUNK_BYTES];
         let room = limit.saturating_sub(received.len()).min(buffer.len());
         if room == 0 || !sys::wait_readable(connection, left())? {
             return Ok(true);
