@@ -55,7 +55,7 @@ pub(crate) fn parse_mount_value(value: &str) -> Result<(String, String, MountAcc
 /// Returns whether `target` cannot stay one kernel token or holds one of the
 /// [`RESERVED_TARGET_CHARACTERS`], NUL, `\`, `=`, `,`, and `"`.
 #[cfg(feature = "cli")]
-pub(crate) fn has_forbidden_character(target: &str) -> bool {
+pub(in crate::host::sandbox) fn has_forbidden_character(target: &str) -> bool {
     has_kernel_separator(target)
         || target
             .chars()
@@ -64,7 +64,7 @@ pub(crate) fn has_forbidden_character(target: &str) -> bool {
 
 /// Returns whether a guest target has an empty, `.`, or `..` component after its leading slash.
 #[cfg(feature = "cli")]
-pub(crate) fn has_irregular_component(target: &str) -> bool {
+pub(in crate::host::sandbox) fn has_irregular_component(target: &str) -> bool {
     target
         .split('/')
         .skip(1)
@@ -116,7 +116,7 @@ pub(crate) fn require_mount_owner_supported(owner: MountOwner) -> Result<()> {
 
 /// Implements [`require_mount_owner_supported`] for a Windows host or another.
 #[cfg(feature = "cli")]
-pub(crate) fn require_mount_owner_supported_on(owner: MountOwner, windows: bool) -> Result<()> {
+pub(super) fn require_mount_owner_supported_on(owner: MountOwner, windows: bool) -> Result<()> {
     if owner == MountOwner::Caller && windows {
         return Err(refused(
             "--mount-owner caller requires a Linux host; Windows has no per-request POSIX \
@@ -128,7 +128,7 @@ pub(crate) fn require_mount_owner_supported_on(owner: MountOwner, windows: bool)
 
 /// Returns whether two guest targets overlap: whether they are equal, or one contains the other.
 #[cfg(feature = "cli")]
-pub(crate) fn targets_overlap(left: &str, right: &str) -> bool {
+pub(in crate::host::sandbox) fn targets_overlap(left: &str, right: &str) -> bool {
     within(left, right) || within(right, left)
 }
 

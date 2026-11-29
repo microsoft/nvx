@@ -20,7 +20,7 @@ pub(crate) enum LayerRole {
 }
 
 /// The layer roles that `--layer` accepts and that a launch holds: `LAYER_ROLES`.
-pub(crate) const LAYER_ROLES: [LayerRole; 1] = [LayerRole::Distro];
+pub(super) const LAYER_ROLES: [LayerRole; 1] = [LayerRole::Distro];
 
 impl LayerRole {
     /// Returns the role's name: `distro`.
