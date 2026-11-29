@@ -19,9 +19,9 @@ use std::ops::Range;
 use super::{ProtocolError, array, violation};
 
 /// Magic of every outer record.
-pub(crate) const OUTER_MAGIC: [u8; 4] = *b"NVXS";
+pub(super) const OUTER_MAGIC: [u8; 4] = *b"NVXS";
 /// Version of the outer record format.
-pub(crate) const OUTER_VERSION: u16 = 1;
+pub(super) const OUTER_VERSION: u16 = 1;
 /// Length of an outer record header.
 pub(crate) const OUTER_HEADER_LEN: usize = 44;
 /// Largest payload of one outer record.

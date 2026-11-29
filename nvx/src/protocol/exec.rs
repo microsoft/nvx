@@ -26,7 +26,7 @@ pub(crate) const MAX_ARGUMENT_BYTES: usize = 4096;
 /// Largest working directory that the C guest decoder accepts. Unlike host paths, the guest's
 /// wire bound includes all 4096 non-NUL bytes because its terminating NUL is allocated separately.
 #[cfg(all(feature = "guest", target_os = "linux", target_arch = "x86_64"))]
-pub(crate) const MAX_GUEST_CWD_BYTES: usize = MAX_ARGUMENT_BYTES;
+pub(super) const MAX_GUEST_CWD_BYTES: usize = MAX_ARGUMENT_BYTES;
 /// Largest number of workload environment entries.
 pub(crate) const MAX_ENVIRONMENT: usize = 256;
 
