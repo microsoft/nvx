@@ -27,7 +27,9 @@ const WINDOW_PREFIX: &[u8] = b"virtio-mmio.";
 const WINDOW_DEVICES: &str = "devices/virtio-mmio-cmdline";
 /// The byte offset of the EROFS superblock on its device.
 const EROFS_SUPERBLOCK: u64 = 1024;
-/// The EROFS superblock's magic number, which it starts with, little-endian.
+/// The range of the EROFS superblock's magic number, a little-endian `u32` that it starts with.
+const EROFS_MAGIC_RANGE: std::ops::Range<usize> = 0..4;
+/// The EROFS superblock's magic number.
 const EROFS_MAGIC: u32 = 0xE0F5_E1E2;
 /// The range of the file system's UUID in the EROFS superblock.
 const EROFS_UUID: std::ops::Range<usize> = 48..64;
@@ -310,13 +312,14 @@ fn parse_count(text: &[u8]) -> io::Result<u64> {
 /// Reads the UUID of the EROFS file system on the block device `device` from its superblock, and
 /// nothing else, or returns `None` if the device holds no EROFS superblock.
 pub(super) fn erofs_uuid(device: &Path) -> io::Result<Option<Uuid>> {
-    let mut superblock = [0; EROFS_UUID.end];
-    match File::open(device)?.read_exact_at(&mut superblock, EROFS_SUPERBLOCK) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(error) => return Err(error),
-    }
-    let magic = u32::from_le_bytes(superblock[..4].try_into().expect("four bytes"));
+    let Some(superblock) = read_superblock::<{ EROFS_UUID.end }>(device, EROFS_SUPERBLOCK)? else {
+        return Ok(None);
+    };
+    let magic = u32::from_le_bytes(
+        superblock[EROFS_MAGIC_RANGE]
+            .try_into()
+            .expect("the magic number is four bytes"),
+    );
     if magic != EROFS_MAGIC {
         return Ok(None);
     }
@@ -331,12 +334,10 @@ pub(super) fn erofs_uuid(device: &Path) -> io::Result<Option<Uuid>> {
 /// from its superblock's feature flags, and reads nothing else, or returns `None` if the device
 /// holds no ext4 superblock.
 pub(super) fn ext4_features(device: &Path) -> io::Result<Option<Ext4Features>> {
-    let mut superblock = [0; EXT4_INCOMPAT_RANGE.end];
-    match File::open(device)?.read_exact_at(&mut superblock, EXT4_SUPERBLOCK) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(error) => return Err(error),
-    }
+    let Some(superblock) = read_superblock::<{ EXT4_INCOMPAT_RANGE.end }>(device, EXT4_SUPERBLOCK)?
+    else {
+        return Ok(None);
+    };
     let magic = u16::from_le_bytes(
         superblock[EXT4_MAGIC_RANGE]
             .try_into()
@@ -356,6 +357,18 @@ pub(super) fn ext4_features(device: &Path) -> io::Result<Option<Ext4Features>> {
         journal: flags(EXT4_COMPAT_RANGE) & EXT4_HAS_JOURNAL != 0,
         recovery: flags(EXT4_INCOMPAT_RANGE) & EXT4_NEEDS_RECOVERY != 0,
     }))
+}
+
+/// Reads the first `N` bytes of the superblock at byte `offset` of the block device `device`, or
+/// returns `None` if the device ends before them, since a device too short for a superblock holds
+/// no file system that has one.
+fn read_superblock<const N: usize>(device: &Path, offset: u64) -> io::Result<Option<[u8; N]>> {
+    let mut superblock = [0; N];
+    match File::open(device)?.read_exact_at(&mut superblock, offset) {
+        Ok(()) => Ok(Some(superblock)),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
