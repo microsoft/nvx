@@ -648,7 +648,7 @@ impl VmConfig {
             }
         }
         let console = self.console_backend(runtime, endpoint, console_endpoint)?;
-        let mut arguments = self.device_arguments()?;
+        let mut arguments = self.device_arguments(false)?;
         let capture = self.boot.as_ref().and_then(|boot| boot.capture.as_ref());
         arguments.extend(boot_arguments(
             runtime.hypervisor,
@@ -718,7 +718,7 @@ impl VmConfig {
                 ));
             }
         }
-        let mut arguments = config.device_arguments()?;
+        let mut arguments = config.device_arguments(true)?;
         if let Some(at) = arguments.iter().position(|argument| argument == "--net") {
             arguments.splice(at..at + 2, ["--restore-network-policy".into()]);
         }
@@ -775,7 +775,7 @@ impl VmConfig {
     /// refuses but for the room that the arguments take.
     fn cold_arguments(&self) -> Result<Vec<OsString>> {
         let command_line = self.control_kernel_command_line()?;
-        let mut arguments = self.device_arguments()?;
+        let mut arguments = self.device_arguments(false)?;
         let capture = self.boot.as_ref().and_then(|boot| boot.capture.as_ref());
         arguments.extend([
             "--memory".into(),
@@ -821,12 +821,14 @@ impl VmConfig {
     }
 
     /// Refuses the block paths of a layered root that OpenVMM's `--microvm-sandbox-block` cannot
-    /// take as the root's raw images, as a cold boot and a restore render them alike: a path that
+    /// take as the root's raw images, which a cold boot and a `restore` render alike: a path that
     /// is not Unicode, that OpenVMM's disk syntax cannot hold literally, or whose extension selects
-    /// a non-raw backend. A blockless root has none.
+    /// a non-raw backend. A restore makes every block snapshot-capable, so it also refuses a
+    /// read-only image whose extension is a lowercase `iso`, which OpenVMM attaches raw only on a
+    /// cold boot. A blockless root has none.
     ///
     /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported).
-    pub(in crate::host) fn check_block_paths(&self) -> Result<()> {
+    pub(in crate::host) fn check_block_paths(&self, restore: bool) -> Result<()> {
         let RootConfig::Layered(root) = &self.root else {
             return Ok(());
         };
@@ -845,13 +847,14 @@ impl VmConfig {
             }
             let shown = path.display().to_string();
             reject_disk_path(path, &shown)?;
-            reject_container_backend(path, &shown, writable, true)?;
+            reject_container_backend(path, &shown, writable || restore, true)?;
         }
         Ok(())
     }
 
-    /// Renders only the configuration's devices; no runtime or output name is needed.
-    fn device_arguments(&self) -> Result<Vec<OsString>> {
+    /// Renders only the configuration's devices, for a `restore` or a cold boot; no runtime or
+    /// output name is needed.
+    fn device_arguments(&self, restore: bool) -> Result<Vec<OsString>> {
         let capture = self.boot.as_ref().and_then(|boot| boot.capture.as_ref());
         let mut arguments = vec![
             "--machine".into(),
@@ -864,7 +867,7 @@ impl VmConfig {
                 .to_string()
                 .into(),
         ];
-        self.check_block_paths()?;
+        self.check_block_paths(restore)?;
         if let RootConfig::Layered(root) = &self.root {
             let mut image = OsString::from("distro:file:");
             image.push(&root.image);
@@ -1315,11 +1318,13 @@ pub(in crate::host) fn reject_disk_path(path: &Path, shown: &str) -> Result<()> 
 /// Extensions for which every affected OpenVMM flow selects a container backend.
 const CONTAINER_EXTENSIONS: [&str; 3] = ["vhd", "vhdx", "vmgs"];
 
-/// Refuses a block path when OpenVMM would not attach it as the requested raw image.
+/// Refuses a block path when OpenVMM would not attach it as the requested raw image: one whose
+/// extension selects a container backend, `.iso` with `reject_iso`, which OpenVMM attaches raw
+/// only to a read-only block that is not snapshot-capable, and `.vmdk` with `reject_vmdk`.
 fn reject_container_backend(
     path: &Path,
     shown: &str,
-    writable: bool,
+    reject_iso: bool,
     reject_vmdk: bool,
 ) -> Result<()> {
     let name = path.file_name().map(|name| name.to_string_lossy());
@@ -1329,7 +1334,7 @@ fn reject_container_backend(
     };
     if CONTAINER_EXTENSIONS.contains(&extension)
         || (reject_vmdk && extension == "vmdk")
-        || (writable && extension == "iso")
+        || (reject_iso && extension == "iso")
     {
         return Err(Error::unsupported(format!(
             "disk paths ending in .{extension} are unsupported, since OpenVMM would not attach \

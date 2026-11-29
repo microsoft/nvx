@@ -1216,7 +1216,10 @@ of NVX, not a process that writes the image on its own.
 Images are raw: OpenVMM attaches a file's bytes as they are, and would choose a
 container format by a file's extension, which the checks of a launch refuse, so
 a caller whose images use a container format, such as a fixed VHD, stages a raw
-file. Staging and the checks read no content of the images.
+file. A restore also refuses a read-only image whose extension is a lowercase
+`iso`, which OpenVMM attaches raw to a cold boot but refuses for a restore's
+blocks, all of which are snapshot-capable. Staging and the checks read no
+content of the images.
 
 `nvx sandbox provision` records the scratch image's binding under
 `scratch_binding` in `config.json`, at the image's resolved path, and `start`

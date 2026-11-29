@@ -1023,14 +1023,14 @@ fn read_record(record: &str) -> Result<Config> {
 /// A cold start renders that part as [`VmConfig::check_command_line_unreserved`] checks it,
 /// whatever the names of its runtime and output files. The restore that starts a restored sandbox
 /// renders no kernel command line, and the NIC of its snapshot rather than the configuration's, so
-/// only the block paths of its root, which it renders as a cold start does, are checked, as
-/// [`VmConfig::check_block_paths`] checks them.
+/// only the block paths of its root are checked, as [`VmConfig::check_block_paths`] checks them
+/// for a restore.
 pub(super) fn check_record(record: &str) -> Result {
     let config = read_record(record)?;
     let vm_config = config.vm_config()?;
     check_command_line(&config, &vm_config)?;
     match config.source()? {
-        Some(_) => vm_config.check_block_paths(),
+        Some(_) => vm_config.check_block_paths(true),
         None => vm_config.check_command_line_unreserved(),
     }
     .map_err(error_with_cause)
