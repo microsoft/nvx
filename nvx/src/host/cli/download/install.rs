@@ -638,7 +638,12 @@ fn sibling(path: &Path, token: &str, purpose: &str) -> PathBuf {
 fn make_executable(path: &Path) -> Result {
     use std::os::unix::fs::PermissionsExt;
 
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+    /// The mode of an installed executable, `rwxr-xr-x`: the current user may write it, and every
+    /// user may read and run it, as the executable that a local build puts in its place under the
+    /// usual umask of 022.
+    const EXECUTABLE_MODE: u32 = 0o755;
+
+    fs::set_permissions(path, fs::Permissions::from_mode(EXECUTABLE_MODE))
         .map_err(|error| io_error(ErrorCode::Io, &error, path))
 }
 
