@@ -117,3 +117,20 @@ fn errors_keep_the_codes_of_library_errors() {
     assert_eq!(Exit::Interrupted.code(), None);
     assert_eq!(Exit::Status(3).code(), None);
 }
+
+#[test]
+fn warnings_name_failures_by_their_messages_on_one_line() {
+    assert_eq!(
+        Exit::error(ErrorCode::Protocol, "managed control session is closed").to_string(),
+        "managed control session is closed"
+    );
+    assert_eq!(
+        Exit::error(ErrorCode::Io, "cannot remove /tmp/\nvm").to_string(),
+        "cannot remove /tmp/\\nvm"
+    );
+    assert_eq!(
+        Exit::EndpointClosed.to_string(),
+        "managed control endpoint closed"
+    );
+    assert_eq!(Exit::Interrupted.to_string(), "Interrupted");
+}

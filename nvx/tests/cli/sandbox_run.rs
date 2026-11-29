@@ -572,7 +572,9 @@ fn a_run_waits_for_a_vm_whose_endpoint_closes_as_it_stops() {
     assert_ran(&root, &before, &outcome, 0, "once\n");
     assert_eq!(
         outcome.stderr(),
-        format!("warning: managed guest shutdown failed: EndpointClosed{LINE_END}"),
+        format!(
+            "warning: managed guest shutdown failed: managed control endpoint closed{LINE_END}"
+        ),
         "{}",
         outcome.describe()
     );
@@ -581,6 +583,34 @@ fn a_run_waits_for_a_vm_whose_endpoint_closes_as_it_stops() {
         HYPERVISOR,
         ("run", "success", 0),
         NO_NETWORK,
+    );
+}
+
+/// A run whose workload outlives `--timeout` fails with `timed-out`, after a warning that names,
+/// by its message, why the run could not ask the guest to shut down: the timeout closed the
+/// control session. `--timeout` also bounds startup, so it gives the fake time to attach.
+#[test]
+fn a_run_whose_workload_outlives_its_timeout_names_its_failures_by_their_messages() {
+    let root = Root::new();
+    let before = root.snapshot();
+    let outcome = root.nvx(&sandbox_run(&[
+        "--entrypoint",
+        "/bin/sh",
+        "--arg=-c",
+        "--arg",
+        "sleep 60000",
+        "--timeout",
+        IGNORED_STOP_TIMEOUT_SECS,
+    ]));
+    assert_ran(&root, &before, &outcome, 1, "");
+    assert_eq!(
+        outcome.stderr(),
+        format!(
+            "warning: managed guest shutdown failed: managed control session is \
+             closed{LINE_END}error[timed-out]: managed control response timed out{LINE_END}"
+        ),
+        "{}",
+        outcome.describe()
     );
 }
 

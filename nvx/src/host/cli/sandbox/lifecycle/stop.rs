@@ -64,9 +64,7 @@ pub(crate) fn stop(state_path: &str, artifacts: &Artifacts<'_>, timeout: f64) ->
     let (outcome, stopped) = stop_verified(&saved, &process, timeout)?;
     lock.clear_runtime()?;
     if let Err(error) = requested {
-        output::print_stderr(&format!(
-            "warning: managed guest shutdown failed: {error:?}"
-        ));
+        output::print_stderr(&format!("warning: managed guest shutdown failed: {error}"));
     }
     if outcome == StopOutcome::Forced {
         output::print_stderr("warning: OpenVMM was forcibly terminated after managed stop");
