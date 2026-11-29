@@ -83,7 +83,8 @@ use self::guest_path::depth;
 pub use self::guest_path::guest_path;
 use self::guest_path::guest_source;
 pub(crate) use self::guest_path::within;
-pub(crate) use self::host_path::{canonicalize, is_reparse_point};
+pub(crate) use self::host_path::canonicalize;
+pub(in crate::host) use self::host_path::is_reparse_point;
 #[cfg(feature = "cli")]
 use self::host_path::{identity, relative_text};
 #[cfg(feature = "cli")]
