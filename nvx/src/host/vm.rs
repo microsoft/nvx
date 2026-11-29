@@ -335,9 +335,14 @@ impl Prepared {
                     })?;
                 let gateway = crate::net::guest_gateway(&nic.guest_network.to_string())
                     .ok_or_else(|| Error::unsupported("the prepared NIC has no gateway"))?;
-                // OpenVMM embeds every microVM NIC's IPv4 identity in fd00::/96.
-                let ipv6_gateway =
-                    std::net::Ipv6Addr::from((0xfd00_u128 << 112) | u128::from(u32::from(gateway)));
+                /// The unique local prefix `fd00::/96` in whose last 32 bits OpenVMM embeds a
+                /// microVM NIC's IPv4 identity to derive its IPv6 identity, as OpenVMM's
+                /// `MICROVM_IPV6_PREFIX` does, so the IPv6 gateway is the IPv4 gateway in it.
+                const MICROVM_IPV6_PREFIX: std::net::Ipv6Addr =
+                    std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0);
+                let ipv6_gateway = std::net::Ipv6Addr::from(
+                    u128::from(MICROVM_IPV6_PREFIX) | u128::from(gateway.to_bits()),
+                );
                 let dns = network::dns_server(&policy.policy, gateway, Some(ipv6_gateway))?;
                 Some(policy.policy.activation_network(gateway, dns))
             }
