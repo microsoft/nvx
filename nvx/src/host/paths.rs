@@ -21,6 +21,14 @@
 //!   the verbatim path names the object, as for a name that ends in a period or a space.
 //!   [`resolve_with`] resolves a path in the same way with another canonical form of the existing
 //!   paths, as the export planner resolves the host paths of shares and of their policies.
+//! - [`resolve_to_create`] resolves a path as [`resolve`] does, for a caller that creates the
+//!   missing directories that it names, as `provision` creates a sandbox's state directory. On
+//!   Windows, it spells each missing component as Win32 names the directory that a path creates
+//!   through it: without the trailing periods and spaces that Win32 drops from the last name of a
+//!   path, and not at all if nothing else remains, unless the resolved path keeps the verbatim
+//!   prefix, through which Win32 drops nothing. A path below the directory would otherwise keep
+//!   them, which Win32 drops from no other name but for a single trailing period, and name no
+//!   directory, as `box \config.json` names none once `box ` has created `box`.
 //! - [`is_named`] compares a file name with the name that the CLI expects, as the host's file
 //!   systems compare names: on Windows, whose file names ignore case, in any case, of letters
 //!   beyond ASCII too, and exactly elsewhere.
@@ -32,6 +40,8 @@
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::io;
+#[cfg(all(feature = "cli", windows))]
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, MAIN_SEPARATOR_STR, Path, PathBuf, Prefix};
 
 #[cfg(all(feature = "cli", windows))]
@@ -149,9 +159,37 @@ fn drive(path: &Path) -> Option<u8> {
 /// exist, and as [`text`] fails for a resolved path that is not valid Unicode.
 #[cfg(feature = "cli")]
 pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
-    let resolved = resolve_with(path, &|path| {
-        std::fs::canonicalize(path).map(without_verbatim_prefix)
-    })?;
+    resolve_canonical(path, Missing::Spelled)
+}
+
+/// Returns `path` resolved as [`resolve`] resolves it, for a caller that creates the missing
+/// directories that it names, each spelled as the host creates it, as the module describes.
+///
+/// Fails as [`resolve`] fails.
+#[cfg(feature = "cli")]
+pub(crate) fn resolve_to_create(path: &Path) -> io::Result<PathBuf> {
+    resolve_canonical(path, Missing::Created)
+}
+
+/// How a resolution spells a component of a path that names no object.
+#[cfg(feature = "cli")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Missing {
+    /// As the path spells it, as [`resolve`] and [`resolve_with`] keep it.
+    Spelled,
+    /// As the host names the directory that the path creates, as [`resolve_to_create`] spells it.
+    Created,
+}
+
+/// Returns `path` resolved with [`std::fs::canonicalize`], as [`resolve`] and
+/// [`resolve_to_create`] resolve it, with its missing components spelled as `missing` says.
+#[cfg(feature = "cli")]
+fn resolve_canonical(path: &Path, missing: Missing) -> io::Result<PathBuf> {
+    let resolved = resolve_missing(
+        path,
+        &|path| std::fs::canonicalize(path).map(without_verbatim_prefix),
+        missing,
+    )?;
     text(&resolved)?;
     Ok(resolved)
 }
@@ -166,6 +204,17 @@ pub(crate) fn resolve(path: &Path) -> io::Result<PathBuf> {
 pub(in crate::host) fn resolve_with(
     path: &Path,
     canonicalize: &dyn Fn(&Path) -> io::Result<PathBuf>,
+) -> io::Result<PathBuf> {
+    resolve_missing(path, canonicalize, Missing::Spelled)
+}
+
+/// Implements [`resolve_with`], with each component of `path` that names no object spelled as
+/// `spelling` says.
+#[cfg(feature = "cli")]
+fn resolve_missing(
+    path: &Path,
+    canonicalize: &dyn Fn(&Path) -> io::Result<PathBuf>,
+    spelling: Missing,
 ) -> io::Result<PathBuf> {
     let absolute = absolute(path)?;
     let mut existing = absolute.as_path();
@@ -188,7 +237,10 @@ pub(in crate::host) fn resolve_with(
                                 }
                                 resolved.pop();
                             } else {
-                                resolved = candidate;
+                                resolved = match spelling {
+                                    Missing::Spelled => candidate,
+                                    Missing::Created => created(&resolved, *component),
+                                };
                             }
                         }
                         Err(error) => return Err(error),
@@ -208,6 +260,41 @@ pub(in crate::host) fn resolve_with(
             Err(error) => return Err(error),
         }
     }
+}
+
+/// Returns `parent` and `component`, a component that names no object below `parent`, spelled as
+/// the host names the directory that the path creates, as [`resolve_to_create`] spells it. On
+/// Windows, Win32 normalizes a path without a verbatim prefix, and drops the trailing periods and
+/// spaces of its last name, so the component loses them, and is left out if nothing else remains.
+/// Through a verbatim path, which Win32 does not normalize, and on other hosts, it stays as it is.
+#[cfg(feature = "cli")]
+fn created(parent: &Path, component: Component<'_>) -> PathBuf {
+    #[cfg(windows)]
+    if let Component::Normal(name) = component
+        && !is_verbatim(parent)
+    {
+        let units: Vec<u16> = name.encode_wide().collect();
+        let kept = units
+            .iter()
+            .rposition(|&unit| unit != u16::from(b'.') && unit != u16::from(b' '))
+            .map_or(0, |last| last + 1);
+        if kept == 0 {
+            return parent.to_path_buf();
+        }
+        let name = OsString::from_wide(&units[..kept]);
+        return appended(parent, std::iter::once(Component::Normal(&name)));
+    }
+    appended(parent, std::iter::once(component))
+}
+
+/// Returns whether `path` starts with a verbatim prefix, `\\?\`, through which Win32 takes names as
+/// they are.
+#[cfg(all(feature = "cli", windows))]
+fn is_verbatim(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix)) if prefix.kind().is_verbatim()
+    )
 }
 
 /// Returns `path`, which [`std::fs::canonicalize`] gave, without its verbatim prefix, unless only

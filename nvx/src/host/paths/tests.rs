@@ -176,6 +176,54 @@ fn resolution_keeps_the_verbatim_path_that_alone_names_the_object() {
 
 #[cfg(feature = "cli")]
 #[test]
+fn resolution_to_create_spells_missing_directories_as_the_host_creates_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = resolve(directory.path()).unwrap();
+    // Each path, the path that `resolve` keeps for it, and the directory that Win32 creates
+    // through it: Win32 drops the trailing periods and spaces of the last name of a path, and of
+    // no other name but for a single period, where other hosts keep them.
+    for (spelled, kept, windows) in [
+        ("fresh ", "fresh ", "fresh"),
+        ("dots..", "dots..", "dots"),
+        ("both. ", "both. ", "both"),
+        ("mixed .", "mixed .", "mixed"),
+        ("single.", "single.", "single"),
+        ("nested /child ", "nested /child ", "nested/child"),
+        ("missing/...", "missing/...", "missing"),
+        ("gone/../state ", "state ", "state"),
+    ] {
+        let path = root.join(native(spelled));
+        let created = root.join(native(if cfg!(windows) { windows } else { kept }));
+        assert_eq!(
+            resolve(&path).unwrap(),
+            root.join(native(kept)),
+            "{spelled:?}"
+        );
+        assert_eq!(resolve_to_create(&path).unwrap(), created, "{spelled:?}");
+        // Once the directory exists, the path names it, as each later command resolves it.
+        fs::create_dir_all(&created).unwrap();
+        assert_eq!(resolve(&path).unwrap(), created, "{spelled:?}");
+        assert_eq!(resolve_to_create(&path).unwrap(), created, "{spelled:?}");
+    }
+}
+
+#[cfg(all(feature = "cli", windows))]
+#[test]
+fn resolution_to_create_keeps_the_names_below_a_verbatim_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let verbatim = fs::canonicalize(directory.path()).unwrap();
+    // Only the verbatim path names a directory whose name ends in a period, and Win32 creates
+    // the names below it as they are.
+    let dotted = PathBuf::from(format!(r"{}\work.", verbatim.display()));
+    fs::create_dir(&dotted).unwrap();
+    let child = dotted.join("child ");
+    assert_eq!(resolve_to_create(&child).unwrap(), child);
+    fs::create_dir(&child).unwrap();
+    assert_eq!(resolve_to_create(&child).unwrap(), child);
+}
+
+#[cfg(feature = "cli")]
+#[test]
 fn resolution_cancels_missing_directories_before_parent_components() {
     let directory = tempfile::tempdir().unwrap();
     let root = resolve(directory.path()).unwrap();

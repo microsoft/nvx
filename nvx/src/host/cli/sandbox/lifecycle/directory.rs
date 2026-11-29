@@ -89,10 +89,12 @@ pub(crate) fn prepare_state_directory(path: &str) -> Result<PathBuf> {
 /// that OpenVMM can take the sockets that each start of its sandbox gives it there, as `start`
 /// checks them: the control socket, and the restore-ready socket of a sandbox that `restores` its
 /// snapshot, as one that `snapshot restore` provisions does. The check and the creation take one
-/// resolution of `path`, so that the directory that it creates is the one that it checked. It
-/// must then be a directory and not a symbolic link.
+/// resolution of `path`, so that the directory that it creates is the one that it checked, with
+/// its missing directories spelled as the host creates them, as [`paths::resolve_to_create`]
+/// spells them, so that it is also the one whose files the sandbox's store names. It must then be
+/// a directory and not a symbolic link.
 pub(crate) fn provision_state_directory(path: &str, restores: bool) -> Result<PathBuf> {
-    let resolved = paths::resolve(Path::new(path)).map_err(Exit::from_os_error)?;
+    let resolved = paths::resolve_to_create(Path::new(path)).map_err(Exit::from_os_error)?;
     check_sockets(&resolved, false, restores).map_err(error_with_cause)?;
     create_state_directory(&resolved)?;
     plain_directory(resolved)
