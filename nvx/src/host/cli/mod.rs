@@ -36,8 +36,11 @@
 //! name, such as `nvx run`, with one of the `argument-*` codes, and exit with status 2, as
 //! `argparse` does. Help prints the usage and every option of the parser, and exits with status 0.
 //! Each error is one line: a line break in a value that its message names, such as a path, prints
-//! as `\n` or `\r`. Ctrl-C prints `Interrupted` and exits with status 130. Text ends its lines as
-//! Python's `print` ends them: `\r\n` on Windows, and `\n` elsewhere.
+//! as `\n` or `\r`. A warning names a failure that does not end the command by its message, in
+//! which a line break prints so too, as in
+//! `warning: managed guest shutdown failed: managed control endpoint closed`. Ctrl-C prints
+//! `Interrupted` and exits with status 130. Text ends its lines as Python's `print` ends them:
+//! `\r\n` on Windows, and `\n` elsewhere.
 
 mod args;
 mod artifacts;
@@ -59,6 +62,7 @@ mod store;
 
 use std::borrow::Cow;
 use std::ffi::OsString;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -265,6 +269,23 @@ impl Exit {
                 130
             }
             Self::Status(status) => status,
+        }
+    }
+}
+
+/// Writes what a warning says of the end after its colon, as in `warning: managed guest shutdown
+/// failed: managed control endpoint closed`: the message of an error or a usage error, on one line,
+/// as [`Exit::report`] prints it after the code, `Interrupted` for Ctrl-C, as `report` prints it,
+/// the status of an exit with a status, and `help` for the help.
+impl fmt::Display for Exit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Error { .. } | Self::EndpointClosed | Self::Usage { .. } => {
+                formatter.write_str(&one_line(self.message().unwrap_or_default()))
+            }
+            Self::Help(_) => formatter.write_str("help"),
+            Self::Interrupted => formatter.write_str("Interrupted"),
+            Self::Status(status) => write!(formatter, "exit status {status}"),
         }
     }
 }

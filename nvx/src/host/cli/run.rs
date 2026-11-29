@@ -1269,7 +1269,7 @@ fn run_cold(
         .map_err(error_with_cause)?;
         cleanup = true;
         if let Some(error) = graceful_error {
-            output::print_stderr(&format!("VM graceful stop failed: {error:?}"));
+            output::print_stderr(&format!("VM graceful stop failed: {error}"));
         }
         if let Some(report) = &options.outcome_report
             && let Err(error) = copy_openvmm_outcome(&launched.outputs.outcome, report)
@@ -1300,7 +1300,7 @@ fn run_cold(
     })();
     if cleanup && let Err(error) = remove_vm_directory(&vm_dir) {
         output::print_stderr(&format!(
-            "cannot remove the temporary VM directory {}: {error:?}",
+            "cannot remove the temporary VM directory {}: {error}",
             vm_dir.path().display()
         ));
         if result.is_ok() || matches!(result, Err(Exit::Status(0))) {

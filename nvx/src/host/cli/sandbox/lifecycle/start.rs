@@ -325,7 +325,7 @@ fn launch_locked(
                         match session.stop(timeout) {
                             Ok(()) => stopping = true,
                             Err(error) => output::print_stderr(&format!(
-                                "warning: startup guest shutdown failed: {error:?}"
+                                "warning: startup guest shutdown failed: {error}"
                             )),
                         }
                     }
@@ -937,9 +937,7 @@ pub(crate) fn run(
             && !matches!(error, Exit::Interrupted)
         {
             end_line();
-            output::print_stderr(&format!(
-                "warning: managed guest shutdown failed: {error:?}"
-            ));
+            output::print_stderr(&format!("warning: managed guest shutdown failed: {error}"));
         }
         if !started {
             let report = stopped.report.map_err(error_with_cause)?;
@@ -955,7 +953,7 @@ pub(crate) fn run(
     if cleanup && let Err(error) = remove_vm_directory(&dir) {
         end_line();
         output::print_stderr(&format!(
-            "warning: cannot remove the temporary VM directory {}: {error:?}",
+            "warning: cannot remove the temporary VM directory {}: {error}",
             dir.path().display()
         ));
     }
