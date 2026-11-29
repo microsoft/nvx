@@ -366,6 +366,37 @@ fn state_directory_resolution_cancels_a_missing_parent() {
     assert!(!root.path.join("provisioned").exists());
 }
 
+#[cfg(windows)]
+#[test]
+fn provision_takes_the_state_directory_that_windows_creates() {
+    // Win32 creates a directory without the trailing periods and spaces of its name, and keeps
+    // them in the names of the paths below it, so provision records the sandbox in the directory
+    // that it creates, to which start, stop, and deprovision resolve the path as it is spelled,
+    // rather than wait out its timeout for a lock below a directory that does not exist.
+    let root = Root::new();
+    for (spelled, created) in [
+        ("fresh ", "fresh"),
+        ("dots..", "dots"),
+        ("both. ", "both"),
+        ("nested /child ", "nested/child"),
+    ] {
+        let mut arguments = provision(&root, spelled, "");
+        arguments.extend(["--timeout".to_owned(), "5".to_owned()]);
+        let output = run(&root, &arguments);
+        assert!(
+            output.status.success(),
+            "{spelled:?}: {}",
+            text(&output.stderr)
+        );
+        assert!(
+            root.path.join(created).join("config.json").is_file(),
+            "{spelled:?}"
+        );
+        cycle(&root, spelled);
+        assert!(!root.path.join(created).exists(), "{spelled:?}");
+    }
+}
+
 #[test]
 fn a_sandbox_whose_configuration_names_another_layer_role_does_not_start() {
     // The typed record takes one image, not additional named layers. Injecting another role is

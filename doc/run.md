@@ -1790,6 +1790,12 @@ delimiters. `start` refuses any other with `error[unsupported]`, and so
 sandbox, a state directory whose resolved path holds a comma or an equals sign,
 or is longer than 94 bytes, or than 88 for a sandbox of `snapshot restore`.
 
+On Windows, which creates a directory without the trailing periods and spaces
+of its name, `provision` names each directory of the state directory's path
+that it creates as Windows creates it: `--state-dir "C:\sandboxes\box "`
+provisions the sandbox in `C:\sandboxes\box`, to which each later command
+resolves the same path.
+
 `provision` refuses, with `error[unsupported]` and before it creates the state
 directory, a configuration that every `start` of the sandbox would refuse, as
 `run` refuses it before it launches OpenVMM: a `--cmdline` that holds a

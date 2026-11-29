@@ -1693,7 +1693,11 @@ before them.
   refuses a state directory in which OpenVMM could not take the sockets of the
   sandbox's starts, which each `start` would refuse: one whose resolved path
   gives `control.sock`, or the `restore-ready.sock` of a sandbox of
-  `snapshot restore`, 108 bytes or more, or holds `,` or `=`. `start` launches
+  `snapshot restore`, 108 bytes or more, or holds `,` or `=`. On Windows, which
+  creates a directory without the trailing periods and spaces of its name, it
+  names the new directories of the state directory's path as Windows creates
+  them, so that `--state-dir "C:\sandboxes\box "` provisions the sandbox in
+  `C:\sandboxes\box`, where each later command finds it. `start` launches
   OpenVMM detached with the managed lifecycle, passes it a fresh capability
   through its standard input, and waits until the guest answers. `exec` runs a
   workload, streams its own standard input to it, until that ends, and the
