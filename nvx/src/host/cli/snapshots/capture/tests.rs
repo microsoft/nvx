@@ -387,6 +387,49 @@ fn a_capture_refuses_a_hypervisor_that_this_host_cannot_run_before_it_creates_it
     assert!(!fixture.root.path().join("store").exists());
 }
 
+/// Captures `snapshot` with the fixture's fake VMM into the store that `store_dir` names.
+fn capture_into(fixture: &Fixture, snapshot: &str, store_dir: &Path) {
+    let mut options = fixture.options(snapshot);
+    options.store_dir = store_dir.to_str().unwrap().to_owned();
+    options.timeout = 20;
+    capture(&options, &runtime(fixture.root.path()), |prepared| {
+        Ok(fake_spawn(fixture.root.path(), prepared, "publish"))
+    })
+    .unwrap();
+}
+
+/// A capture resolves its `--store-dir` as the CLI resolves the other host paths that it creates:
+/// a `..` after a missing directory cancels that directory, on Linux as on Windows, so
+/// `missing/../store` names `store`, where the capture publishes without creating `missing`.
+#[test]
+fn a_capture_cancels_a_missing_directory_before_a_dotdot_of_its_store_dir() {
+    let fixture = Fixture::new();
+    let missing = fixture.root.path().join("missing");
+    capture_into(&fixture, "cancelled", &missing.join("..").join("store"));
+    assert!(!missing.exists());
+    let store = fixture.store();
+    let held = store
+        .lock(&name("cancelled"), Deadline::after(10.0))
+        .unwrap();
+    assert!(held.open().is_ok());
+}
+
+/// A capture resolves a link of its `--store-dir` to the store that the link names, as
+/// `snapshot restore` resolves its own `--store-dir`, and publishes there.
+#[test]
+fn a_capture_publishes_into_the_store_that_a_link_of_its_store_dir_names() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let alias = fixture.root.path().join("alias");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(store.root.dir(), &alias).unwrap();
+    #[cfg(windows)]
+    crate::host::tests::junction(&alias, store.root.dir());
+    capture_into(&fixture, "linked", &alias);
+    let held = store.lock(&name("linked"), Deadline::after(10.0)).unwrap();
+    assert!(held.open().is_ok());
+}
+
 #[test]
 fn a_capture_with_net_gives_its_vm_a_deny_all_nic_which_its_snapshot_keeps() {
     let fixture = Fixture::new();

@@ -421,10 +421,12 @@ nvx/target/release/nvx snapshot capture baseline \
 
 Use `mshv` on Linux/MSHV or `whp` on Windows; a hypervisor that this host's
 operating system cannot run fails with `unsupported` before the store is
-created. The store's parent must exist; the store and its capture VM are
-private to the current user. Capture uses the identified OpenVMM, kernel and
-Alpine initramfs already installed in the artifact root, without downloading
-substitutes or accepting `NVX_OPENVMM` overrides.
+created. `--store-dir` resolves as it does for `snapshot restore`: a `..` after
+a missing directory cancels that directory, so `missing/../store` names
+`store`, and a link names its target. The store's parent must exist; the store
+and its capture VM are private to the current user. Capture uses the identified
+OpenVMM, kernel and Alpine initramfs already installed in the artifact root,
+without downloading substitutes or accepting `NVX_OPENVMM` overrides.
 
 The VM boots with `nvx_sandbox=1` and no workload or layered root. Its sparse
 placeholder image is at most `--image-capacity-mib` (1024 by default), and its

@@ -1394,7 +1394,11 @@ which take many options, name them `[OPTIONS]`, as in
 names the parser after the usage, as in `nvx run: error[CODE]: MESSAGE`.
 
 `snapshot capture NAME --store-dir PATH` captures a blockless VM before any
-layered root or workload exists. It journals the launch before spawning,
+layered root or workload exists. It resolves `PATH` by the rules of the
+[sandbox input contract](#sandbox-input-contract) for host paths, as
+`provision` resolves a new state directory and `snapshot restore` its own
+`--store-dir`, so `missing/../store` names `store` and a link names its
+target. It journals the launch before spawning,
 requests capture through authenticated NVXC, and requires that VM's timely
 exit before finishing and publishing exactly the strict snapshot's three
 entries. With `--net IPV4/PREFIX`, the VM has a NIC at that address under the

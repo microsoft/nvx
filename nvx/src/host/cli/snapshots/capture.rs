@@ -23,6 +23,7 @@ use crate::host::config::{
     NetworkConfig, RootConfig, VmConfig,
 };
 use crate::host::network::{Access, NetworkPolicy};
+use crate::host::paths;
 use crate::host::process::{Exited, KILL_TIMEOUT, Process};
 use crate::host::runtime::{LaunchOptions, Runtime};
 use crate::host::sandbox::LOGICAL_BLOCK_SIZE;
@@ -183,7 +184,7 @@ pub(in crate::host::cli) fn parse(arguments: &[String]) -> Result<(Options, Vec<
 pub(in crate::host::cli) fn run(root: Option<&str>, options: Options) -> Result {
     check_hypervisor(options.hypervisor)?;
     {
-        let store = Store::create(Path::new(&options.store_dir))?;
+        let store = create_store(&options)?;
         let deadline = Deadline::after(f64::from(options.timeout));
         let _lock = store.root.lock(deadline)?;
         remove_capture(&store, deadline)?;
@@ -207,13 +208,25 @@ pub(in crate::host::cli) fn run(root: Option<&str>, options: Options) -> Result 
     output::print_stdout("Snapshot captured").map_err(Exit::from_os_error)
 }
 
+/// Creates the store that `--store-dir` names, or opens it if it exists, where the option resolves
+/// as `provision` resolves the state directory that it creates, with [`paths::resolve_to_create`]:
+/// a `..` after a missing directory cancels that directory, and a link names its target, as
+/// `snapshot restore` resolves its `--store-dir`. A path that does not resolve fails as an I/O
+/// error that names it.
+fn create_store(options: &Options) -> Result<Store> {
+    let path = Path::new(&options.store_dir);
+    let store =
+        paths::resolve_to_create(path).map_err(|error| io_error(ErrorCode::Io, &error, path))?;
+    Store::create(&store)
+}
+
 /// Runs a single launch. The spawn callback consumes exactly the journaled preparation.
 fn capture(
     options: &Options,
     runtime: &Runtime,
     spawn: impl FnOnce(Prepared) -> crate::Result<Process>,
 ) -> Result {
-    let store = Store::create(Path::new(&options.store_dir))?;
+    let store = create_store(options)?;
     let deadline = Deadline::after(f64::from(options.timeout));
     // This persistent outer lock protects removal of the inner VM directory and its lock file.
     let _capture_lock = store.root.lock(deadline)?;
