@@ -123,10 +123,11 @@ fn set_private(path: &Path) -> Result {
     }
 }
 
-/// Returns `path` resolved, as [`paths::resolve`] resolves it, as text.
+/// Returns `path` resolved, as [`paths::resolve`] resolves it, as text. A `path` that cannot be
+/// resolved fails with its I/O error, which names it.
 fn resolved(path: &Path) -> Result<String> {
     path_string(path)?;
-    path_string(&paths::resolve(path).map_err(Exit::from_os_error)?)
+    path_string(&paths::resolve(path).map_err(|error| io_error(ErrorCode::Io, &error, path))?)
 }
 
 /// Refuses the workload of a sandbox: an `entrypoint` that is not an absolute path or that holds

@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 use crate::harness::mode;
 use crate::harness::{
     Content, FOREIGN_HYPERVISOR, FOREIGN_HYPERVISOR_REFUSAL, HYPERVISOR, Hosts, LAYER, OPENVMM,
-    Outcome, PROVENANCE, Root, SCRATCH, UUID, canonical, entries, in_parallel, is_hex, json,
+    Outcome, PROVENANCE, Root, SCRATCH, UNRESOLVABLE, UNRESOLVABLE_QUOTED, UUID, canonical,
+    entries, in_parallel, is_hex, json,
 };
 use crate::openvmm::{
     NO_NETWORK, NetworkPolicy, Options, WORKLOAD, assert_endpoint, assert_opened_distro,
@@ -1700,6 +1701,20 @@ fn not_a_directory(root: &Root) {
     assert_eq!(root.snapshot(), before);
 }
 
+/// Every operation fails for a state directory that the host cannot resolve with the I/O error of
+/// its resolution, which names the directory, and creates nothing.
+fn unresolvable_state_directory(root: &Root) {
+    let before = root.snapshot();
+    let mut outcomes = vec![root.nvx(&provision(UNRESOLVABLE, &[]))];
+    for operation in ["start", "exec", "stop", "deprovision"] {
+        outcomes.push(root.nvx(&sandbox::<&str>(operation, UNRESOLVABLE, &[])));
+    }
+    for outcome in &outcomes {
+        assert_refused(root, outcome, "io", &[&format!("{UNRESOLVABLE_QUOTED}: ")]);
+    }
+    assert_eq!(root.snapshot(), before);
+}
+
 /// Deprovision removes the files of NVX, but keeps a state directory that holds another, which it
 /// names.
 fn foreign_file(root: &Root) {
@@ -1839,7 +1854,7 @@ fn concurrent_starts(root: &Root) {
 type Refusal = (&'static str, fn(&Root));
 
 /// The refusals of the lifecycle operations.
-const REFUSALS: [Refusal; 11] = [
+const REFUSALS: [Refusal; 12] = [
     ("operations without a sandbox", operations_without_a_sandbox),
     (
         "refusals of a running sandbox",
@@ -1850,6 +1865,7 @@ const REFUSALS: [Refusal; 11] = [
     ("malformed configuration", malformed_configuration),
     ("unusable guest RAM", unusable_guest_ram),
     ("not a directory", not_a_directory),
+    ("unresolvable state directory", unresolvable_state_directory),
     ("foreign file", foreign_file),
     (
         "dry runs of lifecycle operations",

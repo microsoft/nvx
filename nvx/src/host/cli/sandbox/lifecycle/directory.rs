@@ -80,9 +80,11 @@ fn already_exists() -> std::io::Error {
 }
 
 /// Resolves the state directory at `path`, as `_prepare_state_directory` does. It must be a
-/// directory and not a symbolic link.
+/// directory and not a symbolic link. A `path` that cannot be resolved fails with its I/O error,
+/// which names it, as [`os_error`] does.
 pub(crate) fn prepare_state_directory(path: &str) -> Result<PathBuf> {
-    plain_directory(paths::resolve(Path::new(path)).map_err(Exit::from_os_error)?)
+    let path = Path::new(path);
+    plain_directory(paths::resolve(path).map_err(|error| os_error(&error, path))?)
 }
 
 /// Resolves the state directory at `path` and creates it, as provision does, once it has checked
@@ -92,9 +94,11 @@ pub(crate) fn prepare_state_directory(path: &str) -> Result<PathBuf> {
 /// resolution of `path`, so that the directory that it creates is the one that it checked, with
 /// its missing directories spelled as the host creates them, as [`paths::resolve_to_create`]
 /// spells them, so that it is also the one whose files the sandbox's store names. It must then be
-/// a directory and not a symbolic link.
+/// a directory and not a symbolic link. A `path` that cannot be resolved fails as in
+/// [`prepare_state_directory`].
 pub(crate) fn provision_state_directory(path: &str, restores: bool) -> Result<PathBuf> {
-    let resolved = paths::resolve_to_create(Path::new(path)).map_err(Exit::from_os_error)?;
+    let path = Path::new(path);
+    let resolved = paths::resolve_to_create(path).map_err(|error| os_error(&error, path))?;
     check_sockets(&resolved, false, restores).map_err(error_with_cause)?;
     create_state_directory(&resolved)?;
     plain_directory(resolved)
