@@ -45,7 +45,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use self::git::Git;
-use self::github::{Failure, GitHub};
+use self::github::{FORBIDDEN, Failure, GitHub, UNAUTHORIZED};
 use self::install::{Installed, Mode};
 use self::lock::DownloadLock;
 use super::args::{Parser, Receiver, Spec, Syntax, choice};
@@ -374,7 +374,7 @@ fn find<R: Releases>(
     let releases = connect(token)?;
     let rejected = match search(commits, history, &releases, platform, report) {
         Ok(asset) => return Ok((asset, releases)),
-        Err(Failure::Http(401 | 403, error)) if authenticated => error,
+        Err(Failure::Http(UNAUTHORIZED | FORBIDDEN, error)) if authenticated => error,
         Err(failure) => return Err(failure.into()),
     };
     output::print_stderr(&format!(
@@ -482,13 +482,16 @@ fn token() -> Option<String> {
 /// Returns `size` bytes as `format_size` of `nvx.py` wrote them, such as `258.4 MiB`.
 fn size_text(size: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
-    if size < 1024 {
+    /// The factor between consecutive units of `UNITS`, whose IEC binary prefixes (IEC 80000-13)
+    /// each stand for 2^10 of the one before.
+    const UNIT_FACTOR: u32 = 1024;
+    if size < u64::from(UNIT_FACTOR) {
         return format!("{size} B");
     }
     let mut value = size as f64;
     let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
+    while value >= f64::from(UNIT_FACTOR) && unit < UNITS.len() - 1 {
+        value /= f64::from(UNIT_FACTOR);
         unit += 1;
     }
     format!("{value:.1} {}", UNITS[unit])
@@ -519,8 +522,12 @@ impl Staging {
         let builder = {
             use std::os::unix::fs::DirBuilderExt;
 
+            /// The mode of the directory: the current user alone may read, write, or enter it,
+            /// since it holds GitHub's responses and the package before the download checks them.
+            const MODE: u32 = 0o700;
+
             let mut builder = fs::DirBuilder::new();
-            builder.mode(0o700);
+            builder.mode(MODE);
             builder
         };
         #[cfg(not(unix))]

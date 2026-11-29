@@ -53,10 +53,10 @@ const SUCCESSFUL: Range<u16> = 200..300;
 /// [`GitHub::get`] follows.
 const REDIRECTION: Range<u16> = 300..400;
 /// HTTP 401 Unauthorized (RFC 9110, section 15.5.2): GitHub rejected the token.
-const UNAUTHORIZED: u16 = 401;
+pub(super) const UNAUTHORIZED: u16 = 401;
 /// HTTP 403 Forbidden (RFC 9110, section 15.5.4): the token lacks access, or the rate limit is
 /// exhausted.
-const FORBIDDEN: u16 = 403;
+pub(super) const FORBIDDEN: u16 = 403;
 /// HTTP 404 Not Found (RFC 9110, section 15.5.5): GitHub answers it for a missing release, and
 /// for a repository that the request cannot read.
 const NOT_FOUND: u16 = 404;
