@@ -11,10 +11,10 @@ use std::path::Path;
 use nix::sys::stat::Mode;
 use nix::unistd::Uid;
 
-use super::{GROUP_AND_OTHER_BITS, STORE_DIR_MODE};
+use super::STORE_DIR_MODE;
 #[cfg(feature = "cli")]
 use crate::host::sys;
-use crate::host::sys::Errno;
+use crate::host::sys::{Errno, GROUP_AND_OTHER_BITS};
 
 /// Creates the directory `path` of a sandbox store with mode 0700, or checks that an existing one
 /// is private to the current user, as [`check_store_dir`] does, and returns why it is not, if it
