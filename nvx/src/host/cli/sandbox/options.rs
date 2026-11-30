@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use crate::ErrorCode;
-use crate::host::cli::args::{Parser, Receiver, Spec, Syntax, choice, integer};
+use crate::host::cli::args::{Parser, Receiver, Spec, Syntax, choice, integer, invalid_choice};
 use crate::host::cli::cpu_profile;
 use crate::host::cli::network::{NativeRules, NetworkOptions};
 use crate::host::cli::{Exit, Result};
@@ -142,8 +142,8 @@ const UPPERS: [&str; 2] = [RootUpper::Scratch.as_str(), RootUpper::Ram.as_str()]
 const LAYER_FORMATS: [&str; 2] = ["erofs", "gpt"];
 /// The choices of `--hypervisor`.
 pub(in crate::host::cli) const HYPERVISORS: [&str; 4] = ["auto", "whp", "kvm", "mshv"];
-/// The choices of `--mount-owner`.
-pub(in crate::host::cli) const MOUNT_OWNERS: [&str; 2] = ["vmm", "caller"];
+/// The owners that `--mount-owner` chooses from, in the order in which usage messages list them.
+const MOUNT_OWNERS: [MountOwner; 2] = [MountOwner::Vmm, MountOwner::Caller];
 /// The most MiB of guest RAM that `--memory-mib` and the memory options of `run` take: the most
 /// whose count of bytes fits in 64 bits, as OpenVMM reads a size of RAM.
 pub(in crate::host::cli) const MAX_MEMORY_MIB: u64 = u64::MAX / MIB;
@@ -156,6 +156,14 @@ fn seconds(value: &str) -> std::result::Result<f64, String> {
         .ok()
         .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
         .ok_or_else(|| format!("expected a finite number of seconds greater than 0, not {value:?}"))
+}
+
+/// Returns the owner whose name `value` equals among the choices of `--mount-owner`.
+pub(in crate::host::cli) fn mount_owner(value: &str) -> std::result::Result<MountOwner, String> {
+    MOUNT_OWNERS
+        .into_iter()
+        .find(|owner| owner.as_str() == value)
+        .ok_or_else(|| invalid_choice(value, &MOUNT_OWNERS.map(MountOwner::as_str)))
 }
 
 /// The options of `nvx sandbox`, which parse with the defaults of the former
@@ -371,12 +379,7 @@ impl Receiver for Options {
                     path: text(),
                 });
             }
-            "--mount-owner" => {
-                self.mount_owner = Some(match choice(&text(), &MOUNT_OWNERS)? {
-                    "caller" => MountOwner::Caller,
-                    _ => MountOwner::Vmm,
-                });
-            }
+            "--mount-owner" => self.mount_owner = Some(mount_owner(&text())?),
             "--outcome-report" => self.outcome_report = Some(text()),
             "--cmdline" => self.cmdline = text(),
             "--dry-run" => self.dry_run = true,
