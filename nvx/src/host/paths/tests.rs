@@ -181,7 +181,10 @@ fn resolution_to_create_spells_missing_directories_as_the_host_creates_them() {
     let root = resolve(directory.path()).unwrap();
     // Each path, the path that `resolve` keeps for it, and the directory that Win32 creates
     // through it: Win32 drops the trailing periods and spaces of the last name of a path, and of
-    // no other name but for a single period, where other hosts keep them.
+    // no other name but for a single period, where other hosts keep them. A `..` cancels a name
+    // that Win32 leaves out whole, as it cancels any other, so that only a path that climbs above
+    // the missing directories reaches `shared` beside them.
+    fs::create_dir(root.join("shared")).unwrap();
     for (spelled, kept, windows) in [
         ("fresh ", "fresh ", "fresh"),
         ("dots..", "dots..", "dots"),
@@ -191,6 +194,10 @@ fn resolution_to_create_spells_missing_directories_as_the_host_creates_them() {
         ("nested /child ", "nested /child ", "nested/child"),
         ("missing/...", "missing/...", "missing"),
         ("gone/../state ", "state ", "state"),
+        ("lost/.../../shared", "lost/shared", "lost/shared"),
+        ("blank/ /../shared", "blank/shared", "blank/shared"),
+        ("deep/.../child/../../shared", "deep/shared", "deep/shared"),
+        ("out/in/.../../../shared", "out/shared", "out/shared"),
     ] {
         let path = root.join(native(spelled));
         let created = root.join(native(if cfg!(windows) { windows } else { kept }));
