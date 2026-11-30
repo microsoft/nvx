@@ -21,6 +21,24 @@ fn exec_wait_defaults_to_sixty_seconds_and_uses_timeout_number_rules() {
     }
 }
 
+/// `--mount-owner` takes exactly the name of each owner, and refuses any other value with the
+/// owners as choices.
+#[test]
+fn the_mount_owner_is_exactly_the_name_of_an_owner() {
+    use crate::host::sandbox::mount::MountOwner;
+
+    assert_eq!(mount_owner("vmm"), Ok(MountOwner::Vmm));
+    assert_eq!(mount_owner("caller"), Ok(MountOwner::Caller));
+    for value in ["", "VMM", "Caller", "root", "vmm ", "caller,vmm"] {
+        assert_eq!(
+            mount_owner(value),
+            Err(format!(
+                "invalid choice: {value:?} (choose from \"vmm\", \"caller\")"
+            )),
+        );
+    }
+}
+
 #[test]
 fn the_upper_is_scratch_or_ram() {
     let upper = |value: &str| {

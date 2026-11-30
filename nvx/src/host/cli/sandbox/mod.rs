@@ -45,7 +45,7 @@ pub(super) use self::lifecycle::remove_abandoned_vm_directories;
 pub(super) use self::lifecycle::{copy_openvmm_outcome, validate_outcome_destination};
 pub(super) use self::options::sandbox_network;
 pub(super) use self::options::{
-    HYPERVISORS, MAX_MEMORY_MIB, MOUNT_OWNERS, OPTIONS, check_hypervisor, hypervisor, parse,
+    HYPERVISORS, MAX_MEMORY_MIB, OPTIONS, check_hypervisor, hypervisor, mount_owner, parse,
     path_text,
 };
 pub(crate) use self::options::{Options, path_string};

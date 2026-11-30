@@ -56,8 +56,8 @@ use super::download::{self, Hold};
 use super::network::{NativeRules, NetworkOptions};
 use super::output::ConsoleOutput;
 use super::sandbox::{
-    self, HYPERVISORS, MAX_MEMORY_MIB, MOUNT_OWNERS, check_hypervisor, copy_openvmm_outcome,
-    error_with_cause, export_tokens, hypervisor, path_string, path_text, sandbox_network,
+    self, HYPERVISORS, MAX_MEMORY_MIB, check_hypervisor, copy_openvmm_outcome, error_with_cause,
+    export_tokens, hypervisor, mount_owner, path_string, path_text, sandbox_network,
     validate_outcome_destination,
 };
 use super::session::{AttachmentCancellation, Session};
@@ -397,12 +397,7 @@ impl Receiver for Options {
             "--mount-deny" => self.policy_paths.push((PolicyKind::Denied, text())),
             "--mount-allow" => self.policy_paths.push((PolicyKind::Allowed, text())),
             "--mount-write" => self.policy_paths.push((PolicyKind::Writable, text())),
-            "--mount-owner" => {
-                self.mount_owner = Some(match choice(&text(), &MOUNT_OWNERS)? {
-                    "caller" => MountOwner::Caller,
-                    _ => MountOwner::Vmm,
-                });
-            }
+            "--mount-owner" => self.mount_owner = Some(mount_owner(&text())?),
             "--outcome-report" => self.outcome_report = Some(text()),
             "--cmdline" => self.cmdline = text(),
             "--restore-snapshot" => self.restore_snapshot = Some(text()),
