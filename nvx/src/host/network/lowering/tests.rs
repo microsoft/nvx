@@ -90,3 +90,13 @@ fn shared_addresses_are_merged_once() {
         assert_eq!(merged_intervals, merged, "{protocol:?}");
     }
 }
+
+#[test]
+fn port_numbers_lie_from_1_to_65535() {
+    assert_eq!(port_number(0_i128), None);
+    assert_eq!(port_number(1_i128), Some(1));
+    assert_eq!(port_number(65535_u64), Some(65535));
+    assert_eq!(port_number(65536_u64), None);
+    assert_eq!(port_number(-1_i128), None);
+    assert_eq!(port_number(i128::MAX), None);
+}

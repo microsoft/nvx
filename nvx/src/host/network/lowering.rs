@@ -100,6 +100,14 @@ pub(super) enum PortValue {
     Integer(i128),
 }
 
+/// Returns `value` as a port number if it is one, from 1 to 65535: port 0 names no port.
+pub(super) fn port_number<T>(value: T) -> Option<u16>
+where
+    u16: TryFrom<T>,
+{
+    u16::try_from(value).ok().filter(|&port| port != 0)
+}
+
 /// A rule of one action, as the compiler lowers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Rule {
@@ -183,9 +191,7 @@ pub(super) fn group_destinations(
 /// Checks the port `value` of the field `description`, as `_port` does.
 fn port(value: PortValue, description: &str) -> Result<u16> {
     match value {
-        PortValue::Integer(port) => u16::try_from(port)
-            .ok()
-            .filter(|&port| port != 0)
+        PortValue::Integer(port) => port_number(port)
             .ok_or_else(|| invalid(format!("{description} must be between 1 and 65535"))),
     }
 }

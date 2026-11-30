@@ -248,10 +248,7 @@ fn port_value(value: &Value, description: &str) -> Result<u16> {
         return Err(not_integer());
     };
     if let Some(port) = number.as_u64() {
-        return u16::try_from(port)
-            .ok()
-            .filter(|&port| port != 0)
-            .ok_or_else(out_of_range);
+        return super::lowering::port_number(port).ok_or_else(out_of_range);
     }
     // `serde_json` reads an integer beyond 64 bits as a double, which is out of range either way,
     // as it reads a number with a fraction or an exponent, or `-0`, which are not integers.
