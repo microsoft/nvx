@@ -756,7 +756,7 @@ class PythonRuleTests(unittest.TestCase):
             ("from unittest.mock import patch\n", False),
             ("import pytest\n", False),
             ("import doctest\n", False),
-            ("import test_nvx_tools\n", False),
+            ("import test_nvx_ci_setup\n", False),
             ("from powershell_testing import run_powershell\n", False),
             ("from nvx_tools.guest_binaries import test_guest_binaries\n", True),
             ("def f(:\n", False),

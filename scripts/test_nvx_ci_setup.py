@@ -1,0 +1,1462 @@
+#!/usr/bin/env python3
+# pyright: reportPrivateUsage=false
+
+import http.server
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from typing import cast
+
+import yaml
+
+sys.path.insert(0, str(Path(__file__).parent))
+import nvx  # noqa: E402
+from nvx_tools import (  # noqa: E402
+    ci,
+)
+from nvx_tools.build_constants import (  # noqa: E402
+    BuildConstants,
+    GuestRustBuildConstants,
+    OpenVMMBuildConstants,
+    ReleaseBuildConstants,
+)
+from nvx_tools_testing import (
+    composite_action_script as _composite_action_script,
+)
+from nvx_tools_testing import (
+    composite_action_step as _composite_action_step,
+)
+from nvx_tools_testing import workflow_job as _workflow_job
+from nvx_tools_testing import workflow_step as _workflow_step
+from nvx_tools_testing import yaml_field as _yaml_field
+from powershell_testing import run_powershell  # noqa: E402
+
+
+def _yaml_uses(node: yaml.Node | None) -> list[yaml.Node]:
+    """Return the value node of every `uses` key in a composed workflow or
+    action."""
+    if isinstance(node, yaml.MappingNode):
+        uses: list[yaml.Node] = []
+        for key, child in cast(list[tuple[yaml.Node, yaml.Node]], node.value):
+            if isinstance(key, yaml.ScalarNode) and key.value == "uses":
+                uses.append(child)
+            else:
+                uses.extend(_yaml_uses(child))
+        return uses
+    if isinstance(node, yaml.SequenceNode):
+        children = cast(list[yaml.Node], node.value)
+        return [use for child in children for use in _yaml_uses(child)]
+    return []
+
+
+def _action_references() -> list[tuple[str, str, str]]:
+    """Return the location, reference, and trailing comment of every `uses`
+    value of the workflows and actions under .github/. YAML drops comments,
+    so the comment is the rest of the source line after the value."""
+    root = BuildConstants.REPO_ROOT
+    references: list[tuple[str, str, str]] = []
+    for path in sorted(
+        path
+        for pattern in ("*.yml", "*.yaml")
+        for path in (root / ".github").rglob(pattern)
+    ):
+        text = path.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        for node in _yaml_uses(yaml.SafeLoader(text).get_single_node()):
+            location = f"{path.relative_to(root).as_posix()}:{node.start_mark.line + 1}"
+            if not isinstance(node, yaml.ScalarNode):
+                raise AssertionError(f"{location}: uses: is not a scalar")
+            end = node.end_mark
+            references.append(
+                (location, str(node.value), lines[end.line][end.column :])
+            )
+    return references
+
+
+class CiConfigurationTests(unittest.TestCase):
+    def test_dependabot_covers_independent_dependencies_only(self):
+        root = BuildConstants.REPO_ROOT
+        configuration = yaml.safe_load(
+            (root / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+        )
+        entries = configuration["updates"]
+        ecosystems = {entry["package-ecosystem"]: entry for entry in entries}
+        self.assertEqual(len(entries), 3)
+        self.assertEqual(set(ecosystems), {"github-actions", "pip", "cargo"})
+
+        actions = ecosystems["github-actions"]
+        directories = actions["directories"]
+        self.assertIn("/", directories)
+        covered_actions = {
+            path.relative_to(root).as_posix()
+            for directory in directories
+            if directory != "/"
+            for path in root.glob(directory.lstrip("/"))
+            if path.is_dir()
+        }
+        expected_actions = {
+            path.parent.relative_to(root).as_posix()
+            for pattern in ("*/action.yml", "*/action.yaml")
+            for path in (root / ".github" / "actions").glob(pattern)
+        }
+        self.assertTrue(expected_actions)
+        self.assertEqual(covered_actions, expected_actions)
+        self.assertEqual(
+            set(ecosystems["pip"]["directories"]), {"/", "/scripts/setup/azure"}
+        )
+        cargo = ecosystems["cargo"]
+        self.assertEqual(cargo["directory"], "/nvx")
+        self.assertTrue((root / "nvx" / "Cargo.lock").is_file())
+        self.assertEqual(cargo["versioning-strategy"], "lockfile-only")
+
+    def test_dependabot_limits_routine_updates_without_grouping_major_updates(self):
+        configuration = yaml.safe_load(
+            (BuildConstants.REPO_ROOT / ".github" / "dependabot.yml").read_text(
+                encoding="utf-8"
+            )
+        )
+        entries = configuration["updates"]
+        self.assertEqual(sum(entry["open-pull-requests-limit"] for entry in entries), 3)
+        for entry in entries:
+            with self.subTest(ecosystem=entry["package-ecosystem"]):
+                self.assertEqual(entry["open-pull-requests-limit"], 1)
+                self.assertEqual(entry["schedule"]["interval"], "weekly")
+                self.assertEqual(entry["cooldown"], {"default-days": 7})
+                self.assertNotIn("target-branch", entry)
+                [group] = entry["groups"].values()
+                self.assertEqual(group["applies-to"], "version-updates")
+                self.assertEqual(group["patterns"], ["*"])
+                self.assertEqual(set(group["update-types"]), {"minor", "patch"})
+
+    def test_crate_checks_run_on_every_os(self):
+        workflow = (
+            BuildConstants.REPO_ROOT / ".github" / "workflows" / "ci.yml"
+        ).read_text(encoding="utf-8")
+        definition = _workflow_job(workflow, "nvx")
+        self.assertIn("os: [ubuntu-latest, windows-latest]", definition)
+        self.assertIn("uses: ./.github/actions/check-nvx", definition)
+        self.assertEqual(ci.REQUIRED_CI_RESULT_ENVIRONMENTS["nvx"], "NVX_RESULT")
+
+    def test_nvx_builds_and_checks_every_guest_binary_for_musl(self):
+        crate = BuildConstants.REPO_ROOT / "nvx"
+        action = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "check-nvx"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+        manifest = (crate / "Cargo.toml").read_text(encoding="utf-8")
+        guest_binaries = set(
+            re.findall(
+                r'^\[\[bin\]\]\nname = "([^"]+)"\npath = "[^"]+"\n'
+                r'required-features = \["guest"\]$',
+                manifest,
+                re.MULTILINE,
+            )
+        )
+        self.assertIn("nvx-exit", guest_binaries)
+        lint_and_test = "Lint and test the guest binaries"
+        build_and_check = "Build and check the guest binaries"
+        check = _composite_action_step(action, lint_and_test)
+        build = _composite_action_step(action, build_and_check)
+        for step in (check, build):
+            self.assertIn("if: runner.os == 'Linux'", step)
+            # nvx.py owns the Cargo and rustup commands, which developers reuse.
+            self.assertNotIn("cargo ", step)
+            self.assertNotIn("rustup", step)
+        self.assertIn(
+            "python3 scripts/nvx.py check-guest-binaries "
+            '--toolchain "${{ steps.toolchains.outputs.toolchain }}"',
+            " ".join(check.split()),
+        )
+        # The check adds the musl target that the build needs.
+        self.assertLess(
+            action.index(f"- name: {lint_and_test}"),
+            action.index(f"- name: {build_and_check}"),
+        )
+        self.assertEqual(set(GuestRustBuildConstants.BINARIES), guest_binaries)
+        for name in guest_binaries:
+            module = name.removeprefix("nvx-").replace("-", "_")
+            root = (crate / "src" / "bin" / f"{name}.rs").read_text(encoding="utf-8")
+            with self.subTest(binary=name):
+                # Every guest binary runs the main of its nvx::guest module.
+                self.assertIn(f"nvx::guest::{module}::main()", root)
+        self.assertIn(
+            'python3 ../scripts/nvx.py build-guest-binaries --output "${directory}"',
+            build,
+        )
+        self.assertIn(
+            'python3 ../scripts/nvx.py test-guest-binaries --binaries "${directory}"',
+            build,
+        )
+
+    def test_flowey_downloads_use_retrying_curl(self):
+        action = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "setup-curl"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+        windows_shim = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "setup-curl"
+            / "curl-shim.rs"
+        ).read_text(encoding="utf-8")
+        workflow = (
+            BuildConstants.REPO_ROOT / ".github" / "workflows" / "ci.yml"
+        ).read_text(encoding="utf-8")
+        microvm_workflow = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "workflows"
+            / "run-nvx-microvm-tests.yml"
+        ).read_text(encoding="utf-8")
+        build_action = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "build-openvmm"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+
+        for option in (
+            "--retry 5",
+            "--retry-all-errors",
+            "--retry-delay 2",
+            "--retry-max-time 90",
+        ):
+            self.assertEqual(action.count(option), 1)
+        for argument in (
+            '"--retry"',
+            '"5"',
+            '"--retry-all-errors"',
+            '"--retry-delay"',
+            '"2"',
+            '"--retry-max-time"',
+            '"90"',
+        ):
+            self.assertIn(argument, windows_shim)
+        self.assertIn('system_curl="${NVX_SYSTEM_CURL:-$(command -v curl)}"', action)
+        self.assertIn("Get-Command curl.exe", action)
+        self.assertIn('Join-Path $ShimDirectory "curl.exe"', action)
+        self.assertIn("Get-Command rustc.exe", action)
+        self.assertNotIn("curl.cmd", action)
+        # Every job that runs flowey retries its curl downloads: the OpenVMM
+        # binary builds, through build-openvmm, and the microVM tests. No job
+        # of ci.yml runs flowey itself, since OpenVMM's own CI runs its tests.
+        self.assertNotIn("uses: ./.github/actions/setup-curl", workflow)
+        self.assertEqual(
+            microvm_workflow.count("uses: ./.github/actions/setup-curl"),
+            1,
+        )
+        self.assertIn("uses: ./.github/actions/setup-curl", build_action)
+
+    @unittest.skipUnless(os.name == "nt", "Windows-specific curl resolution")
+    def test_windows_curl_shim_retries_http_500(self):
+        rustc = shutil.which("rustc")
+        system_curl = shutil.which("curl.exe")
+        if rustc is None or system_curl is None:
+            self.fail("Windows curl shim test requires rustc and curl.exe")
+
+        class RetryHandler(http.server.BaseHTTPRequestHandler):
+            request_count = 0
+
+            def do_GET(self) -> None:
+                type(self).request_count += 1
+                if type(self).request_count == 1:
+                    self.send_error(http.HTTPStatus.INTERNAL_SERVER_ERROR)
+                    return
+                body = b"ok"
+                self.send_response(http.HTTPStatus.OK)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RetryHandler)
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                shim = Path(directory) / "curl.exe"
+                shim_source = (
+                    BuildConstants.REPO_ROOT
+                    / ".github"
+                    / "actions"
+                    / "setup-curl"
+                    / "curl-shim.rs"
+                )
+                subprocess.run(
+                    [
+                        rustc,
+                        "--edition=2021",
+                        "-C",
+                        "opt-level=s",
+                        "-o",
+                        os.fspath(shim),
+                        os.fspath(shim_source),
+                    ],
+                    check=True,
+                )
+                environment = os.environ.copy()
+                environment["NVX_SYSTEM_CURL"] = system_curl
+                environment["PATH"] = directory + os.pathsep + environment["PATH"]
+                port = server.server_address[1]
+                result = subprocess.run(
+                    [
+                        os.fspath(shim),
+                        "--fail",
+                        "-L",
+                        f"http://127.0.0.1:{port}/asset",
+                    ],
+                    check=False,
+                    capture_output=True,
+                    env=environment,
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            server_thread.join(timeout=5)
+
+        self.assertFalse(
+            server_thread.is_alive(),
+            "HTTP test server did not stop within 5 seconds",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+        self.assertEqual(result.stdout, b"ok")
+        self.assertEqual(RetryHandler.request_count, 2)
+
+    def test_backend_workflow_runner_roles_are_exclusive(self):
+        workflows = BuildConstants.REPO_ROOT / ".github" / "workflows"
+        platform_jobs = {"platform-kvm", "platform-mshv", "platform-whp"}
+        observed_platform_jobs: set[str] = set()
+        observed_general_jobs: set[str] = set()
+
+        for path in sorted(workflows.glob("*.yml")):
+            parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job_name, job in parsed.get("jobs", {}).items():
+                selectors: list[list[str]] = []
+                runs_on = job.get("runs-on")
+                if isinstance(runs_on, list):
+                    selectors.append(cast(list[str], runs_on))
+                runner_input = job.get("with", {}).get("runner")
+                if isinstance(runner_input, str) and runner_input.startswith("["):
+                    selectors.append(json.loads(runner_input))
+                for leg in job.get("strategy", {}).get("matrix", {}).get("include", []):
+                    runner = leg.get("runner")
+                    if isinstance(runner, str) and runner.startswith("["):
+                        selectors.append(json.loads(runner))
+
+                for labels in selectors:
+                    backends = {"kvm", "mshv", "whp"} & set(labels)
+                    if not backends:
+                        continue
+                    with self.subTest(workflow=path.name, job=job_name, labels=labels):
+                        self.assertEqual(len(backends), 1)
+                        self.assertIn("self-hosted", labels)
+                        self.assertIn("virtual-machine", labels)
+                        if path.name == "ci.yml" and job_name in platform_jobs:
+                            observed_platform_jobs.add(job_name)
+                            self.assertEqual(
+                                job.get("uses"),
+                                "./.github/workflows/run-platform.yml",
+                            )
+                            self.assertIn("benchmark", labels)
+                            self.assertNotIn("general", labels)
+                        else:
+                            observed_general_jobs.add(f"{path.name}:{job_name}")
+                            self.assertIn("general", labels)
+                            self.assertNotIn("benchmark", labels)
+
+        self.assertEqual(observed_platform_jobs, platform_jobs)
+        self.assertTrue(observed_general_jobs)
+
+    def test_ci_validates_the_cli_once_per_os_after_checking_out_openvmm(self):
+        # The CLI tests read OpenVMM's pinned CPU profiles from the submodule,
+        # which a runner's workspace holds at the pinned revision only after
+        # the job checks it out. The tests do not depend on the backend, so
+        # one GitHub-hosted job per OS runs them instead of every hypervisor
+        # job, with the nvx that the build job of its OS hands over. No
+        # hypervisor job waits for them.
+        workflows = BuildConstants.REPO_ROOT / ".github" / "workflows"
+        workflow = (workflows / "ci.yml").read_text(encoding="utf-8")
+        self.assertEqual(ci.REQUIRED_CI_CLI_JOBS, ("nvx-cli-linux", "nvx-cli-windows"))
+        for job_name, runner, nvx_build in (
+            ("nvx-cli-linux", "ubuntu-latest", "build-nvx-linux-musl"),
+            ("nvx-cli-windows", "windows-latest", "build-nvx-windows-msvc"),
+        ):
+            with self.subTest(job=job_name):
+                job = _workflow_job(workflow, job_name)
+                self.assertIn(f"    runs-on: {runner}\n", job)
+                self.assertIn(f"    needs: [{nvx_build}]\n", job)
+                self.assertIn(
+                    "github.event.pull_request.head.repo.full_name "
+                    "== github.repository",
+                    job,
+                )
+                self.assertEqual(job.count("uses: ./.github/actions/validate-nvx"), 1)
+                for prerequisite in (
+                    "uses: ./.github/actions/checkout-openvmm",
+                    "uses: actions/setup-python@",
+                    "rustup toolchain install",
+                ):
+                    self.assertLess(
+                        job.index(prerequisite),
+                        job.index("uses: ./.github/actions/validate-nvx"),
+                    )
+                # The release that the self-hosted runners provide, and the
+                # Rust release that rust-toolchain.toml pins, with which the
+                # curl shim test and the comparisons of OpenVMM's data build.
+                self.assertIn('python-version: "3.12"', job)
+                self.assertIn("rust-toolchain.toml", job)
+                self.assertIn("--profile minimal --no-self-update", job)
+                # It hands nothing over: it tests the build of its OS.
+                self.assertNotIn("- name: Build nvx", job)
+                self.assertNotIn("uses: actions/upload-artifact", job)
+                self.assertIn(job_name, ci.REQUIRED_CI_RESULT_ENVIRONMENTS)
+
+        configurations = {
+            name: (workflows / name).read_text(encoding="utf-8")
+            for name in (
+                "ci.yml",
+                "build-openvmm-binary.yml",
+                "run-nvx-microvm-tests.yml",
+                "run-platform.yml",
+            )
+        }
+        self.assertEqual(
+            sum(
+                configuration.count("uses: ./.github/actions/validate-nvx")
+                for configuration in configurations.values()
+            ),
+            len(ci.REQUIRED_CI_CLI_JOBS),
+        )
+        # A hypervisor job waits for the nvx build that it uses, if any,
+        # but never for the CLI tests, so that it starts as soon as the build
+        # is handed over.
+        for job_name in (
+            *ci.REQUIRED_CI_MICROVM_TEST_JOBS,
+            *ci.REQUIRED_CI_MICROVM_DEBUG_JOBS,
+            *ci.REQUIRED_CI_MICROVM_DEBUG_PUSH_JOBS,
+            *ci.REQUIRED_CI_PLATFORM_JOBS,
+        ):
+            with self.subTest(job=job_name):
+                self.assertNotIn("nvx-cli", _workflow_job(workflow, job_name))
+        self.assertNotIn(
+            "nvx-cli", _workflow_job(workflow, ci.REQUIRED_CI_OPENVMM_CI_JOB)
+        )
+        for consumer in ("release", "performance-record", "required-status-check"):
+            job = _workflow_job(workflow, consumer)
+            for cli in ci.REQUIRED_CI_CLI_JOBS:
+                with self.subTest(consumer=consumer, cli=cli):
+                    self.assertIn(f"      - {cli}\n", job)
+                    if consumer != "required-status-check":
+                        self.assertIn(
+                            f"        needs.{cli}.result == 'success' &&\n", job
+                        )
+
+    def test_runner_setup_pins_and_validates_sccache(self):
+        workflow = (
+            BuildConstants.REPO_ROOT / ".github" / "workflows" / "ci.yml"
+        ).read_text(encoding="utf-8")
+        action = (
+            BuildConstants.REPO_ROOT / ".github" / "actions" / "sccache" / "action.yml"
+        ).read_text(encoding="utf-8")
+        validate_runner = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "validate-runner"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+        windows_setup = (
+            BuildConstants.REPO_ROOT / "scripts" / "setup" / "setup-windows-whp.ps1"
+        ).read_text(encoding="utf-8")
+        linux_setup = (
+            BuildConstants.REPO_ROOT / "scripts" / "setup" / "setup-linux.sh"
+        ).read_text(encoding="utf-8")
+        manifest = (
+            BuildConstants.REPO_ROOT / "scripts" / "setup" / "tool-versions.conf"
+        ).read_text(encoding="utf-8")
+
+        # The manifest pins sccache and its checksums, and both runner setups
+        # install that release; test_tool_versions.py checks the manifest.
+        self.assertRegex(manifest, r"(?m)^sccache\.version=[0-9]+\.[0-9]+\.[0-9]+$")
+        for platform in ("linux-x86_64", "windows-x86_64"):
+            self.assertRegex(
+                manifest,
+                rf"(?m)^sccache\.artifacts\.{platform}\.sha256=[0-9a-f]{{64}}$",
+            )
+        self.assertIn("\n    tool_manifest_artifact sccache\n", linux_setup)
+        self.assertIn(
+            '\n$sccacheRelease = Get-ToolArtifact $ToolManifest "sccache" $ToolPlatform\n',
+            windows_setup,
+        )
+        for configuration in (windows_setup, linux_setup):
+            self.assertIn("RUSTC_WRAPPER", configuration)
+            self.assertIn("CARGO_INCREMENTAL", configuration)
+            self.assertIn("SCCACHE_DIR", configuration)
+            self.assertIn("SCCACHE_CACHE_SIZE", configuration)
+        self.assertIn("sccache --zero-stats", action)
+        self.assertIn("sccache --show-stats", action)
+        self.assertIn("sccache --stop-server", action)
+        self.assertIn("SCCACHE_IDLE_TIMEOUT", action)
+        self.assertIn("sccache --version", validate_runner)
+        self.assertNotRegex(
+            workflow,
+            r"(?m)^\s+path: openvmm/target\s*$",
+        )
+        self.assertLess(
+            linux_setup.index('test -f "${runner_directory}/.runner"'),
+            linux_setup.index('test -w "$runner_sccache_dir"'),
+        )
+
+    def test_linux_unnamed_setup_defers_existing_runner_validation(self):
+        linux_setup = (
+            BuildConstants.REPO_ROOT / "scripts" / "setup" / "setup-linux.sh"
+        ).read_text(encoding="utf-8")
+        environment_check = linux_setup.split("check_runner_host() {\n", 1)[1].split(
+            "\n}\n", 1
+        )[0]
+        runner_checks = environment_check.split(
+            "    validate_runner_state_paths\n    validate_runner_work_paths\n", 1
+        )[1]
+        guard = 'if [ "$configure_runner" = false ] && [ "$check_only" = false ]; then'
+        self.assertIn(guard, runner_checks)
+        self.assertLess(
+            runner_checks.index(guard),
+            runner_checks.index('test -w "$runner_sccache_dir"'),
+        )
+        if os.name != "posix":
+            return
+
+        harness = (
+            "set -eu\n"
+            "runner_directory=/missing-runner\n"
+            "runner_sccache_dir=/missing-runner/_work/_sccache\n"
+            "validate_runner_state_paths() { echo state-checked; }\n"
+            "validate_runner_work_paths() { echo work-checked; }\n"
+            'run_as_root() { [ "$1" = test ] && [ "$2" = -f ]; }\n'
+            "check_runner_state() {\n"
+            "    validate_runner_state_paths\n"
+            "    validate_runner_work_paths\n"
+            f"{runner_checks}\n"
+            "}\n"
+        )
+        for configure_runner, check_only in (
+            ("false", "false"),
+            ("false", "true"),
+            ("true", "false"),
+        ):
+            with self.subTest(configure_runner=configure_runner, check_only=check_only):
+                result = subprocess.run(
+                    [
+                        "sh",
+                        "-c",
+                        harness + f"{configure_runner=}\n{check_only=}\n"
+                        "check_runner_state\n",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                self.assertEqual(
+                    result.returncode == 0,
+                    configure_runner == check_only == "false",
+                    result.stderr,
+                )
+                if result.returncode == 0:
+                    self.assertIn("state-checked", result.stdout)
+                    self.assertIn("work-checked", result.stdout)
+
+    def test_linux_setup_installs_openvmm_perl_modules(self):
+        configuration = (
+            BuildConstants.REPO_ROOT / "scripts" / "setup" / "setup-linux.sh"
+        ).read_text(encoding="utf-8")
+
+        for package in (
+            "perl-FindBin",
+            "perl-IPC-Cmd",
+            "perl-Time-Piece",
+            "perl-lib",
+        ):
+            self.assertIn(package, configuration)
+
+    def test_windows_runner_requires_inbox_pcat_firmware(self):
+        windows_setup = (
+            BuildConstants.REPO_ROOT / "scripts" / "setup" / "setup-windows-whp.ps1"
+        ).read_text(encoding="utf-8")
+        validate_runner = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "validate-runner"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn('"Microsoft-Hyper-V"', windows_setup)
+        for configuration in (windows_setup, validate_runner):
+            for firmware in (
+                "vmfirmwarepcat.dll",
+                "vmfirmware.dll",
+                "VmEmulatedDevices.dll",
+            ):
+                self.assertIn(firmware, configuration)
+
+    def test_linux_runners_report_the_invariant_tsc_as_evidence(self):
+        validate_runner = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "validate-runner"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+        linux_setup = (
+            BuildConstants.REPO_ROOT / "scripts" / "setup" / "setup-linux.sh"
+        ).read_text(encoding="utf-8")
+
+        # Neither CI nor provisioning rejects a host without an invariant
+        # TSC: the guest warp probe measures what its guests observe (#265).
+        step = validate_runner.split("    - name: Report host TSC\n", 1)[1]
+        step = step.split("\n\n    - name: ", 1)[0]
+        self.assertIn("      if: runner.os != 'Windows'\n", step)
+        check = "\n".join(
+            line.removeprefix("        ")
+            for line in step.split("      run: |\n", 1)[1].splitlines()
+        )
+        function = linux_setup.split("report_invariant_tsc() {\n", 1)[1]
+        function = "report_invariant_tsc() {\n" + function.split("\n}\n", 1)[0]
+        function += "\n}\n"
+        self.assertNotRegex(function, r"\bdie\b")
+        self.assertLess(
+            linux_setup.index("report_invariant_tsc /proc/cpuinfo\n"),
+            linux_setup.index('sudo -n true || die "passwordless sudo is required"'),
+        )
+        if os.name != "posix":
+            return
+
+        with tempfile.TemporaryDirectory() as temporary:
+            cpuinfo = Path(temporary) / "cpuinfo"
+            for flags, invariant in (
+                ("fpu tsc constant_tsc nonstop_tsc tsc_known_freq", True),
+                ("fpu tsc constant_tsc tsc_known_freq", False),
+                ("fpu tsc constant_tsc nonstop_tsc_x", False),
+            ):
+                cpuinfo.write_text(
+                    f"model name\t: Test CPU\nflags\t\t: {flags}\n",
+                    encoding="utf-8",
+                )
+                with self.subTest(flags=flags, check="validate-runner"):
+                    result = subprocess.run(
+                        ["bash", "-c", check.replace("/proc/cpuinfo", str(cpuinfo))],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("CPU: Test CPU", result.stdout)
+                    self.assertIn(
+                        "TSC flag nonstop_tsc: "
+                        + ("present" if invariant else "absent"),
+                        result.stdout,
+                    )
+                    self.assertEqual(
+                        "::notice::Runner host does not expose an invariant TSC"
+                        in result.stdout,
+                        not invariant,
+                    )
+                    self.assertNotIn("::error::", result.stdout + result.stderr)
+                with self.subTest(flags=flags, check="setup-linux"):
+                    result = subprocess.run(
+                        [
+                            "sh",
+                            "-c",
+                            f"set -eu\n{function}report_invariant_tsc '{cpuinfo}'\n",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(
+                        "warning: host does not expose an invariant TSC"
+                        in result.stderr,
+                        not invariant,
+                    )
+
+    def test_linux_runners_terminate_openvmm_left_by_earlier_jobs(self):
+        validate_runner = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "validate-runner"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+
+        # #768: a cancelled job's harness started OpenVMM after the runner's
+        # orphan cleanup had listed the job's processes, and the VM ran for
+        # eight days. The next job ends such a VM before it qualifies the
+        # host's time.
+        name = "Terminate OpenVMM left by earlier jobs"
+        self.assertLess(
+            validate_runner.index(f"    - name: {name}\n"),
+            validate_runner.index("    - name: Report host TSC\n"),
+        )
+        step = validate_runner.split(f"    - name: {name}\n", 1)[1]
+        step = step.split("\n\n", 1)[0]
+        self.assertIn("      if: runner.os != 'Windows'\n", step)
+        self.assertIn("      shell: bash\n", step)
+        script = "\n".join(
+            line.removeprefix("        ")
+            for line in step.split("      run: |\n", 1)[1].splitlines()
+        )
+        self.assertIn("\nname=openvmm\n", script)
+        if sys.platform != "linux":
+            return
+
+        with tempfile.TemporaryDirectory() as temporary:
+            # A uniquely named stand-in, so that the test never ends a real
+            # OpenVMM of the account that runs it: Python, through a link
+            # with the stand-in's name, since the kernel names a process after
+            # the file that it runs. A copy of sleep would not do: a
+            # multi-call coreutils, such as Ubuntu 26.04's, knows no program
+            # by that name.
+            stand_in = f"nvx-leak-{os.getpid() % 100000}"
+            executable = Path(temporary) / stand_in
+            executable.symlink_to(sys.executable)
+            sleeper = [str(executable), "-c", "import time; time.sleep(300)"]
+            check = script.replace("\nname=openvmm\n", f"\nname={stand_in}\n", 1)
+
+            def run(
+                environment: dict[str, str] | None = None,
+            ) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    ["bash", "-c", check],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                    env=environment,
+                )
+
+            # The second stand-in ignores SIGTERM, which leaves SIGKILL.
+            for command, status in (
+                (sleeper, -signal.SIGTERM),
+                (
+                    ["bash", "-c", f"trap '' TERM; exec {shlex.join(sleeper)}"],
+                    -signal.SIGKILL,
+                ),
+            ):
+                with self.subTest(status=status):
+                    leaked = subprocess.Popen(command)
+                    # Reap the stand-in as soon as it exits, as init reaps a
+                    # leaked VM.
+                    reaper = threading.Thread(target=leaked.wait, daemon=True)
+                    reaper.start()
+                    try:
+                        # bash execs the stand-in after Popen returns.
+                        comm = Path(f"/proc/{leaked.pid}/comm")
+                        deadline = time.monotonic() + 10
+                        while comm.read_text(encoding="utf-8").strip() != stand_in:
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(0.01)
+                        result = run()
+                        reaper.join(timeout=10)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn(
+                            f"::warning::Terminating OpenVMM process {leaked.pid}, "
+                            "started ",
+                            result.stdout,
+                        )
+                        self.assertIn(
+                            ", which an earlier job left running\n", result.stdout
+                        )
+                        self.assertIn(
+                            f"  command: {' '.join(sleeper)}\n", result.stdout
+                        )
+                        self.assertEqual(leaked.returncode, status)
+                    finally:
+                        if leaked.poll() is None:
+                            leaked.kill()
+                            leaked.wait()
+            # A zombie has already exited and its parent reaps it, and without
+            # a leftover process, the step says nothing.
+            zombie = subprocess.Popen(sleeper)
+            try:
+                zombie.kill()
+                stat = Path(f"/proc/{zombie.pid}/stat")
+                deadline = time.monotonic() + 10
+                while stat.read_text().rsplit(")", 1)[1].split()[0] != "Z":
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                result = run()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "")
+            finally:
+                zombie.wait()
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "")
+            # A failure to list the processes fails the step rather than
+            # passing as if none were left.
+            stubs = Path(temporary) / "stubs"
+            stubs.mkdir()
+            (stubs / "ps").write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
+            (stubs / "ps").chmod(0o755)
+            environment = dict(os.environ)
+            environment["PATH"] = f"{stubs}{os.pathsep}{environment['PATH']}"
+            self.assertNotEqual(run(environment).returncode, 0)
+
+    def test_linux_runners_remove_scratch_left_by_earlier_jobs(self):
+        validate_runner = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "validate-runner"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+
+        # #946: a harness that the runner's orphan cleanup killed left its
+        # scenario's scratch directory behind, and the ten Linux runners held
+        # 64 of them. The next job removes the account's harness directories,
+        # once it has ended the OpenVMM processes that could still use them.
+        name = "Remove scratch left by earlier jobs"
+        self.assertLess(
+            validate_runner.index(
+                "    - name: Terminate OpenVMM left by earlier jobs\n"
+            ),
+            validate_runner.index(f"    - name: {name}\n"),
+        )
+        self.assertLess(
+            validate_runner.index(f"    - name: {name}\n"),
+            validate_runner.index("    - name: Report host TSC\n"),
+        )
+        step = validate_runner.split(f"    - name: {name}\n", 1)[1]
+        step = step.split("\n\n", 1)[0]
+        self.assertIn("      if: runner.os != 'Windows'\n", step)
+        self.assertIn("      shell: bash\n", step)
+        script = "\n".join(
+            line.removeprefix("        ")
+            for line in step.split("      run: |\n", 1)[1].splitlines()
+        )
+        temporary_line = (
+            "temporary=$(python3 -c 'import tempfile; print(tempfile.gettempdir())')\n"
+        )
+        self.assertIn(temporary_line, script)
+        # Each scratch directory that the harness creates in the temporary
+        # directory has a prefix that the step removes.
+        for module in (
+            "benchmark",
+            "managed_exec_tests",
+            "microvm_tests",
+            "sandbox_lifecycle_tests",
+            "sandbox_proxy_tests",
+        ):
+            source = (
+                BuildConstants.REPO_ROOT / "scripts" / "nvx_tools" / f"{module}.py"
+            ).read_text(encoding="utf-8")
+            calls = re.findall(
+                r"(?:TemporaryDirectory|mkdtemp)\((.*?)\)", source, re.DOTALL
+            )
+            self.assertTrue(calls, module)
+            for arguments in calls:
+                with self.subTest(module=module, arguments=arguments):
+                    self.assertRegex(arguments, r'^\s*prefix=f?"(nvx|openvmm)-')
+                    self.assertNotIn("dir=", arguments)
+        if sys.platform != "linux":
+            return
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            scratch = root / "tmp"
+            scratch.mkdir()
+            # The step never sees the temporary directory of this host.
+            check = script.replace(
+                temporary_line, f"temporary={shlex.quote(str(scratch))}\n", 1
+            )
+
+            def run(
+                environment: dict[str, str] | None = None,
+            ) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    ["bash", "-c", check],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                    env=environment,
+                )
+
+            left = [
+                scratch / "nvx-restore-downtime-duijv83o",
+                scratch / "openvmm-device-io-ep0lqoc8",
+            ]
+            for directory in left:
+                (directory / "snapshot").mkdir(parents=True)
+                (directory / "snapshot" / "memory.bin").write_bytes(bytes(16))
+            # A directory that even its owner can't empty as it is.
+            locked = left[0] / "locked"
+            locked.mkdir()
+            (locked / "file").write_text("locked", encoding="utf-8")
+            locked.chmod(0o500)
+            # Neither a file nor a link to a directory is a harness directory.
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "data").write_text("outside", encoding="utf-8")
+            other = scratch / "other-directory"
+            other.mkdir()
+            file = scratch / "nvx-file"
+            file.write_text("file", encoding="utf-8")
+            link = scratch / "nvx-link"
+            link.symlink_to(outside, target_is_directory=True)
+
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for directory in left:
+                self.assertFalse(directory.exists())
+                self.assertIn(
+                    f"::notice::Removing {directory}, last modified ", result.stdout
+                )
+            self.assertIn(", which an earlier job left behind\n", result.stdout)
+            self.assertNotIn("::warning::", result.stdout)
+            self.assertTrue(other.is_dir())
+            self.assertEqual(file.read_text(encoding="utf-8"), "file")
+            self.assertTrue(link.is_symlink())
+            self.assertEqual((outside / "data").read_text(encoding="utf-8"), "outside")
+            # Without leftover directories, the step says nothing.
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "")
+            # A directory that the step can't remove warns but doesn't fail the
+            # job, and a failure to list the directories fails it.
+            stubs = root / "stubs"
+            stubs.mkdir()
+            stuck = scratch / "nvx-stuck"
+            stuck.mkdir()
+            (stubs / "rm").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            (stubs / "rm").chmod(0o755)
+            environment = dict(os.environ)
+            environment["PATH"] = f"{stubs}{os.pathsep}{environment['PATH']}"
+            result = run(environment)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(
+                f"::warning::Could not remove {stuck}, which an earlier job left behind",
+                result.stdout,
+            )
+            (stubs / "rm").unlink()
+            (stubs / "find").write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
+            (stubs / "find").chmod(0o755)
+            self.assertNotEqual(run(environment).returncode, 0)
+
+    def test_runners_qualify_their_host_time_before_every_job(self):
+        validate_runner = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "validate-runner"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+
+        # The doctor follows the host TSC report on Linux: the backend, the CPU
+        # fingerprint and generation, and the TSC rate stability and the host's
+        # clock correction. Jobs that haven't downloaded OpenVMM skip its CPU
+        # profile check (H2) and preflight (H3), and only jobs that ask for it
+        # run the guest warp probe (H6).
+        self.assertLess(
+            validate_runner.index("    - name: Report host TSC\n"),
+            validate_runner.index("    - name: Qualify host time on Linux\n"),
+        )
+        for name, shell, command, summary in (
+            (
+                "Qualify host time on Linux",
+                "bash",
+                "python3 scripts/nvx.py doctor",
+                '--summary "${GITHUB_STEP_SUMMARY}"',
+            ),
+            (
+                "Qualify host time on Windows",
+                "powershell",
+                "python scripts\\nvx.py doctor",
+                '--summary "$env:GITHUB_STEP_SUMMARY"',
+            ),
+        ):
+            with self.subTest(step=name):
+                step = validate_runner.split(f"    - name: {name}\n", 1)[1]
+                step = step.split("\n\n", 1)[0]
+                self.assertIn(f"      shell: {shell}\n", step)
+                self.assertIn(command, step)
+                self.assertIn('--backend "${{ inputs.backend }}"', step)
+                self.assertIn("--checks H1 H2 H4\n", step)
+                self.assertIn(
+                    "${{ inputs.warp-probe == 'true' && 'H6' || '' }}\n", step
+                )
+                fingerprint = (
+                    '"${RUNNER_TEMP}/nvx-cpu-fingerprint.json"'
+                    if shell == "bash"
+                    else '"$env:RUNNER_TEMP\\nvx-cpu-fingerprint.json"'
+                )
+                self.assertIn(
+                    "${{ inputs.verify-openvmm == 'true' && "
+                    f"'H3 --cpu-fingerprint {fingerprint}' || '--no-openvmm' }}}}\n",
+                    step,
+                )
+                self.assertIn("--ci-schedule\n", step)
+                self.assertIn(summary, step)
+        args = nvx.parse_args(
+            ["doctor", "--backend", "kvm", "--checks", "H1", "H2", "H4", "H3"]
+            + ["--cpu-fingerprint", "fingerprint.json", "--ci-schedule"]
+        )
+        self.assertEqual(args.checks, ["H1", "H2", "H4", "H3"])
+        self.assertEqual(args.cpu_fingerprint, Path("fingerprint.json"))
+        args = nvx.parse_args(
+            ["doctor", "--backend", "kvm", "--checks", "H1", "H2", "H4", "H6", "H3"]
+            + ["--cpu-fingerprint", "fingerprint.json", "--ci-schedule"]
+        )
+        self.assertEqual(args.checks, ["H1", "H2", "H4", "H6", "H3"])
+        args = nvx.parse_args(
+            ["doctor", "--backend", "kvm", "--checks", "H1", "H2", "H4"]
+            + ["--no-openvmm", "--ci-schedule"]
+        )
+        self.assertTrue(args.no_openvmm)
+        self.assertTrue(args.ci_schedule)
+        self.assertIn("  verify-openvmm:\n", validate_runner)
+        self.assertIn('    default: "false"\n', validate_runner)
+        warp_probe = validate_runner.split("  warp-probe:\n", 1)[1]
+        warp_probe = warp_probe.split("\nruns:\n", 1)[0]
+        self.assertIn("requires\n      verify-openvmm\n", warp_probe)
+        self.assertIn('    default: "false"\n', warp_probe)
+        # A failed CPU profile check keeps OpenVMM's fingerprint.
+        upload = validate_runner.split("    - name: Upload the CPU fingerprint\n")[1]
+        upload = upload.split("\n\n", 1)[0]
+        self.assertIn("if: failure() && inputs.verify-openvmm == 'true'\n", upload)
+        self.assertIn("path: ${{ runner.temp }}/nvx-cpu-fingerprint.json\n", upload)
+        self.assertIn("if-no-files-found: ignore\n", upload)
+        # Jobs that run OpenVMM qualify the runner after downloading it.
+        benchmark = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "run-benchmark"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("download-artifact", benchmark)
+        for workflow_name in ("run-nvx-microvm-tests.yml", "run-platform.yml"):
+            with self.subTest(workflow=workflow_name):
+                workflow = (
+                    BuildConstants.REPO_ROOT / ".github" / "workflows" / workflow_name
+                ).read_text(encoding="utf-8")
+                validate = workflow.index("      - name: Validate runner\n")
+                self.assertEqual(workflow.count("      - name: Validate runner\n"), 1)
+                self.assertIn(
+                    'verify-openvmm: "true"', workflow[validate : validate + 220]
+                )
+                # The microVM scenarios probe after every boot and restore;
+                # the benchmarks boot guests without such probes.
+                self.assertEqual(
+                    'warp-probe: "true"' in workflow[validate : validate + 260],
+                    workflow_name == "run-platform.yml",
+                )
+                for step in (
+                    "      - name: Download guest kernel\n",
+                    "      - name: Download Alpine initramfs\n",
+                    "      - name: Download OpenVMM executable\n",
+                    "      - name: Make OpenVMM executable\n",
+                ):
+                    self.assertLess(workflow.index(step), validate)
+        self.assertLess(
+            validate_runner.index("Validate Linux toolchain"),
+            validate_runner.index("Qualify host time on Linux"),
+        )
+
+    def test_runner_setups_install_backend_native_openvmm_targets(self):
+        linux_setup = (
+            BuildConstants.REPO_ROOT / "scripts" / "setup" / "setup-linux.sh"
+        ).read_text(encoding="utf-8")
+        windows_setup = (
+            BuildConstants.REPO_ROOT / "scripts" / "setup" / "setup-windows-whp.ps1"
+        ).read_text(encoding="utf-8")
+
+        for target in (
+            "x86_64-unknown-none",
+            "x86_64-unknown-uefi",
+        ):
+            self.assertIn(target, linux_setup)
+            self.assertIn(target, windows_setup)
+        self.assertIn("x86_64-unknown-linux-musl", linux_setup)
+        for cross_platform_tool in (
+            "x86_64-pc-windows-gnu",
+            "gcc-mingw-w64-x86-64-win32",
+            "mingw64-gcc",
+            "x86_64-w64-mingw32-gcc",
+            "x86_64-w64-mingw32-dlltool",
+        ):
+            self.assertNotIn(cross_platform_tool, linux_setup)
+
+    def test_linux_runner_setup_selects_exactly_one_runner_role(self):
+        # Provisioning replaces a runner's registration, so the benchmark
+        # runner keeps the role that CI requires only when setup registers it.
+        linux_setup = (
+            BuildConstants.REPO_ROOT / "scripts" / "setup" / "setup-linux.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "        --benchmark-runner)\n"
+            "            runner_option=$1\n"
+            "            benchmark_runner=true\n"
+            "            shift\n"
+            "            ;;\n",
+            linux_setup,
+        )
+        self.assertIn("\n    --benchmark-runner      ", linux_setup)
+        # Registration and check mode both use the computed label set.
+        self.assertIn('--labels "$expected_runner_labels"', linux_setup)
+        self.assertIn(
+            '"$expected_runner_labels" ] ||\n'
+            '                die "GitHub Actions runner labels are not validated"',
+            linux_setup,
+        )
+
+        def function(name: str) -> str:
+            body = linux_setup.split(f"\n{name}() {{\n", 1)[1].split("\n}\n", 1)[0]
+            return f"{name}() {{\n{body}\n}}\n"
+
+        self.assertIn(
+            "\n    expected_runner_labels=linux,${backend},virtual-machine\n",
+            function("set_expected_runner_labels"),
+        )
+        self.assertIn(
+            "\n    set_expected_runner_labels\n", function("validate_options")
+        )
+        if os.name != "posix":
+            return
+
+        harness = (
+            "set -eu\n"
+            + "".join(
+                function(name)
+                for name in (
+                    "die",
+                    "validate_runner_name",
+                    "append_runner_labels",
+                    "set_expected_runner_labels",
+                    "validate_options",
+                )
+            )
+            + "backend=$1\nrunner_name=$2\nbenchmark_runner=$3\n"
+            "configure_runner=false\n"
+            '[ -z "$runner_name" ] || configure_runner=true\n'
+            "runner_only=true\ncheck_only=false\nbundle_only=false\n"
+            "guest_bundle=\nextra_runner_labels=\n"
+            "development_option=\nrunner_option=\n"
+            "validate_options\n"
+            'printf "%s\\n" "$expected_runner_labels"\n'
+        )
+        for backend, runner_name, benchmark_runner, expected in (
+            ("kvm", "azure-kvm-1", "false", "linux,kvm,virtual-machine,general"),
+            ("mshv", "", "false", "linux,mshv,virtual-machine,general"),
+            ("kvm", "azure-kvm-3", "true", "linux,kvm,virtual-machine,benchmark"),
+            ("mshv", "azure-mshv-4", "true", "linux,mshv,virtual-machine,benchmark"),
+            ("kvm", "", "true", None),
+        ):
+            with self.subTest(
+                backend=backend,
+                runner_name=runner_name,
+                benchmark_runner=benchmark_runner,
+            ):
+                result = subprocess.run(
+                    ["sh", "-c", harness, "sh", backend, runner_name, benchmark_runner],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                if expected is None:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(
+                        result.stderr,
+                        "error: --benchmark-runner requires --runner-name\n",
+                    )
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, f"{expected}\n")
+
+    def test_windows_runner_setup_selects_exactly_one_runner_role(self):
+        setup = BuildConstants.REPO_ROOT / "scripts" / "setup" / "setup-windows-whp.ps1"
+        windows_setup = setup.read_text(encoding="utf-8")
+        self.assertIn("    [switch]$BenchmarkRunner,\n", windows_setup)
+        self.assertIn(
+            "if ($BenchmarkRunner -and\n"
+            "    (-not $RunnerOnly -or [string]::IsNullOrWhiteSpace($RunnerName))) {\n"
+            '    throw "-BenchmarkRunner requires -RunnerOnly and -RunnerName"\n'
+            "}\n",
+            windows_setup,
+        )
+        # Registration and check mode share one label set.
+        self.assertEqual(
+            windows_setup.count('@("windows", "whp", "virtual-machine")'), 1
+        )
+        for function_name, assignment in (
+            ("Install-ActionsRunner", "\n    $labels = $ExpectedRunnerLabels\n"),
+            (
+                "Assert-ActionsRunner",
+                "\n        $expectedLabels = $ExpectedRunnerLabels\n",
+            ),
+        ):
+            with self.subTest(function=function_name):
+                function = windows_setup.split(f"\nfunction {function_name} {{\n", 1)[1]
+                self.assertIn(assignment, function.split("\n}\n", 1)[0])
+        if os.name != "nt":
+            return
+
+        harness = f"""
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = "Stop"
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile(
+    '{setup}',
+    [ref]$tokens,
+    [ref]$errors
+)
+if ($errors.Count -ne 0) {{
+    throw "setup script has parse errors"
+}}
+$definition = $ast.Find({{
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq "Get-ExpectedRunnerLabels"
+    }}, $true)
+. ([scriptblock]::Create($definition.Extent.Text))
+Write-Output (Get-ExpectedRunnerLabels)
+Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
+"""
+        result = run_powershell(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", harness]
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [
+                "windows,whp,virtual-machine,general",
+                "windows,whp,virtual-machine,benchmark",
+            ],
+        )
+
+    def test_repository_pins_one_exact_rust_toolchain(self):
+        root = BuildConstants.REPO_ROOT
+        [toolchain] = re.findall(
+            r'^channel = "([^"]*)"$',
+            (root / "rust-toolchain.toml").read_text(encoding="utf-8"),
+            re.MULTILINE,
+        )
+        # A floating channel such as `stable` lets runners drift apart (#402).
+        self.assertRegex(toolchain, r"^[0-9]+\.[0-9]+\.[0-9]+$")
+        self.assertEqual(OpenVMMBuildConstants.RUST_TOOLCHAIN, toolchain)
+        self.assertIn("rust-toolchain.toml", ReleaseBuildConstants.PROJECT_SOURCE_PATHS)
+
+        setup = root / "scripts" / "setup"
+        # The setup scripts and the Specula runner setup take the release from
+        # the setup tool manifest, which rustup cannot read.
+        self.assertEqual(
+            re.findall(
+                r"^rust\.toolchain=(.*)$",
+                (setup / "tool-versions.conf").read_text(encoding="utf-8"),
+                re.MULTILINE,
+            ),
+            [toolchain],
+        )
+        for path, reader in (
+            (setup / "setup-linux.sh", "\n    RUST_TOOLCHAIN=$tool_value\n"),
+            (
+                setup / "setup-windows-whp.ps1",
+                '\n$RustToolchain = Get-ToolManifestValue $ToolManifest "rust.toolchain"\n',
+            ),
+            (
+                root / ".github" / "specula" / "setup-runner.sh",
+                '\nRUST_VERSION="$(tool_value rust.toolchain "$VERSION_PATTERN")"\n',
+            ),
+        ):
+            with self.subTest(path=path.name):
+                self.assertIn(reader, path.read_text(encoding="utf-8"))
+
+    def test_ci_takes_rust_toolchain_from_repository_pin(self):
+        github = BuildConstants.REPO_ROOT / ".github"
+        workflows = github / "workflows"
+
+        validate_runner = (
+            github / "actions" / "validate-runner" / "action.yml"
+        ).read_text(encoding="utf-8")
+        for step_name in ("Validate Linux toolchain", "Validate Windows toolchain"):
+            with self.subTest(step=step_name):
+                step = _composite_action_step(validate_runner, step_name)
+                self.assertIn("rust-toolchain.toml", step)
+                # Report a missing toolchain without writing the trusted RUSTUP_HOME.
+                self.assertEqual(_yaml_field(step, "RUSTUP_AUTO_INSTALL"), ['"0"'])
+
+        crate_action = (github / "actions" / "check-nvx" / "action.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual(_yaml_field(crate_action, "default"), ['""'])
+        install = _composite_action_step(crate_action, "Install Rust toolchains")
+        self.assertIn("../rust-toolchain.toml", install)
+        self.assertIn("REQUESTED_TOOLCHAIN: ${{ inputs.toolchain }}", install)
+        self.assertEqual(crate_action.count("${{ inputs.toolchain }}"), 1)
+
+        setup = (workflows / "copilot-setup-steps.yml").read_text(encoding="utf-8")
+        self.assertIn("      - rust-toolchain.toml\n", setup)
+        self.assertIn("      - nvx/**\n", setup)
+        self.assertIn(
+            "rust-toolchain.toml",
+            _workflow_step(
+                setup, "copilot-setup-steps", "Resolve pinned tool versions"
+            ),
+        )
+        rust = _workflow_step(setup, "copilot-setup-steps", "Install Rust toolchains")
+        self.assertIn('rustup default "${RUST_TOOLCHAIN}"', rust)
+        self.assertIn("x86_64-unknown-linux-musl", rust)
+        self.assertNotIn("stable", rust)
+
+        # A binary built by another compiler must not satisfy the cache.
+        build_action = (github / "actions" / "build-openvmm" / "action.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual(
+            build_action.count(
+                "${{ hashFiles('rust-toolchain.toml') }}-${{ steps.openvmm.outputs.sha }}"
+            ),
+            4,
+        )
+
+        # A new release reruns every suite that it builds; OpenVMM's own CI
+        # builds its tests with OpenVMM's pin.
+        for pattern in (
+            ci.MICROVM_TEST_INPUT_PATHS,
+            ci.BENCHMARK_INPUT_PATHS,
+        ):
+            self.assertIsNotNone(pattern.match("rust-toolchain.toml"))
+        self.assertIsNone(ci.OPENVMM_CI_CHECK_INPUT_PATHS.match("rust-toolchain.toml"))
+
+    def test_remote_actions_are_pinned_to_release_commits(self):
+        # A tag or a branch is a pointer that whoever controls the action's
+        # repository can move, so every remote action names a full commit SHA
+        # and the release whose commit it is (doc/ci.md#action-references).
+        # Local actions come from the checkout itself.
+        references = [
+            reference
+            for reference in _action_references()
+            if not reference[1].startswith("./")
+        ]
+
+        self.assertTrue(references)
+        for location, reference, comment in references:
+            with self.subTest(location=location):
+                self.assertRegex(reference, r"^[\w.-]+/[^@\s]+@[0-9a-f]{40}$")
+                self.assertRegex(comment, r"^ # v\d+\.\d+\.\d+$")
+
+    def test_ci_artifact_actions_use_node24(self):
+        # The artifact actions run on Node 24 from upload-artifact v6 and
+        # download-artifact v7. A pin names a commit, so the release comes
+        # from its version comment.
+        minimum = {"actions/upload-artifact": 6, "actions/download-artifact": 7}
+        found = dict.fromkeys(minimum, 0)
+        for location, reference, comment in _action_references():
+            action = reference.partition("@")[0]
+            if action not in minimum:
+                continue
+            found[action] += 1
+            with self.subTest(location=location):
+                release = re.fullmatch(r" # v(\d+)\.\d+\.\d+", comment)
+                if release is None:
+                    self.fail(f"{reference} names no release: {comment!r}")
+                self.assertGreaterEqual(int(release[1]), minimum[action])
+
+        self.assertTrue(all(found.values()), found)
+
+    def test_cli_validation_runs_every_script_test_module(self):
+        # Each scripts/test_*.py module must run in both CLI validation jobs;
+        # the retired test_control_session.py once ran in neither (#229).
+        action = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "validate-nvx"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+        modules = {
+            path.name
+            for path in (BuildConstants.REPO_ROOT / "scripts").glob("test_*.py")
+        }
+        self.assertIn("test_nvx_ci_setup.py", modules)
+        for step in ("Validate NVX CLI on Linux", "Validate NVX CLI on Windows"):
+            with self.subTest(step=step):
+                script = _composite_action_script(action, step)
+                invoked = re.findall(r"(?:^|\s)scripts[/\\](test_\w+\.py)", script)
+                self.assertEqual(sorted(invoked), sorted(modules))
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows PowerShell")
+    def test_windows_cli_validation_stops_at_each_failed_command(self):
+        action = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "validate-nvx"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+        script = _composite_action_script(action, "Validate NVX CLI on Windows")
+        command_count = sum(line.startswith("python ") for line in script.splitlines())
+        self.assertGreater(command_count, 0)
+        stub = """
+$CommandCount = 0
+function python {
+    $script:CommandCount += 1
+    Write-Output "python-$script:CommandCount"
+    $global:LASTEXITCODE = 0
+    if ($script:CommandCount -eq $script:FailureAt) {
+        $global:LASTEXITCODE = 37
+    }
+}
+"""
+        for failure_at in range(command_count + 1):
+            with self.subTest(failure_at=failure_at):
+                result = run_powershell(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        f"$FailureAt = {failure_at}\n{stub}\n{script}",
+                    ]
+                )
+                self.assertEqual(
+                    result.returncode, 37 if failure_at else 0, result.stderr
+                )
+                self.assertEqual(
+                    result.stdout.splitlines(),
+                    [
+                        f"python-{index}"
+                        for index in range(1, (failure_at or command_count) + 1)
+                    ],
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

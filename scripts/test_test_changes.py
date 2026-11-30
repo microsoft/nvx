@@ -1123,7 +1123,7 @@ class ClassifyTests(unittest.TestCase):
             ),
             ("guest/common/nvx-sandbox-smoke", (changes.END_TO_END, "file")),
             ("scripts/nvx_tools/microvm_tests.py", (changes.END_TO_END, "python")),
-            ("scripts/test_nvx_tools.py", (changes.TEST_CODE, "python")),
+            ("scripts/test_nvx_ci_setup.py", (changes.TEST_CODE, "python")),
             ("scripts/powershell_testing.py", (changes.TEST_CODE, "python")),
             ("nvx/tests/fixtures/store/runtime.json", (changes.TEST_DATA, "file")),
             ("nvx/tests/vectors/openvmm/a.rs", (changes.TEST_DATA, "file")),

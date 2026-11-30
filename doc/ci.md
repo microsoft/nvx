@@ -1169,7 +1169,8 @@ image and the scratch template into the release. A missing artifact fails its
 download step, so no job runs without a component that it reads. The microVM
 test jobs also set `NVX_AUTO_DOWNLOAD=0`, so that `nvx` never replaces a
 missing artifact with a release's, as it does in a checkout without artifacts;
-see [`download`](usage.md#download). A test in `scripts/test_nvx_tools.py` maps
+see [`download`](usage.md#download). A test in
+[test_nvx_ci_artifacts.py](../scripts/test_nvx_ci_artifacts.py) maps
 each step of these jobs, and of that unsharded default run, to the guest files
 that it reads, through the `nvx.py` command or local action that it runs and
 the `build/` paths that it names, and fails when a job lacks a component that a
@@ -1897,7 +1898,8 @@ all, because a missing output would skip its jobs.
 expects every scheduled job to succeed and every other job to be skipped. As
 in `ci.yml`, it schedules a job only when the jobs that build the artifacts
 that it uses are scheduled too.
-Tests in `scripts/test_nvx_tools.py` derive each suite's inputs and fail when
+Tests in [test_nvx_ci_changes.py](../scripts/test_nvx_ci_changes.py)
+derive each suite's inputs and fail when
 a pattern misses one. The OpenVMM CI check's come from the modules of the
 `nvx.py` command that its job runs, with every module that those import, and
 the pin. The inputs of the microVM tests and the
@@ -2564,8 +2566,9 @@ Then change the release in `rust-toolchain.toml`,
 `OpenVMMBuildConstants.RUST_TOOLCHAIN`, and `rust.toolchain` in the
 [setup tool manifest](../scripts/setup/README.md#tool-versions), which the
 setup scripts and the Specula runner setup read, together; a test in
-`scripts/test_nvx_tools.py` fails while they differ. Update every self-hosted
-runner as the setup guide describes before the change merges.
+[test_nvx_ci_setup.py](../scripts/test_nvx_ci_setup.py) fails while they differ.
+Update every self-hosted runner as the setup guide describes before the change
+merges.
 
 ## Action references
 
@@ -2584,7 +2587,8 @@ included. A commit SHA is the only reference that nobody can move (#1664).
 The comment names the release, `vX.Y.Z`, never a major tag such as `v5`, which
 names no fixed commit. Local actions, `./.github/actions/NAME` and
 `./.github/workflows/NAME.yml`, come from the checkout itself and keep their
-paths. A test in `scripts/test_nvx_tools.py` fails on a remote reference in any
+paths. A test in [test_nvx_ci_setup.py](../scripts/test_nvx_ci_setup.py)
+fails on a remote reference in any
 other form, and another reads the release from the comment to keep
 `actions/upload-artifact` and `actions/download-artifact` at releases that run
 on Node 24.
@@ -3141,7 +3145,8 @@ so agents can run microVM tests without rebuilding either. It doesn't build
 the first time that they need it. The guest artifact
 restore computes its keys with the same action that saves them. The binary
 restore repeats the key, paths, and gzip compression of the cache entry that
-`build-openvmm` saves, and a test in `scripts/test_nvx_tools.py` fails when
+`build-openvmm` saves, and a test in
+[test_nvx_ci_artifacts.py](../scripts/test_nvx_ci_artifacts.py) fails when
 they differ, because a mismatch would otherwise only cause a silent cache miss.
 Because the agent firewall blocks `cdn.kernel.org` and `cdimage.ubuntu.com`,
 even inside containers, the workflow also installs the native guest build

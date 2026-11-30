@@ -3,12 +3,14 @@
 """Shared helpers for the host tooling's unit tests."""
 
 import contextlib
+import itertools
 import json
 import os
 import shutil
 import struct
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from pathlib import Path, PurePosixPath
+from typing import Any
 from unittest.mock import patch
 
 import yaml
@@ -480,3 +482,96 @@ def guest_uploads() -> dict[str, tuple[str, set[str]]]:
                     {PurePosixPath(path).name for path in arguments["path"].split()},
                 )
     return uploads
+
+
+def workflow_job(workflow: str, job_name: str) -> str:
+    lines = workflow.splitlines()
+    start = lines.index(f"  {job_name}:")
+    end = next(
+        (
+            index
+            for index, line in enumerate(lines[start + 1 :], start + 1)
+            if len(line) > 2 and line[:2] == "  " and not line[2].isspace()
+        ),
+        len(lines),
+    )
+    return "\n".join(lines[start:end])
+
+
+def composite_action_steps(action: str) -> list[str]:
+    lines = action.splitlines()
+    starts = [index for index, line in enumerate(lines) if line.startswith("    - ")]
+    return [
+        "\n".join(lines[start:end])
+        for start, end in zip(starts, starts[1:] + [len(lines)], strict=True)
+    ]
+
+
+def workflow_step(workflow: str, job_name: str, step_name: str) -> str:
+    lines = workflow_job(workflow, job_name).splitlines()
+    start = lines.index(f"      - name: {step_name}")
+    end = next(
+        (
+            index
+            for index, line in enumerate(lines[start + 1 :], start + 1)
+            if line.startswith("      - ")
+        ),
+        len(lines),
+    )
+    return "\n".join(lines[start:end])
+
+
+def yaml_field(configuration: str, field: str) -> list[str]:
+    """Return the first value of a field, with one entry per literal block line."""
+    lines = configuration.splitlines()
+    for index, line in enumerate(lines):
+        stripped = line.lstrip()
+        if not stripped.startswith(f"{field}: "):
+            continue
+        value = stripped[len(field) + 2 :].rstrip()
+        if value != "|":
+            return [value]
+        indent = len(line) - len(stripped)
+        values: list[str] = []
+        for block_line in lines[index + 1 :]:
+            block_value = block_line.strip()
+            if block_value and len(block_line) - len(block_line.lstrip()) <= indent:
+                break
+            if block_value:
+                values.append(block_value)
+        return values
+    raise AssertionError(f"configuration has no {field} field")
+
+
+def matrix_legs(job: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Return the inputs that each leg of a job that calls a reusable workflow
+    passes, with the expressions of its matrix and strategy resolved; a job
+    without a matrix has one leg."""
+    strategy: Mapping[str, Any] = job.get("strategy", {})
+    matrix: dict[str, list[Any]] = dict(strategy.get("matrix", {}))
+    if {"include", "exclude"} & set(matrix):
+        raise AssertionError(f"unsupported matrix: {matrix}")
+    combinations = [
+        dict(zip(matrix, values, strict=True))
+        for values in itertools.product(*matrix.values())
+    ]
+    legs: list[dict[str, Any]] = []
+    for combination in combinations:
+        expressions: dict[str, Any] = {
+            f"${{{{ matrix.{name} }}}}": value for name, value in combination.items()
+        }
+        expressions["${{ strategy.job-total }}"] = len(combinations)
+
+        def resolve(value: Any, expressions: dict[str, Any] = expressions) -> Any:
+            if not isinstance(value, str):
+                return value
+            if value in expressions:
+                return expressions[value]
+            for expression, replacement in expressions.items():
+                value = value.replace(expression, str(replacement))
+            return value
+
+        legs.append(
+            {name: resolve(value) for name, value in job.get("with", {}).items()}
+        )
+    return legs
