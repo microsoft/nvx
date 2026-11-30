@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use super::resources::decode_device_range;
 use super::*;
 use crate::host::snapshot::tests::{MIB, ManifestSpec, Proto};
 
