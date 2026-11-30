@@ -70,6 +70,7 @@
 use std::fmt;
 
 use crate::protocol::OUTER_MAX_PAYLOAD;
+use crate::protocol::outer::INSTANCE_ID_LEN;
 
 mod guest;
 mod host;
@@ -86,7 +87,7 @@ pub(crate) use record::{ErrorCode, Record, RecordError, RecordParser, RecordType
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Identity {
     /// ID of the broker instance. A broker restored from a snapshot has a new one.
-    pub(crate) instance_id: [u8; 16],
+    pub(crate) instance_id: [u8; INSTANCE_ID_LEN],
     /// Epoch of the session, which each reset advances. It is never zero.
     pub(crate) epoch: u64,
 }
@@ -109,9 +110,9 @@ pub(crate) enum SessionError {
     /// A record of another session instance.
     Instance {
         /// Instance ID of the session.
-        expected: [u8; 16],
+        expected: [u8; INSTANCE_ID_LEN],
         /// Instance ID of the record.
-        actual: [u8; 16],
+        actual: [u8; INSTANCE_ID_LEN],
     },
     /// A record of another epoch.
     Epoch {

@@ -3,7 +3,9 @@
 use std::fmt;
 
 use crate::hex::write_hex;
-use crate::protocol::outer::{OUTER_MAGIC, OUTER_VERSION, decode_header, encode_header};
+use crate::protocol::outer::{
+    INSTANCE_ID_LEN, OUTER_MAGIC, OUTER_VERSION, decode_header, encode_header,
+};
 use crate::protocol::{
     CAPABILITY_LEN, OUTER_ACK, OUTER_CREDIT, OUTER_DATA, OUTER_ERROR, OUTER_GUEST_ATTACH,
     OUTER_HEADER_LEN, OUTER_HOST_ATTACH, OUTER_MAX_PAYLOAD, OUTER_MAX_RECEIVE_WINDOW,
@@ -222,7 +224,7 @@ pub(crate) struct Record {
     /// Type of the record.
     record_type: RecordType,
     /// Instance ID of the session, zero in a bootstrap record.
-    instance_id: [u8; 16],
+    instance_id: [u8; INSTANCE_ID_LEN],
     /// Epoch of the session, zero in a bootstrap record.
     epoch: u64,
     /// Sequence number of the record in its direction, zero in a bootstrap record.
@@ -238,7 +240,7 @@ impl Record {
     }
 
     /// Returns the session's instance ID, zero in a bootstrap record.
-    pub(crate) fn instance_id(&self) -> [u8; 16] {
+    pub(crate) fn instance_id(&self) -> [u8; INSTANCE_ID_LEN] {
         self.instance_id
     }
 
@@ -292,7 +294,7 @@ impl fmt::Debug for Record {
 /// CREDIT records. On an error, `output` is unchanged.
 pub(crate) fn encode_record(
     record_type: RecordType,
-    instance_id: &[u8; 16],
+    instance_id: &[u8; INSTANCE_ID_LEN],
     epoch: u64,
     sequence: u64,
     payload: &[u8],
@@ -316,7 +318,7 @@ struct Header {
     /// Type of the record.
     record_type: RecordType,
     /// Instance ID of the session.
-    instance_id: [u8; 16],
+    instance_id: [u8; INSTANCE_ID_LEN],
     /// Epoch of the session.
     epoch: u64,
     /// Sequence number of the record.
@@ -371,12 +373,12 @@ fn check_length(record_type: RecordType, length: usize) -> Result<(), RecordErro
 
 /// The all-zero instance ID that NVXS reserves: bootstrap records carry it, and a READY or RESET
 /// that carries it has no identity.
-pub(super) const NO_INSTANCE_ID: [u8; 16] = [0; 16];
+pub(super) const NO_INSTANCE_ID: [u8; INSTANCE_ID_LEN] = [0; INSTANCE_ID_LEN];
 
 /// Checks that a bootstrap record carries a zero instance ID, epoch, and sequence.
 fn check_bootstrap(
     record_type: RecordType,
-    instance_id: &[u8; 16],
+    instance_id: &[u8; INSTANCE_ID_LEN],
     epoch: u64,
     sequence: u64,
 ) -> Result<(), RecordError> {
