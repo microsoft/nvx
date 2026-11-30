@@ -109,7 +109,7 @@ impl Ipv4Cidr {
 
     /// Returns the network mask of the prefix.
     fn mask(self) -> u32 {
-        u32::MAX << (32 - u32::from(self.prefix_len))
+        u32::MAX << (Ipv4Addr::BITS - u32::from(self.prefix_len))
     }
 }
 

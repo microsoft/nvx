@@ -44,10 +44,7 @@ impl Cidr {
         let address: IpAddr = address
             .parse()
             .map_err(|_| format!("{value:?} is not an IP address or CIDR"))?;
-        let width = match address {
-            IpAddr::V4(_) => 32,
-            IpAddr::V6(_) => 128,
-        };
+        let width = family_width(address);
         let prefix = match prefix {
             None => width,
             Some(prefix) => prefix_length(prefix)
@@ -88,7 +85,7 @@ impl Cidr {
 
     /// Returns the bit width of this network's address family.
     fn width(self) -> u8 {
-        if self.is_ipv6() { 128 } else { 32 }
+        family_width(self.address)
     }
 
     /// Returns the network address as an integer, with IPv4 in the low 32 bits.
@@ -175,6 +172,20 @@ pub fn parse_prefix_length(text: &str) -> Option<u8> {
         text.parse().ok()
     } else {
         None
+    }
+}
+
+/// Returns the bit width of the family of `address`, which is also its longest prefix length:
+/// `Ipv4Addr::BITS` for IPv4 and `Ipv6Addr::BITS` for IPv6, both of which fit a `u8`.
+fn family_width(address: IpAddr) -> u8 {
+    /// The width of an IPv4 address, 32 bits.
+    const IPV4: u8 = Ipv4Addr::BITS as u8;
+    /// The width of an IPv6 address, 128 bits.
+    const IPV6: u8 = Ipv6Addr::BITS as u8;
+
+    match address {
+        IpAddr::V4(_) => IPV4,
+        IpAddr::V6(_) => IPV6,
     }
 }
 
