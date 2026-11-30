@@ -1462,6 +1462,15 @@ impl RestoreFixture {
         fixture
     }
 
+    /// Makes the snapshot one that `backend` captured, rather than KVM, and the fixture's runtime
+    /// one that restores it under that backend.
+    #[cfg(all(feature = "cli", any(target_os = "linux", windows)))]
+    pub(in crate::host) fn captured_by(&mut self, backend: Hypervisor) {
+        self.snapshot.spec.contract().source_hypervisor = backend.as_str().to_owned();
+        self.runtime.hypervisor = backend;
+        self.write_metadata();
+    }
+
     #[cfg(any(target_os = "linux", windows))]
     pub(in crate::host) fn retime(&mut self, now: super::HostTime) {
         self.now = now;
@@ -1577,6 +1586,7 @@ impl RestoreFixture {
     fn write_metadata(&mut self) {
         let manifest = SnapshotManifest::parse(&self.snapshot.spec.encode()).unwrap();
         let mut context = context();
+        context.hypervisor = manifest.hypervisor();
         let processors = self.snapshot.spec.vp_count;
         context.capture.processors = Capacity {
             boot: u64::from(match manifest.machine.boot_processors {

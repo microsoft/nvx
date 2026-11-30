@@ -25,6 +25,7 @@ use crate::host::filesystem::{Bind, ExportChild, ExportPlan, Owner};
 use crate::host::network::{Access, NetworkPolicy};
 use crate::host::paths::resolve;
 use crate::host::process::{Opened, Process, ProcessRef};
+use crate::host::runtime::Hypervisor;
 use crate::host::sandbox::distro::DistroBinding;
 use crate::host::sandbox::layer::{LayerRole, SandboxLayer};
 use crate::host::sandbox::mount::{plan_mounts, validate_mounts};
@@ -86,7 +87,13 @@ struct Fixture {
 
 impl Fixture {
     fn new(nic: bool) -> Self {
-        let restore = RestoreFixture::current(nic);
+        Self::captured_by(nic, Hypervisor::Kvm)
+    }
+
+    /// Returns the fixture of [`new`](Self::new), whose snapshot `backend` captured.
+    fn captured_by(nic: bool, backend: Hypervisor) -> Self {
+        let mut restore = RestoreFixture::current(nic);
+        restore.captured_by(backend);
         let root = tempfile::tempdir().unwrap();
         let store = Store::create(&root.path().join("store")).unwrap();
         let snapshot = restore.opened();
@@ -836,9 +843,22 @@ fn a_restored_start_refuses_a_share_of_its_snapshot_store() {
 /// placeholder, with its block sizes.
 const RESTORED_LAYER: [u8; 4096] = [0; 4096];
 
-/// A backend that this host's operating system runs, other than the KVM of the fixture's snapshot:
-/// only a start checks the snapshot's backend, against its runtime's.
+/// A backend that this host's operating system runs, other than the KVM that captured the snapshot
+/// of [`Fixture::new`], which `snapshot restore` refuses before it provisions anything.
 const OTHER_BACKEND: &str = if cfg!(windows) { "whp" } else { "mshv" };
+
+/// This host's own backend, which captures the snapshot of the restores that pass the checks of
+/// their provision: each start of their sandboxes then ends before it launches or links anything,
+/// since the fakes of [`artifact_root`] have another runtime identity than the snapshot's, which
+/// only a start checks.
+const HOST_BACKEND: Hypervisor = if cfg!(windows) {
+    Hypervisor::Whp
+} else {
+    Hypervisor::Kvm
+};
+
+/// The start of the refusal of a start whose runtime identity is not its snapshot's.
+const RUNTIME_IDENTITY_REFUSAL: &str = "snapshot runtime identity differs";
 
 /// Returns an artifact root with the fakes and provenance whose presence a start checks before
 /// it launches anything, which no start of these tests runs.
@@ -870,11 +890,11 @@ fn artifact_root(root: &Path) -> String {
 /// `snapshot restore` provisions a sandbox whose configuration records the snapshot, the store as
 /// the command resolved it, and the workload, an exec request that may hold whitespace and
 /// quotes, which no boot token can, and starts it as a restore of that snapshot: a start under
-/// another backend than the snapshot's, which only a start checks, fails before it launches or
-/// links anything, and leaves the sandbox provisioned.
+/// another runtime identity than the snapshot's, which only a start checks, fails before it
+/// launches or links anything, and leaves the sandbox provisioned.
 #[test]
 fn snapshot_restore_records_its_source_and_starts_a_restore_of_it() {
-    let fixture = Fixture::new(false);
+    let fixture = Fixture::captured_by(false, HOST_BACKEND);
     let root = artifact_root(&fixture.state("checkout"));
     let layer = fixture.state("distro.erofs");
     fs::write(&layer, RESTORED_LAYER).unwrap();
@@ -896,7 +916,7 @@ fn snapshot_restore_records_its_source_and_starts_a_restore_of_it() {
         "--upper",
         "ram",
         "--hypervisor",
-        OTHER_BACKEND,
+        HOST_BACKEND.as_str(),
         "--memory-mib",
         "512",
         "--entrypoint",
@@ -911,9 +931,11 @@ fn snapshot_restore_records_its_source_and_starts_a_restore_of_it() {
     assert!(unrecognized.is_empty(), "{unrecognized:?}");
     let error = snapshots::run(Some(&root), command).unwrap_err();
     assert_eq!(error.code(), Some(ErrorCode::Unsupported), "{error:?}");
-    assert_eq!(
-        error.message(),
-        Some("snapshot backend differs from the runtime's hypervisor")
+    assert!(
+        error
+            .message()
+            .is_some_and(|message| message.starts_with(RUNTIME_IDENTITY_REFUSAL)),
+        "{error:?}"
     );
     let record = read_config(&state.join(CONFIG_NAME)).unwrap();
     assert_eq!(record["source_snapshot"], "source");
@@ -993,7 +1015,7 @@ fn snapshot_restore_refuses_a_share_of_its_snapshot_store_before_it_provisions()
 fn snapshot_restore_refuses_a_configuration_that_its_snapshot_cannot_restore_before_it_provisions()
 {
     const MIB: u64 = 1024 * 1024;
-    let fixture = Fixture::new(false);
+    let fixture = Fixture::captured_by(false, HOST_BACKEND);
     let root = artifact_root(&fixture.state("checkout"));
     let store = fixture.root.path().join("store");
     let state = fixture.state("command");
@@ -1017,7 +1039,7 @@ fn snapshot_restore_refuses_a_configuration_that_its_snapshot_cannot_restore_bef
                 layer.display()
             ),
             "--hypervisor".to_owned(),
-            OTHER_BACKEND.to_owned(),
+            HOST_BACKEND.as_str().to_owned(),
             "--timeout".to_owned(),
             "10".to_owned(),
         ];
@@ -1079,11 +1101,13 @@ fn snapshot_restore_refuses_a_configuration_that_its_snapshot_cannot_restore_bef
     assert!(fixture.snapshot_free());
     assert!(fixture.spawned().is_empty());
     // Nothing stays behind, so a corrected restore into the same state directory provisions its
-    // sandbox, whose start another backend than the snapshot's then ends.
+    // sandbox, whose start another runtime identity than the snapshot's then ends.
     let error = restore(Some("512"), 4096, None);
-    assert_eq!(
-        error.message(),
-        Some("snapshot backend differs from the runtime's hypervisor")
+    assert!(
+        error
+            .message()
+            .is_some_and(|message| message.starts_with(RUNTIME_IDENTITY_REFUSAL)),
+        "{error:?}"
     );
     assert!(state.join(CONFIG_NAME).exists());
     let artifacts = Artifacts {
@@ -1092,6 +1116,65 @@ fn snapshot_restore_refuses_a_configuration_that_its_snapshot_cannot_restore_bef
     deprovision(state.to_str().unwrap(), &artifacts, 5.0).unwrap();
     assert!(!state.exists());
     assert!(fixture.snapshot_free());
+}
+
+/// `snapshot restore` refuses another backend than the one that captured its snapshot, which each
+/// start of its sandbox takes from the sandbox's configuration, and every start would refuse:
+/// before it records the sandbox, so that no provisioned sandbox stays behind, which a restore
+/// under the snapshot's backend into the same state directory would find provisioned. The refusal
+/// names both backends, and `run --restore-snapshot` refuses another backend alike.
+#[test]
+fn snapshot_restore_refuses_another_backend_than_its_snapshots_before_it_provisions() {
+    let fixture = Fixture::new(false);
+    let root = artifact_root(&fixture.state("checkout"));
+    let layer = fixture.state("distro.erofs");
+    fs::write(&layer, RESTORED_LAYER).unwrap();
+    let layer = format!(
+        "distro,{},11111111-1111-1111-1111-111111111111",
+        layer.display()
+    );
+    let store = fixture.root.path().join("store");
+    let state = fixture.state("command");
+    // A configuration that the snapshot restores, but under another backend than its own, KVM.
+    let options = [
+        "--store-dir",
+        store.to_str().unwrap(),
+        "--state-dir",
+        state.to_str().unwrap(),
+        "--layer",
+        layer.as_str(),
+        "--upper",
+        "ram",
+        "--hypervisor",
+        OTHER_BACKEND,
+        "--memory-mib",
+        "512",
+        "--timeout",
+        "10",
+    ];
+    let refusal =
+        format!("snapshot backend kvm differs from the runtime's hypervisor {OTHER_BACKEND}");
+    let arguments: Vec<String> = ["restore", "source"]
+        .into_iter()
+        .chain(options)
+        .map(str::to_owned)
+        .collect();
+    let (command, unrecognized) = snapshots::parse(&arguments).unwrap();
+    assert!(unrecognized.is_empty(), "{unrecognized:?}");
+    let error = snapshots::run(Some(&root), command).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::Unsupported), "{error:?}");
+    assert_eq!(error.message(), Some(refusal.as_str()));
+    assert!(!state.exists());
+    let one_off: Vec<&str> = ["--restore-snapshot", "source"]
+        .into_iter()
+        .chain(options)
+        .collect();
+    let error = run::run(Some(&root), run_options(&one_off)).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::Unsupported), "{error:?}");
+    assert_eq!(error.message(), Some(refusal.as_str()));
+    assert!(!state.exists());
+    assert!(fixture.snapshot_free());
+    assert!(fixture.spawned().is_empty());
 }
 
 /// `snapshot restore` refuses a hypervisor that this host's operating system cannot run, which
@@ -1198,11 +1281,11 @@ fn snapshot_restore_refuses_a_state_directory_whose_restore_ready_socket_openvmm
 
 /// `run --restore-snapshot` takes the workloads that `snapshot restore` takes, exec requests that
 /// may hold whitespace and quotes, which no boot token can: its one-off provisions the sandbox and
-/// starts a restore of the snapshot, which another backend than the snapshot's ends before it
-/// launches or links anything, and then removes the sandbox.
+/// starts a restore of the snapshot, which another runtime identity than the snapshot's ends
+/// before it launches or links anything, and then removes the sandbox.
 #[test]
 fn a_one_off_restore_takes_the_workloads_of_snapshot_restore() {
-    let fixture = Fixture::new(false);
+    let fixture = Fixture::captured_by(false, HOST_BACKEND);
     let root = artifact_root(&fixture.state("checkout"));
     let layer = fixture.state("distro.erofs");
     fs::write(&layer, RESTORED_LAYER).unwrap();
@@ -1224,7 +1307,7 @@ fn a_one_off_restore_takes_the_workloads_of_snapshot_restore() {
         "--upper",
         "ram",
         "--hypervisor",
-        OTHER_BACKEND,
+        HOST_BACKEND.as_str(),
         "--memory-mib",
         "512",
         "--entrypoint",
@@ -1236,9 +1319,11 @@ fn a_one_off_restore_takes_the_workloads_of_snapshot_restore() {
     ]);
     let error = run::run(Some(&root), options).unwrap_err();
     assert_eq!(error.code(), Some(ErrorCode::Unsupported), "{error:?}");
-    assert_eq!(
-        error.message(),
-        Some("snapshot backend differs from the runtime's hypervisor")
+    assert!(
+        error
+            .message()
+            .is_some_and(|message| message.starts_with(RUNTIME_IDENTITY_REFUSAL)),
+        "{error:?}"
     );
     assert!(!state.exists());
     assert!(fixture.snapshot_free());

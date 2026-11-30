@@ -236,11 +236,7 @@ impl Snapshot {
     /// time contract, and with [`ErrorKind::Io`](crate::ErrorKind::Io) for disk I/O failures.
     pub fn accepts(&self, config: &VmConfig, runtime: &Runtime, now: &HostTime) -> Result<()> {
         self.accepts_configuration(config)?;
-        if runtime.hypervisor != self.key.hypervisor() {
-            return Err(Error::unsupported(
-                "snapshot backend differs from the runtime's hypervisor",
-            ));
-        }
+        self.accepts_hypervisor(runtime.hypervisor)?;
         let profile = self.key.cpu_profile();
         if !key::cpu_profile_matches(
             &self.manifest.machine.cpu,
@@ -369,6 +365,22 @@ impl Snapshot {
             return Err(Error::unsupported(
                 "snapshot boot console attachment policy does not match the requested console",
             ));
+        }
+        Ok(())
+    }
+
+    /// Checks whether this snapshot restores under `hypervisor`, as [`accepts`](Self::accepts)
+    /// checks the runtime's: only under the backend that captured it, which its key records,
+    /// whatever the configuration and the time of the restore.
+    ///
+    /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), naming both
+    /// backends, for another one.
+    pub(in crate::host) fn accepts_hypervisor(&self, hypervisor: Hypervisor) -> Result<()> {
+        let captured = self.key.hypervisor();
+        if hypervisor != captured {
+            return Err(Error::unsupported(format!(
+                "snapshot backend {captured} differs from the runtime's hypervisor {hypervisor}"
+            )));
         }
         Ok(())
     }

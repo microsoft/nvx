@@ -1035,9 +1035,10 @@ pub(super) fn check_record(record: &str) -> Result {
 /// [`restored_config`] gives it, whatever the runtime and the time of the restore, as
 /// [`Snapshot::accepts_configuration`] checks it, such as memory outside the snapshot's range, an
 /// image longer than its placeholder, or a scratch image of another geometry than its dormant
-/// scratch's. It reads the snapshot under its lock, which it waits for until `timeout`, as each
-/// start does, and each start checks again, since the store may hold another snapshot of the name
-/// by then.
+/// scratch's, and if the hypervisor that each start takes from `record` is not the snapshot's
+/// backend, as [`Snapshot::accepts_hypervisor`] checks it. It reads the snapshot under its lock,
+/// which it waits for until `timeout`, as each start does, and each start checks again, since the
+/// store may hold another snapshot of the name by then.
 pub(super) fn check_restore(record: &str, source: &Source, timeout: f64) -> Result {
     let config = read_record(record)?;
     let store = Store::open(&source.store)?;
@@ -1045,6 +1046,9 @@ pub(super) fn check_restore(record: &str, source: &Source, timeout: f64) -> Resu
     let snapshot = held.open()?;
     snapshot
         .accepts_configuration(&restored_config(config.vm_config()?, &snapshot))
+        .map_err(error_with_cause)?;
+    snapshot
+        .accepts_hypervisor(config.hypervisor().parse().map_err(error_with_cause)?)
         .map_err(error_with_cause)
 }
 
