@@ -18,14 +18,28 @@ use crate::host::paths;
 use crate::host::platform;
 
 /// Returns the destination of an outcome report, as `_outcome_destination` does: in a plain
-/// directory, with a file name, and new. On Windows, the file name holds no colon, with which
-/// NTFS names a stream of another file rather than a new file, and to which no report can be
-/// linked.
+/// directory, with a file name, and new. The directory is the path's parent, in which a `..`
+/// cancels a missing directory before it, as the CLI resolves its host paths, and which must not
+/// name a link. On Windows, the file name holds no colon, with which NTFS names a stream of
+/// another file rather than a new file, and to which no report can be linked.
 fn outcome_destination(path: &str) -> Result<PathBuf> {
     let candidate =
         paths::normalized(&paths::absolute(Path::new(path)).map_err(Exit::from_os_error)?);
     let parent = candidate.parent().unwrap_or(&candidate);
-    if parent.is_symlink() || !parent.is_dir() {
+    // Linux reaches `missing/..` through `missing`, which Win32 cancels in the parent as spelled,
+    // so elsewhere than on Windows, a parent that names nothing as spelled is examined as
+    // resolved, with the object that it names last unfollowed, as a link there is refused too.
+    // One that does not resolve is examined as spelled, as every parent is on Windows, whose
+    // canonical paths are verbatim ones, in which a name keeps the trailing periods and spaces
+    // that Win32 drops from the parent as spelled.
+    let unspelled = match std::fs::symlink_metadata(parent) {
+        Err(error) if cfg!(not(windows)) && error.kind() == io::ErrorKind::NotFound => {
+            resolve_unfollowed(parent).ok()
+        }
+        _ => None,
+    };
+    let examined = unspelled.as_deref().unwrap_or(parent);
+    if examined.is_symlink() || !examined.is_dir() {
         return Err(Exit::error(
             ErrorCode::Unsupported,
             format!(
@@ -64,6 +78,19 @@ fn outcome_destination(path: &str) -> Result<PathBuf> {
         Err(error) => return Err(os_error(&error, &resolved)),
     }
     Ok(resolved)
+}
+
+/// Returns `path` resolved as [`paths::resolve`] resolves it, with a `..` that cancels each missing
+/// directory before it, but with the object that it names last examined as
+/// [`std::fs::symlink_metadata`] examines one, without following a link there.
+fn resolve_unfollowed(path: &Path) -> io::Result<PathBuf> {
+    paths::resolve_with(path, &|path| match (path.parent(), path.file_name()) {
+        (Some(directory), Some(name)) => {
+            let entry = std::fs::canonicalize(directory)?.join(name);
+            std::fs::symlink_metadata(&entry).map(|_| entry)
+        }
+        _ => std::fs::canonicalize(path),
+    })
 }
 
 /// Checks the destination of an outcome report before a workload runs, as
