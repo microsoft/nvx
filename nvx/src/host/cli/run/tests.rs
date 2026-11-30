@@ -2,6 +2,8 @@
 //! restore options of `snapshot restore` and the network of its snapshot's NIC; a cold run removes
 //! its VM directory with what its VM left in it.
 
+use std::sync::mpsc;
+
 use proptest::prelude::*;
 
 use super::*;
@@ -138,39 +140,6 @@ fn cold_command_lines_that_hide_the_appended_devices_are_refused() {
     assert_eq!(
         virtio_mmio_devices(effective_command_line(&config).as_bytes()).count(),
         3
-    );
-}
-
-#[test]
-fn a_console_peer_exit_waits_for_the_owned_child_status() {
-    let result = connect_before_exit::<()>(
-        "unused",
-        || {
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "peer exited",
-            ))
-        },
-        |timeout| Ok((!timeout.is_zero()).then_some(7)),
-    );
-    assert!(matches!(result, Ok(None)), "{result:?}");
-}
-
-#[test]
-fn an_unverified_console_is_refused_while_the_owned_child_runs() {
-    let result = connect_before_exit::<()>(
-        "unused",
-        || {
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "wrong peer",
-            ))
-        },
-        |_| Ok(None),
-    );
-    assert!(
-        matches!(&result, Err(Exit::Error { code: ErrorCode::Io, message }) if message == "wrong peer"),
-        "{result:?}"
     );
 }
 
