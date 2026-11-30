@@ -1410,9 +1410,8 @@ fn guest_maps_decoder_accepts_non_utf8_linux_paths() {
     assert_eq!(decoded.maps[0].source, b"0/\xff");
 }
 
-/// Both `MAPS` decoders refuse an entry with the same message, except that the host's requires
-/// each path to be UTF-8 as soon as it reads it, and the guest's bounds the number of entries
-/// before it reads any.
+/// Both `MAPS` decoders refuse a payload or an entry with the same message, except that the
+/// host's requires each path to be UTF-8 as soon as it reads it.
 #[test]
 fn maps_decoders_refuse_entries_with_the_same_messages() {
     let invalid = |name: &str| vector(NVXC_V1, "INVALID_MAPS", name).bytes;
@@ -1422,6 +1421,10 @@ fn maps_decoders_refuse_entries_with_the_same_messages() {
     for (name, expected) in [
         ("TRUNCATED_HEADER", truncated),
         ("TRUNCATED_ENTRY", truncated),
+        (
+            "TOO_MANY_ENTRIES",
+            "the host mapping request has too many entries",
+        ),
         (
             "TRAILING_BYTE",
             "the host mapping request has trailing bytes",
@@ -1454,11 +1457,37 @@ fn maps_decoders_refuse_entries_with_the_same_messages() {
             .message(),
         truncated
     );
+}
+
+/// Both `MAPS` decoders take a payload of as many entries as a table holds, `MAX_HOST_MAPPINGS`,
+/// and refuse a payload of one more valid entry, which no table holds, as the guest agent does.
+#[test]
+fn maps_decoders_bound_the_entries_of_a_payload() {
+    let largest = vec![map("0", "/w", false); MAX_HOST_MAPPINGS];
+    let mut payload = encode_maps_payloads(&largest, usize::MAX)
+        .unwrap()
+        .remove(0);
     assert_eq!(
-        decode_guest_maps_payload(&invalid("TOO_MANY_ENTRIES"))
-            .unwrap_err()
-            .message(),
-        "the host mapping request has too many entries"
+        decode_maps_payload(&payload).unwrap().maps.len(),
+        MAX_HOST_MAPPINGS
+    );
+    assert_eq!(
+        decode_guest_maps_payload(&payload).unwrap().maps.len(),
+        MAX_HOST_MAPPINGS
+    );
+    // Repeat the last entry, and count it in the header.
+    let entry_len = MAP_ENTRY_HEADER_LEN + "0".len() + "/w".len();
+    let last = payload[payload.len() - entry_len..].to_vec();
+    payload.extend_from_slice(&last);
+    payload[4..MAPS_HEADER_LEN].copy_from_slice(&(MAX_HOST_MAPPINGS as u32 + 1).to_le_bytes());
+    let too_many = "the host mapping request has too many entries";
+    assert_eq!(
+        decode_maps_payload(&payload).unwrap_err().message(),
+        too_many
+    );
+    assert_eq!(
+        decode_guest_maps_payload(&payload).unwrap_err().message(),
+        too_many
     );
 }
 

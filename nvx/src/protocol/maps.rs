@@ -147,8 +147,9 @@ pub struct GuestMapsPayload {
 
 /// Decodes the payload of an `APP_MAPS` request.
 ///
-/// It refuses what the guest agent refuses of a payload and its entries: a truncated payload,
-/// flags other than [`MAP_READ_ONLY`], text that is not UTF-8, a source or target that
+/// It refuses what the guest agent refuses of a payload and its entries: a truncated payload, a
+/// payload that announces more than [`MAX_HOST_MAPPINGS`] entries, which no table holds, flags
+/// other than [`MAP_READ_ONLY`], text that is not UTF-8, a source or target that
 /// [`encode_maps_payloads`] would refuse, and trailing bytes. Whether the entries continue the
 /// table and fit the number that the kernel command line announced is for the guest agent to
 /// check.
@@ -175,14 +176,12 @@ pub fn decode_maps_payload(payload: &[u8]) -> Result<MapsPayload, ProtocolError>
 /// Decodes a `MAPS` payload with the C guest agent's byte-oriented path rules.
 ///
 /// [`decode_maps_payload`] remains UTF-8 for host and fake-OpenVMM callers. This decoder accepts
-/// every non-NUL Linux path byte that the guest can mount.
+/// every non-NUL Linux path byte that the guest can mount, and otherwise refuses what
+/// [`decode_maps_payload`] refuses.
 pub fn decode_guest_maps_payload(payload: &[u8]) -> Result<GuestMapsPayload, ProtocolError> {
     let (first, count) = decode_header(payload)?;
-    let capacity = usize::try_from(count)
-        .ok()
-        .filter(|count| *count <= MAX_HOST_MAPPINGS)
-        .ok_or_else(|| violation("the host mapping request has too many entries"))?;
-    let mut maps = Vec::with_capacity(capacity);
+    // The header bounds the count by `MAX_HOST_MAPPINGS`, and so this preallocation.
+    let mut maps = Vec::with_capacity(count);
     decode_maps_entries(
         payload,
         count,
@@ -198,10 +197,16 @@ pub fn decode_guest_maps_payload(payload: &[u8]) -> Result<GuestMapsPayload, Pro
 }
 
 /// Reads the header of a `MAPS` payload, as both decoders do: the index of its first entry and
-/// its number of entries. It refuses a payload that ends before the header does.
-fn decode_header(payload: &[u8]) -> Result<(u32, u32), ProtocolError> {
+/// its number of entries. It refuses a payload that ends before the header does, and one that
+/// announces more than [`MAX_HOST_MAPPINGS`] entries, which no table holds, before either decoder
+/// reads any.
+fn decode_header(payload: &[u8]) -> Result<(u32, usize), ProtocolError> {
     let first = u32_at(payload, header::FIRST).ok_or_else(truncated)?;
     let count = u32_at(payload, header::COUNT).ok_or_else(truncated)?;
+    let count = usize::try_from(count)
+        .ok()
+        .filter(|count| *count <= MAX_HOST_MAPPINGS)
+        .ok_or_else(|| violation("the host mapping request has too many entries"))?;
     Ok((first, count))
 }
 
@@ -213,7 +218,7 @@ fn decode_header(payload: &[u8]) -> Result<(u32, u32), ProtocolError> {
 /// [`acceptable`] refuses, and trailing bytes.
 fn decode_maps_entries<P: AsRef<[u8]>, M>(
     payload: &[u8],
-    count: u32,
+    count: usize,
     maps: &mut Vec<M>,
     path: impl Fn(&[u8]) -> Result<P, ProtocolError>,
     entry: impl Fn(P, P, bool) -> M,

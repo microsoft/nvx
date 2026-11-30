@@ -209,7 +209,8 @@ init, and no `nvx_share=` token, which binds a live share. It returns the
 The host's mapping table on the wire, which `nvx::protocol` re-exports: the
 `HostMap` entries that `encode_maps_payloads` encodes into `MAPS` payloads of
 at most the caller's length, 1 to `MAX_HOST_MAPPINGS` entries in all, each path
-at most `MAX_MAP_PATH_BYTES` bytes, and the decoders of a payload,
+at most `MAX_MAP_PATH_BYTES` bytes, and the decoders of a payload, which both
+refuse a payload that announces more than `MAX_HOST_MAPPINGS` entries:
 `decode_maps_payload`, which reads its paths as UTF-8, and
 `decode_guest_maps_payload`, which reads them as a Linux guest's bytes. The
 `nvx_maps=` boot token, `nvx::protocol::MAPS_TOKEN`, announces how many
