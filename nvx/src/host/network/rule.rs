@@ -223,7 +223,7 @@ fn split_native_rule(value: &str) -> (&str, Option<&str>) {
 
 /// Returns the port that `text` names, read as OpenVMM reads its ports, if it is nonzero.
 pub(super) fn parse_port(text: &str) -> Option<u16> {
-    text.parse().ok().filter(|&port| port != 0)
+    text.parse::<u16>().ok().and_then(lowering::port_number)
 }
 
 /// The egress rules of one action, and the name by which messages refer to them, such as
