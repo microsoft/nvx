@@ -44,7 +44,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # this file may mention every path that the entries list.
 DOC_PATH_FIXTURES: Mapping[str, Collection[str]] = {
     "scripts/test_markdown_links.py": frozenset({"doc/guide.md", "doc/missing.md"}),
-    "scripts/test_nvx_tools.py": frozenset({"doc/input.patch", "doc/notes.md"}),
+    "scripts/test_nvx_ci_changes.py": frozenset({"doc/input.patch", "doc/notes.md"}),
 }
 
 _ASCII_PUNCTUATION = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")

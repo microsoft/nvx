@@ -282,8 +282,18 @@ The remaining tooling tests are grouped by responsibility:
 - [Performance result persistence](../scripts/test_nvx_performance_persistence.py).
 - [Build constants, source inputs, and licensing](../scripts/test_nvx_build_constants.py).
 
-Workflow and action configuration tests remain in
-[test_nvx_tools.py](../scripts/test_nvx_tools.py).
+Workflow and action configuration tests are grouped by responsibility:
+
+- [Workflow policy and required results](../scripts/test_nvx_ci_policy.py).
+- [Change detection and suite selection](../scripts/test_nvx_ci_changes.py).
+- [Artifact caches, reuse, and handoffs](../scripts/test_nvx_ci_artifacts.py).
+- [Runner setup, tool pins, and CLI validation](../scripts/test_nvx_ci_setup.py).
+- [Release packaging and publishing](../scripts/test_nvx_ci_release.py).
+- [VM acceptance, benchmarks, and diagnostics](../scripts/test_nvx_ci_acceptance.py).
+
+Each module retains the `CiConfigurationTests` class name. Dedicated helpers
+stay with their tests; shared workflow and action helpers live in
+[nvx_tools_testing.py](../scripts/nvx_tools_testing.py).
 
 ## Test layout
 

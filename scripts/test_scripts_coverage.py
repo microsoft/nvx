@@ -348,7 +348,7 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_the_unmeasured_modules_of_the_repository_are_test_code(self) -> None:
         unmeasured = scripts_coverage.unmeasured_modules()
-        self.assertIn("scripts/test_nvx_tools.py", unmeasured)
+        self.assertIn("scripts/test_nvx_ci_setup.py", unmeasured)
         self.assertIn("scripts/powershell_testing.py", unmeasured)
         self.assertNotIn("scripts/nvx.py", unmeasured)
         self.assertNotIn("scripts/nvx_tools/microvm_tests.py", unmeasured)
@@ -401,7 +401,7 @@ class ReportTests(unittest.TestCase):
         )
 
     def test_a_report_that_counts_test_code_is_refused(self) -> None:
-        for path in ("scripts/test_nvx_tools.py", "scripts/powershell_testing.py"):
+        for path in ("scripts/test_nvx_ci_setup.py", "scripts/powershell_testing.py"):
             with self.subTest(path=path):
                 with self.assertRaisesRegex(
                     scripts_coverage.MeasurementError, f"counts test code: {path}$"

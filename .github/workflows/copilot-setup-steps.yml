@@ -205,7 +205,7 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
 
       # The key, paths, and compression must match the KVM binary cache entry
-      # that the build-openvmm action saves; scripts/test_nvx_tools.py checks
+      # that the build-openvmm action saves; scripts/test_nvx_ci_artifacts.py checks
       # that they do.
       - name: Restore the OpenVMM binary built by CI
         id: openvmm-binary

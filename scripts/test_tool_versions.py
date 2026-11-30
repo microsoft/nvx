@@ -68,7 +68,7 @@ TOOL_WORDS = {
     "actions_runner.version": r"actions[-_ ]?runner|runner_?version",
 }
 # Rustup and the build tooling cannot read the manifest, so these files repeat
-# its Rust release; test_nvx_tools.py keeps them equal to it.
+# its Rust release; test_nvx_ci_setup.py keeps them equal to it.
 PIN_MIRRORS = {
     "rust.toolchain": (REPO_ROOT / "scripts" / "nvx_tools" / "build_constants.py",),
 }
