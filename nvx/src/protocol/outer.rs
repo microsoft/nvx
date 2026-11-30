@@ -24,6 +24,9 @@ pub(super) const OUTER_MAGIC: [u8; 4] = *b"NVXS";
 pub(super) const OUTER_VERSION: u16 = 1;
 /// Length of an outer record header.
 pub(crate) const OUTER_HEADER_LEN: usize = 44;
+/// Length of the session's instance ID, bytes 8 through 23 of a record header: the 16-byte field
+/// that OpenVMM's control-session broker defines for the ID that it gives each instance.
+pub(super) const INSTANCE_ID_LEN: usize = 16;
 /// Largest payload of one outer record.
 pub(crate) const OUTER_MAX_PAYLOAD: usize = 65_536;
 /// Receive window that the NVX guest advertises after a reset.
@@ -99,7 +102,7 @@ const _: () = {
     assert!(field::LENGTH.end == OUTER_HEADER_LEN);
     assert!(width(field::MAGIC) == size_of::<[u8; 4]>());
     assert!(width(field::VERSION) == size_of::<u16>());
-    assert!(width(field::INSTANCE_ID) == size_of::<[u8; 16]>());
+    assert!(width(field::INSTANCE_ID) == size_of::<[u8; INSTANCE_ID_LEN]>());
     assert!(width(field::EPOCH) == size_of::<u64>());
     assert!(width(field::SEQUENCE) == size_of::<u64>());
     assert!(width(field::LENGTH) == size_of::<u32>());
@@ -111,7 +114,7 @@ pub(crate) struct OuterHeader {
     /// One of the `OUTER_*` record types.
     pub(crate) record_type: u8,
     /// ID of the session instance, all zero before the session is established.
-    pub(crate) instance_id: [u8; 16],
+    pub(crate) instance_id: [u8; INSTANCE_ID_LEN],
     /// Epoch of the session, zero before the session is established.
     pub(crate) epoch: u64,
     /// Sequence number of the record within its direction of the session.
@@ -123,7 +126,7 @@ pub(crate) struct OuterHeader {
 /// Encodes one outer record.
 pub(crate) fn encode_outer(
     record_type: u8,
-    instance_id: &[u8; 16],
+    instance_id: &[u8; INSTANCE_ID_LEN],
     epoch: u64,
     sequence: u64,
     payload: &[u8],
@@ -145,7 +148,7 @@ pub(crate) fn encode_outer(
 /// [`encode_record`](super::nvxs::encode_record) each validate their record first.
 pub(super) fn encode_header(
     record_type: u8,
-    instance_id: &[u8; 16],
+    instance_id: &[u8; INSTANCE_ID_LEN],
     epoch: u64,
     sequence: u64,
     length: u32,
@@ -174,7 +177,7 @@ pub(super) struct HeaderFields {
     /// Flags, which a valid record sets to zero.
     pub(super) flags: u8,
     /// Instance ID of the session.
-    pub(super) instance_id: [u8; 16],
+    pub(super) instance_id: [u8; INSTANCE_ID_LEN],
     /// Epoch of the session.
     pub(super) epoch: u64,
     /// Sequence number of the record.
