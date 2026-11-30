@@ -1,8 +1,9 @@
 //! The guest's role in an NVXS session.
 
 use super::{
-    Identity, NO_INSTANCE_ID, Record, RecordParser, RecordType, SessionError, check_identity,
-    check_sequence, encode_data, encode_next, encode_record, next_sequence, record_identity,
+    Identity, NO_INSTANCE_ID, Receiver, Record, RecordParser, RecordType, SessionError,
+    check_identity, check_sequence, encode_data, encode_next, encode_record, end_stream,
+    next_sequence, receive_record, record_identity,
 };
 
 /// State of a [`GuestSession`].
@@ -115,15 +116,7 @@ impl GuestSession {
         ) {
             return Err(SessionError::InvalidState);
         }
-        let (consumed, record) = self
-            .parser
-            .push(input)
-            .map_err(|error| self.fail(error.into()))?;
-        let Some(record) = record else {
-            return Ok((consumed, None));
-        };
-        let event = self.accept(record).map_err(|error| self.fail(error))?;
-        Ok((consumed, Some(event)))
+        receive_record(self, input)
     }
 
     /// Appends the ACK record that acknowledges the session's reset to `output`, advertising a
@@ -204,12 +197,15 @@ impl GuestSession {
         if matches!(self.state, GuestState::Closed | GuestState::Failed) {
             return Ok(());
         }
-        let buffered = self.parser.buffered();
-        if buffered != 0 {
-            return Err(self.fail(SessionError::Truncated { buffered }));
-        }
-        self.state = GuestState::Closed;
-        Ok(())
+        end_stream(self)
+    }
+}
+
+impl Receiver for GuestSession {
+    type Event = GuestEvent;
+
+    fn parser(&mut self) -> &mut RecordParser {
+        &mut self.parser
     }
 
     /// Validates a complete record from the broker against the session and applies it.
@@ -224,6 +220,18 @@ impl GuestSession {
         }
     }
 
+    /// Ends the session with `error`, and returns it.
+    fn fail(&mut self, error: SessionError) -> SessionError {
+        self.state = GuestState::Failed;
+        error
+    }
+
+    fn close(&mut self) {
+        self.state = GuestState::Closed;
+    }
+}
+
+impl GuestSession {
     /// Starts the epoch of a RESET, which carries an identity and, for the session's instance, a
     /// later epoch. The broker's next record follows the RESET's sequence number.
     fn reset(&mut self, record: &Record) -> Result<GuestEvent, SessionError> {
@@ -269,12 +277,6 @@ impl GuestSession {
         self.receive_sequence = next;
         self.outstanding += length;
         Ok(GuestEvent::Data(record.into_payload()))
-    }
-
-    /// Ends the session with `error`, and returns it.
-    fn fail(&mut self, error: SessionError) -> SessionError {
-        self.state = GuestState::Failed;
-        error
     }
 }
 

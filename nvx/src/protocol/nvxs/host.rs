@@ -3,8 +3,9 @@
 use crate::protocol::CAPABILITY_LEN;
 
 use super::{
-    ErrorCode, Identity, NO_INSTANCE_ID, Record, RecordParser, RecordType, SessionError,
-    check_identity, check_sequence, encode_data, encode_record, next_sequence, record_identity,
+    ErrorCode, Identity, NO_INSTANCE_ID, Receiver, Record, RecordParser, RecordType, SessionError,
+    check_identity, check_sequence, encode_data, encode_record, end_stream, next_sequence,
+    receive_record, record_identity,
 };
 
 /// State of a [`HostSession`].
@@ -110,15 +111,7 @@ impl HostSession {
         if !matches!(self.state, HostState::Attaching | HostState::Attached) {
             return Err(SessionError::InvalidState);
         }
-        let (consumed, record) = self
-            .parser
-            .push(input)
-            .map_err(|error| self.fail(error.into()))?;
-        let Some(record) = record else {
-            return Ok((consumed, None));
-        };
-        let event = self.accept(record).map_err(|error| self.fail(error))?;
-        Ok((consumed, Some(event)))
+        receive_record(self, input)
     }
 
     /// Appends a DATA record with at most [`OUTER_MAX_PAYLOAD`](crate::protocol::OUTER_MAX_PAYLOAD)
@@ -147,12 +140,15 @@ impl HostSession {
         ) {
             return Ok(());
         }
-        let buffered = self.parser.buffered();
-        if buffered != 0 {
-            return Err(self.fail(SessionError::Truncated { buffered }));
-        }
-        self.state = HostState::Closed;
-        Ok(())
+        end_stream(self)
+    }
+}
+
+impl Receiver for HostSession {
+    type Event = HostEvent;
+
+    fn parser(&mut self) -> &mut RecordParser {
+        &mut self.parser
     }
 
     /// Validates a complete record from the broker against the session and applies it: its type
@@ -220,6 +216,10 @@ impl HostSession {
     fn fail(&mut self, error: SessionError) -> SessionError {
         self.state = HostState::Failed;
         error
+    }
+
+    fn close(&mut self) {
+        self.state = HostState::Closed;
     }
 }
 
