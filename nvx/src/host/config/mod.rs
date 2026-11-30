@@ -93,6 +93,27 @@ const CONTROL_CONSOLE_PARAMETERS: [&str; 3] = [
 /// Boot Sequence"). The time ABI's other forbidden parameters reach the guest, which refuses them.
 const CLOCK_PARAMETERS: [&str; 2] = ["tsc_early_khz", "lapic_timer_hz"];
 
+/// The names of the tokens of OpenVMM's platform allowlist that a fresh capture supplies itself,
+/// and which its caller's command line therefore may not hold: the consoles, device discovery,
+/// the NIC's bootstrap, the capture tier and the processor capacity, which OpenVMM supplies,
+/// `maxcpus`, which `nvx` adds when fewer processors than the capacity boot online, and the
+/// control console's terminal (`doc/design/5.1-boot-protocol.md`, "Effective Command Line").
+const CAPTURE_SUPPLIED_PARAMETERS: [&str; 13] = [
+    "earlycon",
+    "console",
+    "virtio_mmio.device",
+    "virtnet_ip",
+    "virtnet_mask",
+    "virtnet_gw",
+    "virtnet_dns",
+    "virtnet_ip6",
+    "virtnet_gw6",
+    "nvx_snapshot_tier",
+    "nr_cpus",
+    "maxcpus",
+    "nvx_control_tty",
+];
+
 /// The processor counts of a microVM.
 pub(in crate::host) const PROCESSOR_COUNTS: [u32; 4] = [1, 2, 4, 8];
 
@@ -412,22 +433,7 @@ impl VmConfig {
         for token in boot.command_line.split_ascii_whitespace() {
             let name = token.split_once('=').map_or(token, |(name, _)| name);
             if !platform_command_line_token_is_invariant(token)
-                || [
-                    "earlycon",
-                    "console",
-                    "virtio_mmio.device",
-                    "virtnet_ip",
-                    "virtnet_mask",
-                    "virtnet_gw",
-                    "virtnet_dns",
-                    "virtnet_ip6",
-                    "virtnet_gw6",
-                    "nvx_snapshot_tier",
-                    "nr_cpus",
-                    "maxcpus",
-                    "nvx_control_tty",
-                ]
-                .contains(&name)
+                || CAPTURE_SUPPLIED_PARAMETERS.contains(&name)
             {
                 return Err(Error::unsupported(format!(
                     "Boot.command_line uses the forbidden platform capture token {name:?}"
