@@ -10,10 +10,10 @@ use super::limits::{file_name_problem, policy_limits, root_limits, source_name_p
 #[cfg(feature = "cli")]
 use super::policy::Writable;
 use super::policy::{nearest_rule, policy_rule_problem};
+use super::target::{MAX_GUEST_PATH, ReservedTargets, target_problem};
 use super::{
-    Bind, ExportChild, ExportPlan, GUEST_EXPORT, MAX_AGGREGATE_POLICY_BYTES, MAX_CHILDREN,
-    MAX_GUEST_PATH, Owner, ReservedTargets, outermost, resolved_path_problem, target_problem,
-    volume_root_refusal,
+    Bind, ExportChild, ExportPlan, GUEST_EXPORT, MAX_AGGREGATE_POLICY_BYTES, MAX_CHILDREN, Owner,
+    outermost, resolved_path_problem, volume_root_refusal,
 };
 #[cfg(feature = "cli")]
 use super::{
