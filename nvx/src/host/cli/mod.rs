@@ -87,8 +87,12 @@ fn temporary_path(path: &Path) -> Result<PathBuf> {
     Ok(path.with_file_name(temporary))
 }
 
-/// Returns 32 lowercase hexadecimal digits of 122 random bits, with the version and variant bits
-/// of a version-4 UUID.
+/// The length of the text that [`uuid4_hex`] writes: two hexadecimal digits for each byte of a
+/// UUID.
+const UUID4_HEX_LEN: usize = 2 * Uuid::NIL.as_bytes().len();
+
+/// Returns [`UUID4_HEX_LEN`] lowercase hexadecimal digits of 122 random bits, with the version and
+/// variant bits of a version-4 UUID.
 fn uuid4_hex() -> Result<String> {
     Ok(hex(Uuid::v4(random_bytes()?).as_bytes()))
 }
