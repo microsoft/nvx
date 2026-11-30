@@ -404,7 +404,7 @@ impl Prepared {
     /// [`MAX_RECORD_BYTES`](crate::guest_restore::MAX_RECORD_BYTES), or arguments that no longer
     /// fit the command line, and with [`ErrorKind::Io`](crate::ErrorKind::Io) when the file
     /// cannot be created, as when it exists, made private, or written, after which it removes
-    /// what it created.
+    /// what it created and adds to the error a removal that fails.
     pub fn supply_activation_record(&mut self, record: &[u8]) -> Result<()> {
         if self.ready.is_none() {
             return Err(Error::unsupported(
@@ -459,8 +459,7 @@ impl Prepared {
         })();
         if let Err(error) = written {
             drop(file);
-            let _ = fs::remove_file(&path);
-            return Err(error);
+            return Err(remove_created_file(error, "the activation record", &path));
         }
         self.arguments = arguments;
         Ok(())
@@ -766,16 +765,15 @@ pub fn create(
             drop(log);
             drop(ready);
             for path in created.iter().rev() {
-                error = after_removal(error, "created VM entry", path, fs::remove_file(path));
+                error = remove_created_file(error, "created VM entry", path);
             }
             if created_view {
                 error = after_removal(error, "created restore view", &view, fs::remove_dir(&view));
             }
-            Err(after_removal(
+            Err(remove_created_file(
                 error,
                 "the created VM log",
                 &outputs.log,
-                fs::remove_file(&outputs.log),
             ))
         }
     }
@@ -1215,6 +1213,12 @@ fn after_removal(error: Error, what: &str, path: &Path, removal: io::Result<()>)
         .with_source(error),
         _ => error,
     }
+}
+
+/// Removes the file at `path`, which `what` names and which the operation that failed with
+/// `error` created, and adds to `error` a removal that fails, as [`after_removal`] does.
+fn remove_created_file(error: Error, what: &str, path: &Path) -> Error {
+    after_removal(error, what, path, fs::remove_file(path))
 }
 
 /// Refuses an existing output entry without opening, replacing, or removing it.
