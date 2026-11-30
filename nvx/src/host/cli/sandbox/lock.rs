@@ -8,6 +8,7 @@ use crate::host::cli::deadline::Deadline;
 use crate::host::cli::exec_lock;
 use crate::host::cli::store::{LockedState, StateDir, StateFile, transition_in_progress};
 use crate::host::cli::{Exit, Result, io_error};
+use crate::host::paths;
 use crate::host::platform;
 use crate::host::vm::VmDir;
 use std::io;
@@ -135,6 +136,34 @@ impl LifecycleLock {
             }
         }
         directory.sync().map_err(Exit::from_os_error)
+    }
+
+    /// Moves the current directory of this process to the parent of the state directory if it is
+    /// the state directory or lies below it, as deprovision does before it removes anything there.
+    /// Windows keeps open the current directory of each process, which no deletion can share, so
+    /// that a deprovision run from inside its state directory would otherwise fail, or wait out
+    /// its timeout, for a hold of its own; Linux removes the current directory of a process, so
+    /// the current directory stays there. It compares the file identity of the state directory
+    /// with those of the ancestors of the current directory's resolved path, as [`paths::resolve`]
+    /// gives it, or else of the path that the process keeps: the path of a link to a directory
+    /// below the state directory, such as a junction to a restored sandbox's view, names none of
+    /// that directory's ancestors.
+    pub(super) fn leave_state_directory(&self) -> Result {
+        if !cfg!(windows) {
+            return Ok(());
+        }
+        let identity = platform::file_id(&self.state_dir).map_err(Exit::from_os_error)?;
+        let inside = std::env::current_dir().is_ok_and(|current| {
+            paths::resolve(&current)
+                .unwrap_or(current)
+                .ancestors()
+                .any(|ancestor| platform::file_id(ancestor).is_ok_and(|id| id == identity))
+        });
+        match self.state_dir.parent() {
+            Some(parent) if inside => std::env::set_current_dir(parent)
+                .map_err(|error| io_error(ErrorCode::Io, &error, parent)),
+            _ => Ok(()),
+        }
     }
 
     /// Removes the sandbox and its state directory through the store, as deprovision does once no

@@ -1903,7 +1903,15 @@ lock file stays under its name, such files keep the emptied directory, so
 `deprovision` then releases the lock before it removes the directory, and waits
 up to `--timeout` seconds for them to go. Any other entry, even one whose name
 starts with `.nfs`, such as `.nfs-data`, is a file that NVX does not own, and
-`deprovision` fails at once with `foreign-files`. A
+`deprovision` fails at once with `foreign-files`. Windows also keeps open the
+current directory of each process, so a `deprovision` whose current directory
+is the state directory, or lies below it, first moves its own to the state
+directory's parent, before it removes anything there, and removes the
+directory, as it does on Linux. Another process whose current directory is the
+state directory, such as a shell, keeps it, and `deprovision` fails with
+`timed-out` once `--timeout` has passed; one whose current directory is a
+restored sandbox's `openvmm/` view of its snapshot keeps the view, and
+`deprovision` fails at once with `io`. A
 transition that waited while `deprovision` removed the sandbox then fails as
 for a sandbox that is not provisioned, except `provision`, which provisions the
 state directory again. A `provision` that takes the lock after `deprovision`
