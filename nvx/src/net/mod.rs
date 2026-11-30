@@ -4,10 +4,16 @@
 
 use std::fmt;
 use std::net::Ipv4Addr;
+use std::ops::RangeInclusive;
 
 pub mod cidr;
 
 pub use cidr::Cidr;
+
+/// Prefix lengths of a guest network: those that OpenVMM's microVM network identity accepts
+/// (`MICROVM_NETWORK_PREFIX_LENGTHS`), since a /31 or /32 network has no address for both the
+/// guest and the gateway beside its network and broadcast addresses.
+pub(crate) const GUEST_PREFIX_LENGTHS: RangeInclusive<u8> = 1..=30;
 
 /// Returns whether `hostname` is a lowercase RFC 1123 label of up to 63 characters.
 pub fn is_valid_hostname(hostname: &str) -> bool {
@@ -62,7 +68,7 @@ impl Ipv4Cidr {
             prefix_len,
         };
         let host = u32::from(address);
-        let valid = (1..=30).contains(&prefix_len) && {
+        let valid = GUEST_PREFIX_LENGTHS.contains(&prefix_len) && {
             let network = host & guest.mask();
             ![network, network | !guest.mask(), network + 1].contains(&host)
         };

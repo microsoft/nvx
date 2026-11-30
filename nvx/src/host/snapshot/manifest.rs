@@ -10,7 +10,6 @@
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::ops::RangeInclusive;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -22,6 +21,7 @@ use crate::host::platform;
 use crate::host::process::BootId;
 use crate::host::runtime::Hypervisor;
 pub use crate::host::sandbox::geometry::BlockGeometry;
+use crate::net::GUEST_PREFIX_LENGTHS;
 
 /// Name of the manifest in a snapshot's directory.
 pub const MANIFEST_NAME: &str = "manifest.bin";
@@ -141,11 +141,6 @@ const SNAPSHOT_ID_LEN: usize = 16;
 
 /// Bytes of an Ethernet MAC address, an IEEE 802 EUI-48.
 const MAC_LEN: usize = 6;
-
-/// IPv4 prefix lengths of a NIC: those that OpenVMM's microVM network identity accepts
-/// (`MICROVM_NETWORK_PREFIX_LENGTHS`), since a /31 or /32 network has no address for both the
-/// guest and the gateway beside its network and broadcast addresses.
-const IPV4_PREFIX_LENGTHS: RangeInclusive<u8> = 1..=30;
 
 /// Longest vendor or generation of a CPU profile ID, in bytes. OpenVMM bounds neither; NVX
 /// bounds the words that a manifest and a key carry, well above those of any built-in profile.
@@ -527,7 +522,7 @@ impl Nic {
         {
             return Some("has a NIC without a network profile or a policy mode".to_owned());
         }
-        if !IPV4_PREFIX_LENGTHS.contains(&self.prefix_length)
+        if !GUEST_PREFIX_LENGTHS.contains(&self.prefix_length)
             || self
                 .ipv6
                 .is_some_and(|ipv6| !(1..=128).contains(&ipv6.prefix_length))
