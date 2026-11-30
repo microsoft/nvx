@@ -990,6 +990,22 @@ fn executions() -> Vec<Execution> {
     existing
         .files
         .push(("reports/existing.json", Content::Text("{}\n")));
+    // A `..` cancels the missing directory before it, as the CLI resolves every host path.
+    let mut through_missing = execution(
+        "outcome report through a missing directory",
+        &[
+            "--entrypoint",
+            "/bin/sh",
+            "--arg=-c",
+            "--arg",
+            "exit 5",
+            "--outcome-report",
+            "{root/missing/../reports/exec-through-missing.json}",
+        ],
+        5,
+        "",
+    );
+    through_missing.report = Some(("reports/exec-through-missing.json", "exit", 5));
     vec![
         execution(
             "echo",
@@ -1080,6 +1096,7 @@ fn executions() -> Vec<Execution> {
             "unsupported",
             vec!["outcome report", "{root/missing}"],
         ),
+        through_missing,
     ]
 }
 
