@@ -51,6 +51,20 @@ pub(crate) const FOREIGN_HYPERVISOR_REFUSAL: &str = if cfg!(windows) {
 } else {
     "hypervisor whp is not supported on linux"
 };
+/// A path below a root that this host cannot resolve, with placeholders: on Windows, one whose
+/// name holds `|`, which Win32 refuses, and elsewhere one below the root's regular file
+/// `single.txt`, whose lookup fails with `ENOTDIR`.
+pub(crate) const UNRESOLVABLE: &str = if cfg!(windows) {
+    "{root/bad|path}"
+} else {
+    "{root/single.txt/path}"
+};
+/// [`UNRESOLVABLE`] quoted as the message of an I/O error that names it quotes it.
+pub(crate) const UNRESOLVABLE_QUOTED: &str = if cfg!(windows) {
+    "{root/bad|path:?}"
+} else {
+    "{root/single.txt/path:?}"
+};
 /// The OpenVMM executable of a root, below it.
 pub(crate) const OPENVMM: &str = "openvmm/target/release/openvmm{exe}";
 /// How the lines that `nvx` prints end on this host, as Python's `print` ends them.

@@ -51,7 +51,7 @@ fn outcome_destination(path: &str) -> Result<PathBuf> {
         ));
     }
     let resolved = paths::resolve(parent)
-        .map_err(Exit::from_os_error)?
+        .map_err(|error| os_error(&error, parent))?
         .join(name);
     match std::fs::symlink_metadata(&resolved) {
         Ok(_) => {

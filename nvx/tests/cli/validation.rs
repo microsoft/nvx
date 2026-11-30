@@ -4,7 +4,7 @@
 
 use crate::harness::{
     Content, FOREIGN_HYPERVISOR, FOREIGN_HYPERVISOR_REFUSAL, Hosts, LAYER, Outcome, Root, SCRATCH,
-    UUID, in_parallel,
+    UNRESOLVABLE, UNRESOLVABLE_QUOTED, UUID, in_parallel,
 };
 use crate::lifecycle::{provision, sandbox};
 
@@ -1016,6 +1016,36 @@ fn run_refusals() -> Vec<Refusal> {
                 "{root/state}",
             ],
             &["{root/missing}"],
+        ),
+        // A store or state directory that the host cannot resolve fails with the I/O error of its
+        // resolution, which names it.
+        refusal(
+            "run: restore from a store that cannot be resolved",
+            "io",
+            [
+                "run",
+                "--restore-snapshot",
+                "base",
+                "--store-dir",
+                UNRESOLVABLE,
+                "--state-dir",
+                "{root/state}",
+            ],
+            &[UNRESOLVABLE_QUOTED],
+        ),
+        refusal(
+            "run: restore into a state directory that cannot be resolved",
+            "io",
+            [
+                "run",
+                "--restore-snapshot",
+                "base",
+                "--store-dir",
+                "{root/store}",
+                "--state-dir",
+                UNRESOLVABLE,
+            ],
+            &[UNRESOLVABLE_QUOTED],
         ),
         // The restore's sandbox needs a directory that the run creates, outside the store, and
         // removes once it ends.

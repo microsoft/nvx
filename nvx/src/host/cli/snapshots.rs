@@ -237,13 +237,16 @@ fn restore(root: Option<&str>, options: RestoreOptions) -> Result {
 /// and deprovision of the sandbox refuses one before it removes anything, and a workload that is
 /// not a valid exec request: each restored start sends the workload as one, not as boot tokens, so
 /// it may contain whitespace, which `sandbox provision` refuses. It then opens the snapshot, so
-/// that a missing one provisions nothing.
+/// that a missing one provisions nothing. A store or state directory that cannot be resolved fails
+/// with its I/O error, which names it.
 pub(super) fn restore_source(
     snapshot: Name,
     store_dir: &str,
     options: &sandbox::Options,
 ) -> Result<(Source, Option<NicConfig>)> {
-    let store = paths::resolve(Path::new(store_dir)).map_err(Exit::from_os_error)?;
+    let store_dir = Path::new(store_dir);
+    let store =
+        paths::resolve(store_dir).map_err(|error| io_error(ErrorCode::Io, &error, store_dir))?;
     outside_store(
         &store,
         Path::new(options.state_dir.as_deref().unwrap_or_default()),
@@ -440,9 +443,11 @@ impl LockedSnapshot<'_> {
 }
 
 /// Refuses `dir` in the snapshot store at `root`, once the links of both are resolved: the view
-/// of a restore in that directory could take the files of the store's snapshots for its own.
+/// of a restore in that directory could take the files of the store's snapshots for its own. A
+/// path that cannot be resolved fails with its I/O error, which names it.
 fn outside_store(root: &Path, dir: &Path) -> Result {
-    let resolve = |path: &Path| paths::resolve(path).map_err(Exit::from_os_error);
+    let resolve =
+        |path: &Path| paths::resolve(path).map_err(|error| io_error(ErrorCode::Io, &error, path));
     if resolve(dir)?.starts_with(resolve(root)?) {
         return Err(Exit::error(
             ErrorCode::Unsupported,
