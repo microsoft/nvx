@@ -82,6 +82,8 @@ pub(crate) mod cpuid {
     pub(crate) const LEAF_EXTENDED_FEATURES: u32 = 0x8000_0001;
     /// Extended leaf of advanced power management, whose EDX bit 8 is the invariant TSC.
     pub(crate) const LEAF_ADVANCED_POWER: u32 = 0x8000_0007;
+    /// AMD's extended APIC ID, compute unit and node.
+    pub(crate) const LEAF_AMD_TOPOLOGY: u32 = 0x8000_001e;
     /// First leaf of the hypervisor range, whose EAX is the highest hypervisor leaf and whose
     /// EBX, ECX, and EDX hold the hypervisor's vendor signature.
     pub(crate) const LEAF_HYPERVISOR: u32 = 0x4000_0000;
@@ -204,6 +206,10 @@ pub(crate) mod msr {
     pub(crate) const IA32_TSC_ADJUST: u32 = 0x3b;
     /// `IA32_TSC_DEADLINE`.
     pub(crate) const IA32_TSC_DEADLINE: u32 = 0x6e0;
+    /// AMD hardware configuration.
+    pub(crate) const AMD_HWCR: u32 = 0xc001_0015;
+    /// AMD decode configuration.
+    pub(crate) const AMD_DE_CFG: u32 = 0xc001_1029;
     /// Hyper-V's `HV_X64_MSR_GUEST_OS_ID`.
     pub(crate) const HV_GUEST_OS_ID: u32 = 0x4000_0000;
     /// Hyper-V's `HV_X64_MSR_HYPERCALL`.

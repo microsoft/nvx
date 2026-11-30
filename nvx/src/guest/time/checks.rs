@@ -88,9 +88,9 @@ const EXHAUSTIVE_LEAVES: (u32, u32, usize) = (0x4000_0006, 0x4000_00ff, 1);
 /// The bases of the hypervisor ranges that the exhaustive check scans, such as KVM's.
 const EXHAUSTIVE_BASES: (u32, u32, usize) = (0x4000_0100, 0x4000_ff00, 0x100);
 /// The IDs of the exhaustive check's subchecks.
-const EXHAUSTIVE_CHECKS: [&str; 6] = ["X1", "X2", "X3", "X4", "X5", "X6"];
+const EXHAUSTIVE_CHECKS: [&str; 7] = ["X1", "X2", "X3", "X4", "X5", "X6", "X7"];
 /// The IDs of the exhaustive subchecks that read MSRs.
-const EXHAUSTIVE_MSR_CHECKS: [&str; 4] = ["X3", "X4", "X5", "X6"];
+const EXHAUSTIVE_MSR_CHECKS: [&str; 5] = ["X3", "X4", "X5", "X6", "X7"];
 
 /// One CPUID feature bit that the time ABI requires set or clear.
 struct FeatureBit {
@@ -1194,6 +1194,98 @@ fn exhaustive_faults(runtime: &Runtime<'_>, descriptor: &MsrDescriptor, writes: 
     Ok(format!("{} {accesses} fail with EIO", registers.len()))
 }
 
+/// Checks the defined fields only. NVX has one thread per core, one node, and
+/// contiguous APIC and compute unit IDs starting at zero (Table 2.2).
+fn check_amd_topology(cpu: usize, value: CpuidResult) -> Result<(), String> {
+    if value.eax as usize != cpu || (value.ebx & 0xffff) as usize != cpu || value.ecx & 0x7ff != 0 {
+        return Err(format!(
+            "CPUID 0x8000001e is {}; expected APIC and compute unit {cpu}, one thread and node 0",
+            registers(value)
+        ));
+    }
+    Ok(())
+}
+
+/// Checks Table 3.7, including that a faulting write leaves the AMD value unchanged.
+fn check_amd_config_msrs(
+    amd: bool,
+    read: impl Fn(u32) -> Result<u64, Errno>,
+    write: impl Fn(u32, u64) -> Result<(), Errno>,
+) -> Result<(), String> {
+    for (register, fixed) in [(msr::AMD_HWCR, 1 << 24), (msr::AMD_DE_CFG, 2)] {
+        let expected = if amd { Ok(fixed) } else { Err(Errno::EIO) };
+        let check_read = || {
+            let actual = read(register);
+            if actual == expected {
+                Ok(())
+            } else {
+                Err(format!(
+                    "MSR {register:#x} read {actual:#x?}, expected {expected:#x?}"
+                ))
+            }
+        };
+        check_read()?;
+        for value in [fixed, 0] {
+            let expected = if amd && value == fixed {
+                Ok(())
+            } else {
+                Err(Errno::EIO)
+            };
+            let actual = write(register, value);
+            if actual != expected {
+                return Err(format!(
+                    "MSR {register:#x} write {value:#x} returned {actual:?}, expected {expected:?}"
+                ));
+            }
+        }
+        if amd {
+            check_read()?;
+        }
+    }
+    Ok(())
+}
+
+/// Checks the configuration MSRs and AMD topology of this guest's CPU profile for X7.
+fn exhaustive_profile(
+    runtime: &Runtime<'_>,
+    descriptor: &MsrDescriptor,
+    cpu: usize,
+    basic: CpuidResult,
+) -> Outcome {
+    // Never probe writes to CPU configuration MSRs outside an NVX guest.
+    let build = sys::x86::cpuid(cpuid::LEAF_HYPERVISOR + 2, 0);
+    if [build.eax, build.ebx] != HYPERV_BUILD {
+        return Err("not an NVX time ABI guest".to_owned());
+    }
+    let vendor = [basic.ebx, basic.edx, basic.ecx].map(u32::to_le_bytes);
+    let amd = match vendor.as_flattened() {
+        b"AuthenticAMD" => true,
+        b"GenuineIntel" => false,
+        other => {
+            return Err(format!(
+                "unknown profile vendor {}",
+                String::from_utf8_lossy(other)
+            ));
+        }
+    };
+    if amd {
+        if sys::x86::cpuid(cpuid::LEAF_EXTENDED_MAXIMUM, 0).eax < cpuid::LEAF_AMD_TOPOLOGY {
+            return Err("AMD profile does not advertise CPUID 0x8000001e".to_owned());
+        }
+        check_amd_topology(cpu, sys::x86::cpuid(cpuid::LEAF_AMD_TOPOLOGY, 0))?;
+    }
+    check_amd_config_msrs(
+        amd,
+        |register| runtime.ops.read_msr(descriptor, register),
+        |register, value| runtime.ops.write_msr(descriptor, register, value),
+    )?;
+    Ok(if amd {
+        format!("HWCR=0x1000000 DE_CFG=0x2 fixed; APIC and compute unit {cpu}, node 0")
+    } else {
+        "Intel: HWCR and DE_CFG accesses rejected".to_owned()
+    })
+}
+
 /// Runs every CI-only exhaustive check on every online CPU, from this thread, which returns to
 /// its original affinity.
 pub(crate) fn exhaustive(
@@ -1258,6 +1350,8 @@ pub(crate) fn exhaustive(
             let faults = exhaustive_faults(runtime, &descriptor, writes);
             exhaustive_report(output, &mut state, id, cpu, &faults);
         }
+        let profile = exhaustive_profile(runtime, &descriptor, cpu, basic);
+        exhaustive_report(output, &mut state, "X7", cpu, &profile);
     }
     let status = if state.failures == 0 { "ok" } else { "fail" };
     let _ = writeln!(
