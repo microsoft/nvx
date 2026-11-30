@@ -70,7 +70,8 @@ const SCRATCH_BINDING_VERSION: u32 = 1;
 /// same way on Linux, and on Windows while the claim is the log's open handles.
 pub(crate) const CLAIM_RELEASE_WAIT: Duration = Duration::from_secs(1);
 
-/// How often a check tries a claim that is held again.
+/// How often a check tries a claim that is held again, and the sandbox store rechecks the claim
+/// on an interrupted launch's log.
 const CLAIM_RETRY_INTERVAL: Duration = Duration::from_millis(25);
 
 /// How messages name a scratch image.
@@ -319,15 +320,25 @@ fn claimed(path: &Path) -> Error {
 fn until_unclaimed<T>(
     path: &Path,
     deadline: Instant,
-    mut attempt: impl FnMut() -> Result<Option<T>>,
+    attempt: impl FnMut() -> Result<Option<T>>,
 ) -> Result<T> {
+    retry_claim(deadline, attempt)?.ok_or_else(|| claimed(path))
+}
+
+/// Runs `attempt`, which returns `None` while a claim that it awaits is held, until it returns a
+/// value, which this returns, or fails, retrying at every [`CLAIM_RETRY_INTERVAL`] until
+/// `deadline`, and returns `None` once `deadline` has passed.
+pub(crate) fn retry_claim<T>(
+    deadline: Instant,
+    mut attempt: impl FnMut() -> Result<Option<T>>,
+) -> Result<Option<T>> {
     loop {
         if let Some(value) = attempt()? {
-            return Ok(value);
+            return Ok(Some(value));
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(claimed(path));
+            return Ok(None);
         }
         thread::sleep(left.min(CLAIM_RETRY_INTERVAL));
     }
