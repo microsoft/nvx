@@ -504,7 +504,8 @@ a restore accepts only a fresh scratch image, whose upper no earlier root wrote,
 such as a new empty ext4 image, so a later start of a restored sandbox with a
 scratch image refuses once an earlier start has created the sandbox's view of
 the snapshot, as each start does before its guest can use the image: deprovision
-the sandbox and restore the snapshot again with a fresh one. A missing snapshot
+the sandbox and restore the snapshot again with a fresh one. A snapshot that the
+store does not hold fails with `not-found`, which names it and the store, and
 provisions nothing, and a `--hypervisor` that this host's operating system
 cannot run fails with `unsupported` before the command opens the store; a
 sandbox whose start fails stays provisioned, as after `sandbox provision`.
