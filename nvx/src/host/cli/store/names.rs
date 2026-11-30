@@ -1,5 +1,6 @@
 //! The files that the sandbox commands keep in a state directory.
 
+use crate::host::cli::UUID4_HEX_LEN;
 use crate::host::{vm, vm_directory};
 
 #[cfg(test)]
@@ -64,13 +65,18 @@ pub(in crate::host::cli) enum StateFile {
 }
 
 impl StateFile {
+    /// Returns whether `name` is that of a staging file of a state file: one that `tempfile`
+    /// names, `.FILE.DIGITS.tmp` for any state file, or `.config.json.HEX.tmp` with the
+    /// [`UUID4_HEX_LEN`] hexadecimal digits of [`temporary_path`].
+    ///
+    /// [`temporary_path`]: crate::host::cli::temporary_path
     pub(in crate::host::cli) fn owns_temporary(name: &str) -> bool {
         is_random_staging(name)
             || split_staging(name).is_some_and(|(file, suffix)| {
                 Self::ALL.iter().any(|name| name.name() == file)
                     && (!suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
                         || file == Self::Config.name()
-                            && suffix.len() == 32
+                            && suffix.len() == UUID4_HEX_LEN
                             && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
             })
     }
