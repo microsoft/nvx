@@ -235,6 +235,54 @@ impl From<RecordError> for SessionError {
     }
 }
 
+/// The receiving side of a role's session, which [`receive_record`] and [`end_stream`] drive:
+/// the parser of the broker's records and what the role does with them.
+trait Receiver {
+    /// Event that the role reports for a record from the broker.
+    type Event;
+
+    /// Returns the parser of the broker's records.
+    fn parser(&mut self) -> &mut RecordParser;
+
+    /// Validates a complete record from the broker against the session and applies it.
+    fn accept(&mut self, record: Record) -> Result<Self::Event, SessionError>;
+
+    /// Ends the session with `error`, and returns it.
+    fn fail(&mut self, error: SessionError) -> SessionError;
+
+    /// Ends the session because the stream from the broker ended at a record boundary.
+    fn close(&mut self);
+}
+
+/// Consumes bytes from the broker until a record completes or `input` runs out, and returns the
+/// number of bytes consumed and the event of the record that the last of them completed, if any.
+/// A malformed or refused record fails the session.
+fn receive_record<R: Receiver>(
+    role: &mut R,
+    input: &[u8],
+) -> Result<(usize, Option<R::Event>), SessionError> {
+    let (consumed, record) = role
+        .parser()
+        .push(input)
+        .map_err(|error| role.fail(error.into()))?;
+    let Some(record) = record else {
+        return Ok((consumed, None));
+    };
+    let event = role.accept(record).map_err(|error| role.fail(error))?;
+    Ok((consumed, Some(event)))
+}
+
+/// Ends the session because the stream from the broker ended: it fails with
+/// [`SessionError::Truncated`] if a record was in progress, and closes otherwise.
+fn end_stream(role: &mut impl Receiver) -> Result<(), SessionError> {
+    let buffered = role.parser().buffered();
+    if buffered != 0 {
+        return Err(role.fail(SessionError::Truncated { buffered }));
+    }
+    role.close();
+    Ok(())
+}
+
 /// Returns the identity that a READY or RESET record carries, or `None` if its instance ID or its
 /// epoch is zero.
 fn record_identity(record: &Record) -> Option<Identity> {
