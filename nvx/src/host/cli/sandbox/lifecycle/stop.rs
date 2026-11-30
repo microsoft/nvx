@@ -210,8 +210,10 @@ pub(super) fn wait_for_exit(process: &Process, deadline: Deadline) -> Result<boo
 
 /// Removes a stopped sandbox and its state directory, as `deprovision` does.
 ///
-/// A restored sandbox's view of its snapshot goes first, under the snapshot's lock, since its
-/// removal changes the links of the snapshot's files.
+/// A deprovision whose current directory lies in the state directory first leaves it, as
+/// [`LifecycleLock::leave_state_directory`] does, before it removes anything there. A restored
+/// sandbox's view of its snapshot goes first, under the snapshot's lock, since its removal changes
+/// the links of the snapshot's files.
 pub(crate) fn deprovision(state_path: &str, artifacts: &Artifacts<'_>, timeout: f64) -> Result {
     let state_dir = prepare_state_directory(state_path)?;
     let mut lock = LifecycleLock::acquire(&state_dir, timeout, false)?;
@@ -224,6 +226,7 @@ pub(crate) fn deprovision(state_path: &str, artifacts: &Artifacts<'_>, timeout: 
             ));
         }
     }
+    lock.leave_state_directory()?;
     // The store accepts a state directory that a VM directory would not, such as an earlier
     // release's, so deprovision requires a VM directory only to remove a view from one.
     if fs::symlink_metadata(state_dir.join(OPENVMM_DIR)).is_ok()

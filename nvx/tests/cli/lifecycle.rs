@@ -2145,6 +2145,27 @@ fn shares_beside_its_own_files_provision_and_start() {
     }
 }
 
+/// A deprovision whose working directory is the sandbox's state directory removes it, as one from
+/// any other directory does, whether `--state-dir` spells the state directory as `.` or in full:
+/// on Windows, which keeps open the current directory of each process, it first moves its own out
+/// of the state directory (microsoft/nvx#2447).
+#[test]
+fn deprovision_removes_the_state_directory_in_which_it_runs() {
+    let root = Root::new();
+    for state in [".", "{root/state}"] {
+        root.nvx(&provision("{root/state}", &[]))
+            .assert_silent_success();
+        let arguments = sandbox("deprovision", &root.expand(state), &["--timeout", "5"]);
+        let output = root
+            .command(&arguments)
+            .current_dir(root.below("state"))
+            .output()
+            .unwrap();
+        Outcome::new(arguments, output).assert_silent_success();
+        assert!(!root.below("state").exists(), "{state}");
+    }
+}
+
 /// The lock files that Windows refuses to open: every lifecycle operation fails at once for one
 /// that refuses access for good, and provision waits for a removed one, which a file system
 /// without POSIX deletion keeps under its name until its last handle closes (microsoft/nvx#464).

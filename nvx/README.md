@@ -1717,7 +1717,9 @@ before them.
   "exec", "status_code": STATUS}, "schema_version": 1}`. `stop` shuts the VM
   down and prints nothing, but for a warning when it terminates a VM of another
   [runtime identity](#runtime-identity). `deprovision` removes the state
-  directory.
+  directory, also one in which it runs: on Windows, which keeps open the
+  current directory of each process, it first moves its own to the state
+  directory's parent.
 
 The state directory is the CLI's own [store](src/host/cli/store/mod.rs) of the
 sandbox, which keeps the runtime records of its VM, and `config.json` is the

@@ -53,6 +53,9 @@ const STDIN_END: u8 = 0x0a;
 
 /// The fake VMM and guest that the fixture's restores spawn in place of OpenVMM.
 const HELPER: &str = "host::cli::sandbox::lifecycle::start::tests::restore::restore_helper";
+/// The deprovision that [`deprovision_removes_a_restored_sandbox_from_inside_its_view`] runs.
+const DEPROVISION_HELPER: &str =
+    "host::cli::sandbox::lifecycle::start::tests::restore::deprovision_helper";
 /// OpenVMM's restore-ready event.
 const READY_EVENT: &[u8] = b"OPENVMM_RESTORE_READY_V1\n";
 /// The workload of the fixture's restored sandboxes.
@@ -787,6 +790,88 @@ fn deprovision_removes_a_restored_sandboxs_view_only_under_its_snapshots_lock() 
         .unwrap()
         .open()
         .unwrap();
+}
+
+/// A deprovision whose current directory is a restored sandbox's view of its snapshot removes the
+/// view and the state directory, which Windows keeps while they hold the current directory of a
+/// process: as `deprovision ..` run from the view does, and one run from a link to the view, a
+/// junction on Windows, whose path names no ancestor of the view. Each runs in a process of its
+/// own, the helper, whose current directory the test sets.
+#[test]
+fn deprovision_removes_a_restored_sandbox_from_inside_its_view() {
+    let fixture = Fixture::new(false);
+    let image = fixture.root.path().join("distro.erofs");
+    fs::write(&image, b"distro layer\n").unwrap();
+    let layer = SandboxLayer::new(
+        LayerRole::Distro,
+        image.to_str().unwrap(),
+        "11111111-1111-1111-1111-111111111111",
+    );
+    let options = ProvisionConfig {
+        hypervisor: "kvm",
+        cpu_profile: None,
+        memory_mib: 512,
+        cmdline: "",
+        ram_upper_percent: None,
+        hostname: DEFAULT_HOSTNAME,
+        workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        export: None,
+        network: None,
+    };
+    let link = fixture.state("link");
+    for (state, linked) in [("state", false), ("linked", true)] {
+        let state_dir = fixture.state(state);
+        vm::create_private_dir(&state_dir).unwrap();
+        {
+            let held = fixture.store.lock(&name(), Deadline::after(5.0)).unwrap();
+            let snapshot = held.open().unwrap();
+            let vm = VmDir::open(&state_dir).unwrap();
+            vm::create(
+                &fixture.restore.runtime,
+                &fixture.restore.config,
+                Some(&snapshot),
+                &vm,
+            )
+            .unwrap();
+        }
+        let distro = RecordedDistro::new(&layer, DistroBinding::verify(&layer).unwrap()).unwrap();
+        let text = serialize_launch(&distro, None, &options, Some(&fixture.source())).unwrap();
+        write_json(&state_dir.join(CONFIG_NAME), &text).unwrap();
+        let view = state_dir.join(OPENVMM_DIR);
+        let (current_dir, state_path) = if linked {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&view, &link).unwrap();
+            #[cfg(windows)]
+            crate::host::tests::junction(&link, &view);
+            (link.clone(), state_dir.to_str().unwrap())
+        } else {
+            (view, "..")
+        };
+        let mut helper = std::process::Command::new(std::env::current_exe().unwrap());
+        helper
+            .args(["--exact", DEPROVISION_HELPER, "--ignored", "--nocapture"])
+            .arg(state_path)
+            .current_dir(current_dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let output = crate::host::tests::spawn_locked(&mut helper)
+            .unwrap()
+            .wait_with_output()
+            .unwrap();
+        assert!(output.status.success(), "{state}: {output:?}");
+        assert!(!state_dir.exists(), "{state}");
+    }
+}
+
+/// Deprovisions the state directory that the last argument names, from the current directory
+/// that the test that runs it sets; its path follows libtest's own arguments, as a filter that
+/// names no test.
+#[test]
+#[ignore = "the deprovision of a test of deprovision's current directory, which that test runs"]
+fn deprovision_helper() {
+    let state_path = std::env::args().next_back().unwrap();
+    deprovision(&state_path, &Artifacts { root: None }, 5.0).unwrap();
 }
 
 /// A start of a restored sandbox refuses a share of its snapshot store, through which the guest
