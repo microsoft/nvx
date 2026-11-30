@@ -686,7 +686,9 @@ interpreting them. `CaptureConfig::check` checks it without reading the host,
 and `CaptureConfig::identity` returns the `CaptureIdentity` that names the
 snapshots of a capture of a `VmConfig` on a `Runtime`: a SHA-256 digest of what
 tells captures apart, from the values alone. The module's private `identity`
-submodule holds that identity and the digest that makes it.
+submodule holds that identity and the digest that makes it, and its private
+`invariants` submodule holds `Invariants`, with the check of a setting's name
+and value that the snapshot key applies too.
 
 ### `nvx::host::restore`
 
