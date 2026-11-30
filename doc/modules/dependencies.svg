@@ -42,12 +42,12 @@
 <!-- nvx::host&#45;&gt;nvx::guest_restore -->
 <g id="edge4" class="edge">
 <title>nvx::host&#45;&gt;nvx::guest_restore</title>
-<g id="a_edge4"><a xlink:title="nvx::host uses nvx::guest_restore: 4 pairs of modules">
+<g id="a_edge4"><a xlink:title="nvx::host uses nvx::guest_restore: 3 pairs of modules">
 <path fill="none" stroke="#8b5cf6" d="M86.64,-69.76C108.01,-63.03 139.04,-53.25 166.35,-44.64"/>
 <polygon fill="#8b5cf6" stroke="#8b5cf6" points="167.33,-46.72 172.84,-42.6 165.96,-42.38 167.33,-46.72"/>
 </a>
 </g>
-<text text-anchor="middle" x="146" y="-55" font-family="Liberation Sans,Arial,Helvetica,sans-serif" font-size="10.00" fill="#52677d">4</text>
+<text text-anchor="middle" x="146" y="-55" font-family="Liberation Sans,Arial,Helvetica,sans-serif" font-size="10.00" fill="#52677d">3</text>
 </g>
 <!-- nvx::host&#45;&gt;nvx::net -->
 <g id="edge5" class="edge">
