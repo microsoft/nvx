@@ -228,6 +228,39 @@ pub(crate) fn decode_capture_payload(payload: &[u8]) -> Result<bool, ProtocolErr
 ))]
 pub(crate) const ACTIVATION_IDENTITY_LEN: usize = 9;
 
+/// Positions of the fields of the workload identity that begins NVX's activation record, which
+/// the format lays out in this order, with no padding, and which [`encode_activation_record`] and
+/// [`decode_activation_record`] share.
+#[cfg(any(
+    feature = "cli",
+    all(feature = "guest", target_os = "linux", target_arch = "x86_64")
+))]
+mod field {
+    use std::ops::Range;
+
+    /// Bytes of the UID, a little-endian `u32`.
+    pub(super) const UID: Range<usize> = 0..4;
+    /// Bytes of the GID, a little-endian `u32`.
+    pub(super) const GID: Range<usize> = 4..8;
+    /// Byte of the account-creation flag, exactly 0 or 1, which ends the identity.
+    pub(super) const CREATE_ACCOUNT: usize = 8;
+}
+
+// The fields tile the identity in order, and each range holds exactly the bytes of its field's
+// type, so that the identity's slices and `array`'s copies always fit.
+#[cfg(any(
+    feature = "cli",
+    all(feature = "guest", target_os = "linux", target_arch = "x86_64")
+))]
+const _: () = {
+    assert!(field::UID.start == 0);
+    assert!(field::UID.end == field::GID.start);
+    assert!(field::GID.end == field::CREATE_ACCOUNT);
+    assert!(field::CREATE_ACCOUNT + 1 == ACTIVATION_IDENTITY_LEN);
+    assert!(field::UID.end - field::UID.start == size_of::<u32>());
+    assert!(field::GID.end - field::GID.start == size_of::<u32>());
+};
+
 /// Encodes the activation record that NVX's host hands a restored clone in its restore packet:
 /// the persistent workload identity, then the existing guest-restore record.
 ///
@@ -239,11 +272,13 @@ pub(crate) fn encode_activation_record(
     workload: &WorkloadIdentity,
 ) -> Result<Vec<u8>, ProtocolError> {
     check_workload_identity(workload)?;
+    let mut identity = [0; ACTIVATION_IDENTITY_LEN];
+    identity[field::UID].copy_from_slice(&workload.uid.to_le_bytes());
+    identity[field::GID].copy_from_slice(&workload.gid.to_le_bytes());
+    identity[field::CREATE_ACCOUNT] = u8::from(workload.create_account);
     let record = record.encode();
     let mut payload = Vec::with_capacity(ACTIVATION_IDENTITY_LEN + record.len());
-    payload.extend_from_slice(&workload.uid.to_le_bytes());
-    payload.extend_from_slice(&workload.gid.to_le_bytes());
-    payload.push(u8::from(workload.create_account));
+    payload.extend_from_slice(&identity);
     payload.extend_from_slice(&record);
     Ok(payload)
 }
@@ -258,9 +293,9 @@ pub(crate) fn decode_activation_record(
         .get(..ACTIVATION_IDENTITY_LEN)
         .ok_or_else(|| violation("the activation record is truncated"))?;
     let workload = WorkloadIdentity {
-        uid: u32::from_le_bytes(array(&prefix[..4])),
-        gid: u32::from_le_bytes(array(&prefix[4..8])),
-        create_account: match prefix[8] {
+        uid: u32::from_le_bytes(array(&prefix[field::UID])),
+        gid: u32::from_le_bytes(array(&prefix[field::GID])),
+        create_account: match prefix[field::CREATE_ACCOUNT] {
             0 => false,
             1 => true,
             _ => {
