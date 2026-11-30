@@ -670,7 +670,10 @@ runtime's files and the VM's outputs, and `process_command_line_units` and
 `fit_process_command_line` count and check the Windows command line of any
 program against `PROCESS_COMMAND_LINE_LIMIT`; the module's private
 `command_line` submodule holds them, with the Windows quoting rules that they
-count. `COMMAND_LINE_BUDGET` is the
+count. Its private `disk_path` submodule holds the refusals of a block
+device's path that OpenVMM could not attach as the requested raw image: one
+with a comma, a semicolon, or unbalanced brackets, or with the extension of a
+container format. `COMMAND_LINE_BUDGET` is the
 1,024-byte x86 kernel command-line budget, including the terminating NUL.
 
 A capture's `CaptureConfig` gives the processors and the memory that its VM
