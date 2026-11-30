@@ -1,10 +1,9 @@
 //! The Unix sockets of OpenVMM's endpoints: its control endpoint and the transport over it, and
 //! the listener of a restore-ready event.
 
-use std::fs::{self, File, Permissions};
+use std::fs;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 #[cfg(feature = "cli")]
@@ -14,6 +13,7 @@ use std::time::{Duration, Instant};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::socket::{MsgFlags, getsockopt, recv, sockopt::PeerPidfd};
 
+use super::private::{open_to_locate, set_located_mode};
 use crate::host::platform::{
     PRIVATE_FILE_MODE, READY_READ_CHUNK_BYTES, Transport, TransportHandle, time_left,
 };
@@ -202,26 +202,14 @@ fn set_ready_socket_mode(socket_path: &Path) -> io::Result<()> {
     use nix::fcntl::OFlag;
     use nix::sys::stat::Mode;
 
-    // `nix` passes the flags on as they are, where `OpenOptionsExt::custom_flags` masks out the
-    // bits of `O_ACCMODE`, which on musl include `O_PATH`: a musl build would open the socket
-    // itself, which the kernel refuses with `ENXIO`.
-    let socket = File::from(nix::fcntl::open(
-        socket_path,
-        OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )?);
+    let socket = open_to_locate(socket_path, OFlag::O_NOFOLLOW)?;
     if !socket.metadata()?.file_type().is_socket() {
         return Err(io::Error::other(format!(
             "{} is not the restore-ready socket that the launch bound",
             socket_path.display()
         )));
     }
-    // A descriptor that only locates the socket cannot change its mode itself, but its link in
-    // /proc names exactly the socket that it opened.
-    fs::set_permissions(
-        Path::new("/proc/self/fd").join(socket.as_raw_fd().to_string()),
-        Permissions::from_mode(PRIVATE_FILE_MODE),
-    )
+    set_located_mode(&socket, Mode::from_bits_retain(PRIVATE_FILE_MODE))
 }
 
 /// Connects to a control endpoint served by the process `expected_pid`.

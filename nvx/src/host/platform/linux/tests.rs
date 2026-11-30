@@ -427,6 +427,26 @@ fn permission_bits(path: &std::path::Path) -> u32 {
     fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
+#[test]
+fn a_located_file_gets_its_mode_even_after_another_file_took_its_name() {
+    use super::private::{open_to_locate, set_located_mode};
+
+    let directory = tempfile::tempdir().unwrap();
+    let name = directory.path().join("file");
+    let moved = directory.path().join("moved");
+    fs::write(&name, b"").unwrap();
+    fs::set_permissions(&name, fs::Permissions::from_mode(0o600)).unwrap();
+    let located = open_to_locate(&name, nix::fcntl::OFlag::O_NOFOLLOW).unwrap();
+    fs::rename(&name, &moved).unwrap();
+    fs::write(&name, b"").unwrap();
+    fs::set_permissions(&name, fs::Permissions::from_mode(0o600)).unwrap();
+
+    set_located_mode(&located, Mode::from_bits_retain(0o640)).unwrap();
+
+    assert_eq!(permission_bits(&moved), 0o640);
+    assert_eq!(permission_bits(&name), 0o600);
+}
+
 #[cfg(feature = "cli")]
 #[test]
 fn a_fifo_in_place_of_a_private_file_is_left_as_it_is_without_waiting_for_a_writer() {
