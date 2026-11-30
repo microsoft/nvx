@@ -42,6 +42,23 @@ fn parsing_requires_canonical_networks() {
 }
 
 #[test]
+fn family_width_bounds_the_prefix_length_of_each_family() {
+    for (address, width) in [
+        (IpAddr::V4(Ipv4Addr::UNSPECIFIED), 32),
+        (IpAddr::V6(Ipv6Addr::UNSPECIFIED), 128),
+    ] {
+        assert_eq!(family_width(address), width, "{address}");
+        let full = cidr(&address.to_string());
+        assert_eq!(full.prefix, width, "{address}");
+        assert_eq!(full.width(), width, "{address}");
+        assert_eq!(cidr(&format!("{address}/{width}")), full, "{address}");
+        let beyond = format!("{address}/{}", width + 1);
+        assert!(Cidr::parse(&beyond).is_err(), "{beyond}");
+        assert!(Cidr::parse_masked(&beyond).is_err(), "{beyond}");
+    }
+}
+
+#[test]
 fn masked_parsing_clears_host_bits_as_openvmm_does() {
     let masked = |value: &str| Cidr::parse_masked(value).unwrap().to_string();
     assert_eq!(masked("10.0.0.1/8"), "10.0.0.0/8");
