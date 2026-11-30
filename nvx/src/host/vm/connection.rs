@@ -273,7 +273,8 @@ impl Console {
     /// A VM without a console listener is [`ErrorKind::Unsupported`]. Other failures are those of
     /// a control connection's: a passed deadline is [`ErrorKind::TimedOut`], an exited process
     /// [`ErrorKind::Exited`], an endpoint that another process serves [`ErrorKind::Protocol`], and
-    /// another failure [`ErrorKind::Io`], each with its original cause.
+    /// another failure [`ErrorKind::Io`], each but the exit, which no failure caused, with its
+    /// original cause.
     pub fn connect(outputs: &VmOutputs, process: &ProcessRef, deadline: Instant) -> Result<Self> {
         let endpoint = outputs
             .console

@@ -213,15 +213,8 @@ fn the_recorded_vm_is_checked_even_when_its_pid_serves_the_endpoint() {
     .err()
     .unwrap();
     assert_eq!(error.kind(), ErrorKind::Exited);
-    assert_eq!(
-        error
-            .source()
-            .unwrap()
-            .downcast_ref::<io::Error>()
-            .unwrap()
-            .kind(),
-        io::ErrorKind::NotFound,
-    );
+    assert_eq!(error.message(), "the recorded VM process exited");
+    assert!(error.source().is_none());
 }
 
 #[test]
@@ -240,7 +233,7 @@ fn an_owned_vm_that_exited_is_reported_before_connecting() {
     .err()
     .unwrap();
     assert_eq!(error.kind(), ErrorKind::Exited);
-    assert!(error.source().is_some());
+    assert!(error.source().is_none());
 }
 
 #[test]
@@ -263,7 +256,7 @@ fn an_owned_vm_exit_interrupts_waiting_for_its_endpoint() {
     .unwrap();
     ending.join().unwrap();
     assert_eq!(error.kind(), ErrorKind::Exited);
-    assert!(error.source().is_some());
+    assert!(error.source().is_none());
 }
 
 #[test]

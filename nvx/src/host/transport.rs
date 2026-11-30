@@ -46,7 +46,7 @@ pub(crate) use super::platform::Transport;
 /// A passed deadline is [`ErrorKind::TimedOut`], an exited recorded process
 /// [`ErrorKind::Exited`], a refused or broken session [`ErrorKind::Protocol`], and an
 /// indeterminate process check or other transport failure [`ErrorKind::Io`]. I/O failures
-/// retain their original source; a confirmed exit has a `NotFound` I/O cause.
+/// retain their original source; a confirmed exit, which no failure caused, has none.
 pub(crate) fn connect_verified(
     endpoint: &str,
     reference: &ProcessRef,
@@ -121,10 +121,10 @@ fn check_running(process: &Process) -> Result<()> {
     Ok(())
 }
 
-/// Describes the verified absence of the recorded VM process.
+/// Describes the verified absence of the recorded VM process, without a cause, which would only
+/// repeat it wherever an error is shown with its cause.
 fn exited() -> Error {
-    let message = "the recorded VM process exited";
-    Error::exited(message).with_source(io::Error::new(io::ErrorKind::NotFound, message))
+    Error::exited("the recorded VM process exited")
 }
 
 /// Classifies transport failures separately from broken-session conditions.

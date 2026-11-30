@@ -515,10 +515,10 @@ the connection opened, a `PeerMismatch` of the endpoint's server, a capability
 that the VM `Rejected`, a session that the VM `Closed` or `Reset`, a `Protocol`
 that the VM broke, another `Io` failure, or a connection that an earlier
 failure `Ended`. `ConnectionError::is_lost` tells a closed or reset session,
-after which the caller may connect again. It keeps its description and its
-original cause, and converts into the crate's `Error`, whose source it then is:
-`TimedOut`, `Exited`, and `Io` keep their kinds, and any other failure is
-`Protocol`.
+after which the caller may connect again. It keeps its description and the
+original cause of a failure that has one, which an `Exited` failure does not,
+and converts into the crate's `Error`, whose source it then is: `TimedOut`,
+`Exited`, and `Io` keep their kinds, and any other failure is `Protocol`.
 
 `Console::connect`, or `Launched::console`, connects to the boot console of a
 VM launched with a `ConsoleAttachment::Listener`, with the same check of the
