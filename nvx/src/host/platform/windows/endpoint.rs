@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Threading::{
 use super::private::{CurrentUser, with_owner_only_attributes};
 use super::process::wait_step;
 use super::{last_error, owned, raw, wide};
-use crate::host::platform::{Transport, TransportHandle, time_left};
+use crate::host::platform::{READY_READ_CHUNK_BYTES, Transport, TransportHandle, time_left};
 
 /// The bytes that the inbound buffer of a restore-ready pipe holds, more than OpenVMM's event.
 const READY_BUFFER_LEN: u32 = 4096;
@@ -146,9 +146,7 @@ impl ReadyListener {
             }
             self.connected = true;
         }
-        /// Bounds the stack buffer and each pipe read, with room for the restore-ready event.
-        const READ_CHUNK_BYTES: usize = 64;
-        let mut buffer = [0u8; READ_CHUNK_BYTES];
+        let mut buffer = [0u8; READY_READ_CHUNK_BYTES];
         let room = limit.saturating_sub(received.len()).min(buffer.len());
         if room == 0 {
             return Ok(true);

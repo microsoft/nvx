@@ -370,6 +370,11 @@ pub(crate) type TransportHandle = std::os::fd::OwnedFd;
 #[cfg(windows)]
 pub(crate) type TransportHandle = std::os::windows::io::OwnedHandle;
 
+/// Bounds the stack buffer and each read of a restore-ready receive, with room for OpenVMM's
+/// restore-ready event and the byte beyond it by which the restore driver detects excess.
+#[cfg(any(target_os = "linux", windows))]
+const READY_READ_CHUNK_BYTES: usize = 64;
+
 /// Returns the time left until `deadline`, or `None` once it has passed: a deadline that is due
 /// now has no time left.
 pub(super) fn time_until(deadline: std::time::Instant) -> Option<Duration> {
