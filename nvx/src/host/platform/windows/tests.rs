@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 use windows_sys::Win32::Foundation::{
     CompareObjectHandles, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED,
-    ERROR_INVALID_PARAMETER, GetHandleInformation, HANDLE_FLAG_INHERIT, SetHandleInformation,
+    ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, GetHandleInformation, HANDLE_FLAG_INHERIT,
+    SetHandleInformation,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
@@ -34,7 +35,7 @@ use super::log_claim::{local_directory, log_job_id, log_job_name, object_name};
 pub(crate) use super::private::tests::set_access;
 pub(crate) use super::private::tests::{access, user_sid};
 use super::process::{BOOT_ID_KEY, end_process, read_machine_value, wait_step};
-use super::spawn::command_line;
+use super::spawn::{command_line, mark_inheritable};
 use super::*;
 use crate::host::platform::inherit::{Inherited, lock_spawns};
 
@@ -339,6 +340,17 @@ fn make_inheritable(handle: &impl AsRawHandle) {
         )
     };
     assert_ne!(set, 0, "{}", io::Error::last_os_error());
+}
+
+#[test]
+fn marking_a_handle_inheritable_sets_its_flag_or_reports_the_failure() {
+    let (_reader, writer) = io::pipe().unwrap();
+    assert!(!inheritable(&writer));
+    mark_inheritable(raw(&writer)).unwrap();
+    assert!(inheritable(&writer));
+
+    let error = mark_inheritable(ptr::null_mut()).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(ERROR_INVALID_HANDLE as i32));
 }
 
 #[test]
