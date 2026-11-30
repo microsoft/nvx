@@ -6466,11 +6466,6 @@ def run_private_network_ingress(
     to be reset at once with host loopback denied, and nothing to be published
     with ingress denied. Unit tests classify the peers of other hosts.
     """
-    port = _private_ingress_port()
-    outbound = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    outbound.bind(("127.0.0.1", 0))
-    outbound.listen(1)
-    outbound_port = int(outbound.getsockname()[1])
 
     def exchange() -> None:
         _wait_until(
@@ -6515,7 +6510,11 @@ def run_private_network_ingress(
             f"closed guest TCP port {port} remained published",
         )
 
-    try:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as outbound:
+        # Reserve the outbound listener before probing for a free ingress port.
+        outbound.bind(("127.0.0.1", 0))
+        outbound.listen(1)
+        port = _private_ingress_port()
         _run_private_ingress_guest(
             _private_ingress_command(
                 executable,
@@ -6533,7 +6532,7 @@ def run_private_network_ingress(
             ingress="allow",
             expect="reached",
             port=port,
-            outbound_port=outbound_port,
+            outbound_port=int(outbound.getsockname()[1]),
             completion_marker=PRIVATE_INGRESS_REACHED_MARKER,
             timeout=timeout,
             log_path=output_dir / "private-network-ingress-host-allowed.log",
@@ -6547,8 +6546,6 @@ def run_private_network_ingress(
         else:
             unexpected.close()
             raise RuntimeError("denied egress opened a guest connection to the host")
-    finally:
-        outbound.close()
 
     # The guest's servers are dual-stack, so OpenVMM publishes the port at ::
     # too, where the host's own connections through ::1 are refused as well.

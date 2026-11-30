@@ -6455,8 +6455,24 @@ class MicrovmTests(unittest.TestCase):
                     self.assertIn("NVX-TEST-OK", result.stdout)
 
     def test_private_network_ingress_scenario_covers_three_policies(self):
+        # Make the ephemeral outbound listener take the first ingress candidate.
+        first_port = microvm_tests._private_ingress_port()
+        candidates = [first_port, *microvm_tests._host_loopback_port_candidates()]
+        bind = socket.socket.bind
+
+        def bind_port(sock: socket.socket, address: tuple[str, int]) -> None:
+            if address == ("127.0.0.1", 0):
+                address = ("127.0.0.1", first_port)
+            bind(sock, address)
+
         with tempfile.TemporaryDirectory() as temporary:
             with (
+                patch.object(socket.socket, "bind", bind_port),
+                patch.object(
+                    microvm_tests,
+                    "_host_loopback_port_candidates",
+                    return_value=candidates,
+                ),
                 patch.object(microvm_tests, "_run_private_ingress_guest") as guest,
                 patch.object(microvm_tests, "OpenvmmProcess") as process,
                 patch.object(
@@ -6485,6 +6501,9 @@ class MicrovmTests(unittest.TestCase):
                     output_dir=Path(temporary),
                 )
         self.assertEqual(guest.call_count, 3)
+        allowed = guest.call_args_list[0].kwargs
+        self.assertEqual(allowed["outbound_port"], first_port)
+        self.assertNotEqual(allowed["port"], allowed["outbound_port"])
         policies = [
             (
                 call.args[0][call.args[0].index("--network-egress") + 1],
