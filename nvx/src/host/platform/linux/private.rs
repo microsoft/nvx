@@ -36,12 +36,7 @@ fn create_dir_of_mode(path: &Path, mode: Mode) -> io::Result<()> {
     match DirBuilder::new().mode(mode.bits()).create(path) {
         Ok(()) => {
             if let Some(directory) = open_plain_dir(path)? {
-                // A descriptor that only locates the directory cannot change its mode itself, but
-                // its link in /proc names exactly the directory that it opened.
-                fs::set_permissions(
-                    Path::new("/proc/self/fd").join(directory.as_raw_fd().to_string()),
-                    Permissions::from_mode(mode.bits()),
-                )?;
+                set_located_mode(&directory, mode)?;
             }
             Ok(())
         }
@@ -166,12 +161,7 @@ pub(crate) fn restore_private_file_mode(path: &Path, mode: Mode) -> io::Result<(
     if !metadata.file_type().is_file() || Uid::from_raw(metadata.uid()) != Uid::effective() {
         return Ok(());
     }
-    // A descriptor that only locates the file cannot change its mode itself, but its link in
-    // /proc names exactly the file that it opened.
-    fs::set_permissions(
-        Path::new("/proc/self/fd").join(file.as_raw_fd().to_string()),
-        Permissions::from_mode(mode.bits()),
-    )
+    set_located_mode(&file, mode)
 }
 
 /// Opens the directory `path` only to locate it, which needs no permission on the directory
@@ -196,8 +186,9 @@ fn open_plain_dir(path: &Path) -> io::Result<Option<File>> {
 /// on the file itself, and never waits for a writer, as an open of a FIFO for reading would.
 ///
 /// `nix` passes the flags on as they are, where `OpenOptionsExt::custom_flags` masks out the bits
-/// of `O_ACCMODE`, which on musl include `O_PATH`: a musl build would open the file for reading.
-fn open_to_locate(path: &Path, flags: nix::fcntl::OFlag) -> io::Result<File> {
+/// of `O_ACCMODE`, which on musl include `O_PATH`: a musl build would open the file for reading,
+/// which the kernel refuses for a socket with `ENXIO`.
+pub(super) fn open_to_locate(path: &Path, flags: nix::fcntl::OFlag) -> io::Result<File> {
     use nix::fcntl::OFlag;
 
     let file = nix::fcntl::open(
@@ -206,4 +197,16 @@ fn open_to_locate(path: &Path, flags: nix::fcntl::OFlag) -> io::Result<File> {
         Mode::empty(),
     )?;
     Ok(File::from(file))
+}
+
+/// Gives the file that `located`, a descriptor that [`open_to_locate`] opened, locates the mode
+/// `mode`.
+///
+/// A descriptor that only locates a file cannot change its mode itself, but its link in /proc
+/// names exactly the file that it opened, even once another file has taken its name.
+pub(super) fn set_located_mode(located: &File, mode: Mode) -> io::Result<()> {
+    fs::set_permissions(
+        Path::new("/proc/self/fd").join(located.as_raw_fd().to_string()),
+        Permissions::from_mode(mode.bits()),
+    )
 }
