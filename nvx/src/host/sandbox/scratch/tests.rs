@@ -623,3 +623,30 @@ fn a_scratch_image_is_claimed_by_one_launch_and_checked_again_after_a_release() 
         ErrorKind::Unavailable,
     );
 }
+
+#[test]
+fn a_claim_retry_returns_the_value_of_an_attempt_its_error_or_none_once_its_deadline_has_passed() {
+    let distant = Instant::now() + CLAIM_RELEASE_WAIT * 60;
+    let mut attempts = 0;
+    let value = retry_claim(distant, || {
+        attempts += 1;
+        Ok((attempts == 3).then_some(attempts))
+    })
+    .unwrap();
+    assert_eq!(value, Some(3));
+
+    let mut attempts = 0;
+    let unclaimed = retry_claim(Instant::now(), || {
+        attempts += 1;
+        Ok(None::<()>)
+    })
+    .unwrap();
+    assert_eq!(unclaimed, None);
+    assert_eq!(attempts, 1);
+
+    let error = retry_claim(distant, || {
+        Err::<Option<()>, _>(Error::other("the attempt failed"))
+    })
+    .unwrap_err();
+    assert_eq!(error.message(), "the attempt failed");
+}
