@@ -237,8 +237,9 @@ fn restore(root: Option<&str>, options: RestoreOptions) -> Result {
 /// and deprovision of the sandbox refuses one before it removes anything, and a workload that is
 /// not a valid exec request: each restored start sends the workload as one, not as boot tokens, so
 /// it may contain whitespace, which `sandbox provision` refuses. It then opens the snapshot, so
-/// that a missing one provisions nothing. A store or state directory that cannot be resolved fails
-/// with its I/O error, which names it.
+/// that one that the store does not hold fails with `not-found`, as [`LockedSnapshot::open`]
+/// says, and provisions nothing. A store or state directory that cannot be resolved fails with its
+/// I/O error, which names it.
 pub(super) fn restore_source(
     snapshot: Name,
     store_dir: &str,
@@ -352,6 +353,7 @@ impl Store {
             })?;
         Ok(LockedSnapshot {
             store: self,
+            name: name.clone(),
             dir: self.entries.dir().join(directory),
             _lock: lock,
         })
@@ -361,6 +363,7 @@ impl Store {
 #[derive(Debug)]
 pub(super) struct LockedSnapshot<'a> {
     store: &'a Store,
+    name: Name,
     dir: PathBuf,
     _lock: LockedState,
 }
@@ -371,8 +374,26 @@ impl LockedSnapshot<'_> {
         StateDir::create(&temporary_path(&self.store.staging.dir().join("snapshot"))?)
     }
 
+    /// Opens the snapshot of this lock's name, as [`Snapshot::open`] checks it.
+    ///
+    /// Fails with [`ErrorCode::NotFound`], naming the snapshot and the store, if the store holds no
+    /// snapshot of the name, as when none was captured under it, and otherwise as
+    /// [`Snapshot::open`] fails, naming the snapshot's entry in the store. The lock keeps captures
+    /// from publishing the snapshot meanwhile.
     pub(super) fn open(&self) -> Result<Snapshot> {
         self.store.check()?;
+        if let Err(error) = fs::symlink_metadata(&self.dir)
+            && error.kind() == io::ErrorKind::NotFound
+        {
+            return Err(Exit::error(
+                ErrorCode::NotFound,
+                format!(
+                    "the snapshot store {} holds no snapshot named {}",
+                    self.store.root.dir().display(),
+                    self.name.0
+                ),
+            ));
+        }
         Snapshot::open(&self.dir).map_err(Into::into)
     }
 

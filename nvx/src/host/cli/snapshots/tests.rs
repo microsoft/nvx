@@ -154,6 +154,20 @@ fn invalid_or_linked_directories_never_publish_or_open() {
 }
 
 #[test]
+fn opening_a_name_that_the_store_does_not_hold_fails_as_not_found_naming_the_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::create(&root.path().join("store")).unwrap();
+    let held = store.lock(&name("absent"), Deadline::after(0.0)).unwrap();
+    let error = held.open().unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::NotFound), "{error:?}");
+    let expected = format!(
+        "the snapshot store {} holds no snapshot named absent",
+        store.root.dir().display()
+    );
+    assert_eq!(error.message(), Some(expected.as_str()));
+}
+
+#[test]
 fn exclusive_snapshot_locks_wait_and_other_names_remain_independent() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::create(&root.path().join("store")).unwrap();
@@ -405,6 +419,36 @@ fn a_restore_refuses_a_workload_that_is_not_a_valid_exec_request_before_it_provi
         assert!(message.contains(expected), "{message}");
     }
     assert!(!store.exists());
+    assert!(!state.exists());
+}
+
+#[test]
+fn a_restore_of_a_name_that_its_store_does_not_hold_fails_as_not_found_before_it_provisions() {
+    let root = tempfile::tempdir().unwrap();
+    let store_dir = root.path().join("store");
+    let store = Store::create(&store_dir).unwrap();
+    let held = store.lock(&name("first"), Deadline::after(0.0)).unwrap();
+    held.publish(staged(&held)).unwrap();
+    drop(held);
+    let state = root.path().join("state");
+    let Ok((Command::Restore(options), _)) = command(&[
+        "restore",
+        "absent",
+        "--store-dir",
+        store_dir.to_str().unwrap(),
+        "--state-dir",
+        state.to_str().unwrap(),
+    ]) else {
+        panic!("restore parses");
+    };
+    let error = restore(None, *options).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::NotFound), "{error:?}");
+    let message = error.message().unwrap_or_default();
+    assert!(
+        message.starts_with("the snapshot store ")
+            && message.ends_with(" holds no snapshot named absent"),
+        "{message}"
+    );
     assert!(!state.exists());
 }
 
