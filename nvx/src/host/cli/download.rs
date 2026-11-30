@@ -4,7 +4,8 @@
 //!
 //! The release of a checkout is the package of the host's platform, such as `linux-kvm`, that CI
 //! built from the checkout's `HEAD`: CI publishes a development release, tagged
-//! `v<VERSION>-dev.<first 12 digits of the commit>`, for each `dev` commit whose checks pass.
+//! `v<VERSION>-dev.<COMMIT>`, where `<COMMIT>` is the first [`DEVELOPMENT_TAG_COMMIT_DIGITS`]
+//! digits of the commit, for each `dev` commit whose checks pass.
 //! When `HEAD` has none, as for CI's `[skip ci]` baseline commits, commits whose checks failed,
 //! and local commits, it is the release of the nearest first-parent ancestor that has one, at
 //! most [`SEARCH_COMMITS`] commits back, at one GitHub API request each.
@@ -88,6 +89,9 @@ pub(super) const OPTIONS: [Spec; 2] = [Spec::one("--repository"), Spec::one("--h
 const DEFAULT_REPOSITORY: &str = "microsoft/nvx";
 /// How many commits of the first-parent history of `HEAD` the search for a release reads at most.
 const SEARCH_COMMITS: usize = 20;
+/// How many leading hexadecimal digits of the commit the tag of a development release holds, as
+/// `development_release_tag` of `nvx.py`, which names the releases that CI publishes, cuts it.
+const DEVELOPMENT_TAG_COMMIT_DIGITS: usize = 12;
 /// The environment variable that keeps `run` and `sandbox` from downloading a release when it is
 /// `0`.
 const AUTO_DOWNLOAD_VARIABLE: &str = "NVX_AUTO_DOWNLOAD";
@@ -274,7 +278,10 @@ fn is_package(name: &str, platform: &str) -> bool {
 /// Returns the tag of the development release that CI publishes for `commit` at `version`, as
 /// `development_release_tag` of `nvx.py` names it.
 fn development_tag(version: &str, commit: &str) -> String {
-    format!("v{version}-dev.{}", commit.get(..12).unwrap_or(commit))
+    let digits = commit
+        .get(..DEVELOPMENT_TAG_COMMIT_DIGITS)
+        .unwrap_or(commit);
+    format!("v{version}-dev.{digits}")
 }
 
 /// The history of the `HEAD` of a checkout, which [`Git`] reads.
