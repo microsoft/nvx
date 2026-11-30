@@ -16,7 +16,7 @@ const ACCESS: [&str; 2] = ["allow", "deny"];
 
 /// The network options of a launch, as given.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct NetworkOptions {
+pub(super) struct NetworkOptions {
     /// `--net`.
     pub(super) net: Option<String>,
     /// `--network-profile`.
@@ -40,7 +40,7 @@ pub(crate) struct NetworkOptions {
 }
 
 /// The rules of the egress policy of a launch, in OpenVMM's native form.
-pub(crate) struct NativeRules {
+pub(super) struct NativeRules {
     /// The `--network-egress-allow` rules.
     pub(super) allow: Vec<String>,
     /// The `--network-egress-deny` rules.

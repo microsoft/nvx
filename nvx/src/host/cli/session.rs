@@ -302,33 +302,33 @@ impl Transport for ProbedTransport {
 
 /// A workload that [`Session::exec`] runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ExecRequest {
+pub(super) struct ExecRequest {
     /// The program and its arguments.
-    pub(crate) arguments: Vec<String>,
+    pub(super) arguments: Vec<String>,
     /// `--exec-timeout-ms`: the guest's deadline for the workload, in milliseconds, or 0 for none.
-    pub(crate) timeout_ms: u32,
+    pub(super) timeout_ms: u32,
     /// `--cwd`.
-    pub(crate) cwd: Option<String>,
+    pub(super) cwd: Option<String>,
     /// The environment, if one was given.
-    pub(crate) environment: Option<Vec<String>>,
+    pub(super) environment: Option<Vec<String>>,
     /// `--inherit-default-environment`.
-    pub(crate) inherit_default_environment: bool,
+    pub(super) inherit_default_environment: bool,
 }
 
 /// How a workload ended: `ManagedExecResult`, whose output already went to the standard streams.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ExecResult {
+pub(super) struct ExecResult {
     /// The workload's status.
-    pub(crate) returncode: i32,
+    pub(super) returncode: i32,
     /// One of [`EXIT_CATEGORIES`].
-    pub(crate) category: &'static str,
+    pub(super) category: &'static str,
     /// The last byte that the workload wrote to standard error, if any, which tells whether it
     /// left a line open there.
-    pub(crate) stderr_end: Option<u8>,
+    pub(super) stderr_end: Option<u8>,
 }
 
 /// An authenticated control session: `ControlSession` of the former `control_session.py`.
-pub(crate) struct Session {
+pub(super) struct Session {
     /// The session, until a transfer fails.
     inner: Option<ControlSession>,
     /// What its transport observed.
@@ -337,7 +337,7 @@ pub(crate) struct Session {
 
 impl Session {
     /// Observes the same verified transport through attachment and later control operations.
-    pub(crate) fn reattach(saved: &SavedVm, runtime: &Runtime, timeout: f64) -> Result<Self> {
+    pub(super) fn reattach(saved: &SavedVm, runtime: &Runtime, timeout: f64) -> Result<Self> {
         let probe = Arc::new(Probe::default());
         let connection = vm::attach_with_transport(
             saved,
@@ -557,7 +557,7 @@ impl Session {
     }
 
     /// Waits until the guest agent acknowledges readiness, as `ControlSession.ping` does.
-    pub(crate) fn ping(&mut self, timeout: f64) -> Result {
+    pub(super) fn ping(&mut self, timeout: f64) -> Result {
         let deadline = Deadline::after(timeout).instant();
         self.call(|session| session.ping(deadline))
     }
@@ -566,7 +566,7 @@ impl Session {
     /// requests as it takes, and waits until the agent has mounted every entry, all within
     /// `timeout` seconds. The agent refuses workloads until then, and refuses the rest of the
     /// table after an entry that it could not mount.
-    pub(crate) fn map_host_paths(&mut self, maps: &[HostMap], timeout: f64) -> Result {
+    pub(super) fn map_host_paths(&mut self, maps: &[HostMap], timeout: f64) -> Result {
         let deadline = Deadline::after(timeout).instant();
         self.call(|session| session.map_host_paths(maps, deadline))
     }
@@ -574,7 +574,7 @@ impl Session {
     /// Checks the workload of `request` and returns the payload of its exec request, as
     /// [`exec`](Self::exec) sends it, so that a caller can refuse a request before it starts a
     /// VM.
-    pub(crate) fn exec_payload(request: &ExecRequest) -> Result<Vec<u8>> {
+    pub(super) fn exec_payload(request: &ExecRequest) -> Result<Vec<u8>> {
         let refused = |message: &str| Exit::error(ErrorCode::Unsupported, message);
         let arguments = &request.arguments;
         if !(1..=MAX_ARGUMENTS).contains(&arguments.len()) {
@@ -630,7 +630,7 @@ impl Session {
     /// reads this process's standard input until its end, and its standard output and error
     /// reach this process's as they come, through a [`ConsoleOutput`] each. Ctrl-C cancels it.
     /// An error that follows its output starts a line of its own, as callers find errors.
-    pub(crate) fn exec(
+    pub(super) fn exec(
         &mut self,
         request: &ExecRequest,
         response_timeout: f64,
@@ -776,7 +776,7 @@ impl Session {
     }
 
     /// Asks the guest agent to shut the VM down, as `ControlSession.stop` does.
-    pub(crate) fn stop(&mut self, timeout: f64) -> Result {
+    pub(super) fn stop(&mut self, timeout: f64) -> Result {
         let deadline = Deadline::after(timeout).instant();
         self.call(|session| session.stop(deadline))
     }

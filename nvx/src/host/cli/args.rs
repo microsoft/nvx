@@ -36,7 +36,7 @@ const USAGE_PREFIX: &str = "usage: ";
 
 /// What the usage and help of a parser show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Syntax {
+pub(super) struct Syntax {
     /// The command of the parser after the program's name, such as `sandbox`, or nothing for the
     /// top-level parser.
     pub(super) command: &'static str,
@@ -71,7 +71,7 @@ impl Syntax {
 
 /// How a parse ends early: with a usage error, or with the help that `-h` asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Stop {
+pub(super) enum Stop {
     /// `PROG: error[CODE]: MESSAGE` after the parser's usage, with status 2: the code, one of the
     /// `argument-*` codes, and the message.
     Usage(ErrorCode, String),
@@ -92,17 +92,17 @@ enum Arity {
 
 /// An argument that the parser recognizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Spec {
+pub(super) struct Spec {
     /// The option string, such as `--layer`, or the name with which messages refer to a
     /// positional, such as `sandbox_operation`.
-    pub(crate) name: &'static str,
+    pub(super) name: &'static str,
     /// How many values it takes.
     arity: Arity,
 }
 
 impl Spec {
     /// An option that takes no value.
-    pub(crate) const fn flag(name: &'static str) -> Self {
+    pub(super) const fn flag(name: &'static str) -> Self {
         Self {
             name,
             arity: Arity::Flag,
@@ -110,7 +110,7 @@ impl Spec {
     }
 
     /// An option or positional that takes exactly one value.
-    pub(crate) const fn one(name: &'static str) -> Self {
+    pub(super) const fn one(name: &'static str) -> Self {
         Self {
             name,
             arity: Arity::One,
@@ -118,7 +118,7 @@ impl Spec {
     }
 
     /// A positional that takes at most one value.
-    pub(crate) const fn optional(name: &'static str) -> Self {
+    pub(super) const fn optional(name: &'static str) -> Self {
         Self {
             name,
             arity: Arity::Optional,
@@ -158,7 +158,7 @@ impl Spec {
 }
 
 /// Receives each argument as the parser consumes it, in command-line order.
-pub(crate) trait Receiver {
+pub(super) trait Receiver {
     /// Takes `value` for the option or positional `name`: `None` for a flag, and for an optional
     /// positional that received no value, which then takes its default. An error message ends
     /// the parse as `argument NAME: MESSAGE`.
@@ -188,7 +188,7 @@ fn take(
 }
 
 /// A parser of options and positionals.
-pub(crate) struct Parser {
+pub(super) struct Parser {
     /// The options, such as `--layer`, and `-h` and `--help`, which every parser has.
     options: Vec<Spec>,
     /// The positionals, in order.
@@ -210,7 +210,7 @@ enum Token<'a> {
 
 impl Parser {
     /// Returns the parser of `options` and `positionals`, which also knows `-h` and `--help`.
-    pub(crate) fn new(options: &[Spec], positionals: &[Spec]) -> Self {
+    pub(super) fn new(options: &[Spec], positionals: &[Spec]) -> Self {
         let mut all = vec![Spec::flag("-h"), Spec::flag("--help")];
         all.extend_from_slice(options);
         Self {
@@ -259,7 +259,7 @@ impl Parser {
     /// `receiver`, unknown ones are collected, and the arguments from the command on are the
     /// command's. Returns the index of the command, which `--` may precede, and the unknown
     /// arguments.
-    pub(crate) fn split_command(
+    pub(super) fn split_command(
         &self,
         arguments: &[String],
         receiver: &mut dyn Receiver,
@@ -298,7 +298,7 @@ impl Parser {
 
     /// Parses `arguments`, handing each value to `receiver` as the [module](self) describes, and
     /// returns the arguments that the parser does not recognize, for the caller to report.
-    pub(crate) fn parse(
+    pub(super) fn parse(
         &self,
         arguments: &[String],
         receiver: &mut dyn Receiver,
@@ -364,7 +364,7 @@ fn looks_like_negative_number(argument: &str) -> bool {
 
 /// Returns the message for `value` that is not one of `choices`, each quoted with Rust's debug
 /// formatting, such as `invalid choice: "x" (choose from "auto", "whp")`.
-pub(crate) fn invalid_choice(value: &str, choices: &[&str]) -> String {
+pub(super) fn invalid_choice(value: &str, choices: &[&str]) -> String {
     let listed: Vec<String> = choices.iter().map(|choice| format!("{choice:?}")).collect();
     format!(
         "invalid choice: {value:?} (choose from {})",
@@ -373,7 +373,7 @@ pub(crate) fn invalid_choice(value: &str, choices: &[&str]) -> String {
 }
 
 /// Returns the choice that `value` names among `choices`, which it must equal.
-pub(crate) fn choice(
+pub(super) fn choice(
     value: &str,
     choices: &[&'static str],
 ) -> std::result::Result<&'static str, String> {
@@ -389,7 +389,7 @@ pub(crate) fn choice(
 /// `value` holds one or more ASCII digits, leading zeros included, and nothing else: no sign,
 /// whitespace, underscore, or digit of another script. Fails with `expected an ASCII decimal
 /// integer between MIN and MAX, not "VALUE"`, whose bounds are those of `range`.
-pub(crate) fn integer<T>(value: &str, range: RangeInclusive<T>) -> std::result::Result<T, String>
+pub(super) fn integer<T>(value: &str, range: RangeInclusive<T>) -> std::result::Result<T, String>
 where
     T: FromStr + PartialOrd + fmt::Display,
 {
