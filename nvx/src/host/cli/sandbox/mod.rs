@@ -42,7 +42,9 @@ use crate::protocol::root::RootUpper;
 use self::lifecycle::ProvisionConfig;
 #[cfg(windows)]
 pub(super) use self::lifecycle::remove_abandoned_vm_directories;
-pub(super) use self::lifecycle::{copy_openvmm_outcome, validate_outcome_destination};
+pub(super) use self::lifecycle::{
+    copy_openvmm_outcome, exited_during_startup, validate_outcome_destination, wait_for_exit,
+};
 pub(super) use self::options::sandbox_network;
 pub(super) use self::options::{
     HYPERVISORS, MAX_MEMORY_MIB, OPTIONS, check_hypervisor, hypervisor, mount_owner, parse,

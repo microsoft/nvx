@@ -14,8 +14,10 @@ use crate::host::cli::args::{Parser, Receiver, Spec, Syntax, choice, integer};
 use crate::host::cli::deadline::{Deadline, RETRY_INTERVAL};
 use crate::host::cli::run::processors;
 use crate::host::cli::sandbox::{
-    Artifacts, HYPERVISORS, MAX_MEMORY_MIB, check_hypervisor, error_with_cause, hypervisor,
+    Artifacts, HYPERVISORS, MAX_MEMORY_MIB, check_hypervisor, error_with_cause,
+    exited_during_startup, hypervisor, wait_for_exit,
 };
+use crate::host::cli::session::closes;
 use crate::host::cli::store::{LockedState, StateDir, StateFile, is_random_staging, split_staging};
 use crate::host::cli::{Exit, Result, check_interrupt, io_error, output};
 use crate::host::config::{
@@ -311,19 +313,30 @@ fn capture(
         Ok(exited) => exited,
         Err(Exit::Interrupted) => return Err(Exit::Interrupted),
         Err(error) => {
+            // OpenVMM closes its control session as it ends the VM, as one that refuses its
+            // configuration does: as a start does, the capture lets it exit on its own until the
+            // deadline, and then fails as such a start fails, with OpenVMM's report and log.
+            let ended = error.code() == Some(ErrorCode::Exited);
+            if ended && let Err(Exit::Interrupted) = wait_for_exit(&process, deadline) {
+                return Err(Exit::Interrupted);
+            }
             let now = Instant::now();
-            vm::stop(&process, &outputs, |_| false, now, now + KILL_TIMEOUT)
-                .and_then(|stopped| stopped.report.map(|_| ()))
-                .map_err(|cleanup| {
-                    Exit::error(
-                        cleanup.code(),
-                        format!(
-                            "{}; ending its capture VM failed: {}",
-                            error.message().unwrap_or_default(),
-                            error_with_cause(cleanup).message().unwrap_or_default()
-                        ),
-                    )
-                })?;
+            let cleanup_failed = |cleanup: crate::Error| {
+                Exit::error(
+                    cleanup.code(),
+                    format!(
+                        "{}; ending its capture VM failed: {}",
+                        error.message().unwrap_or_default(),
+                        error_with_cause(cleanup).message().unwrap_or_default()
+                    ),
+                )
+            };
+            let stopped = vm::stop(&process, &outputs, |_| false, now, now + KILL_TIMEOUT)
+                .map_err(cleanup_failed)?;
+            let report = stopped.report.map_err(cleanup_failed)?;
+            if stopped.self_exited && ended {
+                return Err(exited_during_startup(report, None, &outputs.log));
+            }
             return Err(error);
         }
     };
@@ -554,12 +567,15 @@ fn request_and_wait(
     }
 }
 
-/// Keeps control failures explicit, including the distinction between timeout and I/O.
+/// Keeps control failures explicit, including the distinction between timeout and I/O. A session
+/// that OpenVMM closed or broke, as it does once it ends, fails with `exited`, as one whose
+/// OpenVMM had exited does.
 fn control_error(error: SessionError) -> Exit {
-    let code = match error {
+    let code = match &error {
         SessionError::TimedOut => ErrorCode::TimedOut,
-        SessionError::Io(_) | SessionError::Refused(_) => ErrorCode::Io,
         SessionError::Closed | SessionError::ProcessExited => ErrorCode::Exited,
+        SessionError::Io(error) if closes(error) => ErrorCode::Exited,
+        SessionError::Io(_) | SessionError::Refused(_) => ErrorCode::Io,
         _ => ErrorCode::Protocol,
     };
     Exit::error(code, format!("capture control failed: {error}"))

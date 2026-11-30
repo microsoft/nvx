@@ -515,10 +515,10 @@ the connection opened, a `PeerMismatch` of the endpoint's server, a capability
 that the VM `Rejected`, a session that the VM `Closed` or `Reset`, a `Protocol`
 that the VM broke, another `Io` failure, or a connection that an earlier
 failure `Ended`. `ConnectionError::is_lost` tells a closed or reset session,
-after which the caller may connect again. It keeps its description and its
-original cause, and converts into the crate's `Error`, whose source it then is:
-`TimedOut`, `Exited`, and `Io` keep their kinds, and any other failure is
-`Protocol`.
+after which the caller may connect again. It keeps its description and the
+original cause of a failure that has one, which an `Exited` failure does not,
+and converts into the crate's `Error`, whose source it then is: `TimedOut`,
+`Exited`, and `Io` keep their kinds, and any other failure is `Protocol`.
 
 `Console::connect`, or `Launched::console`, connects to the boot console of a
 VM launched with a `ConsoleAttachment::Listener`, with the same check of the
@@ -2114,7 +2114,7 @@ has.
 | --- | --- | --- |
 | `unavailable` | `Unavailable` | A dependency is missing or unusable, other than as a finer code says: install metadata, the hypervisor, a release, a distro layer or scratch image that the request names, or a host that NVX does not support |
 | `unsupported` | `Unsupported` | NVX refuses the request: options that it cannot combine, a value that it does not accept, or a policy that it cannot represent or enforce. The message names the option or field |
-| `exited` | `Exited` | OpenVMM exited, as when a start fails, whose message names the category and status of OpenVMM's outcome report when it has one, and, for an OpenVMM that failed on its own, ends with the end of OpenVMM's log |
+| `exited` | `Exited` | OpenVMM exited, as when a start or a capture fails, whose message names the category and status of OpenVMM's outcome report when it has one, and, for an OpenVMM that failed on its own, ends with the end of OpenVMM's log |
 | `still-running` | `StillRunning` | The exit of a VM's process could not be confirmed, as by a stop or after a start whose launch failed, so the VM may still run; the message says that a process that the stop's termination reached is stuck exiting |
 | `io` | `Io` | A host I/O operation failed, or state that NVX recorded on the host is unreadable or malformed |
 | `not-found` | `NotFound` | Other state that the operation names does not exist on the host |

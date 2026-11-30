@@ -390,8 +390,8 @@ const FATAL_ERROR: &str = "fatal error: ";
 /// adds it. Unless the report names an end of the guest's own, `success` or `guest-exit`, the
 /// error ends with the end of OpenVMM's log at `log`, as [`log_tail`] reads it: an OpenVMM that
 /// fails on its own, as one that cannot set up a disk does, says why only in its log, which a run
-/// removes with its VM directory.
-fn exited_during_startup(
+/// removes with its VM directory. A capture's launch reports its OpenVMM's exit so too.
+pub(crate) fn exited_during_startup(
     report: Option<Report>,
     restore: Option<&RestoreError>,
     log: &Path,
