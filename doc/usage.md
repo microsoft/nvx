@@ -114,7 +114,7 @@ each code, which callers of the `nvx` library see in its place.
 | `foreign-files` | 1 | `deprovision` found files that NVX does not own in the state directory, which the message names, and kept them with the directory. |
 | `outcome-report-exists` | 1 | A file exists at the `--outcome-report` path. |
 | `scratch-claimed` | 1 | Another sandbox claims the scratch image. |
-| `exited` | 1 | OpenVMM exited, as when a start fails, whose message names the category and status of OpenVMM's outcome report when it has one, and, for an OpenVMM that failed on its own, ends with the end of OpenVMM's log. |
+| `exited` | 1 | OpenVMM exited, as when a start or a capture fails, whose message names the category and status of OpenVMM's outcome report when it has one, and, for an OpenVMM that failed on its own, ends with the end of OpenVMM's log. |
 | `still-running` | 1 | A stop could not confirm the VM process's exit, so the caller keeps its verified process. The message says that a process that its forced termination reached is stuck exiting. |
 | `exec-refused` | 1 | The guest agent refused the workload, as for a working directory that it cannot use. |
 | `endpoint-closed` | 1 | OpenVMM closed the control endpoint, as it does when the VM shuts down. |
@@ -449,16 +449,26 @@ Only a successful capture whose own VMM exits within `--timeout` (60 whole
 seconds by default) can publish, and prints `Snapshot captured`. The immutable
 named directory contains exactly `key.bin`, `snapshot.json` and `openvmm/`; an
 existing name is never replaced. Capture's own VM directory is then removed. A
-timed-out VM is stopped but its capture is never finished. When the guest agent
-reports that the capture took no snapshot, because OpenVMM refused or rolled it
-back and the guest runs on, the command fails at once with `protocol` and the
-reported category, such as `capture-continued`, rather than wait out
-`--timeout`. That and other control or launch-record failures also stop the
-command's verified VM without finishing it. The next capture command using this
-store ends and removes an interrupted attempt through ordinary launch recovery,
-without resuming or publishing it. Indeterminate recovery retains its evidence
-and reports an error. Unknown files, and nonempty capture-slot contents that
-neither a valid launch journal nor a removal marker covers, are kept for
+timed-out VM is stopped but its capture is never finished. An OpenVMM that ends
+on its own before the capture, as one that refuses its configuration does, such
+as for a `--cpu-profile` that the host's CPU is not in, fails the command with
+`exited`, as it fails a `start` (see
+[Managed lifecycle](run.md#managed-lifecycle)). An OpenVMM that closed the
+control session, as it does as it ends, has until `--timeout` to exit, and the
+command terminates it only if it outlives that wait. The error names the
+category and status of OpenVMM's outcome report, and, unless the report says
+that the guest ended the VM, ends with the end of OpenVMM's log, as in
+`OpenVMM exited during startup: vmm-failure status 1; OpenVMM's log ends with:
+fatal error: [E_CPU_GENERATION] failed to launch vm worker\n\nCaused by:\n ...`.
+When the guest agent reports that the capture took no snapshot, because OpenVMM
+refused or rolled it back and the guest runs on, the command fails at once with
+`protocol` and the reported category, such as `capture-continued`, rather than
+wait out `--timeout`. That and other control or launch-record failures also stop
+the command's verified VM without finishing it. The next capture command using
+this store ends and removes an interrupted attempt through ordinary launch
+recovery, without resuming or publishing it. Indeterminate recovery retains its
+evidence and reports an error. Unknown files, and nonempty capture-slot contents
+that neither a valid launch journal nor a removal marker covers, are kept for
 inspection, not deleted; an empty launch lock alone is harmless. Known host and
 OpenVMM atomic staging files are recovered only under either. Before recovery
 deletes a valid journal, the command marks the slot with an empty `removing`
