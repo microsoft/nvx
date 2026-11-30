@@ -216,6 +216,17 @@ fn sandbox_dry_runs() -> Vec<DryRun> {
             sandbox_run(&["--cpu-profile", "intel.alderlake.v1"]),
             managed_run().with("--cpu-profile", ["intel.alderlake.v1"]),
         ),
+        // The microVM's processor count, which `--processors` takes as `nvx run` takes it.
+        dry_run(
+            "processors",
+            sandbox_run(&["--processors", "4"]),
+            managed_run().with("--processors", ["4"]),
+        ),
+        dry_run(
+            "last processors",
+            sandbox_run(&["--processors", "2", "--processors", "8"]),
+            managed_run().with("--processors", ["8"]),
+        ),
         // `--memory-mib` takes from 1 MiB to the most whose count of bytes fits in 64 bits, as
         // OpenVMM reads a size of RAM.
         dry_run(

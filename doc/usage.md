@@ -304,6 +304,7 @@ nvx/target/release/nvx sandbox
     [--hostname NAME]
     [--workload-user UID:GID]
     [--memory-mib MIB]
+    [--processors {1,2,4,8}]
     [--timeout SECONDS]
     [--wait SECONDS]
     [--exec-timeout-ms MILLISECONDS]
@@ -369,6 +370,7 @@ their names cannot be abbreviated either.
 | `--hostname NAME` | `nvx-sandbox` | Set the workload UTS hostname. |
 | `--workload-user UID:GID` | `65534:65534` | Select the fixed non-root workload identity for `run` or `provision`. Both IDs must be ASCII decimal integers from 1 to 4294967294, without signs, whitespace, or underscores. |
 | `--memory-mib MIB` | `256` | Set guest memory in MiB, an ASCII decimal integer from 1 to 17592186044415, without signs, whitespace, or underscores. |
+| `--processors {1,2,4,8}` | `1` | Select the microVM processor count of `run` or `provision`, written as one of the choices, as for [`run`](#run). `provision` records the count, and each `start` boots the sandbox with it; other sandbox operations reject this option. A sandbox that [`snapshot restore`](#snapshot-restore) provisioned keeps the processors that its snapshot had online. |
 | `--timeout SECONDS` | `60` | Set the timeout for each managed control request and its response in `run`, `start`, `exec`, and `stop`, within which the workload of `run` and `exec`, whose output streams until it ends, must end; the longest time that `run` and `stop` wait for the VM to exit once the guest shuts it down; and the longest time that `provision`, `start`, `exec`, `stop`, and `deprovision` wait for another lifecycle transition of the sandbox. It is a decimal number, with an optional fraction and exponent, that must be finite and greater than 0. |
 | `--wait SECONDS` | `60` | Set the longest time that a managed `exec` waits for the `exec` that another `nvx` process runs in the sandbox to end and release the sandbox's exec lock, since a sandbox runs one `exec` at a time; it then fails with `sandbox-busy`. `stop` never waits for an `exec`. Like `--timeout`, which still bounds each wait for another lifecycle transition, it is a decimal number that must be finite and greater than 0. |
 | `--exec-timeout-ms MILLISECONDS` | `0` | Set the guest's timeout of the workload of `run` or `exec` to an ASCII decimal integer from 0 to 4294967295, without signs, whitespace, or underscores; zero disables the workload deadline. This is separate from the finite host `--timeout` control deadline. |
@@ -491,16 +493,17 @@ nvx/target/release/nvx snapshot restore baseline \
 options of [`sandbox provision`](#sandbox), but for those that only an
 execution or a cold boot takes, `--cwd`, `--environment`, `--environment-file`,
 `--inherit-default-environment`, `--exec-timeout-ms`, `--wait`,
-`--outcome-report`, `--cmdline`, `--dry-run`, `--net`, and `--cpu-profile`, then
-starts it from the named snapshot of `--store-dir`. The sandbox's configuration
-records the snapshot, its store, and the sandbox's workload, `--entrypoint` with
-its `--arg` values, and each later `sandbox start` of the sandbox restores the
-snapshot again. Each restore runs the workload over the control protocol, as
-`run` and `exec` do, not from the kernel command line, so its entrypoint and
-arguments may contain whitespace and double quotes, which `sandbox provision`
-refuses; the command checks them as `exec` checks its workload before it
-provisions anything. The state directory must be outside the store. The guest of
-a restore accepts only a fresh scratch image, whose upper no earlier root wrote,
+`--outcome-report`, `--cmdline`, `--dry-run`, `--net`, `--processors`, and
+`--cpu-profile`, then starts it from the named snapshot of `--store-dir`. The
+sandbox's configuration records the snapshot, its store, and the sandbox's
+workload, `--entrypoint` with its `--arg` values, and each later
+`sandbox start` of the sandbox restores the snapshot again. Each restore runs
+the workload over the control protocol, as `run` and `exec` do, not from the
+kernel command line, so its entrypoint and arguments may contain whitespace
+and double quotes, which `sandbox provision` refuses; the command checks them
+as `exec` checks its workload before it provisions anything. The state
+directory must be outside the store. The guest of a restore accepts only a
+fresh scratch image, whose upper no earlier root wrote,
 such as a new empty ext4 image, so a later start of a restored sandbox with a
 scratch image refuses once an earlier start has created the sandbox's view of
 the snapshot, as each start does before its guest can use the image: deprovision

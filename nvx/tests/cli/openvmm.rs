@@ -289,7 +289,8 @@ impl Options {
         panic!("{context}: the OpenVMM options differ:\n{differences}");
     }
 
-    /// Projects the old persistent-case inputs onto the CLI-owned managed boot contract.
+    /// Projects the old persistent-case inputs onto the CLI-owned managed boot contract, with the
+    /// processors that the case gives, and 1 without them.
     pub(crate) fn persistent_expected(mut self) -> Self {
         let identities = self.take("--microvm-workload-identity");
         let [identity] = identities.as_slice() else {
@@ -345,7 +346,12 @@ impl Options {
                 .filter(|token| !token.starts_with("nvx_"))
                 .map(|token| (*token).to_owned()),
         );
-        self.with("--processors", ["1"])
+        let processors = self
+            .values("--processors")
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "1".to_owned());
+        self.with("--processors", [processors])
             .with("--guest-shutdown-action", ["exit"])
             .kernel(&kernel)
     }

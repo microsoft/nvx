@@ -703,6 +703,21 @@ fn a_later_start_restores_again_with_an_upper_in_ram_but_never_with_a_scratch_im
     }
 }
 
+/// A restore boots the processors that its snapshot had online, whatever the processors with
+/// which the sandbox's configuration boots it cold, such as those that `--processors` records.
+#[test]
+fn a_restore_boots_the_processors_that_its_snapshot_had_online_whatever_its_record_holds() {
+    for processors in [1, 4, 8] {
+        let fixture = Fixture::new(false);
+        let mut config = fixture.restore.config.clone();
+        config.processors = processors;
+        fixture.start("state", config, "ready", 30.0).unwrap();
+        let (record, _) = fixture.activation("state");
+        // The snapshot's two online processors, of four.
+        assert_eq!(record.configuration().resources.cpus, 2, "{processors}");
+    }
+}
+
 #[test]
 fn a_restore_whose_command_dies_before_ready_never_activates_and_recovery_ends_its_vm() {
     let fixture = Fixture::new(false);
@@ -762,6 +777,7 @@ fn deprovision_removes_a_restored_sandboxs_view_only_under_its_snapshots_lock() 
     let options = ProvisionConfig {
         hypervisor: "kvm",
         cpu_profile: None,
+        processors: None,
         memory_mib: 512,
         cmdline: "",
         ram_upper_percent: None,
@@ -810,6 +826,7 @@ fn deprovision_removes_a_restored_sandbox_from_inside_its_view() {
     let options = ProvisionConfig {
         hypervisor: "kvm",
         cpu_profile: None,
+        processors: None,
         memory_mib: 512,
         cmdline: "",
         ram_upper_percent: None,
@@ -897,6 +914,7 @@ fn a_restored_start_refuses_a_share_of_its_snapshot_store() {
     let options = ProvisionConfig {
         hypervisor: if cfg!(windows) { "whp" } else { "kvm" },
         cpu_profile: None,
+        processors: None,
         memory_mib: 512,
         cmdline: "",
         ram_upper_percent: None,

@@ -52,6 +52,7 @@ fn run_checks_again_that_its_shares_do_not_overlap() {
     let config = ProvisionConfig {
         hypervisor: "kvm",
         cpu_profile: None,
+        processors: None,
         memory_mib: 256,
         cmdline: "",
         ram_upper_percent: None,
@@ -121,6 +122,7 @@ fn starts_check_the_kernel_command_line_that_they_launch() {
         let config = ProvisionConfig {
             hypervisor: "kvm",
             cpu_profile: None,
+            processors: None,
             memory_mib: 256,
             cmdline,
             ram_upper_percent: None,

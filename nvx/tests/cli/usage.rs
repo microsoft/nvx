@@ -213,6 +213,49 @@ const USAGE_ERRORS: &[UsageError] = &[
         code: "argument-invalid",
         fragments: &["--cpu-profile", "\"alderlake\""],
     },
+    // `--processors` takes the counts of `nvx run --processors`, as written, so that provision
+    // records none that every start would refuse.
+    UsageError {
+        name: "processors not a choice",
+        arguments: &["sandbox", "--processors", "3"],
+        code: "argument-invalid",
+        fragments: &["--processors", "\"3\"", "\"8\""],
+    },
+    UsageError {
+        name: "provision: processors with a leading zero",
+        arguments: &[
+            "sandbox",
+            "provision",
+            "--state-dir",
+            "{root/state}",
+            "--layer",
+            LAYER,
+            "--scratch",
+            SCRATCH,
+            "--processors",
+            "04",
+        ],
+        code: "argument-invalid",
+        fragments: &["--processors", "\"04\""],
+    },
+    // A restore boots the processors that its snapshot had online, so `snapshot restore` takes no
+    // `--processors`.
+    UsageError {
+        name: "snapshot restore: processors",
+        arguments: &[
+            "snapshot",
+            "restore",
+            "--store-dir",
+            "{root/store}",
+            "--state-dir",
+            "{root/state}",
+            "--processors",
+            "4",
+            "base",
+        ],
+        code: "argument-unrecognized",
+        fragments: &["--processors"],
+    },
     // The RAM upper's option names it `ram`, whatever the guest mounts for it.
     UsageError {
         name: "invalid upper",

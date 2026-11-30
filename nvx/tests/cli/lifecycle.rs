@@ -573,6 +573,17 @@ fn configurations() -> Vec<Configuration> {
             },
             |options| options.with("--cpu-profile", ["host"]),
         ),
+        // Each start boots the processors that the provision recorded.
+        configuration(
+            "processors",
+            vec!["--processors", "4"],
+            {
+                let mut config = minimal_config();
+                config["processors"] = json!(4);
+                config
+            },
+            |options| options.with("--processors", ["4"]),
+        ),
         one_share,
         caller,
         several,

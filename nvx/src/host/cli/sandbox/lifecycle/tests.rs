@@ -140,6 +140,7 @@ fn provision_refuses_a_distro_layer_that_every_start_refuses() {
     let config = ProvisionConfig {
         hypervisor: "kvm",
         cpu_profile: None,
+        processors: None,
         memory_mib: 256,
         cmdline: "",
         ram_upper_percent: None,
