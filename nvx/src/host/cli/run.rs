@@ -49,7 +49,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use self::terminal::TerminalGuard;
-use super::args::{Parser, Receiver, Spec, Syntax, choice, integer};
+use super::args::{Parser, Receiver, Spec, Syntax, choice, integer, invalid_choice};
 use super::artifacts::{Located, locate};
 use super::cpu_profile::{self, HostCpu};
 use super::download::{self, Hold};
@@ -70,7 +70,7 @@ use crate::hex::hex;
 use crate::host::artifacts::compatibility::compatibility;
 use crate::host::artifacts::{ArtifactDir, Guest, require_artifact};
 use crate::host::config::{
-    Boot, COMMAND_LINE_BUDGET, ConsoleAttachment, NicConfig, RootConfig, VmConfig,
+    Boot, COMMAND_LINE_BUDGET, ConsoleAttachment, NicConfig, PROCESSOR_COUNTS, RootConfig, VmConfig,
 };
 use crate::host::filesystem::{
     self, ExportPlan, ExportRequest, Mapping, Owner, PathList, ReservedTargets, Target,
@@ -179,8 +179,6 @@ const GUESTS: [&str; 3] = [
 ];
 /// The choices of `--machine`.
 const MACHINES: [&str; 1] = ["microvm"];
-/// The choices of `--processors`, the processor counts that a microVM takes.
-const PROCESSORS: [&str; 4] = ["1", "2", "4", "8"];
 
 /// The name of a cold run's temporary VM directory, before 32 random lowercase hexadecimal digits.
 const RUN_DIRECTORY: &str = "nvx-run-";
@@ -361,10 +359,16 @@ impl Default for Options {
     }
 }
 
-/// Returns the processor count that `value` names, one of the [`PROCESSORS`].
+/// Returns the processor count that `value` names, one of the [`PROCESSOR_COUNTS`], which it
+/// must equal in decimal, as [`choice`] compares the choices that it lists.
 pub(in crate::host::cli) fn processors(value: &str) -> std::result::Result<u32, String> {
-    let count = choice(value, &PROCESSORS)?;
-    Ok(count.parse().expect("the processor counts are integers"))
+    PROCESSOR_COUNTS
+        .into_iter()
+        .find(|count| count.to_string() == value)
+        .ok_or_else(|| {
+            let choices = PROCESSOR_COUNTS.map(|count| count.to_string());
+            invalid_choice(value, &choices.each_ref().map(String::as_str))
+        })
 }
 
 /// Returns the MiB of guest RAM that `value` gives, from 1 to [`MAX_MEMORY_MIB`].
