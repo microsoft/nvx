@@ -18,11 +18,11 @@ const UNBOUNDED_SPAN: Duration = Duration::from_secs(100 * 365 * 24 * 3600);
 /// A point in time `timeout` seconds after it was taken, or none when that is beyond what an
 /// [`Instant`] holds, which then never passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Deadline(Option<Instant>);
+pub(super) struct Deadline(Option<Instant>);
 
 impl Deadline {
     /// Returns the deadline `seconds` from now: `time.monotonic() + seconds`.
-    pub(crate) fn after(seconds: f64) -> Self {
+    pub(super) fn after(seconds: f64) -> Self {
         Self(
             Duration::try_from_secs_f64(seconds)
                 .ok()
@@ -32,21 +32,21 @@ impl Deadline {
 
     /// Returns the time left, which is zero once the deadline has passed, or `None` if the
     /// deadline never passes.
-    pub(crate) fn remaining(self) -> Option<Duration> {
+    pub(super) fn remaining(self) -> Option<Duration> {
         self.0
             .map(|instant| instant.saturating_duration_since(Instant::now()))
     }
 
     /// Returns how long one step of a wait that the deadline bounds may take: the time left, at
     /// most `interval`, or `interval` if the deadline never passes.
-    pub(crate) fn slice(self, interval: Duration) -> Duration {
+    pub(super) fn slice(self, interval: Duration) -> Duration {
         slice_of(self.remaining(), interval)
     }
 
     /// Returns when one step of a wait that the deadline bounds ends, for a wait that takes an
     /// [`Instant`]: the deadline's [`instant`](Self::instant), or `interval` from now if that
     /// comes first. An `interval` beyond what an [`Instant`] holds ends the step at the deadline.
-    pub(crate) fn slice_end(self, interval: Duration) -> Instant {
+    pub(super) fn slice_end(self, interval: Duration) -> Instant {
         let deadline = self.instant();
         Instant::now()
             .checked_add(interval)
@@ -54,13 +54,13 @@ impl Deadline {
     }
 
     /// Returns whether the deadline has passed: `time.monotonic() >= deadline`.
-    pub(crate) fn passed(self) -> bool {
+    pub(super) fn passed(self) -> bool {
         self.0.is_some_and(|instant| Instant::now() >= instant)
     }
 
     /// Returns the deadline as an [`Instant`], which for a deadline that never passes is
     /// [`UNBOUNDED_SPAN`] away.
-    pub(crate) fn instant(self) -> Instant {
+    pub(super) fn instant(self) -> Instant {
         self.0.unwrap_or_else(|| {
             let now = Instant::now();
             now.checked_add(UNBOUNDED_SPAN).unwrap_or(now)
@@ -71,7 +71,7 @@ impl Deadline {
     /// `false` at once if the deadline has passed, and otherwise sleeps for `interval` or the
     /// time left, whichever is shorter, and returns whether time is left. Fails if Ctrl-C
     /// arrives.
-    pub(crate) fn pause(self, interval: Duration) -> Result<bool> {
+    pub(super) fn pause(self, interval: Duration) -> Result<bool> {
         let remaining = self.remaining();
         if remaining.is_some_and(|remaining| remaining.is_zero()) {
             return Ok(false);
