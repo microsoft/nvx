@@ -628,6 +628,27 @@ fn ports_are_integers_from_1_to_65535() {
 }
 
 #[test]
+fn double_ports_are_out_of_range_only_beyond_64_bit_integers() {
+    // JSON reads every integer from -2^63 through 2^64 - 1 as one, and only an integer beyond
+    // them as a double, of at least 2^64 or at most -2^63, which may be an integer.
+    for (port, reason) in [
+        // 2^63, a double above it, and the greatest double below 2^64.
+        ("9223372036854775808.0", NOT_AN_INTEGER),
+        ("1e19", NOT_AN_INTEGER),
+        ("18446744073709549568.0", NOT_AN_INTEGER),
+        // 2^64, and -2^63 - 1, which JSON reads as the double -2^63.
+        ("18446744073709551616", OUT_OF_RANGE),
+        ("-9223372036854775809", OUT_OF_RANGE),
+    ] {
+        assert_refused(
+            format!(r#"{{"allow": [{{"ports": [{{"port": {port}}}]}}]}}"#),
+            Names::Field("allow[0].ports[0].port"),
+            reason,
+        );
+    }
+}
+
+#[test]
 fn end_ports_follow_their_ports() {
     let cidr = "192.0.2.0/24";
     for (rule, path, reason) in [

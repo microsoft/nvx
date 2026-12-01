@@ -250,13 +250,18 @@ fn port_value(value: &Value, description: &str) -> Result<u16> {
     if let Some(port) = number.as_u64() {
         return super::lowering::port_number(port).ok_or_else(out_of_range);
     }
-    // `serde_json` reads an integer beyond 64 bits as a double, which is out of range either way,
-    // as it reads a number with a fraction or an exponent, or `-0`, which are not integers.
-    const BEYOND_64_BITS: f64 = 9_223_372_036_854_775_808.0;
+    // `serde_json` reads every integer from `i64::MIN` through `u64::MAX` as an integer, and an
+    // integer beyond them as a double of at least 2^64 or at most -2^63, which is out of range
+    // either way. It reads a number with a fraction or an exponent, or `-0`, as a double too, so
+    // a double between those bounds is not an integer, however large it is.
+    /// 2^64, the least double that an integer above `u64::MAX` reads as.
+    const ABOVE_U64: f64 = 18_446_744_073_709_551_616.0;
+    /// -2^63, `i64::MIN`, the greatest double that an integer below it reads as.
+    const BELOW_I64: f64 = -9_223_372_036_854_775_808.0;
     if number.as_i64().is_some()
         || number
             .as_f64()
-            .is_some_and(|double| double >= BEYOND_64_BITS || double <= -BEYOND_64_BITS)
+            .is_some_and(|double| double >= ABOVE_U64 || double <= BELOW_I64)
     {
         Err(out_of_range())
     } else {
