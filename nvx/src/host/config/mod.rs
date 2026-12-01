@@ -117,6 +117,10 @@ const CAPTURE_SUPPLIED_PARAMETERS: [&str; 13] = [
 /// The processor counts of a microVM.
 pub(in crate::host) const PROCESSOR_COUNTS: [u32; 4] = [1, 2, 4, 8];
 
+/// The number of processors for a cold `run` or sandbox boot without `--processors`.
+#[cfg(feature = "cli")]
+pub(in crate::host) const DEFAULT_PROCESSOR_COUNT: u32 = 1;
+
 /// The size of the blocks in which a restore grows a VM's memory, in MiB, of which a capture's
 /// memory capacity is a multiple.
 pub(in crate::host) const MEMORY_BLOCK_MIB: u64 = 128;

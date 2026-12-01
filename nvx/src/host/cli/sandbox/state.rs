@@ -51,8 +51,8 @@ use crate::host::cli::output;
 use crate::host::cli::snapshots::Name as SnapshotName;
 use crate::host::cli::{Exit, Result, io_error, io_message, temporary_path};
 use crate::host::config::{
-    Boot, ConsoleAttachment, LayeredRoot, NetworkConfig, PROCESSOR_COUNTS, RootConfig, UpperConfig,
-    VmConfig, reject_container_path, reject_disk_path,
+    Boot, ConsoleAttachment, DEFAULT_PROCESSOR_COUNT, LayeredRoot, NetworkConfig, PROCESSOR_COUNTS,
+    RootConfig, UpperConfig, VmConfig, reject_container_path, reject_disk_path,
 };
 use crate::host::filesystem::{ExportPlan, Pins, PlannedExport, ReservedTargets};
 use crate::host::paths;
@@ -759,7 +759,7 @@ impl Config {
             .map(NetworkRecord::config)
             .transpose()?;
         Ok(VmConfig {
-            processors: self.processors.unwrap_or(1),
+            processors: self.processors.unwrap_or(DEFAULT_PROCESSOR_COUNT),
             memory_mib: self.memory_mib,
             root: RootConfig::Layered(LayeredRoot {
                 image: PathBuf::from(&self.image.path),

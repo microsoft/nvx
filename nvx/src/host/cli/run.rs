@@ -71,7 +71,8 @@ use crate::hex::hex;
 use crate::host::artifacts::compatibility::compatibility;
 use crate::host::artifacts::{ArtifactDir, Guest, require_artifact};
 use crate::host::config::{
-    Boot, COMMAND_LINE_BUDGET, ConsoleAttachment, NicConfig, PROCESSOR_COUNTS, RootConfig, VmConfig,
+    Boot, COMMAND_LINE_BUDGET, ConsoleAttachment, DEFAULT_PROCESSOR_COUNT, NicConfig,
+    PROCESSOR_COUNTS, RootConfig, VmConfig,
 };
 use crate::host::filesystem::{
     self, ExportPlan, ExportRequest, Mapping, Owner, PathList, ReservedTargets, Target,
@@ -294,7 +295,7 @@ pub(crate) struct Options {
     pub(crate) machine: &'static str,
     /// `--memory-mib`, the guest's default if not given.
     pub(crate) memory_mib: Option<u64>,
-    /// `--processors`, 1 by default.
+    /// `--processors`, [`DEFAULT_PROCESSOR_COUNT`] by default.
     pub(crate) processors: u32,
     /// `--cpu-profile`.
     pub(crate) cpu_profile: Option<String>,
@@ -331,7 +332,7 @@ impl Default for Options {
             hypervisor: "auto",
             machine: "microvm",
             memory_mib: None,
-            processors: 1,
+            processors: DEFAULT_PROCESSOR_COUNT,
             cpu_profile: None,
             mounts: Vec::new(),
             policy_paths: Vec::new(),
