@@ -361,8 +361,6 @@ fn unserved_intel_and_amd_cpus_get_the_fallback_and_a_profile_request() {
             "nvx:   /nvx/openvmm --hypervisor kvm --cpu-fingerprint fingerprint.json",
             "nvx: and attach fingerprint.json to a CPU profile request:",
             request.as_str(),
-            "nvx: https://github.com/microsoft/nvx/issues/408 tracks CPU profiles for more \
-                 Intel CPUs.",
         ]
     );
     assert_eq!(guide(Some("auto"), &tiger_lake).as_ref(), Some(&guidance));
@@ -371,27 +369,24 @@ fn unserved_intel_and_amd_cpus_get_the_fallback_and_a_profile_request() {
     assert_eq!(guide(Some(HOST_PROFILE), &tiger_lake), None);
 
     // Host profiles serve AMD CPUs too: an AMD CPU without a built-in profile, such as
-    // Raphael (Ryzen 7000), falls back as an Intel one does, with the issue that tracks
-    // profiles for more AMD CPUs.
+    // Raphael (Ryzen 7000), falls back as an Intel one does, and gets the same request.
     let raphael = cpu("AuthenticAMD", 25, 97, 2, "");
     let guidance = guide(None, &raphael).unwrap();
     assert!(guidance.contains(
         "this host's CPU, AuthenticAMD 25/97/2, so --cpu-profile auto, the default, falls \
              back on it"
     ));
-    assert!(guidance.contains(&raphael.request_url()));
-    assert!(guidance.ends_with(
-        "\nnvx: https://github.com/microsoft/nvx/issues/409 tracks CPU profiles for more AMD \
-             CPUs."
-    ));
-    assert!(!guidance.contains("issues/408"));
+    assert!(guidance.ends_with(&format!(
+        "\nnvx: and attach fingerprint.json to a CPU profile request:\nnvx:   {}",
+        raphael.request_url()
+    )));
     assert_eq!(guide(Some(HOST_PROFILE), &raphael), None);
 }
 
 #[test]
 fn unserved_cpus_of_other_vendors_get_no_profile_request() {
-    // Another vendor's CPU fails with either profile, and gets no request form and no issue:
-    // the time ABI does not serve its CPUs.
+    // Another vendor's CPU fails with either profile, and gets no request form: the time ABI
+    // does not serve its CPUs.
     let hygon = cpu("HygonGenuine", 24, 0, 1, "");
     let guidance = guide(Some("auto"), &hygon).unwrap();
     assert_eq!(

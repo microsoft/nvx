@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        A microVM boots on the built-in CPU profile of its host's CPU generation. Where none serves an Intel or AMD CPU, `--cpu-profile auto` falls back to a host profile derived from the host, for development, and OpenVMM's `NVX-CPU-PROFILE-FALLBACK:` warning links here. A built-in profile derives from the fingerprints of its generation's hosts on every backend that it serves, and released profiles are immutable. A maintainer links each request to [#408](https://github.com/microsoft/nvx/issues/408) for Intel CPUs or [#409](https://github.com/microsoft/nvx/issues/409) for AMD CPUs, which explain how fingerprints become a pinned profile.
+        A microVM boots on the built-in CPU profile of its host's CPU generation. Where none serves an Intel or AMD CPU, `--cpu-profile auto` falls back to a host profile derived from the host, for development, and OpenVMM's `NVX-CPU-PROFILE-FALLBACK:` warning links here. A built-in profile derives from the fingerprints of its generation's hosts on every backend that it serves, and released profiles are immutable.
 
         A fingerprint holds the CPU's identity and microcode, the OS kind and build, the hypervisor's interface, and the CPUID, XSAVE, MSR, and time surface that the backend supports. It holds no hostname, user name, or serial number.
   - type: input

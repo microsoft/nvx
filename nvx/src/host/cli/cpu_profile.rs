@@ -46,20 +46,8 @@ const REQUEST_URL: &str = "https://github.com/microsoft/nvx/issues/new?template=
 const INTEL_VENDOR: &str = "GenuineIntel";
 /// The CPUID vendor string of AMD's CPUs.
 const AMD_VENDOR: &str = "AuthenticAMD";
-/// The vendors whose CPUs host profiles serve, by their CPUID vendor strings, each with its name
-/// and the issue that tracks built-in profiles for more of its CPUs.
-const HOST_PROFILE_VENDORS: [(&str, &str, &str); 2] = [
-    (
-        INTEL_VENDOR,
-        "Intel",
-        "https://github.com/microsoft/nvx/issues/408",
-    ),
-    (
-        AMD_VENDOR,
-        "AMD",
-        "https://github.com/microsoft/nvx/issues/409",
-    ),
-];
+/// The vendors whose CPUs host profiles serve, by their CPUID vendor strings.
+const HOST_PROFILE_VENDORS: [&str; 2] = [INTEL_VENDOR, AMD_VENDOR];
 /// The last stepping that a CPU can report: the largest value of the signature's stepping field,
 /// so that a generation that covers steppings 0 through it covers every stepping of its models.
 const LAST_STEPPING: u32 = SignatureField::STEPPING.max();
@@ -381,12 +369,10 @@ pub(super) fn guidance(
     if catalog.iter().any(|profile| profile.serves(host)) {
         return None;
     }
-    let vendor = HOST_PROFILE_VENDORS
-        .iter()
-        .find(|(vendor, ..)| *vendor == host.vendor);
+    let host_profiles_serve = HOST_PROFILE_VENDORS.contains(&host.vendor.as_str());
     match cpu_profile {
         None | Some(AUTO_PROFILE) => {}
-        Some(HOST_PROFILE) if vendor.is_none() => {}
+        Some(HOST_PROFILE) if !host_profiles_serve => {}
         Some(_) => return None,
     }
     let unserved = format!(
@@ -397,14 +383,14 @@ pub(super) fn guidance(
         "the built-in profiles cover {}.",
         describe_generations(&catalog)
     );
-    let Some((_, name, issue)) = vendor else {
+    if !host_profiles_serve {
         return Some(format!(
             "{unserved}, so a cold boot with --cpu-profile auto, the default, fails on it with \
              {PROFILE_HOST_UNKNOWN}; {generations}\n\
              nvx: --cpu-profile {HOST_PROFILE} cannot boot on it either: host CPU profiles serve \
              only Intel and AMD CPUs."
         ));
-    };
+    }
     Some(
         [
             format!(
@@ -422,7 +408,6 @@ pub(super) fn guidance(
             ),
             "nvx: and attach fingerprint.json to a CPU profile request:".to_owned(),
             format!("nvx:   {}", host.request_url()),
-            format!("nvx: {issue} tracks CPU profiles for more {name} CPUs."),
         ]
         .join("\n"),
     )

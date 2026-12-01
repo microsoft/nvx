@@ -1749,13 +1749,9 @@ backends' fingerprints and released profiles are immutable. An explicit
 `--cpu-profile host` warns too, with the same request where no built-in
 profile serves the CPU.
 
-[#408](https://github.com/microsoft/nvx/issues/408) tracks built-in profiles
-for more Intel CPUs, such as Tiger Lake and Meteor Lake, and
-[#409](https://github.com/microsoft/nvx/issues/409) for more AMD CPUs, and
-maintainers link each CPU profile request to one of them; host profiles serve
-no CPU of another vendor than Intel and AMD. A profile derives from
-fingerprints of its generation's hosts on every backend that it serves; see
-`vmm_core/cpu_profile` in the OpenVMM submodule.
+Host profiles serve no CPU of another vendor than Intel and AMD. A profile
+derives from fingerprints of its generation's hosts on every backend that it
+serves; see `vmm_core/cpu_profile` in the OpenVMM submodule.
 
 ## Benchmarking
 
