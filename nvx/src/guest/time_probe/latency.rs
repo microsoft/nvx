@@ -6,7 +6,7 @@ use std::io::Write;
 
 use super::format::{f0, f1};
 use super::support::{
-    Arguments, TscRate, check_cpus_allowed, current_clocksource, cycles_to_ns, detect_tsc_rate,
+    Arguments, TscRate, check_cpus_allowed, current_clocksource, cycles_to_ns, known_tsc_rate,
     parse_rate, setup_failure,
 };
 use crate::guest::parse::parse_u64;
@@ -219,14 +219,7 @@ pub(super) fn run(
             err,
         ));
     }
-    let rate = detect_tsc_rate(override_hz);
-    if rate.hz <= 0.0 {
-        return Err(setup_failure(
-            b"latency",
-            &[b"unknown TSC rate; pass --tsc-hz"],
-            err,
-        ));
-    }
+    let rate = known_tsc_rate(b"latency", override_hz, err)?;
     let clocksource = current_clocksource();
     let mut out_of_memory =
         |_: TryReserveError| setup_failure(b"latency", &[b"out of memory"], err);

@@ -7,7 +7,7 @@ use std::thread;
 use super::format::{f0, f1};
 use super::support::{
     Arguments, NANOSECONDS_PER_SECOND, TscRate, affinity_cpus, check_cpus_allowed, cycles_to_ns,
-    detect_tsc_rate, format_cpu_list, parse_cpu_list, parse_rate, round_ll, setup_failure,
+    format_cpu_list, known_tsc_rate, parse_cpu_list, parse_rate, round_ll, setup_failure,
 };
 use crate::guest::parse::parse_u64;
 use crate::guest::status::CommandError;
@@ -510,14 +510,7 @@ pub(super) fn run(
             )
         })?;
     check_cpus_allowed(b"warp", &cpus, err)?;
-    let rate = detect_tsc_rate(override_hz);
-    if rate.hz <= 0.0 {
-        return Err(setup_failure(
-            b"warp",
-            &[b"unknown TSC rate; pass --tsc-hz"],
-            err,
-        ));
-    }
+    let rate = known_tsc_rate(b"warp", override_hz, err)?;
     let budget_cycles = (duration_ms as f64 * rate.hz / MILLISECONDS_PER_SECOND) as u64;
     let stall_cycles = (STALL_SECONDS * rate.hz) as u64 + budget_cycles;
     let mut offsets = Vec::new();
