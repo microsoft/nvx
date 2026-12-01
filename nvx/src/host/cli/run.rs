@@ -65,7 +65,7 @@ use super::session::{AttachmentCancellation, Session};
 use super::shell::format_command;
 use super::snapshots::{self, Name};
 use super::store;
-use super::{Exit, Result, check_interrupt, one_line, output};
+use super::{Exit, Result, check_interrupt, io_error, one_line, output};
 use crate::ErrorCode;
 use crate::hex::hex;
 use crate::host::artifacts::compatibility::compatibility;
@@ -1028,7 +1028,10 @@ fn run_cold(
         windows_breakaway: false,
         options: LaunchOptions::default(),
     };
-    if path.try_exists().map_err(Exit::from_os_error)? {
+    if path
+        .try_exists()
+        .map_err(|error| io_error(ErrorCode::Io, &error, &path))?
+    {
         return Err(Exit::error(
             ErrorCode::Io,
             "the temporary VM directory already exists",
