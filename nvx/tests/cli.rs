@@ -2972,6 +2972,24 @@ fn usage_errors_print_the_one_line_usage_of_their_parser() {
     assert!(text(&output.stdout).starts_with("usage: nvx artifacts [-h]\n\nPrint the paths"));
 }
 
+#[test]
+fn an_unknown_snapshot_operation_names_its_argument() {
+    // As the top-level parser names its `command` and `egress` its `action`, `snapshot` names
+    // the positional that its usage error for a missing operation names.
+    let output = Command::new(NVX)
+        .args(["snapshot", "bogus"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        text(&output.stderr),
+        "usage: nvx snapshot [-h] {capture,restore} ...\n\
+         nvx snapshot: error[argument-invalid]: argument snapshot_operation: invalid choice: \
+         \"bogus\" (choose from \"capture\", \"restore\")\n"
+    );
+    assert!(output.stdout.is_empty());
+}
+
 /// The host CPU as the host OS reports it, independently of the CPUID that `nvx` reads: its
 /// vendor and display family, model, and stepping, from the first processor of `/proc/cpuinfo` on
 /// Linux, and from `PROCESSOR_IDENTIFIER`, such as `Intel64 Family 6 Model 85 Stepping 4,
