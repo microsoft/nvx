@@ -806,6 +806,11 @@ The slim ARM guest container installs Git before its initial NVX checkout,
 so checkout creates a Git working tree rather than a source archive. Pin
 resolution fails on a Git error or an invalid commit SHA before it emits
 an output or permits the OpenVMM checkout.
+Container checkout can leave the workspace owned by a different user, and
+checkout's temporary Git configuration does not persist to later steps.
+The pin resolver and source verifier therefore scope `safe.directory` to
+the exact repository of each read, on that Git command alone; they never
+write a global exception or trust other directories.
 The GitHub-hosted ARM guest producer also runs for fork pull requests: it
 uses the read-only job token for the public OpenVMM checkout, and receives
 the deploy key only in trusted repository contexts. The reusable native

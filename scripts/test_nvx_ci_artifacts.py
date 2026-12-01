@@ -915,8 +915,12 @@ class CiConfigurationTests(unittest.TestCase):
         prepare = _workflow_step(
             setup, "copilot-setup-steps", "Prepare OpenVMM cache restore"
         )
-        for revision_source in (checkout_action, prepare):
-            self.assertIn("sha=$(git rev-parse :openvmm)", revision_source)
+        self.assertIn(
+            'sha=$(git -c "safe.directory=${GITHUB_WORKSPACE}" '
+            '-C "${GITHUB_WORKSPACE}" rev-parse :openvmm)',
+            checkout_action,
+        )
+        self.assertIn("sha=$(git rev-parse :openvmm)", prepare)
 
         def tool_links(configuration: str) -> list[str]:
             return [

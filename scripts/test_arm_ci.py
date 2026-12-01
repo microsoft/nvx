@@ -221,7 +221,11 @@ class ArmCiTests(unittest.TestCase):
             "Resolve OpenVMM revision on Linux",
             "Resolve OpenVMM revision on Windows",
         ):
-            self.assertIn("git rev-parse :openvmm", step(helper, name)["run"])
+            script = step(helper, name)["run"]
+            self.assertIn("rev-parse :openvmm", script)
+            self.assertIn("safe.directory=", script)
+            self.assertNotIn("--global", script)
+            self.assertNotIn("safe.directory=*", script)
         self.assertIn("steps.revision-linux.outputs.sha", checkout["ref"])
         self.assertIn("steps.revision-windows.outputs.sha", checkout["ref"])
 
@@ -271,13 +275,16 @@ class ArmCiTests(unittest.TestCase):
                     [
                         str(shutil.which("bash")),
                         "-c",
-                        'git() { printf "%s\\n" "$TEST_SHA"; return "$TEST_RC"; }\n'
-                        + script,
+                        'git() { test "$1" = -c && test "$2" = "safe.directory=$GITHUB_WORKSPACE" '
+                        '&& test "$3" = -C && test "$4" = "$GITHUB_WORKSPACE" '
+                        '&& test "$5" = rev-parse && test "$6" = :openvmm || return 99; '
+                        'printf "%s\\n" "$TEST_SHA"; return "$TEST_RC"; }\n' + script,
                     ],
                     cwd=directory,
                     env={
                         **os.environ,
                         "GITHUB_OUTPUT": "output.txt",
+                        "GITHUB_WORKSPACE": Path(directory).as_posix(),
                         "TEST_SHA": sha,
                         "TEST_RC": str(status),
                     },
@@ -317,13 +324,20 @@ class ArmCiTests(unittest.TestCase):
                         "-NoProfile",
                         "-NonInteractive",
                         "-Command",
-                        "function git { $global:LASTEXITCODE = [int]$env:TEST_RC; Write-Output $env:TEST_SHA }\n"
+                        "function git { "
+                        "if ($args.Count -ne 6 -or $args[0] -ne '-c' -or "
+                        '$args[1] -ne "safe.directory=$env:GITHUB_WORKSPACE" -or '
+                        "$args[2] -ne '-C' -or $args[3] -ne $env:GITHUB_WORKSPACE -or "
+                        "$args[4] -ne 'rev-parse' -or $args[5] -ne ':openvmm') { "
+                        "throw 'Git ownership override was not scoped to the exact workspace' }; "
+                        "$global:LASTEXITCODE = [int]$env:TEST_RC; Write-Output $env:TEST_SHA }\n"
                         + script,
                     ],
                     cwd=directory,
                     env={
                         **os.environ,
                         "GITHUB_OUTPUT": "output.txt",
+                        "GITHUB_WORKSPACE": Path(directory).as_posix(),
                         "TEST_SHA": sha,
                         "TEST_RC": str(status),
                     },

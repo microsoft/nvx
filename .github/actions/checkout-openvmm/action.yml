@@ -21,7 +21,8 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        sha=$(git rev-parse :openvmm)
+        test -n "${GITHUB_WORKSPACE}"
+        sha=$(git -c "safe.directory=${GITHUB_WORKSPACE}" -C "${GITHUB_WORKSPACE}" rev-parse :openvmm)
         if [[ ! "${sha}" =~ ^[0-9a-fA-F]{40}$ ]]; then
           echo "error: OpenVMM gitlink did not resolve to a commit SHA" >&2
           exit 1
@@ -34,7 +35,11 @@ runs:
       shell: powershell
       run: |
         $ErrorActionPreference = "Stop"
-        $sha = [string](git rev-parse :openvmm)
+        $workspace = $env:GITHUB_WORKSPACE
+        if ([string]::IsNullOrWhiteSpace($workspace)) {
+          throw "GITHUB_WORKSPACE is required to resolve the OpenVMM gitlink"
+        }
+        $sha = [string](git -c "safe.directory=$workspace" -C "$workspace" rev-parse :openvmm)
         if ($LASTEXITCODE -ne 0) {
           throw "Cannot resolve the OpenVMM gitlink"
         }

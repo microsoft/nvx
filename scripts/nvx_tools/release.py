@@ -1900,6 +1900,24 @@ def package_release(
     print(f">> packaged {release_destination}")
 
 
+def _verified_source_revision(directory: Path, revision: str) -> str:
+    """Read one revision with ownership scoped to this exact verified checkout."""
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            f"safe.directory={directory.as_posix()}",
+            "-C",
+            directory,
+            "rev-parse",
+            revision,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
 def verify_source_tree() -> None:
     manifest = _read_json_object(
         BuildConstants.REPO_ROOT / "SOURCE-MANIFEST.json",
@@ -1990,18 +2008,8 @@ def verify_source_tree() -> None:
         ):
             if setting not in generated:
                 raise ScriptError(f"{generated_config} is missing {setting}")
-    head = subprocess.run(
-        ["git", "-C", OpenVMMBuildConstants.DIRECTORY, "rev-parse", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    expected = subprocess.run(
-        ["git", "-C", BuildConstants.REPO_ROOT, "rev-parse", ":openvmm"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    head = _verified_source_revision(OpenVMMBuildConstants.DIRECTORY, "HEAD")
+    expected = _verified_source_revision(BuildConstants.REPO_ROOT, ":openvmm")
     if head != expected:
         raise ScriptError(f"OpenVMM submodule is at {head}, expected {expected}")
     print(">> source tree and submodule metadata are consistent")

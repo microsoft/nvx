@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -53,6 +54,66 @@ class ReleaseTests(unittest.TestCase):
         patcher = patch.object(nvx_cli, "binary_path", return_value=self.nvx_path)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_verified_source_revision_limits_ownership_to_its_exact_checkout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            checkout = root / "source checkout"
+            checkout.mkdir()
+            global_config = root / "empty.gitconfig"
+            global_config.write_text("", encoding="utf-8")
+            with patch.dict(
+                os.environ,
+                {
+                    "GIT_CONFIG_GLOBAL": str(global_config),
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1",
+                },
+            ):
+                subprocess.run(
+                    ["git", "init", "--quiet", str(checkout)],
+                    check=True,
+                    capture_output=True,
+                )
+                subprocess.run(
+                    [
+                        "git",
+                        "-c",
+                        f"safe.directory={checkout.as_posix()}",
+                        "-c",
+                        "user.name=Fixture",
+                        "-c",
+                        "user.email=fixture@example.invalid",
+                        "-c",
+                        "commit.gpgSign=false",
+                        "-C",
+                        str(checkout),
+                        "commit",
+                        "--quiet",
+                        "--allow-empty",
+                        "-m",
+                        "fixture",
+                    ],
+                    check=True,
+                    capture_output=True,
+                )
+
+                def untrusted():
+                    return subprocess.run(
+                        ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+                        capture_output=True,
+                        text=True,
+                    )
+
+                before = untrusted()
+                self.assertNotEqual(before.returncode, 0)
+                self.assertIn("dubious ownership", before.stderr)
+                revision = release._verified_source_revision(checkout, "HEAD")
+                self.assertRegex(revision, r"^[0-9a-f]{40}$")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    release._verified_source_revision(checkout, ":openvmm")
+                self.assertNotEqual(untrusted().returncode, 0)
+                self.assertEqual(global_config.read_text(encoding="utf-8"), "")
 
     def test_nvx_installs_the_scratch_template_that_packages_declare(self):
         # nvx download installs the sandbox scratch template of a package
