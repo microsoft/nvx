@@ -14,6 +14,10 @@ const REPEATED_IDENTITY: &str = "a workload identity may be specified only once"
 /// rows carry.
 const SHARE: &str = "nvx_share";
 
+/// The name of the token with which `nvx sandbox` hands the guest's init to the init of its
+/// layered root, whose boot tokens a run never renders.
+const SANDBOX: &str = "nvx_sandbox";
+
 /// Renders both blockless modes and the planned boot binds, keeping other caller tokens.
 ///
 /// The caller's tokens give each of the CLI's settings at most once: the blockless mode, with
@@ -21,7 +25,9 @@ const SHARE: &str = "nvx_share";
 /// `nvx_workload_uid=` and `nvx_workload_gid=`. A repeated one is refused, never resolved, and
 /// `nvx_identity=` beside either of the others repeats the identity. They hold no `nvx_share`
 /// token, with or without a value and in any dash spelling: the guest binds each that it reads,
-/// and only the export's rows bind its shares, at the targets that its plan checked.
+/// and only the export's rows bind its shares, at the targets that its plan checked. Nor do they
+/// hold an `nvx_sandbox` token, in any of those forms: `nvx_sandbox=1` hands the guest to the init
+/// of a layered root, which needs the root's boot tokens, so that no run boots with it.
 pub(super) fn render(command_line: &str, export: Option<&ExportPlan>) -> Result<String> {
     let (mut mode, mut uid, mut gid, mut identity) = (None, None, None, None);
     let mut caller = String::new();
@@ -36,6 +42,11 @@ pub(super) fn render(command_line: &str, export: Option<&ExportPlan>) -> Result<
         if parameter.is_named(SHARE) {
             return Err(Error::unsupported(format!(
                 "{name} is owned by the run --mount option"
+            )));
+        }
+        if parameter.is_named(SANDBOX) {
+            return Err(Error::unsupported(format!(
+                "{name} is owned by nvx sandbox, whose layered root a run does not boot"
             )));
         }
         let (setting, repeated) = match name {

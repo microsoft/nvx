@@ -1656,6 +1656,12 @@ next cold boot removes the VM directory that one that was terminated left.
   OpenVMM attributes to the share that holds them, and which must be absolute
   with several shares, or a shared file, unlike those of `sandbox`, which apply
   to the `--mount` before them.
+- A cold boot refuses an `nvx_sandbox` token of `--cmdline`, with or without a
+  value and in any dash spelling, before it launches anything and with
+  `--dry-run` too. `nvx_sandbox=1` hands the guest to `nvx-init`, the init of
+  the layered root that only [`sandbox`](#sandbox) boots, which needs the
+  root's boot tokens, and a cold boot renders none, so that every launch with
+  it would fail in the guest.
 - After OpenVMM exits with a status other than 0 from a cold boot, on a host
   whose CPU no built-in CPU profile serves, it prints guidance to standard
   error: what `--cpu-profile auto` does on that CPU, and, on an Intel or AMD
