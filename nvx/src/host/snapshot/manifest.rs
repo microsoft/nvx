@@ -19,7 +19,7 @@ use super::wire::{self, Field, Message, WireError};
 use crate::error::{Error, ErrorCode, Result};
 use crate::host::platform;
 use crate::host::process::BootId;
-use crate::host::runtime::Hypervisor;
+use crate::host::runtime::{Hypervisor, SHA256_LEN};
 pub use crate::host::sandbox::geometry::BlockGeometry;
 use crate::net::GUEST_PREFIX_LENGTHS;
 
@@ -136,9 +136,6 @@ pub(super) const CPUID_ENTRY_LEN: usize = 44;
 pub(super) const MAX_CPUID_ENTRIES: usize = 1024;
 
 pub(in crate::host) use crate::host::config::PROCESSOR_COUNTS;
-
-/// Bytes of a SHA-256 digest.
-const SHA256_LEN: usize = 32;
 
 /// Bytes of a host or boot identity.
 const HOST_IDENTITY_LEN: usize = 16;
