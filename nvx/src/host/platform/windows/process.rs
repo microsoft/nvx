@@ -22,7 +22,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::System::WindowsProgramming::QueryInterruptTimePrecise;
 
-use super::{last_error, open_handle, raw, wide};
+use super::{last_error, open_handle, os_error, raw, wide};
 use crate::host::platform::{parse_host_id, unless_exited};
 
 /// Returns the process creation `FILETIME`, used with the PID as a stable identity.
@@ -125,7 +125,7 @@ fn open_existing_process(pid: u32, access: u32) -> io::Result<Option<OwnedHandle
     }
     match last_error() {
         ERROR_INVALID_PARAMETER | ERROR_ACCESS_DENIED => Ok(None),
-        error => Err(io::Error::from_raw_os_error(error as i32)),
+        error => Err(os_error(error)),
     }
 }
 
@@ -269,7 +269,7 @@ pub(crate) fn open_process(pid: u32, start_time: u64) -> io::Result<Option<Proce
                 io::ErrorKind::PermissionDenied,
                 format!("cannot check the identity of process {pid}: this user may not query it"),
             )),
-            error => Err(io::Error::from_raw_os_error(error as i32)),
+            error => Err(os_error(error)),
         };
     };
     if has_exited(&process)? || creation_time(&process)? != start_time {
@@ -355,7 +355,7 @@ pub(super) fn read_machine_value<T: RegistryBuffer>(
         )
     };
     if status != ERROR_SUCCESS {
-        let error = io::Error::from_raw_os_error(status as i32);
+        let error = os_error(status);
         return Err(io::Error::new(
             error.kind(),
             format!("cannot read the registry value HKLM\\{key}\\{name}: {error}"),

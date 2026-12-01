@@ -151,6 +151,13 @@ const MOUNT_OWNERS: [MountOwner; 2] = [MountOwner::Vmm, MountOwner::Caller];
 /// The most MiB of guest RAM that `--memory-mib` and the memory options of `run` take: the most
 /// whose count of bytes fits in 64 bits, as OpenVMM reads a size of RAM.
 pub(in crate::host::cli) const MAX_MEMORY_MIB: u64 = u64::MAX / MIB;
+/// The MiB of guest RAM without `--memory-mib`, the default of the former `nvx.py sandbox`, which
+/// a restore by `run --restore-snapshot` or `snapshot restore` takes from [`Options::default`] too.
+const DEFAULT_MEMORY_MIB: u64 = 256;
+/// The seconds of `--timeout` without it, as the help text and `doc/usage.md` state.
+const DEFAULT_TIMEOUT_SECONDS: f64 = 60.0;
+/// The seconds of `--wait` without it, as the help text and `doc/usage.md` state.
+const DEFAULT_WAIT_SECONDS: f64 = 60.0;
 
 /// Returns the seconds that `value` gives, a finite number greater than 0, as Rust's `f64`
 /// parses it: digits with an optional fraction and exponent, after an optional sign.
@@ -239,14 +246,14 @@ pub(crate) struct Options {
     pub(crate) hostname: String,
     /// `--workload-user`.
     pub(crate) workload_user: (u32, u32),
-    /// `--memory-mib`, 256 by default.
+    /// `--memory-mib`, [`DEFAULT_MEMORY_MIB`] by default.
     pub(crate) memory_mib: u64,
     /// `--processors`, if given, which [`processors`] accepts; a launch boots 1 processor without
     /// it.
     pub(crate) processors: Option<u32>,
-    /// `--timeout` in seconds, 60 by default.
+    /// `--timeout` in seconds, [`DEFAULT_TIMEOUT_SECONDS`] by default.
     pub(crate) timeout: f64,
-    /// `--wait` in seconds, 60 by default.
+    /// `--wait` in seconds, [`DEFAULT_WAIT_SECONDS`] by default.
     pub(crate) wait: f64,
     /// `--exec-timeout-ms`, 0 by default.
     pub(crate) exec_timeout_ms: u32,
@@ -294,10 +301,10 @@ impl Default for Options {
             args: Vec::new(),
             hostname: DEFAULT_HOSTNAME.to_owned(),
             workload_user: DEFAULT_WORKLOAD_IDENTITY,
-            memory_mib: 256,
+            memory_mib: DEFAULT_MEMORY_MIB,
             processors: None,
-            timeout: 60.0,
-            wait: 60.0,
+            timeout: DEFAULT_TIMEOUT_SECONDS,
+            wait: DEFAULT_WAIT_SECONDS,
             exec_timeout_ms: 0,
             cwd: None,
             environment: Vec::new(),

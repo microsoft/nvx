@@ -32,7 +32,7 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::identity::handle_information;
-use super::{last_error, owned, raw, refuse_nul, wide_path};
+use super::{last_error, os_error, owned, raw, refuse_nul, wide_path};
 
 /// The `AceType` of an entry that allows access, which `winnt.h` defines.
 const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
@@ -117,7 +117,7 @@ pub(crate) fn create_store_dir(path: &Path) -> io::Result<Option<String>> {
             if unsafe { CreateDirectoryW(name.as_ptr(), attributes) } == 0 {
                 let error = last_error();
                 if error != ERROR_ALREADY_EXISTS {
-                    return Err(io::Error::from_raw_os_error(error as i32));
+                    return Err(os_error(error));
                 }
             }
             Ok(())

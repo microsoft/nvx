@@ -189,7 +189,7 @@ nvx/target/release/nvx run
 | `--network-proxy IPV4:TCP-PORT` | none | Allow one explicit host TCP proxy endpoint. |
 | `--host-loopback-forward PROTOCOL:HOST_PORT:GUEST_PORT` | none | Publish one TCP or UDP localhost port to the guest; repeat to add forwards. |
 | `--outcome-report PATH` | none | Write a bounded local JSON outcome report to a new file in an existing plain directory. A `..` after a missing directory cancels that directory, so `missing/../report.json` names `report.json`. A cold boot rejects an existing destination before launch and never replaces a file or follows a destination symlink. On Windows, it also rejects before launch a file name with a colon, which names a stream of another file there rather than a new file. A missing report or publication failure is diagnosed without replacing OpenVMM's exit status. A restore refuses it. |
-| `--cmdline TEXT` | empty | Append kernel parameters. The tokens that NVX renders for the guest's root, view, and shares, such as `nvx_hostname`, `nvx_machine_id`, `nvx_maps`, and `nvx_share`, `virtfs_*` tokens, those that OpenVMM's machine profile owns, such as `console=`, `earlycon=`, `nr_cpus=`, and the `virtnet_*` bootstrap tokens, and the clock parameters that OpenVMM's time ABI refuses at every cold boot, `tsc_early_khz` and `lapic_timer_hz`, with or without a value and in any dash spelling, are refused before the launch, with `--dry-run` too; see [Effective Command Line](design/5.1-boot-protocol.md#512-effective-command-line). A cold boot takes the blockless mode from `nvx_mode=` or `nvx_lifecycle=`, `one-shot` by default, and the workload identity from `nvx_identity=UID:GID` or from both `nvx_workload_uid=` and `nvx_workload_gid=`, and refuses a mode or an identity given more than once. Cold boots reject double quotes and a standalone `--` token, which the VM control console cannot represent, wherever Linux reads whitespace around the `--`, as at a vertical tab or the `0xa0` in `à`. With or without `--mount` shares, cold boots refuse, before the launch and with `--dry-run` too, a kernel command line beyond its 1024-byte budget: the text and the tokens that NVX renders, the bootstrap tokens that OpenVMM appends for the shares, if any, and a NUL. A restore refuses it. |
+| `--cmdline TEXT` | empty | Append kernel parameters. The tokens that NVX renders for the guest's root, view, and shares, such as `nvx_hostname`, `nvx_machine_id`, `nvx_maps`, and `nvx_share`, `nvx_sandbox`, with which `sandbox` hands the guest to the init of its layered root, `virtfs_*` tokens, those that OpenVMM's machine profile owns, such as `console=`, `earlycon=`, `nr_cpus=`, and the `virtnet_*` bootstrap tokens, and the clock parameters that OpenVMM's time ABI refuses at every cold boot, `tsc_early_khz` and `lapic_timer_hz`, with or without a value and in any dash spelling, are refused before the launch, with `--dry-run` too; see [Effective Command Line](design/5.1-boot-protocol.md#512-effective-command-line). A cold boot takes the blockless mode from `nvx_mode=` or `nvx_lifecycle=`, `one-shot` by default, and the workload identity from `nvx_identity=UID:GID` or from both `nvx_workload_uid=` and `nvx_workload_gid=`, and refuses a mode or an identity given more than once. Cold boots reject double quotes and a standalone `--` token, which the VM control console cannot represent, wherever Linux reads whitespace around the `--`, as at a vertical tab or the `0xa0` in `à`. With or without `--mount` shares, cold boots refuse, before the launch and with `--dry-run` too, a kernel command line beyond its 1024-byte budget: the text and the tokens that NVX renders, the bootstrap tokens that OpenVMM appends for the shares, if any, and a NUL. A restore refuses it. |
 | `--restore-snapshot NAME` | none | Restore the snapshot `NAME` of `--store-dir`, which [`snapshot capture`](#snapshot-capture) published, in place of a cold boot, as described below. A raw OpenVMM snapshot directory is refused. |
 | `--store-dir PATH` | none | The named snapshot store of `--restore-snapshot`, which a restore requires. |
 | `--state-dir PATH` | none | The directory of a restore's sandbox, which a restore requires: one that does not exist, outside the store, on the store's filesystem. The run creates it, and removes it once it ends. A cold boot refuses it. |
@@ -528,7 +528,8 @@ captured: its error names both backends. The snapshot's key records the
 runtime identity that captured it: the OpenVMM, kernel, and Alpine initramfs of
 the artifacts, and the versions of the CLI's contracts with its guests. A
 restore under another one, as after an upgrade that installs new artifacts, is
-refused, and the snapshot must be captured again; see
+refused with `unsupported` and an error that names the parts that differ, such
+as `OpenVMM, initramfs`, and the snapshot must be captured again; see
 [Upgrades](run.md#upgrades). A restore must also come within 365 days of the
 capture, the time ABI's
 [downtime bound](design/3.2-clock-and-time.md#328-downtime-and-continuity): a
@@ -563,12 +564,14 @@ concurrent restores of one snapshot start one at a time. Once the guest is
 ready, it maps the sandbox's shares and runs the workload, whose standard input
 ends at once and whose output the command forwards as it comes, and waits for
 it to exit with status 0 within `--timeout`, as the default workload, `/bin/sh`,
-does at once; any other end fails the start, which ends the VM. The sandbox
-then runs as a started one does, for `sandbox exec` and `sandbox stop`. A start
-journals its launch as a cold start does, so a restore whose command dies
-before the guest is ready never completes, and the next command of the sandbox
-ends its VM. [`run --restore-snapshot`](#run) restores a snapshot once, in a
-sandbox that it removes.
+does at once; any other end fails the start, which ends the VM, with an error
+that names the end as the guest reports it, and its status, such as
+`the restored workload ended with signal status 143` for a workload that
+`SIGTERM` ends. The sandbox then runs as a started one does, for `sandbox exec`
+and `sandbox stop`. A start journals its launch as a cold start does, so a
+restore whose command dies before the guest is ready never completes, and the
+next command of the sandbox ends its VM. [`run --restore-snapshot`](#run)
+restores a snapshot once, in a sandbox that it removes.
 
 A restore that fails before its guest is ready, in `snapshot restore`, a later
 `sandbox start`, or `run --restore-snapshot`, fails with the restore's evidence

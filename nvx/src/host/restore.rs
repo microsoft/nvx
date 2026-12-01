@@ -624,12 +624,7 @@ fn listener_error(error: io::Error) -> Error {
 
 /// Reports endpoint I/O separately from an unsupported host.
 fn endpoint_error(error: io::Error) -> Error {
-    let message = "cannot use the restore-ready endpoint";
-    if error.kind() == io::ErrorKind::Unsupported {
-        Error::unavailable(message).with_source(error)
-    } else {
-        Error::io(message).with_source(error)
-    }
+    Error::host_io("cannot use the restore-ready endpoint", error)
 }
 
 /// Reports an accepted listener that can no longer be handed over as a fresh native listener.

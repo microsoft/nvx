@@ -225,3 +225,28 @@ fn caller_share_tokens_are_refused_in_any_spelling_with_or_without_shares() {
         );
     }
 }
+
+#[test]
+fn caller_sandbox_tokens_are_refused_in_any_spelling_with_or_without_a_value() {
+    for (line, name) in [
+        ("nvx_sandbox=1", "nvx_sandbox"),
+        ("quiet nvx_sandbox=1 loglevel=3", "nvx_sandbox"),
+        ("nvx_mode=managed\tnvx_sandbox=1", "nvx_sandbox"),
+        ("nvx-sandbox=1", "nvx-sandbox"),
+        ("nvx_sandbox=0", "nvx_sandbox"),
+        ("nvx_sandbox=", "nvx_sandbox"),
+        ("nvx_sandbox", "nvx_sandbox"),
+    ] {
+        let error = render(line, None).unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::Unsupported, "{line}");
+        let message = error.to_string();
+        assert!(message.starts_with(name), "{line}: {message}");
+        assert!(message.contains("nvx sandbox"), "{line}: {message}");
+    }
+    for line in ["nvx_sandboxed=1", "xnvx_sandbox=1", "NVX_SANDBOX=1"] {
+        assert_eq!(
+            render(line, None).unwrap(),
+            format!("{line} nvx_mode=one-shot")
+        );
+    }
+}

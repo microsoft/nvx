@@ -2105,6 +2105,41 @@ fn snapshot_accepts_refuses_every_runtime_identity_part_independently() {
     }
 }
 
+/// A refusal of another runtime identity names the parts that differ as messages list them: by
+/// the names that `IdentityPart` displays, in the order of the identity's fields, joined with
+/// commas.
+#[test]
+fn snapshot_accepts_names_the_runtime_identity_parts_that_differ() {
+    /// Returns the message with which `accepts` refuses the runtime identity that `change` makes
+    /// of the fixture's.
+    fn refusal(change: impl FnOnce(&mut RuntimeIdentity)) -> String {
+        let mut fixture = RestoreFixture::new(false);
+        change(&mut fixture.runtime.identity);
+        let error = fixture
+            .opened()
+            .accepts(&fixture.config, &fixture.runtime, &fixture.now)
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+        error.message().to_owned()
+    }
+    assert_eq!(
+        refusal(|identity| {
+            identity.openvmm = artifact('d');
+            identity.initramfs = artifact('d');
+        }),
+        "snapshot runtime identity differs in OpenVMM, initramfs"
+    );
+    assert_eq!(
+        refusal(|identity| {
+            identity.openvmm = artifact('d');
+            identity.kernel = artifact('d');
+            identity.initramfs = artifact('d');
+            identity.compatibility = CompatibilityIdentity::new("other-v1").unwrap();
+        }),
+        "snapshot runtime identity differs in OpenVMM, kernel, initramfs, compatibility"
+    );
+}
+
 #[test]
 fn snapshot_accepts_reports_early_and_expired_time_as_unavailable() {
     let fixture = RestoreFixture::new(false);
