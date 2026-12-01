@@ -12,10 +12,13 @@
 //! first three groups little-endian instead, which [`Uuid::from_bytes_le`] and
 //! [`Uuid::to_bytes_le`] convert.
 //!
-//! The module has no dependencies, so the host and the guest share it.
+//! The module depends only on the crate's shared hexadecimal text, so the host and the guest share
+//! it.
 
 use std::fmt;
 use std::str::FromStr;
+
+use crate::hex::parse_hex;
 
 /// The bytes at which the second through fifth groups of a UUID begin, whose groups of 4, 2, 2,
 /// 2, and 6 bytes spell the 8, 4, 4, 4, and 12 digits of its canonical text.
@@ -24,8 +27,11 @@ const GROUP_STARTS: [usize; 4] = [4, 6, 8, 10];
 /// The offsets of the hyphens in the canonical text of a UUID, each of which precedes a group.
 const HYPHENS: [usize; GROUP_STARTS.len()] = hyphens();
 
-/// The length of the canonical text of a UUID: two digits a byte, and its hyphens.
-const TEXT_LEN: usize = 2 * 16 + HYPHENS.len();
+/// The number of hexadecimal digits in the canonical text of a UUID: two for each of its 16 bytes.
+const DIGITS: usize = 2 * 16;
+
+/// The length of the canonical text of a UUID: its digits and its hyphens.
+const TEXT_LEN: usize = DIGITS + HYPHENS.len();
 
 /// Returns the [`HYPHENS`]: each follows the two digits of every byte before its group, and the
 /// hyphens before it.
@@ -104,21 +110,19 @@ impl Uuid {
         if text.len() != TEXT_LEN || HYPHENS.iter().any(|&offset| text[offset] != b'-') {
             return None;
         }
-        let mut digits = text
+        // `parse_hex` reads either case, and the canonical text is lowercase.
+        if text.iter().any(u8::is_ascii_uppercase) {
+            return None;
+        }
+        let mut digits = [0; DIGITS];
+        let groups = text
             .iter()
             .enumerate()
-            .filter(|(offset, _)| !HYPHENS.contains(offset))
-            .map(|(_, &digit)| match digit {
-                b'0'..=b'9' => Some(digit - b'0'),
-                b'a'..=b'f' => Some(digit - b'a' + 10),
-                _ => None,
-            });
-        let mut bytes = [0; 16];
-        for byte in &mut bytes {
-            // Two hexadecimal digits make one byte.
-            *byte = (digits.next()?? << 4) | digits.next()??;
+            .filter(|(offset, _)| !HYPHENS.contains(offset));
+        for (digit, (_, &byte)) in digits.iter_mut().zip(groups) {
+            *digit = byte;
         }
-        Some(Self(bytes))
+        parse_hex(digits).map(Self)
     }
 }
 
