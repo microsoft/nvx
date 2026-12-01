@@ -1842,6 +1842,14 @@ it boots on OpenVMM's default, `auto`, and one that
 profile; `start` takes no `--cpu-profile` of its own, so changing a sandbox's
 profile means deprovisioning it and provisioning it again.
 
+`provision` also records the processor count of `--processors`, 1, 2, 4, or 8,
+if given, with which each `start` boots the sandbox, as `nvx run --processors`
+boots its guest; a sandbox provisioned without it boots with 1. A sandbox that
+[`snapshot restore`](usage.md#snapshot-restore) provisioned takes no
+`--processors`: each of its starts keeps the processors that the snapshot had
+online. `start` takes no `--processors` of its own, so changing a sandbox's
+processors means deprovisioning it and provisioning it again.
+
 Lifecycle transitions fail closed: `start` rejects a sandbox that is already
 running; `exec` and `stop` require a live OpenVMM process; and `deprovision`
 refuses to remove a running sandbox or unknown files. The state directory is

@@ -23,6 +23,11 @@
 //! records none, and each cold start then takes OpenVMM's default, `auto`, and each restore its
 //! snapshot's profile.
 //!
+//! The configuration of a sandbox that `--processors` provisioned records that processor count
+//! under `processors`, with which each cold start boots; that of a sandbox provisioned without it
+//! records none, and each cold start then boots 1 processor. Each restore boots the processors that
+//! its snapshot had online, whatever the configuration records.
+//!
 //! The configuration of a restored sandbox also records its [`Source`]: the name of its snapshot
 //! under `source_snapshot`, the absolute path of the snapshot's store under `source_store`, and
 //! the program and arguments of the workload that each restore runs under `workload`, which
@@ -46,8 +51,8 @@ use crate::host::cli::output;
 use crate::host::cli::snapshots::Name as SnapshotName;
 use crate::host::cli::{Exit, Result, io_error, io_message, temporary_path};
 use crate::host::config::{
-    Boot, ConsoleAttachment, LayeredRoot, NetworkConfig, RootConfig, UpperConfig, VmConfig,
-    reject_container_path, reject_disk_path,
+    Boot, ConsoleAttachment, LayeredRoot, NetworkConfig, PROCESSOR_COUNTS, RootConfig, UpperConfig,
+    VmConfig, reject_container_path, reject_disk_path,
 };
 use crate::host::filesystem::{ExportPlan, Pins, PlannedExport, ReservedTargets};
 use crate::host::paths;
@@ -445,6 +450,7 @@ pub(super) fn serialize_launch(
         workload_gid,
         hypervisor: config.hypervisor.to_owned(),
         cpu_profile: config.cpu_profile.map(str::to_owned),
+        processors: config.processors,
         memory_mib: config.memory_mib,
         network: config.network.cloned(),
         cmdline: config.cmdline.to_owned(),
@@ -502,6 +508,10 @@ pub(super) struct Config {
     /// OpenVMM's default, `auto`, with which a restore takes its snapshot's profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cpu_profile: Option<String>,
+    /// The processors with which a cold start boots, 1, 2, 4, or 8, as `--processors` gave them,
+    /// absent for 1; a restore boots those that its snapshot had online instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    processors: Option<u32>,
     /// The guest RAM in MiB, from 1 to [`MAX_MEMORY_MIB`].
     memory_mib: u64,
     /// The user's kernel command line.
@@ -630,7 +640,8 @@ impl Config {
     /// [`check_workload`] checks it with the default entrypoint; the export plan and its pins, for
     /// the container root; and the images and the export plan with its pins, as [`check_images`]
     /// checks them, before [`vm_config`](Self::vm_config) passes the plan to the VM. A recorded CPU
-    /// profile that `--cpu-profile` refuses makes the configuration malformed too.
+    /// profile that `--cpu-profile` refuses, or a recorded processor count other than 1, 2, 4, or
+    /// 8, which `--processors` refuses, makes the configuration malformed too.
     pub(super) fn check(&self) -> Result {
         if let Upper::Ram { max_memory_percent } = &self.upper
             && !RAM_UPPER_CAPS.contains(max_memory_percent)
@@ -641,6 +652,12 @@ impl Config {
             .cpu_profile
             .as_deref()
             .is_some_and(|profile| cpu_profile::request_problem(profile).is_some())
+        {
+            return Err(malformed());
+        }
+        if self
+            .processors
+            .is_some_and(|processors| !PROCESSOR_COUNTS.contains(&processors))
         {
             return Err(malformed());
         }
@@ -742,7 +759,7 @@ impl Config {
             .map(NetworkRecord::config)
             .transpose()?;
         Ok(VmConfig {
-            processors: 1,
+            processors: self.processors.unwrap_or(1),
             memory_mib: self.memory_mib,
             root: RootConfig::Layered(LayeredRoot {
                 image: PathBuf::from(&self.image.path),

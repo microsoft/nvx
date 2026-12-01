@@ -7,6 +7,7 @@ use crate::ErrorCode;
 use crate::host::cli::args::{Parser, Receiver, Spec, Syntax, choice, integer, invalid_choice};
 use crate::host::cli::cpu_profile;
 use crate::host::cli::network::{NativeRules, NetworkOptions};
+use crate::host::cli::run::processors;
 use crate::host::cli::{Exit, Result};
 use crate::host::config::NetworkConfig;
 use crate::host::network::{
@@ -58,6 +59,9 @@ options:
                         fixed non-root workload identity (default:
                         65534:65534)
   --memory-mib MEMORY_MIB
+  --processors {1,2,4,8}
+                        the microVM processor count of run and provision
+                        (default: 1)
   --timeout TIMEOUT     control operation timeout, and the longest wait for
                         another lifecycle transition of the sandbox, in
                         seconds (default: 60)
@@ -168,7 +172,7 @@ pub(in crate::host::cli) fn mount_owner(value: &str) -> std::result::Result<Moun
 
 /// The options of `nvx sandbox`, which parse with the defaults of the former
 /// `nvx.py sandbox`.
-pub(in crate::host::cli) const OPTIONS: [Spec; 38] = [
+pub(in crate::host::cli) const OPTIONS: [Spec; 39] = [
     Spec::one("--layer"),
     Spec::one("--layer-format"),
     Spec::one("--scratch"),
@@ -180,6 +184,7 @@ pub(in crate::host::cli) const OPTIONS: [Spec; 38] = [
     Spec::one("--hostname"),
     Spec::one("--workload-user"),
     Spec::one("--memory-mib"),
+    Spec::one("--processors"),
     Spec::one("--timeout"),
     Spec::one("--wait"),
     Spec::one("--exec-timeout-ms"),
@@ -236,6 +241,9 @@ pub(crate) struct Options {
     pub(crate) workload_user: (u32, u32),
     /// `--memory-mib`, 256 by default.
     pub(crate) memory_mib: u64,
+    /// `--processors`, if given, which [`processors`] accepts; a launch boots 1 processor without
+    /// it.
+    pub(crate) processors: Option<u32>,
     /// `--timeout` in seconds, 60 by default.
     pub(crate) timeout: f64,
     /// `--wait` in seconds, 60 by default.
@@ -287,6 +295,7 @@ impl Default for Options {
             hostname: DEFAULT_HOSTNAME.to_owned(),
             workload_user: DEFAULT_WORKLOAD_IDENTITY,
             memory_mib: 256,
+            processors: None,
             timeout: 60.0,
             wait: 60.0,
             exec_timeout_ms: 0,
@@ -351,6 +360,7 @@ impl Receiver for Options {
                     parse_workload_identity(&text()).map_err(|error| error.message().to_owned())?;
             }
             "--memory-mib" => self.memory_mib = integer(&text(), 1..=MAX_MEMORY_MIB)?,
+            "--processors" => self.processors = Some(processors(&text())?),
             "--timeout" => self.timeout = seconds(&text())?,
             "--wait" => self.wait = seconds(&text())?,
             "--exec-timeout-ms" => self.exec_timeout_ms = integer(&text(), 0..=u32::MAX)?,

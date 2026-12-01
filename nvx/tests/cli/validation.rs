@@ -454,6 +454,20 @@ fn sandbox_refusals() -> Vec<Refusal> {
             ],
             &["--cpu-profile", "run or provision"],
         ),
+        // A provisioned sandbox starts with the processors that its provision recorded.
+        refusal(
+            "processors outside run",
+            "unsupported",
+            [
+                "sandbox",
+                "start",
+                "--state-dir",
+                "{root/state}",
+                "--processors",
+                "4",
+            ],
+            &["--processors", "run or provision"],
+        ),
         refusal(
             "policy file with rules",
             "unsupported",

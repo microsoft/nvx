@@ -233,6 +233,17 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
             "--cpu-profile is only valid for sandbox run or provision",
         ));
     }
+    // A provisioned sandbox starts with the processors that its provision recorded.
+    if !matches!(
+        operation,
+        SandboxOperation::Run | SandboxOperation::Provision
+    ) && options.processors.is_some()
+    {
+        return Err(Exit::error(
+            ErrorCode::Unsupported,
+            "--processors is only valid for sandbox run or provision",
+        ));
+    }
     // A sandbox runs on the hypervisor that its run or provision names, which every start of one
     // that this host's operating system cannot run would fail on.
     if matches!(
@@ -471,6 +482,7 @@ fn recorded<'a>(
     ProvisionConfig {
         hypervisor: hypervisor(options.hypervisor),
         cpu_profile: options.cpu_profile.as_deref(),
+        processors: options.processors,
         memory_mib: options.memory_mib,
         cmdline: &options.cmdline,
         ram_upper_percent: options.ram_upper_percent,

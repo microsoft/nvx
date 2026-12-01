@@ -102,9 +102,9 @@ options:
 };
 
 /// The options of `sandbox` that only an execution or a cold boot takes, which a restore lacks:
-/// a restore's NIC and CPU profile come from its snapshot, which `snapshot capture --net` gives a
-/// NIC, so it takes no `--net` or `--cpu-profile`.
-const NOT_RESTORED: [&str; 11] = [
+/// a restore's NIC, processors, and CPU profile come from its snapshot, which `snapshot capture
+/// --net` gives a NIC, so it takes no `--net`, `--processors`, or `--cpu-profile`.
+const NOT_RESTORED: [&str; 12] = [
     "--cwd",
     "--environment",
     "--environment-file",
@@ -115,6 +115,7 @@ const NOT_RESTORED: [&str; 11] = [
     "--cmdline",
     "--dry-run",
     "--net",
+    "--processors",
     "--cpu-profile",
 ];
 

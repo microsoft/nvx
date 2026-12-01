@@ -40,6 +40,7 @@ fn records_keep_the_export_with_its_pins_and_starts_refuse_changed_pins() {
     let options = ProvisionConfig {
         hypervisor: "whp",
         cpu_profile: None,
+        processors: None,
         memory_mib: 128,
         cmdline: "",
         ram_upper_percent: None,
@@ -110,6 +111,7 @@ fn restored_sandbox_records_round_trip_only_their_own_source() {
     let options = ProvisionConfig {
         hypervisor: "whp",
         cpu_profile: None,
+        processors: None,
         memory_mib: 128,
         cmdline: "",
         ram_upper_percent: None,
@@ -178,6 +180,7 @@ fn records_keep_the_cpu_profile_that_their_starts_request() {
     let options = |cpu_profile| ProvisionConfig {
         hypervisor: "whp",
         cpu_profile,
+        processors: None,
         memory_mib: 128,
         cmdline: "",
         ram_upper_percent: None,
@@ -221,6 +224,77 @@ fn records_keep_the_cpu_profile_that_their_starts_request() {
     );
 }
 
+/// A configuration records the processors of `--processors` under `processors`, with which each
+/// cold start boots, and none without it, as earlier releases wrote every configuration, so that a
+/// cold start then boots 1 processor. Each start refuses as malformed a recorded count other than
+/// 1, 2, 4, or 8, which `--processors` refuses, and a count that is not an integer.
+#[test]
+fn records_keep_the_processors_with_which_their_cold_starts_boot() {
+    let directory = tempfile::tempdir().unwrap();
+    let image = directory.path().join("distro.erofs");
+    std::fs::write(&image, b"distro layer\n").unwrap();
+    let layer = SandboxLayer::new(
+        LayerRole::Distro,
+        image.to_str().unwrap(),
+        "11111111-1111-1111-1111-111111111111",
+    );
+    let distro = RecordedDistro::new(&layer, DistroBinding::verify(&layer).unwrap()).unwrap();
+    let options = |processors| ProvisionConfig {
+        hypervisor: "kvm",
+        cpu_profile: None,
+        processors,
+        memory_mib: 128,
+        cmdline: "",
+        ram_upper_percent: None,
+        hostname: DEFAULT_HOSTNAME,
+        workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        export: None,
+        network: None,
+    };
+    for (processors, booted) in [
+        (None, 1),
+        (Some(1), 1),
+        (Some(2), 2),
+        (Some(4), 4),
+        (Some(8), 8),
+    ] {
+        let text = serialize_launch(&distro, None, &options(processors), None).unwrap();
+        let object: Object = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            object.get("processors").and_then(Value::as_u64),
+            processors.map(u64::from),
+            "{text}"
+        );
+        assert_eq!(object.contains_key("processors"), processors.is_some());
+        let config = Config::new(object).unwrap();
+        config.check().unwrap();
+        assert_eq!(config.vm_config().unwrap().processors, booted, "{text}");
+    }
+    let text = serialize_launch(&distro, None, &options(Some(4)), None).unwrap();
+    let object: Object = serde_json::from_str(&text).unwrap();
+    for value in [json!(0), json!(3), json!(16)] {
+        let mut recorded = object.clone();
+        recorded.insert("processors".to_owned(), value.clone());
+        let error = Config::new(recorded).unwrap().check().unwrap_err();
+        assert_eq!(
+            error.message(),
+            Some("sandbox configuration is malformed"),
+            "{value}"
+        );
+    }
+    for value in [json!("4"), json!(-1), json!(4.5)] {
+        let mut recorded = object.clone();
+        recorded.insert("processors".to_owned(), value.clone());
+        assert_eq!(
+            Config::new(recorded)
+                .err()
+                .and_then(|error| error.message().map(str::to_owned)),
+            Some("sandbox configuration is malformed".to_owned()),
+            "{value}"
+        );
+    }
+}
+
 /// Each start refuses as malformed a recorded CPU profile of a profile ID's form that no built-in
 /// profile has, as `--cpu-profile` refuses it, before it launches OpenVMM, whose every cold boot
 /// would refuse it with `E_PROFILE_UNKNOWN`, while the same record with `host` passes.
@@ -238,6 +312,7 @@ fn starts_refuse_a_recorded_cpu_profile_that_no_built_in_profile_has() {
     let options = ProvisionConfig {
         hypervisor: "whp",
         cpu_profile: Some("host"),
+        processors: None,
         memory_mib: 128,
         cmdline: "",
         ram_upper_percent: None,
@@ -316,6 +391,7 @@ fn images_refuse_a_scratch_image_that_is_the_distro_layer() {
     let options = ProvisionConfig {
         hypervisor: "whp",
         cpu_profile: None,
+        processors: None,
         memory_mib: 128,
         cmdline: "",
         ram_upper_percent: None,

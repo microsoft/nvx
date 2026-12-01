@@ -72,6 +72,8 @@ pub(super) struct ProvisionConfig<'a> {
     pub(super) hypervisor: &'a str,
     /// `--cpu-profile`, or `None` for OpenVMM's default, `auto`.
     pub(super) cpu_profile: Option<&'a str>,
+    /// `--processors`, or `None` for 1.
+    pub(super) processors: Option<u32>,
     /// `--memory-mib`.
     pub(super) memory_mib: u64,
     /// `--cmdline`.
