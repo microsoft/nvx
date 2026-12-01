@@ -209,6 +209,7 @@ nvx/
 |   |-- publish_development_release.py Development release publisher run by CI
 |   |-- publish_nvx_crate.py     nvx crate publisher run by CI's full runs of dev
 |   |-- rebase_check.py          Checks of a branch before and after a rebase
+|   |-- reproduction_check.py    Checks that a bug's tests reproduce it and that its fix passes them
 |   |-- scripts_coverage.py      Coverage of the Python tooling's unit tests, run by CI
 |   |-- test-layout-allowlist.json The test hooks that production files may hold
 |   `-- test_*.py                Python tooling unit tests
@@ -436,7 +437,9 @@ CI run and finds its first failure; and `rebase_check.py` checks a branch
 before and after a rebase. `issue_workspace.py` reports an issue's type, finds
 the work that may already cover it, and creates and cleans up the topic branch
 of its fix, in a worktree that `host_worktree.py` adds when the checkout holds
-changes.
+changes. `reproduction_check.py` confirms that the tests of a bug's branch fail
+at its base with the bug's symptom, and that its fix makes them pass, while
+they still fail with the base's production files in a temporary worktree.
 `nvx_hosts.py` resolves the profiles of the remote host inventory and runs
 commands and scripts on those hosts, where `host_probe.py` reports whether a
 host can run NVX and `host_worktree.py` adds temporary worktrees.
