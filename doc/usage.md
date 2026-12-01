@@ -1641,14 +1641,14 @@ latest revision of the built-in profile of the host's CPU generation:
 | `intel.icelake-sp.v1` | `icelake-sp` | Intel Xeon Scalable, third generation (6/106) |
 | `intel.emeraldrapids.v1` | `emeraldrapids` | Intel Xeon Scalable, fifth generation (6/207) |
 | `intel.graniterapids.v1` | `graniterapids` | Intel Xeon 6 with P-cores (6/173) |
-| `intel.alderlake.v1` | `alderlake` | Intel Core, twelfth generation (6/151 and 6/154) |
+| `intel.alderlake.v2` | `alderlake` | Intel Core, twelfth generation (6/151 and 6/154) |
 | `amd.milan.v1` | `milan` | AMD EPYC, third generation (25/1, Milan-X included) |
 | `amd.genoa.v2` | `genoa` | AMD EPYC, fourth generation (25/17, Genoa-X included) |
 | `amd.turin.v2` | `turin` | AMD EPYC, fifth generation (26/2) |
 
 OpenVMM keeps every earlier revision pinned, so that its snapshots still
-restore, and `--cpu-profile` still selects it by its ID: `amd.genoa.v1` on
-Genoa and `amd.turin.v1` on Turin.
+restore, and `--cpu-profile` still selects it by its ID: `intel.alderlake.v1`
+on Alder Lake, `amd.genoa.v1` on Genoa, and `amd.turin.v1` on Turin.
 
 Any other CPU, including Cascade Lake, Sapphire Rapids, Tiger Lake, Raptor
 Lake, and AMD's Ryzen CPUs, has no built-in profile: on an Intel or AMD CPU,
@@ -1657,24 +1657,36 @@ another vendor's CPU, it fails with `E_PROFILE_HOST_UNKNOWN`. A host of a
 listed generation can still fail with `E_PROFILE_UNSUPPORTED` if its SKU or
 hypervisor lacks a feature of the profile, and on an Intel or AMD CPU
 OpenVMM's error then names `--cpu-profile host`. `intel.alderlake.v1` derives
-from one Core i9-12900H on WHP, `intel.graniterapids.v1` from one Xeon 6973P-C
+from one Core i9-12900H on WHP, `intel.alderlake.v2` from the WHP of that
+Core i9-12900H and of a Core i9-12900KF and from that 12900H's KVM under
+WSL 2, `intel.graniterapids.v1` from one Xeon 6973P-C
 Azure VM on WHP and the KVM of two GitHub-hosted Actions runners with that
 CPU, `amd.milan.v1` from one EPYC 7763 Azure VM on WHP, `amd.genoa.v1` and
 `amd.turin.v1` from KVM on one GitHub-hosted Actions runner each, an Azure VM
 with an EPYC 9V74 or 9V45, `amd.genoa.v2` from that EPYC 9V74 runner's KVM and
 the nested MSHV of an Azure VM with the same CPU, and `amd.turin.v2` from the
 KVM, under Linux 6.8 and 7.0, and the WHP, under Windows Server 2022 and 2025,
-of GitHub's runners with an EPYC 9V45. GitHub's runners with an EPYC 7763,
+of GitHub's runners with an EPYC 9V45. `intel.alderlake.v2` is
+`intel.alderlake.v1` with a 39-bit guest physical address width, the most
+that the 12900KF's WHP offers, instead of 46 bits, and without the `TAA_NO`
+and `FB_CLEAR` bits of `IA32_ARCH_CAPABILITIES`: Linux's KVM clears `TAA_NO`
+on every CPU without TSX, Alder Lake's included, and the KVM under WSL 2
+presents no `FB_CLEAR`. Its WHP hosts differ in the CPU's signature and L3
+cache, and v2 keeps v1's, the 12900H's. GitHub's runners with an EPYC 7763,
 9V74, or 9V45, or a Xeon 6973P-C, pass their profiles' full `test-microvm`
 suite on KVM, and those with an EPYC 7763, 9V74, or 9V45 pass it on the WHP of
 Windows Server 2025 too. On MSHV, the AMD runners of NVX's
 [CI pools](ci.md#job-graph-and-runner-capacity), Azure VMs with an EPYC 7763
 or 9V74 whose Azure Linux 3 root partition runs on the nested Microsoft
 hypervisor, pass `doctor`'s checks H1 to H4 and all of CI's microVM tests on
-`amd.milan.v1` and `amd.genoa.v2`. Alder Lake hosts on KVM and MSHV, Granite
-Rapids hosts on MSHV and WHP, Turin hosts on MSHV, bare-metal AMD
-hosts, and SKUs without the profiles'
-features are unverified. No profile presents AMX, whose tile states OpenVMM
+`amd.milan.v1` and `amd.genoa.v2`. On `intel.alderlake.v2`, the Core
+i9-12900H that it derives from passes the `guest-boot`, `smp`,
+`snapshot-core`, `time-abi-conformance`, `cpu-profile-fallback`,
+`managed-lifecycle`, and `sandbox-lifecycle` scenarios of `test-microvm` on
+WHP and on the KVM of WSL 2, and OpenVMM's profile check accepts the
+fingerprint of the 12900KF's WHP. Alder Lake hosts on MSHV and on KVM outside
+WSL 2, Granite Rapids hosts on MSHV and WHP, Turin hosts on MSHV, bare-metal
+AMD hosts, and SKUs without the profiles' features are unverified. No profile presents AMX, whose tile states OpenVMM
 does not enable, or AVX10, whose leaf `0x24` no profile keeps; on Granite
 Rapids, the AVX-512 features enumerate every instruction of AVX10.1. The
 maximum basic leaf of `intel.graniterapids.v1` is `0x24`, which KVM enumerates
