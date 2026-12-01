@@ -191,7 +191,7 @@ nvx/
 |   |-- ci_triage.py             Classification of a CI run and its first failure
 |   |-- host_probe.py            Report of whether a host can run NVX
 |   |-- host_worktree.py         Temporary worktrees of an NVX checkout
-|   |-- issue_workspace.py       Existing work, topic branch, and cleanup of an issue's fix
+|   |-- issue_workspace.py       Issue type, existing work, topic branch, and cleanup of an issue's fix
 |   |-- local_gates.py           The CI gates that a change selects, read from CI, run locally
 |   |-- module_diagrams.py       Module diagram generator of the nvx crate
 |   |-- nvx-hosts.example.json   Template for the ignored .nvx-hosts.json
@@ -433,9 +433,10 @@ selects, with the commands that those actions define, and runs them.
 conversation comments, and replies to and resolves threads, checking each
 reply and that the pull request's head holds a fix; `ci_triage.py` classifies a
 CI run and finds its first failure; and `rebase_check.py` checks a branch
-before and after a rebase. `issue_workspace.py` finds the work that may already
-cover an issue, and creates and cleans up the topic branch of its fix, in a
-worktree that `host_worktree.py` adds when the checkout holds changes.
+before and after a rebase. `issue_workspace.py` reports an issue's type, finds
+the work that may already cover it, and creates and cleans up the topic branch
+of its fix, in a worktree that `host_worktree.py` adds when the checkout holds
+changes.
 `nvx_hosts.py` resolves the profiles of the remote host inventory and runs
 commands and scripts on those hosts, where `host_probe.py` reports whether a
 host can run NVX and `host_worktree.py` adds temporary worktrees.
