@@ -39,6 +39,7 @@ fn the_catalog_lists_the_built_in_profiles() {
             "intel.emeraldrapids.v1",
             "intel.graniterapids.v1",
             "intel.alderlake.v1",
+            "intel.alderlake.v2",
             "amd.milan.v1",
             "amd.genoa.v1",
             "amd.genoa.v2",
@@ -46,8 +47,8 @@ fn the_catalog_lists_the_built_in_profiles() {
             "amd.turin.v2",
         ]
     );
-    // The two revisions of Genoa's profile, and of Turin's, share their generation, which the
-    // guidance lists once.
+    // The two revisions of Alder Lake's profile, of Genoa's, and of Turin's share their
+    // generation, which the guidance lists once.
     assert_eq!(
         describe_generations(&catalog),
         "skylake-sp 6/85 steppings 0-4, icelake-sp 6/106, emeraldrapids 6/207, graniterapids \
@@ -72,7 +73,7 @@ fn requests_are_auto_host_or_the_id_of_a_built_in_profile() {
     for profile in [
         "intel.bogus.v1",
         "amd.milan.v9",
-        "intel.alderlake.v2",
+        "intel.alderlake.v3",
         "amd.turin.v3",
         "intel.host.v1",
         "amd.host.v1",
