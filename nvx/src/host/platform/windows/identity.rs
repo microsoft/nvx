@@ -29,6 +29,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
+use super::os_error;
 #[cfg(feature = "cli")]
 use super::{owned, raw};
 
@@ -270,7 +271,7 @@ pub(super) fn status_error(status: windows_sys::Win32::Foundation::NTSTATUS) -> 
 
     // SAFETY: the conversion only reads its argument.
     let code = unsafe { RtlNtStatusToDosError(status) };
-    io::Error::from_raw_os_error(code as i32)
+    os_error(code)
 }
 
 /// Returns the volume serial number and 64-bit file index of the file that `file` holds open,
