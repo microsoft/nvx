@@ -5,14 +5,22 @@ use crate::host::sandbox::{
     has_kernel_separator, parse_named_workload_identity, parse_workload_id,
 };
 use crate::protocol::cmdline::Parameter;
+use crate::protocol::export::SHARE;
 use crate::{Error, Result};
 
 /// Refusal of a workload identity that the caller's tokens name more than once.
 const REPEATED_IDENTITY: &str = "a workload identity may be specified only once";
 
-/// The name of the token that binds a planned boot share in the guest, which only the export's
-/// rows carry.
-const SHARE: &str = "nvx_share";
+/// The name of the token that gives the blockless mode, which the CLI renders.
+const MODE: &str = "nvx_mode";
+/// The other name that the caller's tokens may give the blockless mode with.
+const LIFECYCLE: &str = "nvx_lifecycle";
+/// The name of the token that gives the workload identity as `UID:GID`, which the CLI renders.
+const IDENTITY: &str = "nvx_identity";
+/// The name of the token that gives the workload's UID, beside [`WORKLOAD_GID`].
+const WORKLOAD_UID: &str = "nvx_workload_uid";
+/// The name of the token that gives the workload's GID, beside [`WORKLOAD_UID`].
+const WORKLOAD_GID: &str = "nvx_workload_gid";
 
 /// Renders both blockless modes and the planned boot binds, keeping other caller tokens.
 ///
@@ -39,12 +47,10 @@ pub(super) fn render(command_line: &str, export: Option<&ExportPlan>) -> Result<
             )));
         }
         let (setting, repeated) = match name {
-            "nvx_mode" | "nvx_lifecycle" => {
-                (&mut mode, "the blockless mode may be specified only once")
-            }
-            "nvx_workload_uid" => (&mut uid, REPEATED_IDENTITY),
-            "nvx_workload_gid" => (&mut gid, REPEATED_IDENTITY),
-            "nvx_identity" => (&mut identity, REPEATED_IDENTITY),
+            MODE | LIFECYCLE => (&mut mode, "the blockless mode may be specified only once"),
+            WORKLOAD_UID => (&mut uid, REPEATED_IDENTITY),
+            WORKLOAD_GID => (&mut gid, REPEATED_IDENTITY),
+            IDENTITY => (&mut identity, REPEATED_IDENTITY),
             _ => {
                 caller.push_str(part);
                 continue;
@@ -63,21 +69,19 @@ pub(super) fn render(command_line: &str, export: Option<&ExportPlan>) -> Result<
     }
     let identity = match (uid, gid, identity) {
         (None, None, None) => None,
-        (None, None, Some(identity)) => {
-            Some(parse_named_workload_identity("nvx_identity", identity)?)
-        }
+        (None, None, Some(identity)) => Some(parse_named_workload_identity(IDENTITY, identity)?),
         (Some(uid), Some(gid), None) => Some((
-            parse_workload_id("nvx_workload_uid", uid)?,
-            parse_workload_id("nvx_workload_gid", gid)?,
+            parse_workload_id(WORKLOAD_UID, uid)?,
+            parse_workload_id(WORKLOAD_GID, gid)?,
         )),
         (_, _, Some(_)) => return Err(Error::unsupported(REPEATED_IDENTITY)),
         (Some(_), None, None) | (None, Some(_), None) => {
             return Err(Error::unsupported("a workload needs both its UID and GID"));
         }
     };
-    tokens.push(format!("nvx_mode={mode}"));
+    tokens.push(format!("{MODE}={mode}"));
     if let Some((uid, gid)) = identity {
-        tokens.push(format!("nvx_identity={uid}:{gid}"));
+        tokens.push(format!("{IDENTITY}={uid}:{gid}"));
     }
     if let Some(export) = export {
         for (row, bind) in export.guest_table().into_iter().zip(&export.binds) {
