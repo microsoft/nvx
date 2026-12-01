@@ -1,8 +1,8 @@
 //! The binding of a sandbox's distro layer: what explicit verification of the layer found,
 //! recorded so that a launch checks the layer from its metadata alone.
 //!
-//! Three separate checks guard the distro layer of a sandbox, and only explicit verification
-//! reads it:
+//! The control plane verifies the layer's digest against its trusted manifest before staging it.
+//! Three separate checks guard the distro layer of a sandbox without reading its contents:
 //!
 //! - The entrypoint check,
 //!   [`validate_sandbox_entrypoint`](super::options::validate_sandbox_entrypoint), refuses the
@@ -10,11 +10,10 @@
 //!   and every launch applies it, whether or not the layer has a manifest.
 //! - Explicit verification, [`DistroBinding::verify`], reads the layer's manifest,
 //!   `LAYER.manifest.json` beside the layer, if there is one. The manifest must name the layer,
-//!   as the host compares file names, in any case on Windows, and its SHA-256 digest, which
-//!   verification compares with a hash of the whole layer, and list the layer's packages, of which
-//!   the distro policy refuses `systemd`. Verification runs where hashing belongs: where a layer
-//!   is built, installed, or staged, in diagnostics, and in the preflight of `nvx sandbox run` and
-//!   `provision`. A layer without a manifest passes, and is not read.
+//!   as the host compares file names, in any case on Windows, declare a well-formed SHA-256
+//!   digest, and list the layer's packages, of which the distro policy refuses `systemd`.
+//!   `nvx sandbox run` and `provision` check this metadata without recomputing the digest.
+//!   A layer without a manifest also passes.
 //! - The staged check, [`DistroBinding::check`], opens the layer and its manifest, compares them
 //!   with the binding from their metadata alone, and returns the layer, open, for the launch. It
 //!   never reads, maps, or hashes either file. A missing or stale binding fails: no launch
@@ -33,19 +32,17 @@
 
 use std::fmt;
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::layer::SandboxLayer;
 use super::mount::os_error;
 use super::{not_found, open_error, refused};
 use crate::error::{Error, Result};
-use crate::hex::hex;
-use crate::host::artifacts::DISTRO_MANIFEST_SUFFIX;
+use crate::host::artifacts::{DISTRO_MANIFEST_SUFFIX, is_sha256_digest};
 use crate::host::network::policy::MAX_JSON_DEPTH;
 use crate::host::network::policy::json::{self, ReadError};
 use crate::host::paths;
@@ -60,8 +57,12 @@ use crate::host::seal::{self, FileKind, FileSeal};
 /// new policy before it launches.
 pub(crate) const DISTRO_POLICY_REVISION: u32 = 1;
 
-/// The version of the serde form of [`DistroBinding`] that this build writes and checks.
+/// The original binding version, still written for a layer without a manifest.
 const BINDING_VERSION: u32 = 1;
+
+/// A manifest-backed binding whose digest check belongs to the control plane. Older builds
+/// must not mistake it for a layer they verified by hashing.
+const CONTROL_PLANE_DIGEST_VERSION: u32 = 2;
 
 /// How the operations of a binding reach files: the opens of [`seal`] and [`FileSeal::of`], or,
 /// in tests, opens that forbid reading the content, and seals that change a file as it is read.
@@ -149,15 +150,16 @@ impl PolicyVerdict {
 /// it before a launch. Its serde form, which callers record, holds every field, each required:
 ///
 /// ```json
-/// {"version": 1, "format": "erofs", "identity": "11111111-1111-1111-1111-111111111111",
+/// {"version": VERSION, "format": "erofs", "identity": "11111111-1111-1111-1111-111111111111",
 ///  "image": SEAL, "manifest": SEAL or null, "policy": {"revision": 1, "result": "accepted"}}
 /// ```
 ///
-/// where `format` is `erofs` or `gpt`, and each `SEAL` is the serde form of a [`FileSeal`].
+/// where `VERSION` is 1, or 2 for a manifest digest checked by the control plane, `format` is
+/// `erofs` or `gpt`, and each `SEAL` is the serde form of a [`FileSeal`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DistroBinding {
-    /// [`BINDING_VERSION`].
+    /// [`BINDING_VERSION`] or [`CONTROL_PLANE_DIGEST_VERSION`].
     version: u32,
     /// The layer's format.
     format: DistroFormat,
@@ -195,18 +197,16 @@ impl DistroBinding {
     /// binding then refuses that path, as [`check`](Self::check) says, unless its name is longer
     /// than its file system takes. With a manifest, it must
     /// be a JSON object of format 1 that names the layer, as the host compares file names, in any
-    /// case on Windows, and its SHA-256 digest, with a list of packages that each have a
-    /// name, of which none is `systemd`. Verification reads the manifest and hashes the whole
-    /// layer through the files that it opened, and fails if the metadata of either changed while
-    /// it read them. The binding holds the seals that the files had, and
-    /// [`PolicyVerdict::ACCEPTED`].
+    /// case on Windows, and its SHA-256 digest in lowercase hexadecimal, with a list of packages
+    /// that each have a name, of which none is `systemd`. Verification reads the manifest,
+    /// refusing it if its metadata changes during the read, and seals the layer without reading
+    /// it. The binding holds both seals and [`PolicyVerdict::ACCEPTED`].
     ///
     /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for a path without a
-    /// name and a manifest that it refuses, which a digest that does not match fails before the
-    /// packages do; with
+    /// name and a manifest that it refuses; with
     /// [`ErrorKind::Unavailable`](crate::ErrorKind::Unavailable) for a layer that is not a regular
-    /// file; and with [`ErrorKind::Io`](crate::ErrorKind::Io) if the layer cannot be read or sealed,
-    /// or changed while it was read.
+    /// file; and with [`ErrorKind::Io`](crate::ErrorKind::Io) if the layer cannot be opened or
+    /// sealed, or the manifest changed while it was read.
     pub(crate) fn verify(layer: &SandboxLayer) -> Result<Self> {
         verify_with(layer, Access::READ)
     }
@@ -214,7 +214,7 @@ impl DistroBinding {
     /// Checks the distro layer `layer` against this binding from metadata alone, and returns the
     /// layer, open, as the check found it.
     ///
-    /// The binding must be of [`BINDING_VERSION`], hold an accepted verdict of
+    /// The binding must have a supported version, hold an accepted verdict of
     /// `policy_revision`, the revision of the distro policy that the caller accepts, such as
     /// [`DISTRO_POLICY_REVISION`], and name the format and identity of `layer`. The check then
     /// opens the layer and its manifest, and compares their seals with the binding's: a
@@ -246,7 +246,11 @@ impl DistroBinding {
         policy: PolicyVerdict,
     ) -> Self {
         Self {
-            version: BINDING_VERSION,
+            version: if manifest.is_some() {
+                CONTROL_PLANE_DIGEST_VERSION
+            } else {
+                BINDING_VERSION
+            },
             format: layer.format(),
             identity: layer.uuid().to_owned(),
             image,
@@ -266,7 +270,9 @@ impl DistroBinding {
         let shown = path.display();
         let stale =
             |detail: String| Error::unavailable(format!("the distro binding of {shown} {detail}"));
-        if self.version != BINDING_VERSION {
+        if !(self.version == BINDING_VERSION
+            || (self.version == CONTROL_PLANE_DIGEST_VERSION && self.manifest.is_some()))
+        {
             return Err(stale(format!(
                 "has version {}, which this build does not check",
                 self.version
@@ -404,8 +410,12 @@ fn verify_with(layer: &SandboxLayer, access: Access<'_>) -> Result<DistroBinding
     {
         return Err(mismatch());
     }
-    let (digest, image) = hash_sealed(path, access, &layer_description(layer))?;
-    if document.get("artifact_sha256").and_then(Value::as_str) != Some(digest.as_str()) {
+    let image = seal_regular(path, access, &layer_description(layer))?;
+    if !document
+        .get("artifact_sha256")
+        .and_then(Value::as_str)
+        .is_some_and(is_sha256_digest)
+    {
         return Err(mismatch());
     }
     let invalid_packages = || refused("sandbox distro manifest has invalid package metadata");
@@ -515,32 +525,6 @@ fn read_sealed(
         Some(field) => Err(Failure::Changed(field)),
         None => Ok((bytes, before)),
     }
-}
-
-/// Opens the regular file at `path`, which messages call `description`, and returns the
-/// lowercase hexadecimal SHA-256 digest of its content and the seal that it had while it was
-/// hashed, both through `access`.
-fn hash_sealed(path: &Path, access: Access<'_>, description: &str) -> Result<(String, FileSeal)> {
-    /// Bounds the hashing content buffer to 1 MiB regardless of the distro image's size.
-    const HASH_BUFFER_BYTES: usize = 1024 * 1024;
-
-    let io_error = |error: io::Error| os_error(&error, Some(path));
-    let file = (access.open)(path).map_err(io_error)?;
-    let before = (access.seal)(&file).map_err(io_error)?;
-    require_regular(&before, path, description)?;
-    let mut hasher = Sha256::new();
-    // `io::copy` reads a `BufReader` through its buffer, so each read takes up to its capacity.
-    io::copy(
-        &mut BufReader::with_capacity(HASH_BUFFER_BYTES, &file),
-        &mut hasher,
-    )
-    .map_err(io_error)?;
-    let after = (access.seal)(&file).map_err(io_error)?;
-    if let Some(field) = before.difference(&after) {
-        return Err(changed_while_verified(path, field));
-    }
-    let digest = hex(&hasher.finalize());
-    Ok((digest, before))
 }
 
 #[cfg(all(test, any(target_os = "linux", windows)))]
