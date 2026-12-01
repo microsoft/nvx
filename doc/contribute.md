@@ -309,12 +309,16 @@ The microVM harness tests are grouped by responsibility:
 - [Clock conformance checks and evidence](../scripts/test_microvm_time_conformance.py).
 - [Clocks after long pauses and simulated years](../scripts/test_microvm_time_restore.py).
 - [Host clock-rate corrections](../scripts/test_microvm_time_host_correction.py).
+- [Managed workloads, lifecycle scripts, and outcomes](../scripts/test_microvm_lifecycle.py).
+- [Console input/output and process cleanup](../scripts/test_microvm_console.py).
+- [Guest command-line limits](../scripts/test_microvm_command_line.py).
+- [Scenario selection, orchestration, and progress](../scripts/test_microvm_runner.py).
 
 Run each module independently with, for example,
 `python -m unittest scripts.test_microvm_snapshot`. Dedicated helpers stay
 with their tests; shared helpers live in
-[microvm_testing.py](../scripts/microvm_testing.py). The remaining scenario,
-runner, duration, and shard tests stay in
+[microvm_testing.py](../scripts/microvm_testing.py). The remaining public-command,
+filesystem, identity, duration, and shard tests stay in
 [test_microvm_tests.py](../scripts/test_microvm_tests.py).
 
 ## Test layout
