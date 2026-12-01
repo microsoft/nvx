@@ -784,7 +784,10 @@ pub(crate) fn run(
         };
         Some((distro, scratch))
     };
-    if path.try_exists().map_err(Exit::from_os_error)? {
+    if path
+        .try_exists()
+        .map_err(|error| io_error(ErrorCode::Io, &error, &path))?
+    {
         return Err(Exit::error(
             ErrorCode::Io,
             "the temporary VM directory already exists",

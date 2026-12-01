@@ -3,7 +3,11 @@
 //! output, or OpenVMM's, byte for byte, and exits with OpenVMM's status. The runs of
 //! `nvx sandbox run`, which execute their workload over NVXC, are [`crate::sandbox_run`]'s.
 
-use crate::harness::{Content, EXPLICIT_HYPERVISOR, OPENVMM, Root, in_parallel, native};
+use std::path::Path;
+
+use crate::harness::{
+    Content, EXPLICIT_HYPERVISOR, OPENVMM, Root, UNRESOLVABLE, in_parallel, native,
+};
 use crate::openvmm::{
     NO_NETWORK, NetworkPolicy, Options, assert_outcome_report, child, cold_boot, share_token,
 };
@@ -1582,6 +1586,31 @@ fn a_cold_run_refuses_a_share_of_its_vm_directory() {
         &temporary,
     );
     assert_eq!(outcome.status, Some(0), "{}", outcome.describe());
+}
+
+/// A cold run whose temporary directory cannot be resolved fails before it creates anything, with
+/// an I/O error that names the VM directory that it would create there, as the CLI's I/O errors
+/// name the path that they concern, and as the run names it when a share needs it resolved.
+#[test]
+fn a_cold_run_names_the_vm_directory_that_it_cannot_resolve() {
+    let root = Root::new();
+    let temporary = [
+        ("TMPDIR", UNRESOLVABLE),
+        ("TMP", UNRESOLVABLE),
+        ("TEMP", UNRESOLVABLE),
+    ];
+    let before = root.snapshot();
+    let message = root.nvx_with(&["run"], &temporary).assert_error("io", &[]);
+    // The directory's name ends in random digits, which the expected quoted path leaves open.
+    let directory = format!(
+        "{:?}",
+        Path::new(&root.expand(UNRESOLVABLE)).join("nvx-run-")
+    );
+    assert!(
+        message.starts_with(directory.trim_end_matches('"')),
+        "{message}"
+    );
+    assert_eq!(root.snapshot(), before);
 }
 
 #[test]
