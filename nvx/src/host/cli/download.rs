@@ -52,7 +52,7 @@ use self::lock::DownloadLock;
 use super::args::{Parser, Receiver, Spec, Syntax, choice};
 use super::artifacts::{Located, locate};
 use super::sandbox::HYPERVISORS;
-use super::{Exit, Result, check_interrupt, io_error, output, random_bytes};
+use super::{Exit, Result, check_interrupt, io_error, output, random_bytes, warn};
 use crate::ErrorCode;
 use crate::hex::hex;
 use crate::host::artifacts::{ArtifactDir, Guest, Layout, MANIFEST_NAME, REPO_BUILD_DIR};
@@ -446,10 +446,9 @@ fn install_release(
     let package = archive::extract(&archive)?;
     let plan = install::plan(&package, dir)?;
     if !plan.compatible() {
-        output::print_stderr(&format!(
-            "warning: the artifacts of {} declare other OpenVMM contracts than this nvx \
-             speaks ({}), so its sandboxes may fail on them: check out {0}, or build the \
-             artifacts",
+        warn(&format!(
+            "the artifacts of {} declare other OpenVMM contracts than this nvx speaks ({}), so \
+             its sandboxes may fail on them: check out {0}, or build the artifacts",
             asset.tag,
             plan.mismatches().join("; ")
         ));
@@ -696,10 +695,10 @@ pub(crate) fn ensure_under(
                 Mode::Fresh,
             )?;
             if let Installed::Cancelled(path) = installed {
-                output::print_stderr(&format!(
-                    "warning: {} appeared while nvx downloaded the release of {}, so it \
-                     installed none of it: build the missing artifacts, or replace them all with \
-                     those of the release with `nvx download`",
+                warn(&format!(
+                    "{} appeared while nvx downloaded the release of {}, so it installed none of \
+                     it: build the missing artifacts, or replace them all with those of the \
+                     release with `nvx download`",
                     path.display(),
                     dir.root().display()
                 ));
@@ -733,10 +732,10 @@ fn auto_download_disabled() -> bool {
 /// Warns that the artifact `missing` of the checkout `dir` does not exist, while the checkout
 /// holds `present`, a file that a release installs, so that no release is downloaded over it.
 fn warn_partial(dir: &ArtifactDir, missing: &Path, present: &Path) {
-    output::print_stderr(&format!(
-        "warning: {} does not exist, but {} holds other NVX artifacts, such as {}, so nvx \
-         downloads no release over them: build the missing artifacts, or replace them all with \
-         those of the release with `nvx download`",
+    warn(&format!(
+        "{} does not exist, but {} holds other NVX artifacts, such as {}, so nvx downloads no \
+         release over them: build the missing artifacts, or replace them all with those of the \
+         release with `nvx download`",
         missing.display(),
         dir.root().display(),
         present.display()

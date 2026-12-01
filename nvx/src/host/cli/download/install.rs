@@ -35,7 +35,7 @@ use crate::host::artifacts::{
     ArtifactDir, CHECKSUMS_NAME, Guest, INITRAMFS_PROVENANCE_NAME, KERNEL_NAME,
     KERNEL_PROVENANCE_NAME, MANIFEST_NAME, OPENVMM_PROVENANCE_NAME, openvmm_executable,
 };
-use crate::host::cli::{Exit, Result, io_error, io_message, output};
+use crate::host::cli::{Exit, Result, io_error, io_message, warn};
 use crate::host::snapshot::manifest::{MICROVM_ABI_VERSION, TIME_ABI_VERSION};
 
 /// The suffix of the name of the kernel's configuration, which lies beside the kernel.
@@ -421,10 +421,7 @@ fn commit_with(
     let linked = staged.iter().filter(|_| mode == Mode::Fresh);
     for path in asides.chain(linked) {
         if let Err(error) = remove(path) {
-            output::print_stderr(&format!(
-                "warning: cannot remove {}",
-                io_message(&error, path)
-            ));
+            warn(&format!("cannot remove {}", io_message(&error, path)));
         }
     }
     Ok(Installed::All)

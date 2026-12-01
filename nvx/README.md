@@ -1389,9 +1389,9 @@ U+FFFD, as on Python's console streams. An error that `sandbox exec` reports
 after the workload's output still starts a line of its own, even when the
 workload left its standard error without a line end. Each error is one line: a
 line break in a value that its message names, such as a path, prints as `\n` or
-`\r`. A warning names a failure that does not end the command, such as that of
-a guest shutdown that a stop requests, by its message, in which a line break
-prints as `\n` or `\r` too, as in
+`\r`. So is each warning, `warning: MESSAGE`, as when it names a failure that
+does not end the command, such as that of a guest shutdown that a stop
+requests, by its message, as in
 `warning: managed guest shutdown failed: managed control endpoint closed`.
 
 Usage errors and help start with the usage of the parser, on one line, such as

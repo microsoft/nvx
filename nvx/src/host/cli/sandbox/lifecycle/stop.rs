@@ -13,7 +13,7 @@ use crate::host::cli::sandbox::state::{Config, read_config};
 use crate::host::cli::sandbox::{Artifacts, error_with_cause};
 use crate::host::cli::snapshots::Store;
 use crate::host::cli::store::StateFile;
-use crate::host::cli::{Exit, Result, check_interrupt, output};
+use crate::host::cli::{Exit, Result, check_interrupt, warn};
 use crate::host::process::Process;
 use crate::host::runtime::IdentityPart;
 use crate::host::snapshot::OPENVMM_DIR;
@@ -64,14 +64,14 @@ pub(crate) fn stop(state_path: &str, artifacts: &Artifacts<'_>, timeout: f64) ->
     let (outcome, stopped) = stop_verified(&saved, &process, timeout)?;
     lock.clear_runtime()?;
     if let Err(error) = requested {
-        output::print_stderr(&format!("warning: managed guest shutdown failed: {error}"));
+        warn(&format!("managed guest shutdown failed: {error}"));
     }
     if outcome == StopOutcome::Forced {
-        output::print_stderr("warning: OpenVMM was forcibly terminated after managed stop");
+        warn("OpenVMM was forcibly terminated after managed stop");
     }
     let report = stopped.report.map_err(error_with_cause)?;
     if report.is_none() && outcome == StopOutcome::Forced {
-        output::print_stderr("warning: the forced stop produced no outcome report");
+        warn("the forced stop produced no outcome report");
         return Ok(());
     }
     read_openvmm_outcome(&state_dir.join(StateFile::Outcome.name())).map(drop)
@@ -146,18 +146,16 @@ fn terminate_mismatched(
     let (outcome, stopped) = stop_verified(saved, process, timeout)?;
     lock.clear_runtime()?;
     if let Err(error) = stopped.report {
-        output::print_stderr(&format!(
-            "warning: stopped VM outcome could not be read: {error}"
-        ));
+        warn(&format!("stopped VM outcome could not be read: {error}"));
     }
     let ended = match outcome {
         StopOutcome::Forced => "was terminated without a guest shutdown",
         StopOutcome::Graceful => "had exited",
         StopOutcome::TimedOut => unreachable!("an unconfirmed stop returns an error"),
     };
-    output::print_stderr(&format!(
-        "warning: sandbox ran under another runtime identity than these artifacts, which differ \
-         in {}: its OpenVMM process {} {ended}",
+    warn(&format!(
+        "sandbox ran under another runtime identity than these artifacts, which differ in {}: its \
+         OpenVMM process {} {ended}",
         differing_parts(differences),
         saved.process.pid
     ));
