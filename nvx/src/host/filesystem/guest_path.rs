@@ -59,7 +59,7 @@ pub fn guest_path(path: &Path) -> Option<String> {
 /// Returns whether the guest path `path` is `directory` or one of its descendants, comparing
 /// whole components: `/run/nvx` is within `/run`, but `/runner` is not, and every absolute path is
 /// within the root, `/`.
-pub(crate) fn within(path: &str, directory: &str) -> bool {
+pub(in crate::host) fn within(path: &str, directory: &str) -> bool {
     path == directory
         || path
             .strip_prefix(directory)

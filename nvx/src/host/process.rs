@@ -44,13 +44,13 @@ use crate::hex::{parse_hex, write_hex};
         reason = "only the CLI waits for the OpenVMM processes that it terminates"
     )
 )]
-pub(crate) const KILL_TIMEOUT: Duration = Duration::from_secs(10);
+pub(in crate::host) const KILL_TIMEOUT: Duration = Duration::from_secs(10);
 /// Interval at which the exit of a process is polled where no exit event serves: the exit of any
 /// process on Linux hosts without pidfds, and the exit of a child that the crate's spawn of a VMM
 /// waits for with a timeout on Linux, since
 /// [`std::process::Child`] can wait only without one. An exit is noticed at most this late, for
 /// about 40 checks a second.
-pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub(in crate::host) const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The identity of one boot of the host, which changes whenever the host restarts.
 ///
@@ -232,7 +232,7 @@ impl Process {
 
     /// Returns the process that `handle` holds, whose identity the caller verified to be
     /// `reference`, as a child that it has not reaped has.
-    pub(crate) fn held(reference: ProcessRef, handle: platform::ProcessHandle) -> Self {
+    pub(in crate::host) fn held(reference: ProcessRef, handle: platform::ProcessHandle) -> Self {
         Self { reference, handle }
     }
 
