@@ -10,8 +10,8 @@
   of `feature/microvm/release/v9.0`. Positions 001-394 reorganize the v8.1 line through its last NVX
   pin, `8a41259cf5222fa61a0b3cf36b925e702b683bf3`, with its nine fixups folded into the commits that
   they fix. The pin is 268 commits past the mapped tip. Positions 127-394 remain unassigned.
-- Upstream main: `de11aa1b6efb34256630c8417fb03f81440099e7` (2026-11-26), the fork base;
-  see [Upstream main past the fork base](#upstream-main-past-the-fork-base).
+- Upstream main: `c47844ce83f6b2e0f0270326568afdb2445e180e` (2026-11-30), 21 commits past the
+  fork base; see [Upstream main past the fork base](#upstream-main-past-the-fork-base).
 
 ## Upstream status
 
@@ -1599,11 +1599,50 @@ returns nothing, which position 026 makes fallible with `StateUnit::start`.
 
 ### Upstream main past the fork base
 
-As of 2026-11-29, upstream main is the v9.0 base, `de11aa1b6`. The only commit that upstream main
-had past the v8.1 base, `2df58398b`, was `de11aa1b6` (microsoft/openvmm#5292), which updates the
-firmware dependency in four files that no commit of the chain changes, so the v9.0 reorganization
-took it without a conflict. The v8.0 reorganization met no upstream change at its base,
-`bf353460f`.
+As of 2026-11-30, upstream main, `c47844ce8`, is 21 commits past the v9.0 base, `de11aa1b6`. One
+of them, `06c5d08bf` (microsoft/openvmm#5291), lands position 393's patch unchanged, so the next
+rebase drops 393 as landed. Merged with the pin, four of them conflict, in nine hunks of five files,
+beside code that chain commits add, so the next rebase resolves them:
+
+- `1837cbb1e` (microsoft/openvmm#4935) has `net_tap` hand a received 802.1Q tag in the receive
+  metadata, rather than in the frame, to the frontends that set the new
+  `RxOffloadSupport::vlan_strip`, netvsp and gdma. It conflicts in three hunks: in `net_tap`'s
+  `lib.rs`, it imports `VlanMetadata` where position 099 imports `EgressPolicy`, and in its
+  `tap_tests.rs`, it adds its receive tests, and their trials, before `test_tap_tx_wouldblock_drops`
+  and its trial, which position 043 replaces with those of
+  `test_tap_tx_backpressure_preserves_ownership`, beside position 099's egress trial.
+- `867db505c` (microsoft/openvmm#5297) has `cache_parameters_cpuid` index each leaf 4 result by its
+  subleaf, as position 139 does, read the L3 level from the cache's own descriptor, as position 143
+  does, and saturate the L3 sharing count at 4096, as position 379 does. It also re-enables its
+  test of each cache level's sharing, which the pin still ignores, and adds a test of the
+  saturation on Intel. Its indexing merges without a conflict, and its condition and assignment,
+  which compute what those of positions 143 and 379 compute, conflict with them in one hunk of
+  `virt`'s `topology.rs`. With upstream's lines there, `virt`'s tests pass on Windows, upstream's
+  two included, so the next rebase can take them, after which position 379 changes only the
+  `effective_cpuid_tests` module, whose test of the saturation covers AMD's leaf 8000001Dh too.
+- `4c3d69df1` (microsoft/openvmm#5192) replaces manual wide-string handling with `widestring` and
+  `ucs2` types in 48 files. In the tests of `pal`'s Windows `security.rs`, it drops the import of
+  `OsStringExt`, beside which positions 204 and 214 import `OsStrExt` and `Component`, in one hunk.
+  It also drops their import of `OsString` without a conflict, though position 204's tests still use
+  it, so on the merged tree `pal`'s tests fail to build with four `E0433` errors until the import is
+  restored. With it, `pal`, `lxutil`, and `whp`, the crates whose files it and the chain both
+  change, type-check with all their targets on Windows.
+- `bc63a6d0a` (microsoft/openvmm#5247) fixes the panic that position 369 fixes, but ignores a
+  guest's write of a reserved DFR model, so that the APIC keeps its model, and restores one as the
+  flat model, where 369 selects the model by bit 31 in both, as Hyper-V's APIC does. It also
+  re-enables its test that such a write does not panic, which the pin still ignores. Its
+  `cluster_mode` and its test conflict with 369's in four hunks of `virt_support_apic`'s `lib.rs`,
+  so, as the remark on position 369 says, the next rebase must keep one of the two behaviors. Its
+  `write_register` and `restore` merge without a conflict and take the `Option` that its
+  `cluster_mode` returns, so keeping 369's behavior also means keeping their lines from the pin.
+  With either behavior, `virt_support_apic`'s tests pass on Windows.
+
+The other 16 merge with the pin without a textual conflict.
+
+The only commit that upstream main had past the v8.1 base, `2df58398b`, was `de11aa1b6`
+(microsoft/openvmm#5292), which updates the firmware dependency in four files that no commit of the
+chain changes, so the v9.0 reorganization took it without a conflict. The v8.0 reorganization met
+no upstream change at its base, `bf353460f`.
 
 Of the 27 commits that upstream main had past the v7.1 base, `9a875b563`, the v7.2 rebase resolved
 `715927303` (microsoft/openvmm#5082), `8538ead65` (microsoft/openvmm#4876), `e5c06b0aa`
