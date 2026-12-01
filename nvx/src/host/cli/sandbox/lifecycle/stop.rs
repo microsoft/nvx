@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::directory::prepare_state_directory;
 use super::outcome::read_openvmm_outcome;
-use super::{CONFIG_NAME, Found, Running, connect, differing_parts, found_vm, running};
+use super::{CONFIG_NAME, Found, Running, connect, found_vm, running};
 use crate::ErrorCode;
 use crate::host::cli::deadline::{Deadline, RETRY_INTERVAL};
 use crate::host::cli::sandbox::lock::LifecycleLock;
@@ -15,7 +15,7 @@ use crate::host::cli::snapshots::Store;
 use crate::host::cli::store::StateFile;
 use crate::host::cli::{Exit, Result, check_interrupt, output};
 use crate::host::process::Process;
-use crate::host::runtime::IdentityPart;
+use crate::host::runtime::{IdentityPart, differing_parts};
 use crate::host::snapshot::OPENVMM_DIR;
 use crate::host::vm::{self, SavedVm, VmDir, VmOutputs};
 

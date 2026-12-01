@@ -254,6 +254,14 @@ impl fmt::Display for IdentityPart {
     }
 }
 
+/// Returns `parts`, such as those in which [`RuntimeIdentity::differences`] finds two runtime
+/// identities to differ, as messages list them: their [names](IdentityPart::name), in order and
+/// joined with commas, such as `OpenVMM, initramfs`.
+pub(in crate::host) fn differing_parts(parts: &[IdentityPart]) -> String {
+    let names: Vec<&str> = parts.iter().map(|part| part.name()).collect();
+    names.join(", ")
+}
+
 /// Identity of the runtime that a VM was launched with: its OpenVMM executable, guest kernel, and
 /// guest initramfs, and the compatibility of the contracts through which its caller drives its
 /// guest.
