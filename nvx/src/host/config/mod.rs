@@ -348,6 +348,21 @@ impl BlockGeometry {
             None
         }
     }
+
+    /// Describes the geometry in words, as messages name it, such as "2097152 bytes in 512-byte
+    /// logical and 4096-byte physical blocks".
+    pub(in crate::host) fn describe(&self) -> String {
+        format!("{} bytes in {}", self.length, self.describe_blocks())
+    }
+
+    /// Describes the block sizes in words, as messages name them, such as "512-byte logical and
+    /// 4096-byte physical blocks".
+    pub(in crate::host) fn describe_blocks(&self) -> String {
+        format!(
+            "{}-byte logical and {}-byte physical blocks",
+            self.logical_block_size, self.physical_block_size
+        )
+    }
 }
 
 impl VmConfig {

@@ -392,8 +392,8 @@ impl SnapshotKey {
         ] {
             if found != requested {
                 return mismatch(
-                    format!("its {role} geometry is {found:?}"),
-                    format!("{requested:?}"),
+                    format!("its {role} geometry is {}", found.describe()),
+                    requested.describe(),
                 );
             }
         }
