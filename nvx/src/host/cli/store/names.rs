@@ -1,5 +1,6 @@
 //! The files that the sandbox commands keep in a state directory.
 
+use crate::hex::is_lower_hex;
 use crate::host::cli::UUID4_HEX_LEN;
 use crate::host::{vm, vm_directory};
 
@@ -76,19 +77,21 @@ pub(in crate::host::cli) enum StateFile {
 }
 
 impl StateFile {
-    /// Returns whether `name` is that of a staging file of a state file: one that `tempfile`
-    /// names, `.FILE.DIGITS.tmp` for any state file, or `.config.json.HEX.tmp` with the
-    /// [`UUID4_HEX_LEN`] hexadecimal digits of [`temporary_path`].
+    /// Returns whether `name` is that of a staging file of a state file, under the names that
+    /// NVX's writers give them alone: one that `tempfile` names, `.FILE.N.tmp` for any state
+    /// file, with the `u64` of [`platform::write_private`] as [`is_u64_suffix`] reads it, or
+    /// `.config.json.HEX.tmp` with the [`UUID4_HEX_LEN`] lowercase hexadecimal digits of
+    /// [`temporary_path`]. A name that only resembles one of these, such as
+    /// `.runtime.json.007.tmp`, is not that of a file that NVX owns.
     ///
+    /// [`platform::write_private`]: crate::host::platform::write_private
     /// [`temporary_path`]: crate::host::cli::temporary_path
     pub(in crate::host::cli) fn owns_temporary(name: &str) -> bool {
         is_random_staging(name)
             || split_staging(name).is_some_and(|(file, suffix)| {
                 Self::ALL.iter().any(|name| name.name() == file)
-                    && (!suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
-                        || file == Self::Config.name()
-                            && suffix.len() == UUID4_HEX_LEN
-                            && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                    && (is_u64_suffix(suffix)
+                        || file == Self::Config.name() && is_lower_hex(suffix, UUID4_HEX_LEN))
             })
     }
 
