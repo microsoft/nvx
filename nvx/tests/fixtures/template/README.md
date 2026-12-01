@@ -31,7 +31,7 @@ ABI, or the microVM ABI retires these, append `generate.rs` to
 pinned OpenVMM, and run, from that checkout's root:
 
 ```bash
-cargo xflowey restore-packages --no-compat-igvm
+cargo xflowey restore-packages
 NVX_FIXTURE_DIR=/tmp/fixtures cargo test --locked -p openvmm_helpers --lib \
   nvx_fixture -- --ignored
 ```

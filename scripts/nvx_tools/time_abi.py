@@ -146,18 +146,27 @@ class CpuGeneration:
 # which have no profile. Model 173 is Granite Rapids-AP and -SP; Granite
 # Rapids-D, model 174, has no profile. AMD's family 25 model 1 is Milan's in
 # every stepping, Milan-X's 2 included, family 25 model 17 Genoa's, Genoa-X's
-# included, and family 26 model 2 Turin's. The latest profiles of Genoa and
-# Turin, amd.genoa.v2 and amd.turin.v2, leave out what their first revisions
-# present in CPUID 0x80000021 and the basic leaves above 0xD, which not every
-# Azure Genoa or Turin VM's hypervisor presents, and amd.turin.v2 also the
-# StibpAlwaysOn and IBPB_RET enumerations of 0x80000008, which the WHP of
-# Windows Server 2022 does not present, nor KVM IBPB_RET before Linux 6.13.
+# included, and family 26 model 2 Turin's. The latest profile of Alder Lake,
+# intel.alderlake.v2, gives the guest 39 physical address bits instead of 46,
+# which not every Alder Lake host's hypervisor offers, and leaves out the
+# TAA_NO and FB_CLEAR bits of IA32_ARCH_CAPABILITIES, which KVM does not
+# present there. The latest profiles of Genoa and Turin, amd.genoa.v2 and
+# amd.turin.v2, leave out what their first revisions present in CPUID
+# 0x80000021 and the basic leaves above 0xD, which not every Azure Genoa or
+# Turin VM's hypervisor presents, and amd.turin.v2 also the StibpAlwaysOn and
+# IBPB_RET enumerations of 0x80000008, which the WHP of Windows Server 2022
+# does not present, nor KVM IBPB_RET before Linux 6.13.
 CPU_GENERATIONS: tuple[CpuGeneration, ...] = (
     CpuGeneration("skylake-sp", "GenuineIntel", (CpuModel(6, 85, range(5)),)),
     CpuGeneration("icelake-sp", "GenuineIntel", (CpuModel(6, 106),)),
     CpuGeneration("emeraldrapids", "GenuineIntel", (CpuModel(6, 207),)),
     CpuGeneration("graniterapids", "GenuineIntel", (CpuModel(6, 173),)),
-    CpuGeneration("alderlake", "GenuineIntel", (CpuModel(6, 151), CpuModel(6, 154))),
+    CpuGeneration(
+        "alderlake",
+        "GenuineIntel",
+        (CpuModel(6, 151), CpuModel(6, 154)),
+        revision=2,
+    ),
     CpuGeneration("milan", "AuthenticAMD", (CpuModel(25, 1),)),
     CpuGeneration("genoa", "AuthenticAMD", (CpuModel(25, 17),), revision=2),
     CpuGeneration("turin", "AuthenticAMD", (CpuModel(26, 2),), revision=2),

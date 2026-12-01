@@ -780,7 +780,7 @@ def run_openvmm_unit_tests() -> None:
     require_success(fuzz_crates, "OpenVMM fuzz crate query")
 
     run_checked(
-        [cargo, "xflowey", "restore-packages", "--no-compat-igvm"],
+        [cargo, "xflowey", "restore-packages"],
         cwd=OpenVMMBuildConstants.DIRECTORY,
         env=environment,
     )
@@ -844,7 +844,7 @@ def run_openvmm_tests(backend: str) -> None:
     rust_environment["OPENVMM_MICROVM_TEST_KERNEL"] = os.fspath(kernel.resolve())
     rust_environment["OPENVMM_MICROVM_TEST_INITRD"] = os.fspath(initrd.resolve())
     run_checked(
-        [cargo, "xflowey", "restore-packages", "--no-compat-igvm"],
+        [cargo, "xflowey", "restore-packages"],
         cwd=OpenVMMBuildConstants.DIRECTORY,
         env=rust_environment,
     )

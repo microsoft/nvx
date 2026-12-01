@@ -6,10 +6,14 @@
   The v9.0 reorganization moved the chain from `2df58398b634dc67ec0106cc35776953d69592d3`, the fork base of v8.1.
 - Mapped fork tip: `2fe7c87e1f25f41448dfb6859b1bc609455fc759`, position 126. The graph, PR summary, and exact mapping
   cover positions 001-126.
-- NVX's pinned OpenVMM revision: `78536a30a9252d24343fb8419017d20a6d5f8b6a`, position 394, the head
-  of `feature/microvm/release/v9.0`. Positions 001-394 reorganize the v8.1 line through its last NVX
-  pin, `8a41259cf5222fa61a0b3cf36b925e702b683bf3`, with its nine fixups folded into the commits that
-  they fix. The pin is 268 commits past the mapped tip. Positions 127-394 remain unassigned.
+- NVX's pinned OpenVMM revision: `7546c09ca9b1fb1cd4356bd1869bed6cfe286919`, position 397, the head
+  of microsoft/openvmm#5327, whose commits, positions 395-397, follow position 394, `78536a30a`,
+  the head of `feature/microvm/release/v9.0` and of `feature/microvm/dev`. Positions 001-394
+  reorganize the v8.1 line through its last NVX pin, `8a41259cf5222fa61a0b3cf36b925e702b683bf3`,
+  with its nine fixups folded into the commits that they fix. The pin is 271 commits past the mapped
+  tip. Positions 127-397 remain unassigned, and position 397 backports upstream's
+  microsoft/openvmm#5324, which the next rebase drops; see
+  [Commits after the mapped tip](#commits-after-the-mapped-tip).
 - Upstream main: `c47844ce83f6b2e0f0270326568afdb2445e180e` (2026-11-30), 21 commits past the
   fork base; see [Upstream main past the fork base](#upstream-main-past-the-fork-base).
 
@@ -1601,7 +1605,7 @@ returns nothing, which position 026 makes fallible with `StateUnit::start`.
 
 As of 2026-11-30, upstream main, `c47844ce8`, is 21 commits past the v9.0 base, `de11aa1b6`. One
 of them, `06c5d08bf` (microsoft/openvmm#5291), lands position 393's patch unchanged, so the next
-rebase drops 393 as landed. Merged with the pin, four of them conflict, in nine hunks of five files,
+rebase drops 393 as landed. Merged with the pin, five of them conflict, in ten hunks of six files,
 beside code that chain commits add, so the next rebase resolves them:
 
 - `1837cbb1e` (microsoft/openvmm#4935) has `net_tap` hand a received 802.1Q tag in the receive
@@ -1636,8 +1640,16 @@ beside code that chain commits add, so the next rebase resolves them:
   `write_register` and `restore` merge without a conflict and take the `Option` that its
   `cluster_mode` returns, so keeping 369's behavior also means keeping their lines from the pin.
   With either behavior, `virt_support_apic`'s tests pass on Windows.
+- `1c923ed5c` (microsoft/openvmm#5184) cleans up the VMM tests' filter expressions and test
+  construction, and in `flowey_hvlite`'s `checkin_gates.rs` sets each job's `mshv_test_kernel_x64`
+  in the job's prebuilt artifacts rather than from its `mshv_root` after them. In the
+  x64-linux-amd-kvm job's prebuilt artifacts, its `mshv_test_kernel_x64: true` conflicts in one
+  hunk with the `release_openhcl_standard_x64: false` that position 397, the chain's backport of
+  microsoft/openvmm#5324, adds there. An upstream main that also has microsoft/openvmm#5324's
+  `1fac079a2` has both lines, so the next rebase takes upstream's lines there and drops position
+  397 as landed.
 
-The other 16 merge with the pin without a textual conflict.
+The other 15 merge with the pin without a textual conflict.
 
 The only commit that upstream main had past the v8.1 base, `2df58398b`, was `de11aa1b6`
 (microsoft/openvmm#5292), which updates the firmware dependency in four files that no commit of the
@@ -1962,7 +1974,10 @@ de11aa1b6
   -> microVM aggregate restores that refuse the synthetic root's node as the next node [392]
   -> directory listings that close a descriptor that fdopendir refuses [393]
   -> IA32_FEATURE_CONTROL written only where KVM runs on VMX [394]
-  -> 78536a30a (NVX pin)
+  -> tied CPU profile derivation votes settled by the previous revision [395]
+  -> Alder Lake's profile with 39 address bits and without TAA_NO and FB_CLEAR [396]
+  -> upstream's release/1.8.2607 OpenHCL baseline for the VMM tests, microsoft/openvmm#5324 [397]
+  -> 7546c09ca (NVX pin)
 ```
 
 For upstream review, PR01-PR03, PR05, PR06, and PR14 can be rebased independently onto current
@@ -1987,27 +2002,29 @@ see [The v6.0 reorganization](#the-v60-reorganization),
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past position 126 without merges, by 268 commits, none of which is
-assigned to a PR yet. Each of positions 127-181 combines the v2.4 commits that the table lists, as
+The NVX pin extends the chain past position 126 without merges, by 271 commits, none of which is
+assigned to a PR yet, and position 397 backports upstream's microsoft/openvmm#5324, which the next
+rebase drops. Each of positions 127-181 combines the v2.4 commits that the table lists, as
 v3.0 positions 145-160 and 162-200 did, which developed one concept; "(part)" marks a v2.4 fixup
 that split across commits. Positions 182-186 followed the v3.0 reorganization, positions 187-200 are
 the ABI restart of the v4.0 reorganization, positions 201-206 followed it, positions 207-213
 followed the v5.0 reorganization, positions 214 and 215 followed the v5.1 rebase, positions 216-253
 followed the v6.0 reorganization, positions 254-296 followed the v6.1 rebase, positions 297-314
 followed the v7.0 reorganization, positions 315-331 followed the v7.1 rebase, positions 332-355
-followed the v7.2 rebase, positions 356-393 followed the v8.0 reorganization, and position 394
-followed the v8.1 rebase, so they combine none, apart from position 215, which combines v5.1
+followed the v7.2 rebase, positions 356-393 followed the v8.0 reorganization, position 394
+followed the v8.1 rebase, and positions 395-397 followed the v9.0 reorganization, so they
+combine none, apart from position 215, which combines v5.1
 positions 222 and 223, and the commits that the v7.0, v8.0, and v9.0 reorganizations folded into
 them. The v8.1 column counts the old chain through `8a41259cf`, so through position 374 a commit's
 v8.1 position is its own, and the v8.0 column counts the old chain through `ee66d2311`. The table
 also gives each commit's v7.2 position, which through position 301 is its own, since the v8.0
 reorganization folded v7.2 positions 302, 316, 333, 335-340, 342, 345, 347, 349, 351, and 365, and
-which positions 356-394 lack. Each commit through v7.2 position 316 has the position that it had in
+which positions 356-397 lack. Each commit through v7.2 position 316 has the position that it had in
 v7.0 and v7.1, and each of v7.2 positions 317-334 is its v7.1 position less one, since the v7.2
 rebase dropped v7.1 position 317, upstream's microsoft/openvmm#5160, which v7.1 had backported. Each
 commit's v6.1 position is its v6.0 position less seven, the number of commits that the v6.1 rebase
 dropped before it, and its v6.0 position is its v5.1 position through 147 and one less from v5.1
-position 149 on, and positions 297-394 have no position before v7.0; see [The v9.0
+position 149 on, and positions 297-397 have no position before v7.0; see [The v9.0
 reorganization](#the-v90-reorganization), [The v8.0 reorganization](#the-v80-reorganization),
 [Conflicts of the v7.2 rebase](#conflicts-of-the-v72-rebase), [The v7.0
 reorganization](#the-v70-reorganization), [Conflicts of the v6.1
@@ -2291,6 +2308,9 @@ whose first 220 commits are those of `feature/microvm/release/v6.0`, and a v4.0 
 | 392 | `742fb42e3` | 398 | 398 | - | - | - | - | - | - | - | virtiofs: refuse a microVM aggregate state whose next node ID is 1 (microsoft/openvmm#5290) |
 | 393 | `f37798e56` | 399 | 399 | - | - | - | - | - | - | - | lxutil: close the descriptor when fdopendir fails in DirectoryEnumerator::new (microsoft/openvmm#5293) |
 | 394 | `78536a30a` | 402 | - | - | - | - | - | - | - | - | virt_kvm: set IA32_FEATURE_CONTROL only where KVM runs on VMX (microsoft/openvmm#5307) |
+| 395 | `613ceaf66` | - | - | - | - | - | - | - | - | - | cpu_profile: settle a tied derivation vote with the previous revision (microsoft/openvmm#5327) |
+| 396 | `b1843e59c` | - | - | - | - | - | - | - | - | - | cpu_profile: pin intel.alderlake.v2 with 39 address bits and no TAA_NO (microsoft/openvmm#5327) |
+| 397 | `7546c09ca` | - | - | - | - | - | - | - | - | - | flowey: refresh latest OpenHCL release baseline (microsoft/openvmm#5324, backported by microsoft/openvmm#5327 from upstream's `1fac079a2`); the next rebase drops it |
 
 The remarks below retain the historical SHAs and review evidence of their original mappings.
 The remarks that say whether commits apply to upstream main record what was found on upstream main
@@ -2305,7 +2325,8 @@ for positions 325 and 326, `bf353460f`, upstream main on 2026-11-21 and the fork
 v8.0, for positions 327-355, `b50d0c979`, upstream main later on 2026-11-23, for position 356,
 `5d6ab1cfa`, upstream main later that day, for positions 357-368, `efe0b08df`, upstream main later
 still, for positions 369-374, `8d4e03132`, upstream main on 2026-11-24, for positions
-375-393, and `de11aa1b6`, upstream main on 2026-11-26 and the fork base of v9.0, for position 394.
+375-393, `de11aa1b6`, upstream main on 2026-11-26 and the fork base of v9.0, for positions
+394-396, and `c0e957917`, upstream main on 2026-12-01, for position 397.
 They name the positions that the commits have now, but neither the v9.0 reorganization on
 `de11aa1b6`, the v8.1 rebase on `2df58398b`,
 the v8.0 reorganization and the v7.2 rebase, both on `bf353460f`, the v7.1 rebase on `9a875b563`,
@@ -6135,6 +6156,68 @@ writes the MSR the same way, but replaying the commit there conflicts in `x86_64
 position 284's `kvm_tests`, after which it adds its test, it sets the field from position 304's
 `KvmSupport`, which upstream main lacks, and its test sets the fields of `ProtoPartitionConfig` that
 positions 036 and 127 add, so it cannot go upstream on its own.
+
+Position 395 has the CPU profile derivation settle a tied vote with the generation's previous
+pinned revision (microsoft/nvx#1194). Position 133's derivation decides each descriptive CPUID
+register, such as the CPU's signature or a cache descriptor, by majority, and failed on a tie, so a
+generation's next revision could not add a host of another model or SKU: the WHP of the Core
+i9-12900H that position 144's `intel.alderlake.v1` derives from and that of a Core i9-12900KF tie
+on leaf 1's signature and on leaf 4's L3 cache. `derive_profile` now gives a tied vote the value of
+the generation's latest pinned revision below the one that it derives, which `catalog.rs`'s new
+`previous_revision` finds, when that is one of the tied values, and the profile's provenance names
+each vote that it settled; any other tie stays an error, as every tie of a generation's first
+revision does. A derivation without a tie, every pinned profile's and every host profile's
+included, derives the same bytes as before, so the policy keeps its name. In `derive.rs`, which
+positions 141, 144, 145, 147, 148, 216-219, and 257 also change, it replaces position 133's
+`majority` with a vote that takes the earlier revision's value, threads that revision through
+position 133's `combine` and `derive`, and adds its test after position 133's test of
+descriptive votes, which now derives a first revision for its tie; in `catalog.rs`, which
+positions 140, 141, 144, 145, 147-149, 218, 219, and 257 also change, it adds `previous_revision`
+after position 133's `pinned`; and it documents the rule in position 133's `derive_profile`
+example. It follows position 394; of positions 258-394, none changes its files. It is not a fixup,
+since it changes no line that a mapped PR adds. Upstream main, `de11aa1b6`, has no `cpu_profile`
+crate, which position 133 adds, so it cannot go upstream on its own.
+
+Position 396 pins `intel.alderlake.v2`, which `--cpu-profile auto` selects on every Alder Lake host
+instead of position 144's `intel.alderlake.v1` (microsoft/nvx#1194). v1 pins what the WHP of one
+Core i9-12900H presents, which not every Alder Lake host presents: a 46-bit guest physical address
+width, where the WHP of a Core i9-12900KF offers 39 bits, and `TAA_NO` and `FB_CLEAR` in
+`IA32_ARCH_CAPABILITIES`, of which Linux's KVM clears `TAA_NO` on every CPU without TSX, so the
+12900H's KVM under WSL 2 fails v1 too. v2 is the derivation's profile of those three hosts, v1 with
+a 39-bit width and without the two bits; position 395's rule settles the WHP hosts' ties on the
+CPU's signature and L3 cache with v1's values. It adds the profile's JSON file, its static data in
+`pinned_data.rs`, which positions 141, 144, 145, 148, 218, and 219 also change, and its entry in
+position 141's `FILES` table; the three hosts' fingerprints as fixtures after position 218's
+Granite Rapids fixtures in `test_support.rs`; tests of the derivation after position 219's Turin
+test, and of the support check after position 148's Genoa test in `check.rs`; and the new
+fixtures in position 257's `recorded_fingerprints`. It changes the selections that
+`catalog.rs`'s tests expect on Alder Lake from v1 to v2, adds v2 to the lists of profiles that
+enumerate SPEC_CTRL controls and WAITPKG in the tests that positions 272 and 277 add to `virt`'s
+`x86/mod.rs`, and adds v2 to position 142's paragraph on the pinned profiles and position 272's on
+SPEC_CTRL in the Guide's `snapshots.md`. It follows position 395, which also changes `derive.rs`
+and `catalog.rs`; of positions 313-394, none changes its files. It is not a fixup, since it changes
+no line that a mapped PR adds. Upstream main, `de11aa1b6`, has neither the `cpu_profile` crate nor
+those tests and paragraphs, so it cannot go upstream on its own.
+
+Position 397 is upstream's `1fac079a2`, which microsoft/openvmm#5324 merged on 2026-12-01, after
+`c47844ce8`, cherry-picked with a note in its message. It has OpenVMM's VMM tests take the latest
+OpenHCL release, which they use for compatibility testing, from `release/1.8.2607` instead of
+`release/1.7.2511`, whose last successful run's artifacts expired on 2026-11-30. From then on,
+every `run vmm-tests` job of every OpenVMM pull request failed at
+`download artifacts from github actions run`, and in the first run of microsoft/openvmm#5327,
+which held only positions 395 and 396, so did the jobs on the x64-linux-amd-kvm,
+x64-linux-intel-mshv, x64-windows-intel, and x64-windows-amd hosts, which NVX's `openvmm-ci` job
+requires. It also has `restore-packages` no longer download those images and drops its
+`--no-compat-igvm` option, which NVX's scripts stop passing at this pin. Its added and removed lines
+are upstream's, in order, and none of the lines that it removes is one that a commit of the chain
+changed. In `checkin_gates.rs`, which positions 122, 123, and 181 also change, the
+x64-linux-amd-kvm job's prebuilt artifacts, to which it adds `release_openhcl_standard_x64: false`,
+lack the `mshv_test_kernel_x64: true` beside it upstream, which microsoft/openvmm#5184 added after
+the fork base, since the chain still sets that field from the job's `mshv_root`; the pipelines,
+which positions 122 and 123 also change, are those that `cargo xflowey regen` generates from the
+chain's flowey code. It follows position 181; of positions 182-396, none changes its files. It is
+not a fixup of a mapped PR. The next rebase onto an upstream main that has it, such as
+`c0e957917`, drops it as landed, and [Landed upstream](#landed-upstream) then lists it.
 
 ## PR summary
 
