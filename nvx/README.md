@@ -1455,7 +1455,11 @@ extracted release, with them in `guest/` and `bin/`.
 
 - `--root PATH` names the root, as `nvx.py`, which knows its repository root,
   passes it. A directory that holds `bin/openvmm[.exe]`, `guest/vmlinux`, or
-  `guest/initramfs.cpio.gz` is a release, and any other is a checkout.
+  `guest/initramfs.cpio.gz` is a release, and any other is a checkout. A root
+  that cannot be made absolute, such as an empty `--root` or, on Linux, a
+  relative one in a working directory that was removed, fails with the code
+  `unavailable`, naming the path as given and why, as in
+  `cannot resolve "": cannot make an empty path absolute`.
 - Without `--root`, the root is the release whose `bin/` holds the executable,
   as for a release's `bin/nvx[.exe]`, or the checkout whose `nvx/target/`
   holds it at any depth, as after `cargo build`. On Windows, whose paths ignore
@@ -1467,8 +1471,9 @@ extracted release, with them in `guest/` and `bin/`.
   the command fails and asks for `--root`.
 - The `NVX_OPENVMM` environment variable names an OpenVMM executable to run
   instead of the root's, such as `nvx-fake-openvmm` in tests. A relative path is
-  relative to the working directory. A managed `start` refuses it, since the
-  root's install metadata identifies the root's own OpenVMM alone; see
+  relative to the working directory, and one that cannot be made absolute fails
+  as such a root does. A managed `start` refuses it, since the root's install
+  metadata identifies the root's own OpenVMM alone; see
   [Runtime identity](#runtime-identity). On Windows, it cannot name a batch
   file, which Windows would run through `cmd.exe`, reading OpenVMM's arguments
   as shell syntax: `run` refuses it.

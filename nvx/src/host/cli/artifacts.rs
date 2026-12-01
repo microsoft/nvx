@@ -9,11 +9,16 @@
 //! started lies in neither, as that of a link to it on `PATH` may, the root is that of the
 //! executable to which the path's links lead. The `NVX_OPENVMM` environment variable names an
 //! OpenVMM executable to run instead of the root's, such as a test double.
+//!
+//! A root or an `NVX_OPENVMM` that cannot be made absolute, such as an empty `--root`, fails as
+//! unavailable, naming the path as Rust's debug formatting quotes it and why, as in
+//! `cannot resolve "": cannot make an empty path absolute`.
 
 use std::path::{Path, PathBuf};
 
 use super::args::{Parser, Syntax};
 use super::json::pretty_serde;
+use super::sandbox::error_with_cause;
 use super::{Exit, Result, output};
 use crate::ErrorCode;
 use crate::host::artifacts::{ArtifactDir, ArtifactPaths, MANIFEST_NAME, absolute};
@@ -61,10 +66,12 @@ pub(super) struct Located {
     pub(super) openvmm: PathBuf,
 }
 
-/// Returns the artifacts of `--root`, or of the directory that holds the executable.
+/// Returns the artifacts of `--root`, or of the directory that holds the executable. A root or an
+/// [`OPENVMM_VARIABLE`] that cannot be made absolute fails with the reason after the message, as
+/// [`error_with_cause`] prints it.
 pub(super) fn locate(root: Option<&str>) -> Result<Located> {
     let dir = match root {
-        Some(root) => ArtifactDir::from_dir(root)?,
+        Some(root) => ArtifactDir::from_dir(root).map_err(error_with_cause)?,
         None => {
             let executable = std::env::current_exe().map_err(|error| {
                 Exit::error(
@@ -72,14 +79,16 @@ pub(super) fn locate(root: Option<&str>) -> Result<Located> {
                     format!("cannot locate the nvx executable: {error}"),
                 )
             })?;
-            default_dir(&executable).ok_or_else(|| {
-                Exit::error(
-                    ErrorCode::ArtifactMissing,
-                    "cannot locate the NVX artifacts: pass --root with an NVX repository \
-                     checkout or extracted release, or run the nvx of a release's bin \
-                     directory or of a checkout's nvx/target directory",
-                )
-            })??
+            default_dir(&executable)
+                .ok_or_else(|| {
+                    Exit::error(
+                        ErrorCode::ArtifactMissing,
+                        "cannot locate the NVX artifacts: pass --root with an NVX repository \
+                         checkout or extracted release, or run the nvx of a release's bin \
+                         directory or of a checkout's nvx/target directory",
+                    )
+                })?
+                .map_err(error_with_cause)?
         }
     };
     let openvmm = match std::env::var_os(OPENVMM_VARIABLE).filter(|value| !value.is_empty()) {
@@ -90,7 +99,7 @@ pub(super) fn locate(root: Option<&str>) -> Result<Located> {
                     format!("{OPENVMM_VARIABLE} is not valid Unicode"),
                 ));
             }
-            absolute(Path::new(&value))?
+            absolute(Path::new(&value)).map_err(error_with_cause)?
         }
         None => dir.openvmm(),
     };
