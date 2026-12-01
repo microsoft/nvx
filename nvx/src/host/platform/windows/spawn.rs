@@ -144,6 +144,20 @@ impl Drop for AttributeList {
     }
 }
 
+/// Makes `handle`, which the caller keeps open, inheritable by the processes that the caller
+/// creates with inheritance.
+///
+/// Fails with the error that `SetHandleInformation` reports, such as for a handle that is not
+/// open, and then leaves the handle as it was.
+pub(super) fn mark_inheritable(handle: HANDLE) -> io::Result<()> {
+    // SAFETY: the call takes the handle by value and dereferences no memory of the caller; a
+    // handle that is not open makes it fail.
+    if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Handles of a caller that a spawn makes inheritable for as long as it needs them, and whose
 /// earlier inheritability it restores when dropped. The spawn holds a [`SpawnLock`] meanwhile, so
 /// that no other spawn of a VMM takes their temporary inheritability for their own.
@@ -168,12 +182,7 @@ impl InheritableForSpawn {
             if unsafe { GetHandleInformation(handle, &mut flags) } == 0 {
                 return Err(io::Error::last_os_error());
             }
-            // SAFETY: the handle is open.
-            if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) }
-                == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
+            mark_inheritable(handle)?;
             inheritable
                 .handles
                 .push((handle, flags & HANDLE_FLAG_INHERIT != 0));
@@ -358,11 +367,7 @@ fn spawn_listed(
     // The job's handle is inheritable before any other, and closes after them all.
     let job = job;
     if let Some(job) = &job {
-        // SAFETY: the handle is open and owned by `job`.
-        if unsafe { SetHandleInformation(raw(job), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+        mark_inheritable(raw(job))?;
     }
     let stdio = stdio;
     let standard = stdio
@@ -372,11 +377,8 @@ fn spawn_listed(
         .into_iter()
         .filter(|handle| !handle.is_null())
         .collect();
-    for handle in &handles {
-        // SAFETY: the handle is open and owned by `stdio`.
-        if unsafe { SetHandleInformation(*handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+    for &handle in &handles {
+        mark_inheritable(handle)?;
     }
     let standard_handles = handles.len();
     for inherited in inherit {
