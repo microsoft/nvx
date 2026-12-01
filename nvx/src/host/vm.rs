@@ -29,8 +29,9 @@ use crate::guest_restore::{
 };
 use crate::host::config::{
     BlockGeometry, CaptureConfig, ConsoleAttachment, DiskCapture, NetworkConfig, NicConfig,
-    RootConfig, UpperConfig, VmConfig, check_argument_nuls, check_endpoint, console_arguments,
-    fit_process_command_line, reject_disk_path, runtime_arguments,
+    RootConfig, UpperConfig, VmConfig, check_argument_nuls, check_endpoint, check_required_paths,
+    console_arguments, fit_process_command_line, is_invalid_required_path, reject_disk_path,
+    runtime_arguments,
 };
 use crate::host::filesystem;
 use crate::host::network;
@@ -620,7 +621,7 @@ pub fn create(
     }
     let resolve = |path: &Path| -> Result<PathBuf> {
         // Keep invalid spellings for the renderer's existing required-path checks.
-        if path.as_os_str().is_empty() || path.as_os_str().to_string_lossy().contains('\0') {
+        if is_invalid_required_path(path) {
             return Ok(path.to_owned());
         }
         absolute(path).map_err(|error| {
@@ -790,16 +791,10 @@ fn restore_arguments(
 ) -> Result<Vec<OsString>> {
     check_endpoint(&outputs.endpoint, "endpoint")?;
     check_endpoint(ready, "restore-ready endpoint")?;
-    for (name, path) in [
+    check_required_paths([
         ("Runtime.openvmm", runtime.openvmm.as_path()),
         ("report", outputs.outcome.as_path()),
-    ] {
-        if path.as_os_str().is_empty() || path.as_os_str().to_string_lossy().contains('\0') {
-            return Err(Error::unsupported(format!(
-                "{name} must name a path without a NUL"
-            )));
-        }
-    }
+    ])?;
     for endpoint in std::iter::once(&outputs.endpoint).chain(outputs.console.as_ref()) {
         if endpoint == ready
             || (runtime.hypervisor == Hypervisor::Whp && endpoint.eq_ignore_ascii_case(ready))

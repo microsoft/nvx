@@ -502,18 +502,12 @@ impl VmConfig {
     ) -> Result<Vec<OsString>> {
         let command_line = self.control_kernel_command_line()?;
         check_endpoint(endpoint, "endpoint")?;
-        for (name, path) in [
+        check_required_paths([
             ("Runtime.openvmm", runtime.openvmm.as_path()),
             ("Runtime.kernel", runtime.kernel.as_path()),
             ("Runtime.initramfs", runtime.initramfs.as_path()),
             ("report", report),
-        ] {
-            if path.as_os_str().is_empty() || path.as_os_str().to_string_lossy().contains('\0') {
-                return Err(Error::unsupported(format!(
-                    "{name} must name a path without a NUL"
-                )));
-            }
-        }
+        ])?;
         let console = self.console_backend(runtime, endpoint, console_endpoint)?;
         let mut arguments = self.device_arguments(false)?;
         let capture = self.boot.as_ref().and_then(|boot| boot.capture.as_ref());
@@ -1159,6 +1153,28 @@ pub(in crate::host) fn check_endpoint(endpoint: &str, name: &str) -> Result<()> 
         )));
     }
     Ok(())
+}
+
+/// Whether `path` cannot be a path that OpenVMM's arguments require: it is empty, or holds a NUL,
+/// which no process argument can carry.
+pub(in crate::host) fn is_invalid_required_path(path: &Path) -> bool {
+    path.as_os_str().is_empty() || path.as_os_str().to_string_lossy().contains('\0')
+}
+
+/// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), naming it, for the first
+/// of the named required `paths` that [`is_invalid_required_path`] refuses.
+pub(in crate::host) fn check_required_paths<'a>(
+    paths: impl IntoIterator<Item = (&'a str, &'a Path)>,
+) -> Result<()> {
+    match paths
+        .into_iter()
+        .find(|&(_, path)| is_invalid_required_path(path))
+    {
+        Some((name, _)) => Err(Error::unsupported(format!(
+            "{name} must name a path without a NUL"
+        ))),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
