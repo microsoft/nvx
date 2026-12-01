@@ -212,10 +212,8 @@ pub(super) fn restore_once(root: Option<&str>, options: Options, source: Source)
 /// Runs the operation of `options`, recording `source` with the sandbox that it provisions.
 fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Result {
     let operation = options.operation;
-    if !matches!(
-        operation,
-        SandboxOperation::Run | SandboxOperation::Provision
-    ) && (options.layer_format.is_some() || options.ram_upper_percent.is_some())
+    if !operation.launches()
+        && (options.layer_format.is_some() || options.ram_upper_percent.is_some())
     {
         return Err(Exit::error(
             ErrorCode::Unsupported,
@@ -223,22 +221,14 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
         ));
     }
     // A provisioned sandbox starts on the CPU profile that its provision recorded.
-    if !matches!(
-        operation,
-        SandboxOperation::Run | SandboxOperation::Provision
-    ) && options.cpu_profile.is_some()
-    {
+    if !operation.launches() && options.cpu_profile.is_some() {
         return Err(Exit::error(
             ErrorCode::Unsupported,
             "--cpu-profile is only valid for sandbox run or provision",
         ));
     }
     // A provisioned sandbox starts with the processors that its provision recorded.
-    if !matches!(
-        operation,
-        SandboxOperation::Run | SandboxOperation::Provision
-    ) && options.processors.is_some()
-    {
+    if !operation.launches() && options.processors.is_some() {
         return Err(Exit::error(
             ErrorCode::Unsupported,
             "--processors is only valid for sandbox run or provision",
@@ -246,10 +236,7 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
     }
     // A sandbox runs on the hypervisor that its run or provision names, which every start of one
     // that this host's operating system cannot run would fail on.
-    if matches!(
-        operation,
-        SandboxOperation::Run | SandboxOperation::Provision
-    ) {
+    if operation.launches() {
         check_hypervisor(options.hypervisor)?;
     }
     if options.ram_upper_percent.is_some() && options.upper != Some(RootUpper::Ram) {
@@ -293,10 +280,7 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
         },
         _ => None,
     };
-    let launch = if matches!(
-        operation,
-        SandboxOperation::Run | SandboxOperation::Provision
-    ) {
+    let launch = if operation.launches() {
         let rules = options.network.egress_rules()?;
         let mounts = sandbox_mounts(&options.mounts, &options.policy_paths, options.mount_owner)?;
         let layers = options
