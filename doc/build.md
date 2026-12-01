@@ -725,7 +725,8 @@ The project source archive includes `nvx` and excludes its generated
 `target/` tree.
 `SHA256SUMS` has sorted `SHA256  relative/path` entries using POSIX separators
 for every packaged file, including `SOURCE-MANIFEST.json`, except
-`SHA256SUMS` itself.
+`SHA256SUMS` itself. It uses LF line endings, including after the final entry,
+on every platform.
 
 ## Building the packaged Linux source
 
