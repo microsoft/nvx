@@ -851,6 +851,7 @@ fn deprovision_removes_a_restored_sandbox_from_inside_its_view() {
         "11111111-1111-1111-1111-111111111111",
     );
     let options = ProvisionConfig {
+        architecture: crate::host::runtime::GuestArchitecture::X86_64,
         hypervisor: "kvm",
         cpu_profile: None,
         processors: None,
@@ -915,7 +916,7 @@ fn deprovision_removes_a_restored_sandbox_from_inside_its_view() {
 #[ignore = "the deprovision of a test of deprovision's current directory, which that test runs"]
 fn deprovision_helper() {
     let state_path = std::env::args().next_back().unwrap();
-    deprovision(&state_path, &Artifacts { root: None }, 5.0).unwrap();
+    deprovision(&state_path, &Artifacts::new(None), 5.0).unwrap();
 }
 
 /// A start of a restored sandbox refuses a share of its snapshot store, through which the guest
@@ -1237,9 +1238,7 @@ fn snapshot_restore_refuses_a_configuration_that_its_snapshot_cannot_restore_bef
         "{error:?}"
     );
     assert!(state.join(CONFIG_NAME).exists());
-    let artifacts = Artifacts {
-        root: Some(root.as_str()),
-    };
+    let artifacts = Artifacts::new(Some(root.as_str()));
     deprovision(state.to_str().unwrap(), &artifacts, 5.0).unwrap();
     assert!(!state.exists());
     assert!(fixture.snapshot_free());

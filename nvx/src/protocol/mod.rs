@@ -116,10 +116,7 @@ pub(crate) use app::encode_capture_payload;
     all(feature = "guest", target_os = "linux")
 ))]
 pub(crate) use app::v2;
-#[cfg(any(
-    feature = "cli",
-    all(feature = "guest", target_os = "linux", target_arch = "x86_64")
-))]
+#[cfg(any(feature = "cli", all(feature = "guest", target_os = "linux")))]
 pub(crate) use app::workload;
 #[cfg(any(feature = "testing", all(feature = "guest", target_os = "linux")))]
 pub(crate) use app::{

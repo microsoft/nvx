@@ -29,10 +29,7 @@ use crate::guest_restore::GuestRestoreRecord;
 use self::workload::{WORKLOAD_IDS, WorkloadIdentity};
 
 /// Shared identity data.
-#[cfg(any(
-    feature = "cli",
-    all(feature = "guest", target_os = "linux", target_arch = "x86_64")
-))]
+#[cfg(any(feature = "cli", all(feature = "guest", target_os = "linux")))]
 pub(crate) mod workload {
     use std::ops::RangeInclusive;
 
@@ -42,6 +39,10 @@ pub(crate) mod workload {
     pub(crate) const WORKLOAD_IDS: RangeInclusive<u32> = 1..=u32::MAX - 1;
 
     /// The identity that workloads run as: a user and group ID in [`WORKLOAD_IDS`].
+    #[cfg(any(
+        feature = "cli",
+        all(feature = "guest", target_os = "linux", target_arch = "x86_64")
+    ))]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) struct WorkloadIdentity {
         /// User ID.

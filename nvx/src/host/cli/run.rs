@@ -58,9 +58,8 @@ use super::network::{NativeRules, NetworkOptions};
 use super::output::ConsoleOutput;
 use super::sandbox::{
     self, HYPERVISORS, MAX_MEMORY_MIB, arm_effective_command_line, check_hypervisor,
-    copy_openvmm_outcome, error_with_cause,
-    export_tokens, hypervisor, mount_owner, path_string, path_text, sandbox_network,
-    validate_outcome_destination,
+    copy_openvmm_outcome, error_with_cause, export_tokens, hypervisor, mount_owner, path_string,
+    path_text, sandbox_network, validate_outcome_destination,
 };
 use super::session::{AttachmentCancellation, Session};
 use super::shell::format_command;

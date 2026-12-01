@@ -712,18 +712,19 @@ impl Config {
     /// the container root; and the images and the export plan with its pins, as [`check_images`]
     /// checks them, before [`vm_config`](Self::vm_config) passes the plan to the VM. A recorded CPU
     /// profile that `--cpu-profile` refuses, or a recorded processor count other than 1, 2, 4, or
-    /// 8, which `--processors` refuses, makes the configuration malformed too.
+    /// 8, which `--processors` refuses, makes the configuration malformed too. ARM records take
+    /// only `auto` or `host`, not a built-in x86 CPU profile.
     pub(super) fn check(&self) -> Result {
         if let Upper::Ram { max_memory_percent } = &self.upper
             && !RAM_UPPER_CAPS.contains(max_memory_percent)
         {
             return Err(malformed());
         }
-        if self
-            .cpu_profile
-            .as_deref()
-            .is_some_and(|profile| cpu_profile::request_problem(profile).is_some())
-        {
+        if self.cpu_profile.as_deref().is_some_and(|profile| {
+            cpu_profile::request_problem(profile).is_some()
+                || (self.architecture() == GuestArchitecture::Aarch64
+                    && !matches!(profile, "auto" | "host"))
+        }) {
             return Err(malformed());
         }
         if self

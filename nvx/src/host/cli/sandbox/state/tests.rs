@@ -88,6 +88,18 @@ fn records_keep_the_export_with_its_pins_and_starts_refuse_changed_pins() {
         Config::new(arm.clone()).unwrap().architecture(),
         GuestArchitecture::Aarch64
     );
+    for profile in ["auto", "host"] {
+        let mut record = arm.clone();
+        record.insert("cpu_profile".to_owned(), json!(profile));
+        record.insert("processors".to_owned(), json!(2));
+        let config = Config::new(record).unwrap();
+        config.check().unwrap();
+        assert_eq!(config.cpu_profile(), Some(profile));
+        assert_eq!(config.vm_config().unwrap().processors, 2);
+    }
+    let mut wrong_profile = arm.clone();
+    wrong_profile.insert("cpu_profile".to_owned(), json!("intel.skylake-sp.v1"));
+    assert!(Config::new(wrong_profile).unwrap().check().is_err());
     let mut missing = arm;
     missing.remove("architecture");
     assert!(Config::new(missing).is_err());
@@ -223,6 +235,7 @@ fn records_keep_the_cpu_profile_that_their_starts_request() {
     );
     let distro = RecordedDistro::new(&layer, DistroBinding::verify(&layer).unwrap()).unwrap();
     let options = |cpu_profile| ProvisionConfig {
+        architecture: GuestArchitecture::X86_64,
         hypervisor: "whp",
         cpu_profile,
         processors: None,
@@ -285,6 +298,7 @@ fn records_keep_the_processors_with_which_their_cold_starts_boot() {
     );
     let distro = RecordedDistro::new(&layer, DistroBinding::verify(&layer).unwrap()).unwrap();
     let options = |processors| ProvisionConfig {
+        architecture: GuestArchitecture::X86_64,
         hypervisor: "kvm",
         cpu_profile: None,
         processors,
@@ -355,6 +369,7 @@ fn starts_refuse_a_recorded_cpu_profile_that_no_built_in_profile_has() {
     );
     let distro = RecordedDistro::new(&layer, DistroBinding::verify(&layer).unwrap()).unwrap();
     let options = ProvisionConfig {
+        architecture: GuestArchitecture::X86_64,
         hypervisor: "whp",
         cpu_profile: Some("host"),
         processors: None,
@@ -434,6 +449,7 @@ fn images_refuse_a_scratch_image_that_is_the_distro_layer() {
     let distro = RecordedDistro::new(&erofs, DistroBinding::verify(&erofs).unwrap()).unwrap();
     let scratch = RecordedScratch::new(Some(copy.as_path())).unwrap();
     let options = ProvisionConfig {
+        architecture: GuestArchitecture::X86_64,
         hypervisor: "whp",
         cpu_profile: None,
         processors: None,

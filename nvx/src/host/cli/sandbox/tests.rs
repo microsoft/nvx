@@ -166,6 +166,24 @@ fn the_cpu_profile_is_a_request_of_openvmm_for_run_and_provision() {
             "{operation}"
         );
     }
+    let (options, _) = parse(&[
+        "provision".to_owned(),
+        "--architecture".to_owned(),
+        "aarch64".to_owned(),
+        "--cpu-profile".to_owned(),
+        "intel.skylake-sp.v1".to_owned(),
+        "--layer".to_owned(),
+        "distro,missing.erofs,11111111-1111-1111-1111-111111111111".to_owned(),
+        "--upper".to_owned(),
+        "ram".to_owned(),
+    ])
+    .unwrap();
+    let error = run(None, options).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::Unsupported));
+    assert_eq!(
+        error.message(),
+        Some("AArch64 sandboxes require --cpu-profile auto or host, not an x86 built-in profile")
+    );
 }
 
 /// `--cpu-profile` refuses an ID of a profile ID's form that no built-in profile has, such as

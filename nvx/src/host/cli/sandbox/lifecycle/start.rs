@@ -32,8 +32,7 @@ use crate::host::cli::sandbox::state::{
 };
 use crate::host::cli::sandbox::{
     Artifacts, Options, arm_effective_command_line, check_hypervisor, error_with_cause,
-    export_tokens, path_string,
-    refuse_own_files,
+    export_tokens, path_string, refuse_own_files,
 };
 use crate::host::cli::session::{ExecRequest, ExecResult, Session, closes};
 use crate::host::cli::shell::format_command;

@@ -208,10 +208,7 @@ pub(crate) struct GuestExecPayload {
 
 /// The layout of an `EXEC` payload's fixed header, which the module comment describes: the offsets
 /// of its little-endian fields, and the lengths of its legacy and extended forms.
-#[cfg(any(
-    feature = "testing",
-    all(feature = "guest", target_os = "linux", target_arch = "x86_64")
-))]
+#[cfg(any(feature = "testing", all(feature = "guest", target_os = "linux")))]
 mod header {
     /// The timeout in milliseconds, a `u32`.
     pub(super) const TIMEOUT_MS: usize = 0;
@@ -234,10 +231,7 @@ mod header {
 }
 
 /// The size of the little-endian `u32` length that precedes each argument and environment entry.
-#[cfg(any(
-    feature = "testing",
-    all(feature = "guest", target_os = "linux", target_arch = "x86_64")
-))]
+#[cfg(any(feature = "testing", all(feature = "guest", target_os = "linux")))]
 const LENGTH_PREFIX_LEN: usize = size_of::<u32>();
 
 /// The fixed fields of an `EXEC` payload, which both decoders read and check alike.
@@ -554,10 +548,7 @@ fn bytes_at<'a>(
 }
 
 /// Returns the error of an `EXEC` payload that ends before its header or one of its strings does.
-#[cfg(any(
-    feature = "testing",
-    all(feature = "guest", target_os = "linux", target_arch = "x86_64")
-))]
+#[cfg(any(feature = "testing", all(feature = "guest", target_os = "linux")))]
 fn truncated() -> ProtocolError {
     violation("the exec request is truncated")
 }

@@ -354,6 +354,17 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
     };
     let environment = checks.check()?;
     let selected_architecture = options.architecture.unwrap_or(GuestArchitecture::X86_64);
+    if selected_architecture == GuestArchitecture::Aarch64
+        && options
+            .cpu_profile
+            .as_deref()
+            .is_some_and(|profile| !matches!(profile, "auto" | "host"))
+    {
+        return Err(Exit::error(
+            ErrorCode::Unsupported,
+            "AArch64 sandboxes require --cpu-profile auto or host, not an x86 built-in profile",
+        ));
+    }
     if options.architecture.is_some() && !operation.launches() {
         return Err(Exit::error(
             ErrorCode::Unsupported,
