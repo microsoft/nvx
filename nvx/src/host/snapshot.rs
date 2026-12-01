@@ -322,16 +322,18 @@ impl Snapshot {
             || image.physical_block_size != placeholder.physical_block_size
         {
             return Err(Error::unsupported(format!(
-                "snapshot image block sizes {image:?} differ from the placeholder's \
-                 {placeholder:?}"
+                "snapshot image block sizes differ from the placeholder's: {}, not {}",
+                image.describe_blocks(),
+                placeholder.describe_blocks()
             )));
         }
         if let UpperConfig::Scratch { path, .. } = &root.upper {
             let scratch = restore_geometry(path, "scratch")?;
             if scratch != self.key.scratch() {
                 return Err(Error::unsupported(format!(
-                    "snapshot scratch geometry {scratch:?} differs from the dormant scratch's {:?}",
-                    self.key.scratch()
+                    "snapshot scratch geometry differs from the dormant scratch's: {}, not {}",
+                    scratch.describe(),
+                    self.key.scratch().describe()
                 )));
             }
         }

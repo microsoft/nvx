@@ -512,9 +512,14 @@ fn capture_geometry_mismatches_roll_back_only_the_new_files() {
             } else {
                 geometry.physical_block_size *= 2;
             }
+            let requested = format!(
+                ", not the requested {} bytes in {}-byte logical and {}-byte physical blocks",
+                geometry.length, geometry.logical_block_size, geometry.physical_block_size
+            );
             let error = create(&cold_runtime(), &config, None, &vm).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
             assert!(error.to_string().contains("actual geometry"), "{error}");
+            assert!(error.to_string().contains(&requested), "{error}");
             assert!(
                 error.to_string().contains(if scratch_disk {
                     CAPTURE_SCRATCH
