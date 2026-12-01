@@ -295,12 +295,16 @@ Each module retains the `CiConfigurationTests` class name. Dedicated helpers
 stay with their tests; shared workflow and action helpers live in
 [nvx_tools_testing.py](../scripts/nvx_tools_testing.py).
 
-The microVM harness's save and restore tests are grouped by responsibility:
+The microVM harness's save, restore, and networking tests are grouped by
+responsibility:
 
 - [Snapshot preparation, cancellation, and rollback](../scripts/test_microvm_snapshot.py).
 - [Snapshot storage and shared folders](../scripts/test_microvm_snapshot_storage.py).
 - [Processor and memory restoration](../scripts/test_microvm_restore_resources.py).
 - [Network settings during restoration](../scripts/test_microvm_restore_network.py).
+- [Host connections and incoming traffic](../scripts/test_microvm_network_host.py).
+- [Outgoing network rules and port ranges](../scripts/test_microvm_network_egress.py).
+- [IPv6 network rules](../scripts/test_microvm_network_ipv6.py).
 
 Run each module independently with, for example,
 `python -m unittest scripts.test_microvm_snapshot`. Dedicated helpers stay

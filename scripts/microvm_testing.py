@@ -1,9 +1,14 @@
 """Shared helpers for the microVM scenario harness unit tests."""
 
+import json
+import os
 import shutil
+import socket
+import tempfile
 from pathlib import Path
+from typing import Any
 
-from nvx_tools import time_abi
+from nvx_tools import microvm_tests, nvx_cli, time_abi
 
 FAKE_NVX = Path("nvx")
 
@@ -52,3 +57,57 @@ def restore_status_output(
         "last_sample_error=none\r\n"
         "NVX-TIME-STATUS-EXIT status=0\r\n"
     ).encode()
+
+
+def compile_egress_policy(policy: dict[str, object]) -> nvx_cli.EgressRules:
+    """Compiles an egress policy with nvx, as nvx run compiles its
+    --network-egress-policy-file."""
+    with tempfile.TemporaryDirectory(prefix="nvx-egress-policy-") as temporary:
+        path = Path(temporary) / "policy.json"
+        path.write_text(json.dumps(policy), encoding="utf-8")
+        return nvx_cli.compile_egress_policy(path)
+
+
+def probe_environment(probe_dir: Path) -> dict[str, str]:
+    """Return the environment of a run of an egress script in the host's
+    shell, which then keeps its probes' results in `probe_dir`.
+
+    The scripts keep the results in TMPDIR, or else in /tmp, which is private
+    to a guest but shared on the host: runs there at once would delete and
+    overwrite each other's results (#1007)."""
+    return {**os.environ, "TMPDIR": str(probe_dir)}
+
+
+def guest_script_result(
+    output: str, *, transcript: str = ""
+) -> microvm_tests.GuestScriptResult:
+    """Return what run_guest_script returns for a staged script that printed
+    ``output``, after the console printed ``transcript`` and the start line."""
+    start = microvm_tests.GUEST_SCRIPT_START_MARKER.decode()
+    return microvm_tests.GuestScriptResult(
+        text=f"{transcript}{start}\r\n{output}",
+        wall_ms=0.0,
+        peak_rss_bytes=0,
+        output=output,
+    )
+
+
+class RecordedSockets:
+    """Create real sockets, through ``socket_type``, that record each bind."""
+
+    def __init__(self) -> None:
+        self.bound: list[tuple[socket.socket, Any]] = []
+        bound = self.bound
+
+        class Recorded(socket.socket):
+            def bind(self, address: Any, /) -> None:
+                super().bind(address)
+                bound.append((self, address))
+
+        self.socket_type = Recorded
+
+
+# The nvx that a scenario runs, in place of the one that nvx_cli finds or
+# builds, where the test compiles no egress policy, and the start of the
+# command line of the scenario's public runs.
+FAKE_PUBLIC_RUN = [os.fspath(FAKE_NVX), "--root", os.fspath(nvx_cli.ROOT), "run"]
