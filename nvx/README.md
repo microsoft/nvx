@@ -386,7 +386,11 @@ boot tokens and the protocol that they read, which NVX compares and never
 interprets: a caller changes it whenever it can no longer drive the guests that
 it started under the earlier one. `differences` names the `IdentityPart`s in
 which two identities differ. A caller saves it with each VM, in a `SavedVm`,
-which `vm::verify` checks against the current one.
+which `vm::verify` checks against the current one. The messages that list the
+parts that differ, such as the refusals of `vm::verify` and
+`Snapshot::accepts`, name them as `IdentityPart` displays them, `OpenVMM`,
+`kernel`, `initramfs`, and `compatibility`, in the order of the identity's
+fields, joined with commas.
 
 `Hypervisor` names the hypervisor that OpenVMM runs a VM on: KVM or MSHV on
 Linux, or WHP on Windows. It displays, parses, and serializes as its OpenVMM
@@ -566,14 +570,15 @@ NIC's presence, and its address, which an unnamed address inherits; the boot
 console's attachment, a listener for a console captured as one, and a listener
 or none for one captured disconnected; and the same backend, CPU profile, and
 runtime identity. Its refusals are `Unsupported`, and a time contract that is
-not eligible at `now` is `Unavailable`. `Snapshot::accepts_configuration`,
-internal to `nvx::host`, makes those of these checks that the configuration
-and the snapshot decide alone, all but the backend, CPU profile, runtime
-identity, and time, and `Snapshot::accepts_hypervisor`, also internal, the
-backend's check alone, so that `snapshot restore` can refuse them before it
-provisions anything. `Snapshot::nic` returns the captured
-NIC's presence and address, never a network policy: each restore supplies its
-own.
+not eligible at `now` is `Unavailable`. The refusal of another runtime identity
+names the parts that differ, as `vm::verify` does.
+`Snapshot::accepts_configuration`, internal to `nvx::host`, makes those of
+these checks that the configuration and the snapshot decide alone, all but the
+backend, CPU profile, runtime identity, and time, and
+`Snapshot::accepts_hypervisor`, also internal, the backend's check alone, so
+that `snapshot restore` can refuse them before it provisions anything.
+`Snapshot::nic` returns the captured NIC's presence and address, never a
+network policy: each restore supplies its own.
 
 `SnapshotManifest::read` reads the `manifest.bin` that OpenVMM wrote for a
 capture, strictly: of the snapshot ID that OpenVMM's SaveVM records, which a
