@@ -398,12 +398,7 @@ class OpenVmmBuildTests(unittest.TestCase):
                 run_checked.call_args_list,
                 [
                     call(
-                        [
-                            "cargo",
-                            "xflowey",
-                            "restore-packages",
-                            "--no-compat-igvm",
-                        ],
+                        ["cargo", "xflowey", "restore-packages"],
                         cwd=openvmm_dir,
                     ),
                     call(
