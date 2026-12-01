@@ -528,7 +528,8 @@ captured: its error names both backends. The snapshot's key records the
 runtime identity that captured it: the OpenVMM, kernel, and Alpine initramfs of
 the artifacts, and the versions of the CLI's contracts with its guests. A
 restore under another one, as after an upgrade that installs new artifacts, is
-refused, and the snapshot must be captured again; see
+refused with `unsupported` and an error that names the parts that differ, such
+as `OpenVMM, initramfs`, and the snapshot must be captured again; see
 [Upgrades](run.md#upgrades). A restore must also come within 365 days of the
 capture, the time ABI's
 [downtime bound](design/3.2-clock-and-time.md#328-downtime-and-continuity): a

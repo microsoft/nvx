@@ -39,7 +39,7 @@ use crate::host::paths::absolute;
 use crate::host::platform;
 use crate::host::report::{self, Report};
 use crate::host::restore::ReadyListener;
-use crate::host::runtime::{Hypervisor, Runtime, RuntimeIdentity};
+use crate::host::runtime::{Hypervisor, Runtime, RuntimeIdentity, differing_parts};
 use crate::host::snapshot::{CaptureContext, HostTime, Snapshot, mib_bytes};
 use crate::host::spawn;
 #[cfg(feature = "cli")]
@@ -142,17 +142,11 @@ impl fmt::Debug for SavedVm {
 /// [`ErrorKind::Io`](crate::ErrorKind::Io), retaining its original I/O source.
 pub fn verify(saved: &SavedVm, runtime: &RuntimeIdentity) -> Result<Process> {
     if saved.runtime != *runtime {
-        let parts: Vec<&str> = saved
-            .runtime
-            .differences(runtime)
-            .iter()
-            .map(|part| part.name())
-            .collect();
         return Err(Error::new(
             crate::ErrorKind::RuntimeMismatch,
             format!(
                 "the saved VM runtime does not match the current runtime, which differs in {}",
-                parts.join(", ")
+                differing_parts(&saved.runtime.differences(runtime))
             ),
         ));
     }
