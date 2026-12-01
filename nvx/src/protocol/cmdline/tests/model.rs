@@ -1,4 +1,4 @@
-//! A model of how Linux 6.18 reads its command line, for the tests: a transcription of the C code
+//! A model of how Linux 7.3 reads its command line, for the tests: a transcription of the C code
 //! with which the kernel splits the command line into parameters and matches them to their
 //! handlers.
 //!

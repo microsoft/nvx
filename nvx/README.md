@@ -159,7 +159,7 @@ share; version 2's own tests pin its frames.
 
 ### `nvx::protocol::cmdline`
 
-The kernel command line as Linux 6.18 reads it, for the readers that need the
+The kernel command line as Linux 7.3 reads it, for the readers that need the
 kernel's view of it: `parameters` splits it into `Parameter`s as `parse_args`
 and `next_arg` do, at the bytes that `is_space` accepts, with double quotes, up
 to a NUL or `--`, and `Parameter::is_named` compares names as `parameq` does,
@@ -2543,7 +2543,7 @@ forwards absolute policy paths independently of option order, for OpenVMM to
 attribute by containment.
 
 The tests of the kernel command line take their expectations from the C code
-with which Linux 6.18 reads it
+with which Linux 7.3 reads it
 ([microsoft/nvx#723](https://github.com/microsoft/nvx/issues/723)), which
 `protocol::cmdline::model` transcribes for the tests: `isspace`, `next_arg`,
 and the loop of `parse_args`, which split the command line into parameters,
