@@ -218,8 +218,8 @@ pub(crate) enum Outcome {
 
 impl Outcome {
     /// Returns the name of this outcome, such as `signal`: the text that names it in an `EXIT`
-    /// payload, which messages print too.
-    const fn name(self) -> &'static str {
+    /// payload, which messages and the CLI's exit categories print too.
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Exit => "exit",
             Self::Signal => "signal",
