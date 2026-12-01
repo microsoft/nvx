@@ -39,6 +39,17 @@ pub(in crate::host::cli) fn split_staging(name: &str) -> Option<(&str, &str)> {
         .and_then(|name| name.rsplit_once('.'))
 }
 
+/// Returns whether `suffix` is the `SUFFIX` of a staging file named `.FILE.SUFFIX.tmp` that
+/// [`platform::write_private`] names: the decimal text of a `u64` as Rust writes it, without a
+/// sign or leading zeros.
+///
+/// [`platform::write_private`]: crate::host::platform::write_private
+pub(in crate::host::cli) fn is_u64_suffix(suffix: &str) -> bool {
+    suffix
+        .parse::<u64>()
+        .is_ok_and(|value| value.to_string() == suffix)
+}
+
 /// A file that the sandbox commands keep in a state directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::host::cli) enum StateFile {
