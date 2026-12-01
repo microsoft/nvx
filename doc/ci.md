@@ -198,7 +198,11 @@ boot check leaves to CI. On every online CPU it checks every leaf
 hypervisor signature, every identity MSR that the boot check reads, the write
 rules of `HV_X64_MSR_TSC_INVARIANT_CONTROL`, writes to the read-only identity
 MSRs, and reads of `IA32_TSC_ADJUST` and `IA32_TSC_DEADLINE` (checks `X1` to
-`X6`). The harness requires a passing `NVX-TIME-ABI-EXHAUSTIVE` line for every
+`X6`). `X7` checks the guest-visible `HWCR` and `DE_CFG` read and write rules
+of [Table 3.7](design/3.2-clock-and-time.md#322-msrs) on both AMD and Intel
+profiles. On AMD it also checks each vCPU's extended APIC ID, compute unit
+and node against [Table 2.2](design/2.2-cpu-and-topology.md).
+The harness requires a passing `NVX-TIME-ABI-EXHAUSTIVE` line for every
 check on every CPU, a summary with `status=ok`, the requested CPU count, and
 no failures, and exit status 0; a failure lists each failing check with the
 guest's detail. The guest command fits on one console line, so the console's

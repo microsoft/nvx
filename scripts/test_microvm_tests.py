@@ -17848,6 +17848,11 @@ class MicrovmTests(unittest.TestCase):
                 "X2 reported nothing for cpu 3",
             ),
             (
+                self._exhaustive_report(4, skip=("X7", 2)),
+                4,
+                "X7 reported nothing for cpu 2",
+            ),
+            (
                 self._exhaustive_report(2),
                 4,
                 "X1 reported nothing for cpu 2, 3;.*summary reports cpus=2 for 4 vCPUs",
@@ -17862,7 +17867,7 @@ class MicrovmTests(unittest.TestCase):
             (
                 report.replace("status=pass", "status=fail"),
                 4,
-                "X1 cpu=0 failed: ;.*; 16 more failed checks",
+                "X1 cpu=0 failed: ;.*; 20 more failed checks",
             ),
             (
                 report.replace("v=1 check=X3 cpu=1", "v=2 check=X3 cpu=1"),

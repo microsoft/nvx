@@ -229,7 +229,7 @@ and restore) and the runtime state on demand, after waiting for pending
 checks, for CI and test harnesses. Its boot check
 also fails when the kernel's boot-time W+X audit reports a writable and
 executable mapping. `nvx-time exhaustive` runs the CI-only exhaustive check
-(checks X1 to X6 on every online CPU); it reports and exits, and production
+(checks X1 to X7 on every online CPU); it reports and exits, and production
 boots never run it. The
 `--report-only` flag (or the `nvx_time_abi=report-only` kernel command-line
 token) reports violations without powering off, for runs against VMMs that
