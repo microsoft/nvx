@@ -10,7 +10,8 @@ use std::path::Path;
 use serde_json::json;
 
 use crate::harness::{
-    HYPERVISOR, LAYER, LINE_END, OPENVMM, Outcome, Root, SCRATCH, Snapshot, UUID, in_parallel,
+    HYPERVISOR, LAYER, LINE_END, OPENVMM, Outcome, Root, SCRATCH, Snapshot, UNRESOLVABLE, UUID,
+    in_parallel,
 };
 use crate::lifecycle::{OWN_FILES, exported, mapped, own_files_root, share_host};
 use crate::openvmm::{
@@ -440,6 +441,34 @@ fn a_run_refuses_a_share_of_its_vm_directory() {
         ],
     )
     .assert_error("unsupported", &["overlaps the sandbox's VM directory "]);
+    assert_eq!(root.snapshot(), before);
+}
+
+/// A run whose temporary directory cannot be resolved fails before it creates anything, with an I/O
+/// error that names the VM directory that it would create there, as a cold run's does.
+#[test]
+fn a_run_names_the_vm_directory_that_it_cannot_resolve() {
+    let root = Root::new();
+    let before = root.snapshot();
+    let message = root
+        .nvx_with(
+            &sandbox_run(&[]),
+            &[
+                ("TMPDIR", UNRESOLVABLE),
+                ("TMP", UNRESOLVABLE),
+                ("TEMP", UNRESOLVABLE),
+            ],
+        )
+        .assert_error("io", &[]);
+    // The directory's name ends in random digits, which the expected quoted path leaves open.
+    let directory = format!(
+        "{:?}",
+        Path::new(&root.expand(UNRESOLVABLE)).join("nvx-sandbox-run-")
+    );
+    assert!(
+        message.starts_with(directory.trim_end_matches('"')),
+        "{message}"
+    );
     assert_eq!(root.snapshot(), before);
 }
 

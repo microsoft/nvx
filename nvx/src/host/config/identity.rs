@@ -10,7 +10,7 @@ use super::{
 };
 use crate::guest_restore;
 use crate::hex::{parse_hex, write_hex};
-use crate::host::runtime::Runtime;
+use crate::host::runtime::{Runtime, SHA256_LEN};
 
 #[cfg(test)]
 mod tests;
@@ -24,7 +24,7 @@ const CAPTURE_DOMAIN: &[u8] = b"nvx capture\0";
 ///
 /// It displays as 64 lowercase hexadecimal digits, and serializes as that text.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CaptureIdentity([u8; 32]);
+pub struct CaptureIdentity([u8; SHA256_LEN]);
 
 impl fmt::Display for CaptureIdentity {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

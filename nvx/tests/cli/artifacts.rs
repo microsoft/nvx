@@ -92,6 +92,23 @@ fn artifacts_list_every_guest_in_order() {
     }
 }
 
+/// A `--root` that cannot be made absolute, an empty one, fails as unavailable in each command
+/// that locates the artifacts, naming the root as Rust's debug formatting quotes it, `""`, and the
+/// reason that `std::path::absolute` gives, where the message named neither.
+#[test]
+fn an_empty_root_names_itself_and_why_it_cannot_be_resolved() {
+    let root = Root::new();
+    let reason = std::path::absolute("").unwrap_err();
+    let expected = format!("cannot resolve \"\": {reason}");
+    for command in [&["artifacts"][..], &["run", "--dry-run"], &["download"]] {
+        // The last `--root` wins, so this one replaces the root that the harness passes.
+        let arguments: Vec<&str> = ["--root", ""].iter().chain(command).copied().collect();
+        let outcome = root.nvx(&arguments);
+        let message = outcome.assert_error("unavailable", &[]);
+        assert_eq!(message, expected, "{}", outcome.describe());
+    }
+}
+
 /// Returns `json`, which `serde_json` wrote, as `json.dumps` writes it with `ensure_ascii`: every
 /// character outside printable ASCII but a newline between lines, such as one of a root below a
 /// non-ASCII temporary directory, becomes `\uXXXX`, by the UTF-16 code units of the character.

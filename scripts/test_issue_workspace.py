@@ -219,6 +219,45 @@ class FakeGh:
         raise AssertionError(f"unexpected gh call: {call}")
 
 
+class TypedGh(FakeGh):
+    """A FakeGh whose issue view reports the issue's type, or refuses the
+    fields that a GitHub CLI predating them does not know, as it reports them:
+    the first unknown one in the order requested."""
+
+    def __init__(
+        self, issue_type: str, *, knows_types: bool = True, knows_links: bool = True
+    ) -> None:
+        super().__init__()
+        self.issue_type = issue_type
+        self.knows_types = knows_types
+        self.knows_links = knows_links
+
+    def __call__(self, args: Sequence[str]) -> issue_workspace.CommandResult:
+        call = tuple(args)
+        if call[:2] != ("issue", "view"):
+            return super().__call__(args)
+        self.calls.append(call)
+        fields = call[call.index("--json") + 1].split(",")
+        known = {"closedByPullRequestsReferences": self.knows_links}
+        known["issueType"] = self.knows_types
+        for field in fields:
+            if not known.get(field, True):
+                return issue_workspace.CommandResult(
+                    1,
+                    stderr=f'Unknown JSON field: "{field}"\nAvailable fields:\n'
+                    "  closedByPullRequestsReferences\n  title\n",
+                )
+        issue: dict[str, object] = {
+            "title": "Example",
+            "state": "OPEN",
+            "url": "https://example.test/issue/57",
+            "closedByPullRequestsReferences": [],
+        }
+        if "issueType" in fields:
+            issue["issueType"] = {"name": self.issue_type}
+        return issue_workspace.CommandResult(0, json.dumps(issue))
+
+
 class IssueWorkspaceTests(unittest.TestCase):
     root: Path
     repository: IssueRepository
@@ -303,6 +342,42 @@ class IssueWorkspaceTests(unittest.TestCase):
                 for note in result.notes
             )
         )
+
+    def test_find_reports_the_issue_type(self) -> None:
+        result = issue_workspace.find_issue(
+            self.repository.path, 57, fetch=False, gh_runner=TypedGh("Bug")
+        )
+        issue = result.issue
+        assert issue is not None
+        self.assertEqual(
+            (issue.type, issue.title, issue.state), ("Bug", "Example", "OPEN")
+        )
+        self.assertEqual(result.notes, [])
+
+    def test_find_notes_a_cli_that_cannot_read_issue_types(self) -> None:
+        result = issue_workspace.find_issue(
+            self.repository.path,
+            57,
+            fetch=False,
+            gh_runner=TypedGh("Bug", knows_types=False),
+        )
+        issue = result.issue
+        assert issue is not None
+        self.assertIsNone(issue.type)
+        self.assertEqual(len(result.notes), 1)
+        self.assertIn("cannot read issue types", result.notes[0])
+
+    def test_find_drops_each_refused_field_and_still_reads_the_issue(self) -> None:
+        fake = TypedGh("Bug", knows_types=False, knows_links=False)
+        result = issue_workspace.find_issue(
+            self.repository.path, 57, fetch=False, gh_runner=fake
+        )
+        issue = result.issue
+        assert issue is not None
+        self.assertEqual((issue.type, issue.title), (None, "Example"))
+        self.assertEqual(len(result.notes), 2)
+        views = [call for call in fake.calls if call[:2] == ("issue", "view")]
+        self.assertEqual(views[-1][-1], "title,state,url")
 
     def test_create_uses_the_clean_checkout_and_records_then_restores_it(self) -> None:
         repo = self.repository.path

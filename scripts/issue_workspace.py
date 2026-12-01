@@ -2,9 +2,10 @@
 """Find, create, and safely clean up workspaces for one NVX issue.
 
 The tool performs the deterministic repository preparation used before fixing a
-microsoft/nvx issue. It discovers existing work, creates a nontracking topic
-branch either in place or in an isolated worktree, records exactly what it did,
-and later restores only unchanged state.
+microsoft/nvx issue. It reports the issue's type, which decides whether a
+bug's reproduction comes first, discovers existing work, creates a nontracking
+topic branch either in place or in an isolated worktree, records exactly what
+it did, and later restores only unchanged state.
 """
 
 from __future__ import annotations
@@ -41,6 +42,18 @@ _GROUP_ORDER = (
     "commits on origin/dev",
 )
 _SLUG = re.compile(r"[a-z0-9-]+")
+# The fields of gh issue view that find can do without, in the order that it
+# requests them, with the note that it leaves when gh or GitHub refuses one.
+_OPTIONAL_ISSUE_FIELDS = {
+    "closedByPullRequestsReferences": (
+        "GitHub does not support closedByPullRequestsReferences here; "
+        "linked pull requests were skipped"
+    ),
+    "issueType": (
+        "GitHub or its CLI cannot read issue types here, so the issue's type is "
+        "unknown; a gh release that knows issueType reads it"
+    ),
+}
 # --checkout overrides a submodule.openvmm.update setting, such as none, that
 # would leave OpenVMM uninitialized or away from the branch's pin.
 _UPDATE_OPENVMM = ("submodule", "update", "--init", "--checkout", "openvmm")
@@ -99,14 +112,36 @@ class Candidate:
 
 
 @dataclass(frozen=True)
+class IssueSummary:
+    """The issue's title, state, and type, such as Bug, Feature, or Task."""
+
+    number: int
+    title: str
+    state: str
+    type: str | None
+    url: str
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "number": self.number,
+            "title": self.title,
+            "state": self.state,
+            "type": self.type,
+            "url": self.url,
+        }
+
+
+@dataclass(frozen=True)
 class FindResult:
     """Issue discovery candidates and any unsupported-query notes."""
 
     candidates: list[Candidate]
     notes: list[str]
+    issue: IssueSummary | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
+            "issue": None if self.issue is None else self.issue.as_dict(),
             "candidates": [candidate.as_dict() for candidate in self.candidates],
             "notes": self.notes,
         }
@@ -236,6 +271,53 @@ def _gh_json(runner: GhRunner, args: Sequence[str], description: str) -> Command
     return result
 
 
+def _view_issue(
+    runner: GhRunner, number: int, github_repo: str, fields: Sequence[str]
+) -> CommandResult:
+    return runner(
+        (
+            "issue",
+            "view",
+            str(number),
+            "--repo",
+            github_repo,
+            "--json",
+            ",".join(fields),
+        )
+    )
+
+
+def _unsupported_field(result: CommandResult, fields: Sequence[str]) -> str | None:
+    """Return the field of fields that gh or GitHub refused, as a gh that
+    predates issue types refuses issueType, or None for another failure."""
+    detail = f"{result.stderr}\n{result.stdout}"
+    unknown = re.search(r'unknown json field:\s*"?(\w+)', detail, re.IGNORECASE)
+    if unknown is not None:
+        name = unknown[1].lower()
+        return next((field for field in fields if field.lower() == name), None)
+    lowered = detail.lower()
+    refused = any(word in lowered for word in ("unknown", "unsupported", "invalid"))
+    return next(
+        (field for field in fields if refused and field.lower() in lowered), None
+    )
+
+
+def _summary(number: int, issue: dict[str, object]) -> IssueSummary:
+    issue_type = issue.get("issueType")
+    name = (
+        cast(dict[str, object], issue_type).get("name")
+        if isinstance(issue_type, dict)
+        else None
+    )
+    return IssueSummary(
+        number,
+        _string(issue.get("title")),
+        _string(issue.get("state")),
+        name if isinstance(name, str) and name else None,
+        _string(issue.get("url")),
+    )
+
+
 def _add_pull_request(
     candidates: list[Candidate],
     by_number: dict[int, Candidate],
@@ -337,40 +419,38 @@ def find_issue(
                 f"title or body references issue #{number}",
             )
 
-    issue_result = gh_runner(
-        (
-            "issue",
-            "view",
-            str(number),
-            "--repo",
-            github_repo,
-            "--json",
-            "closedByPullRequestsReferences,title,state,url",
+    summary: IssueSummary | None = None
+    optional = list(_OPTIONAL_ISSUE_FIELDS)
+    while True:
+        issue_result = _view_issue(
+            gh_runner, number, github_repo, [*optional, "title", "state", "url"]
         )
-    )
-    if issue_result.returncode == 0:
-        issue = _json_object(issue_result.stdout, "issue view")
-        linked = issue.get("closedByPullRequestsReferences", [])
-        if isinstance(linked, list):
-            for value in cast(list[object], linked):
-                _add_pull_request(
-                    candidates,
-                    pull_requests,
-                    value,
-                    f"GitHub links the pull request to issue #{number}",
-                )
-    else:
+        if issue_result.returncode == 0:
+            issue = _json_object(issue_result.stdout, "issue view")
+            summary = _summary(number, issue)
+            linked = issue.get("closedByPullRequestsReferences", [])
+            if isinstance(linked, list):
+                for value in cast(list[object], linked):
+                    _add_pull_request(
+                        candidates,
+                        pull_requests,
+                        value,
+                        f"GitHub links the pull request to issue #{number}",
+                    )
+            break
+        dropped = _unsupported_field(issue_result, optional)
+        if dropped is not None:
+            notes.append(_OPTIONAL_ISSUE_FIELDS[dropped])
+            optional.remove(dropped)
+            continue
         detail = issue_result.stderr.strip() or issue_result.stdout.strip()
-        lowered = detail.lower()
-        if "closedbypullrequestsreferences" in lowered and (
-            "unknown" in lowered or "unsupported" in lowered or "invalid" in lowered
-        ):
-            notes.append(
-                "GitHub does not support closedByPullRequestsReferences here; "
-                "linked pull requests were skipped"
-            )
-        else:
+        if len(optional) == len(_OPTIONAL_ISSUE_FIELDS):
             raise WorkspaceError(f"issue view failed: {detail or 'no output'}")
+        notes.append(
+            "the issue's title, state, and type were not read: "
+            f"{detail or 'gh issue view failed'}"
+        )
+        break
 
     develop_result = gh_runner(
         ("issue", "develop", "--list", str(number), "--repo", github_repo)
@@ -468,7 +548,7 @@ def find_issue(
         f"commit on origin/dev mentions issue #{number}",
     )
     candidates.sort(key=lambda candidate: _GROUP_ORDER.index(candidate.group))
-    return FindResult(candidates, notes)
+    return FindResult(candidates, notes, summary)
 
 
 def _optional_git(repo: Path, runner: GitRunner, *args: str) -> str | None:
@@ -843,6 +923,11 @@ def cleanup_workspace(
 
 
 def _print_find(result: FindResult) -> None:
+    if result.issue is not None:
+        issue = result.issue
+        print(f"issue: #{issue.number} {issue.title}")
+        print(f"type: {issue.type or 'none'}")
+        print(f"state: {issue.state}")
     if not result.candidates:
         print("no existing work found")
     for group in _GROUP_ORDER:
@@ -893,7 +978,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
-    find = commands.add_parser("find", help="find work that may cover an issue")
+    find = commands.add_parser(
+        "find", help="report an issue's type and find work that may cover it"
+    )
     find.add_argument("number", type=_positive_issue)
     find.add_argument("--no-fetch", action="store_true")
     find.add_argument("--json", action="store_true")

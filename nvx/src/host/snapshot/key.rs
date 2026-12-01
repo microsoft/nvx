@@ -14,7 +14,7 @@ use crate::error::{Error, Result};
 use crate::guest_restore;
 use crate::hex::{parse_hex, write_hex};
 use crate::host::config::{DiskCapture, check_setting};
-use crate::host::runtime::{Hypervisor, RuntimeIdentity};
+use crate::host::runtime::{Hypervisor, RuntimeIdentity, SHA256_LEN};
 use crate::host::sandbox::mount::MOUNT_TAG;
 
 mod codec;
@@ -77,28 +77,28 @@ impl Contracts {
 }
 
 /// Returns the SHA-256 digest of `bytes` after `domain`.
-fn digest(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
+fn digest(domain: &[u8], bytes: &[u8]) -> [u8; SHA256_LEN] {
     let mut digest = Sha256::new();
     digest.update(domain);
     digest.update(bytes);
     digest.finalize().into()
 }
 
-/// Declares a 32-byte identity: the domain-separated SHA-256 digest of a canonical encoding.
+/// Declares an identity: the domain-separated SHA-256 digest of a canonical encoding.
 macro_rules! identity {
     ($(#[$attribute:meta])* $name:ident, $what:literal) => {
         $(#[$attribute])*
         #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-        pub struct $name([u8; 32]);
+        pub struct $name([u8; SHA256_LEN]);
 
         impl $name {
             /// Returns the identity whose bytes are `bytes`.
-            pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+            pub const fn from_bytes(bytes: [u8; SHA256_LEN]) -> Self {
                 Self(bytes)
             }
 
             /// Returns the bytes of the identity.
-            pub const fn as_bytes(&self) -> &[u8; 32] {
+            pub const fn as_bytes(&self) -> &[u8; SHA256_LEN] {
                 &self.0
             }
         }

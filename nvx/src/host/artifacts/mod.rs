@@ -78,12 +78,14 @@ pub(crate) fn openvmm_executable() -> &'static str {
 }
 
 /// Resolves a relative path against the current directory, failing with
-/// [`ErrorKind::Unavailable`](crate::ErrorKind::Unavailable).
+/// [`ErrorKind::Unavailable`](crate::ErrorKind::Unavailable) when `std::path::absolute` refuses
+/// it, as it refuses an empty path, or a relative one where the current directory cannot be read.
+/// The error names `path` as Rust's debug formatting quotes it, `cannot resolve "PATH"`, so that
+/// an empty one shows as `""`, and keeps the reason as its source.
 #[cfg(feature = "cli")]
 pub(crate) fn absolute(path: &Path) -> Result<PathBuf> {
-    std::path::absolute(path).map_err(|error| {
-        Error::unavailable(format!("cannot resolve {}", path.display())).with_source(error)
-    })
+    std::path::absolute(path)
+        .map_err(|error| Error::unavailable(format!("cannot resolve {path:?}")).with_source(error))
 }
 
 /// File name of the guest kernel in both layouts.

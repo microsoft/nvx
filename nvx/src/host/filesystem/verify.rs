@@ -328,7 +328,7 @@ impl ExportPlan {
 
     /// Kernel command-line token that tells the guest agent how many bind mounts to expect over
     /// the control channel.
-    pub(crate) fn kernel_token(&self) -> String {
+    pub(in crate::host) fn kernel_token(&self) -> String {
         format!("{MAPS_TOKEN}{}", self.binds.len())
     }
 
@@ -347,7 +347,7 @@ impl ExportPlan {
     /// OpenVMM options that export the plan's directories and files at [`GUEST_EXPORT`], with
     /// their access policies and the owner. A file child carries the `file` flag, so OpenVMM
     /// refuses a directory that replaced the file.
-    pub(crate) fn openvmm_arguments(&self) -> Vec<String> {
+    pub(in crate::host) fn openvmm_arguments(&self) -> Vec<String> {
         let mut arguments = vec!["--mount-aggregate".to_owned(), GUEST_EXPORT.to_owned()];
         for (index, child) in self.children.iter().enumerate() {
             let mode = if child.writable { "rw" } else { "ro" };
@@ -405,7 +405,7 @@ impl PlannedExport {
     /// [`verify`](Self::verify) checks before each start.
     ///
     /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported).
-    pub(crate) fn check(&self, reserved: ReservedTargets<'_>) -> Result<()> {
+    pub(in crate::host) fn check(&self, reserved: ReservedTargets<'_>) -> Result<()> {
         let Self { description, pins } = self;
         description.check(reserved)?;
         let invalid = |reason: String| {
@@ -492,7 +492,7 @@ impl PlannedExport {
     /// object, which shows nothing of the object, fails with [`ErrorKind::Io`](crate::ErrorKind::Io),
     /// with its cause. Run it after [`check`](Self::check), while the VM is stopped, so that no
     /// workload can race with it; OpenVMM checks each child's kind again when it opens it.
-    pub(crate) fn verify(&self) -> Result<()> {
+    pub(in crate::host) fn verify(&self) -> Result<()> {
         let Self { description, pins } = self;
         for bind in description.binds.iter().filter(|bind| bind.read_only) {
             let (child, path) = description.bound(bind)?;

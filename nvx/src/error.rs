@@ -300,6 +300,18 @@ impl Error {
         Self::new(ErrorKind::Io, message)
     }
 
+    /// Creates an error for the host's I/O failure `source`: an [`ErrorKind::Unavailable`] error
+    /// for an unsupported host, and otherwise an [`ErrorKind::Io`] error, retaining `source`.
+    #[cfg(feature = "host")]
+    pub(crate) fn host_io(message: impl Into<String>, source: std::io::Error) -> Self {
+        let error = if source.kind() == std::io::ErrorKind::Unsupported {
+            Self::unavailable(message)
+        } else {
+            Self::io(message)
+        };
+        error.with_source(source)
+    }
+
     /// Creates an [`ErrorKind::Protocol`] error.
     #[cfg(feature = "host")]
     pub(crate) fn protocol(message: impl Into<String>) -> Self {
