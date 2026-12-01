@@ -60,9 +60,10 @@ use crate::protocol::{self, HostMap, WorkloadEnvironment};
 use crate::{ErrorCode, ErrorKind};
 
 /// Starts a provisioned sandbox, as `start` does. A workload of a restored sandbox that does not
-/// exit with status 0 fails the start with an error that names how it ended, or, if
-/// `forward_status`, as `run --restore-snapshot` asks, ends it with [`Exit::Status`] of its
-/// status, as `sandbox run` ends: 128 plus the signal's number for a workload that a signal ends.
+/// exit with status 0 fails the start with an error that names how it ended, as its guest's `EXIT`
+/// names it, such as `signal`, and its status, or, if `forward_status`, as `run --restore-snapshot`
+/// asks, ends it with [`Exit::Status`] of its status, as `sandbox run` ends: 128 plus the signal's
+/// number for a workload that a signal ends.
 pub(crate) fn start(
     state_path: &str,
     artifacts: &Artifacts<'_>,
@@ -595,9 +596,7 @@ fn restore_guest(
                     Ok(ExecEvent::Exit { category, status }) => {
                         break Ok(Err(Exit::error(
                             ErrorCode::Other,
-                            format!(
-                                "the restored workload ended with {category:?} status {status}"
-                            ),
+                            format!("the restored workload ended with {category} status {status}"),
                         )));
                     }
                     Ok(ExecEvent::Rejected { status, category }) => {

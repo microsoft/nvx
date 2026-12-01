@@ -563,12 +563,14 @@ concurrent restores of one snapshot start one at a time. Once the guest is
 ready, it maps the sandbox's shares and runs the workload, whose standard input
 ends at once and whose output the command forwards as it comes, and waits for
 it to exit with status 0 within `--timeout`, as the default workload, `/bin/sh`,
-does at once; any other end fails the start, which ends the VM. The sandbox
-then runs as a started one does, for `sandbox exec` and `sandbox stop`. A start
-journals its launch as a cold start does, so a restore whose command dies
-before the guest is ready never completes, and the next command of the sandbox
-ends its VM. [`run --restore-snapshot`](#run) restores a snapshot once, in a
-sandbox that it removes.
+does at once; any other end fails the start, which ends the VM, with an error
+that names the end as the guest reports it, and its status, such as
+`the restored workload ended with signal status 143` for a workload that
+`SIGTERM` ends. The sandbox then runs as a started one does, for `sandbox exec`
+and `sandbox stop`. A start journals its launch as a cold start does, so a
+restore whose command dies before the guest is ready never completes, and the
+next command of the sandbox ends its VM. [`run --restore-snapshot`](#run)
+restores a snapshot once, in a sandbox that it removes.
 
 A restore that fails before its guest is ready, in `snapshot restore`, a later
 `sandbox start`, or `run --restore-snapshot`, fails with the restore's evidence
