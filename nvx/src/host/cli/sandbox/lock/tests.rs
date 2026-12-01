@@ -239,6 +239,32 @@ fn removal_cleans_owned_temporaries_without_touching_a_neighbour() {
     );
 }
 
+/// A file whose name only resembles that of a staging file of NVX, which NVX never writes, is a
+/// file that NVX does not own: a removal keeps it, and names it among them (microsoft/nvx#2498).
+#[test]
+fn removals_keep_foreign_files_named_like_staging_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = state_dir(&directory);
+    std::fs::write(state.join(CONFIG_NAME), "{}").unwrap();
+    let files = [
+        ".runtime.json.007.tmp",
+        ".launch.json.18446744073709551616.tmp",
+        ".config.json.0123456789ABCDEF0123456789ABCDEF.tmp",
+    ];
+    for name in files {
+        std::fs::write(state.join(name), "keep").unwrap();
+    }
+    let lock = LifecycleLock::acquire(&state, 10.0, false).unwrap();
+    let error = lock.remove(1.0).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::ForeignFiles));
+    let message = error.message().unwrap();
+    for name in files {
+        assert!(message.contains(name), "{message}");
+        assert_eq!(std::fs::read_to_string(state.join(name)).unwrap(), "keep");
+    }
+    assert!(!state.join(CONFIG_NAME).exists());
+}
+
 #[test]
 fn removals_remove_the_state_directory() {
     let directory = tempfile::tempdir().unwrap();
