@@ -52,6 +52,9 @@ options:
   -h, --help  show this help message and exit",
 };
 
+/// The name by which usage errors refer to the operation of the snapshot command.
+const OPERATION: &str = "snapshot_operation";
+
 /// The parser of the restore command.
 const RESTORE_SYNTAX: Syntax = Syntax {
     command: "snapshot restore",
@@ -153,11 +156,16 @@ impl Receiver for RestoreOptions {
 /// Parses a `snapshot` command, and returns it with the arguments that its parser does not
 /// recognize.
 pub(super) fn parse(arguments: &[String]) -> Result<(Command, Vec<String>)> {
-    let (index, mut extras) = Parser::new(&[], &[Spec::one("snapshot_operation")])
+    let (index, mut extras) = Parser::new(&[], &[Spec::one(OPERATION)])
         .split_command(arguments, &mut |_: &'static str, _: Option<&str>| Ok(()))
         .map_err(|stop| Exit::from_stop(stop, &SYNTAX))?;
-    let operation = choice(&arguments[index], &["capture", "restore"])
-        .map_err(|message| Exit::usage(&SYNTAX, ErrorCode::ArgumentInvalid, message))?;
+    let operation = choice(&arguments[index], &["capture", "restore"]).map_err(|message| {
+        Exit::usage(
+            &SYNTAX,
+            ErrorCode::ArgumentInvalid,
+            format!("argument {OPERATION}: {message}"),
+        )
+    })?;
     let arguments = &arguments[index + 1..];
     if operation == "capture" {
         let (options, unrecognized) = capture::parse(arguments)?;
