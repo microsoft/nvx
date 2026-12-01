@@ -290,7 +290,7 @@ FROM kernel AS linux-source-archive
 RUN mkdir -p /out \
     && python3 scripts/nvx.py create-linux-source-archive \
         --config /repo/build/linux/.config \
-        --output /out/nvx-linux-source-6.18.38.tar.gz
+        --output /out/nvx-linux-source-7.3.7.tar.gz
 
 FROM scratch AS artifacts
 COPY --from=kernel /repo/build/vmlinux /vmlinux
@@ -323,4 +323,4 @@ COPY --from=azurelinux-initramfs /tmp/initramfs-azurelinux.cpio.gz /initramfs-az
 COPY --from=azurelinux-initramfs /tmp/initramfs-azurelinux.cpio.gz.packages.json /initramfs-azurelinux.cpio.gz.packages.json
 
 FROM scratch AS linux-source-artifacts
-COPY --from=linux-source-archive /out/nvx-linux-source-6.18.38.tar.gz /nvx-linux-source-6.18.38.tar.gz
+COPY --from=linux-source-archive /out/nvx-linux-source-7.3.7.tar.gz /nvx-linux-source-7.3.7.tar.gz

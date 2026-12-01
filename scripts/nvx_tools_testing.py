@@ -205,13 +205,19 @@ def write_release_fixture(
             "target": GuestRustBuildConstants.TARGET,
         },
         "linux": {
-            "version": "6.18.38",
-            "upstream_url": (
-                "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.38.tar.xz"
-            ),
+            "version": KernelBuildConstants.VERSION,
+            "upstream_url": KernelBuildConstants.URL,
             "upstream_archive_sha256": KernelBuildConstants.SHA256,
-            "source_cache": ".cache/linux/linux-6.18.38",
-            "source_archive": ("build/sources/linux/nvx-linux-source-6.18.38.tar.gz"),
+            "source_cache": (
+                Path(BuildConstants.CACHE_DIRECTORY_NAME)
+                / KernelBuildConstants.SOURCE_DIRECTORY_NAME
+                / KernelBuildConstants.SOURCE_NAME
+            ).as_posix(),
+            "source_archive": (
+                BuildConstants.SOURCE_RELATIVE_DIRECTORY
+                / KernelBuildConstants.SOURCE_DIRECTORY_NAME
+                / KernelBuildConstants.SOURCE_ARCHIVE_NAME
+            ).as_posix(),
             "generated_final_config": "build/vmlinux.config",
             "input_config": "kernel/config-microvm",
             "patches": ["kernel/patches/example.patch"],
@@ -285,7 +291,7 @@ def write_release_fixture(
     )
     kernel_inputs: dict[str, object] = {
         "source": {
-            "version": "6.18.38",
+            "version": KernelBuildConstants.VERSION,
             "patches": [
                 {
                     "path": "kernel/patches/example.patch",

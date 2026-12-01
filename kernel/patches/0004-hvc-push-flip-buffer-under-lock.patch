@@ -15,11 +15,13 @@ input, lost without a trace. A reader that waits for a byte count, such as
 a framed protocol on the tty, then waits forever.
 
 Push the flip buffer before releasing hp->lock, which serializes the
-producers. tty_flip_buffer_push() may be called in atomic context.
+producers. tty_flip_buffer_push() may be called in atomic context. Linux
+7.3's __hvc_poll() is unchanged, and its tty_flip_buffer_push() still
+commits the tail's fill before it queues the flip work.
 
 --- a/drivers/tty/hvc/hvc_console.c
 +++ b/drivers/tty/hvc/hvc_console.c
-@@ -745,15 +745,23 @@
+@@ -745,15 +745,23 @@ static int __hvc_poll(struct hvc_struct *hp, bool may_sleep)
  		tty_wakeup(tty);
  	}
   bail:

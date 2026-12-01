@@ -3,17 +3,20 @@ Subject: [PATCH] tty: hvc: add OpenVMM microVM xe9 console
 
 Add a bidirectional hypervisor console for the OpenVMM microVM profile.
 Output uses I/O port 0xe9 and input availability is polled through 0xea.
+Linux 7.3 has no hvc backend for these ports.
 
 Make hvc0 the preferred console only when the command line names none. The
-console initcall runs after the kernel parses the command line, so a preferred
-console that it added would take the place of the one that the command line
-names: with console=hvc1, the boot virtio-console would register as hvc1
-without becoming the console device, and the xe9 early console, which it
-should replace, would keep printing on the byte channel.
+console initcall runs after the kernel parses the command line, and
+add_preferred_console() makes the console that it adds the preferred one, so
+a preferred console that the initcall added would take the place of the one
+that the command line names: with console=hvc1, the boot virtio-console would
+register as hvc1 without becoming the console device, and the xe9 early
+console, which it should replace, would keep printing on the byte channel.
 
 --- a/drivers/tty/hvc/Kconfig
 +++ b/drivers/tty/hvc/Kconfig
-@@ -62,5 +62,14 @@ config HVC_XEN_FRONTEND
+@@ -68,6 +68,15 @@ config HVC_XEN_FRONTEND
+ 	help
  	  Xen driver for secondary virtual consoles
  
 +config HVC_XE9
@@ -30,7 +33,8 @@ should replace, would keep printing on the byte channel.
  	depends on PPC
 --- a/drivers/tty/hvc/Makefile
 +++ b/drivers/tty/hvc/Makefile
-@@ -8,5 +8,6 @@ obj-$(CONFIG_HVC_DRIVER)	+= hvc_console.o
+@@ -7,6 +7,7 @@ obj-$(CONFIG_HVC_DCC)		+= hvc_dcc.o
+ obj-$(CONFIG_HVC_DRIVER)	+= hvc_console.o
  obj-$(CONFIG_HVC_IRQ)		+= hvc_irq.o
  obj-$(CONFIG_HVC_XEN)		+= hvc_xen.o
 +obj-$(CONFIG_HVC_XE9)		+= hvc_xe9.o

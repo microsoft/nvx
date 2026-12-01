@@ -38,9 +38,9 @@ class BuildConstants:
 
 
 class KernelBuildConstants:
-    VERSION: Final = "6.18.38"
-    URL: Final = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.38.tar.xz"
-    SHA256: Final = "ac26e508abd56e9f8b89872b6e10c49fc823bcc70d8068a5d8504c1a7c4ff045"
+    VERSION: Final = "7.3.7"
+    URL: Final = "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.7.tar.xz"
+    SHA256: Final = "c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d"
     WORK_DIRECTORY_NAME: Final = "linux"
     SOURCE_DIRECTORY_NAME: Final = "linux"
     SOURCE_NAME: Final = f"linux-{VERSION}"

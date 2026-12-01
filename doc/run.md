@@ -1070,7 +1070,7 @@ executions that nvx-init runs. Before any other check, it requires:
 - empty inheritable, permitted, effective, bounding, and ambient capability
   sets and `NoNewPrivs: 1`;
 - mount, PID, and UTS namespaces other than the guest's initial ones, whose
-  inode numbers Linux 6.18 fixes in its UAPI, with the workload as PID 1 of its
+  inode numbers Linux 7.3 fixes in its UAPI, with the workload as PID 1 of its
   PID namespace and the `--hostname` value as its host name;
 - exactly one mount at each of `/`, `/proc`, `/sys`, `/dev`, `/dev/pts`, and
   `/dev/shm`, none of which propagates to another namespace: an overlay root

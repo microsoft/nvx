@@ -4,7 +4,7 @@ set -eu
 # The fixed workload identity, as the four real, effective, saved, and
 # file-system IDs that /proc/self/status lists.
 workload_ids="65534 65534 65534 65534"
-# Linux 6.18 fixes the inode numbers of the initial namespaces in its UAPI
+# Linux 7.3 fixes the inode numbers of the initial namespaces in its UAPI
 # (enum init_ns_ino in linux/nsfs.h). The agent runs in the initial mount,
 # PID, and UTS namespaces, so a workload namespace with another number is
 # private.
