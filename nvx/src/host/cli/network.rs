@@ -49,11 +49,8 @@ pub(super) struct NativeRules {
 
 impl NetworkOptions {
     /// Takes `value` for the network option `name`, checking the choices of those that have
-    /// them, as a parser's [`Receiver`](super::args::Receiver) does.
-    ///
-    /// # Panics
-    ///
-    /// If `name` is not a network option, which the parsers never pass.
+    /// them, as a parser's [`Receiver`](super::args::Receiver) does. Fails if `name` is not a
+    /// network option, which the parsers never pass.
     pub(super) fn take(&mut self, name: &str, value: &str) -> std::result::Result<(), String> {
         let text = || value.to_owned();
         match name {
@@ -67,7 +64,7 @@ impl NetworkOptions {
             "--host-loopback" => self.host_loopback = Some(choice(value, &ACCESS)?),
             "--network-proxy" => self.network_proxy = Some(text()),
             "--host-loopback-forward" => self.host_loopback_forward.push(text()),
-            _ => unreachable!("the parsers pass only their options"),
+            _ => return Err(format!("{name} is not a network option")),
         }
         Ok(())
     }
@@ -116,3 +113,6 @@ impl NetworkOptions {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;
