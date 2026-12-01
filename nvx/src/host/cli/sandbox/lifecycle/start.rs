@@ -39,7 +39,7 @@ use crate::host::cli::session::{ExecRequest, ExecResult, Session, closes};
 use crate::host::cli::shell::format_command;
 use crate::host::cli::snapshots::Store;
 use crate::host::cli::store::{self, StateFile};
-use crate::host::cli::{Exit, Result, io_error, output, random_bytes};
+use crate::host::cli::{Exit, Result, io_error, output, random_bytes, warn};
 use crate::host::config::{COMMAND_LINE_BUDGET, RootConfig, UpperConfig, VmConfig};
 use crate::host::platform;
 use crate::host::process::{KILL_TIMEOUT, Process};
@@ -324,9 +324,7 @@ fn launch_locked(
                     if !matches!(error, Exit::Interrupted) {
                         match session.stop(timeout) {
                             Ok(()) => stopping = true,
-                            Err(error) => output::print_stderr(&format!(
-                                "warning: startup guest shutdown failed: {error}"
-                            )),
+                            Err(error) => warn(&format!("startup guest shutdown failed: {error}")),
                         }
                     }
                 })
@@ -937,7 +935,7 @@ pub(crate) fn run(
             && !matches!(error, Exit::Interrupted)
         {
             end_line();
-            output::print_stderr(&format!("warning: managed guest shutdown failed: {error}"));
+            warn(&format!("managed guest shutdown failed: {error}"));
         }
         if !started {
             let report = stopped.report.map_err(error_with_cause)?;
@@ -946,14 +944,14 @@ pub(crate) fn run(
             }
         } else if executed.is_ok() && !self_exited {
             end_line();
-            output::print_stderr("warning: OpenVMM was forcibly terminated after the run");
+            warn("OpenVMM was forcibly terminated after the run");
         }
         executed.map(Some)
     })();
     if cleanup && let Err(error) = remove_vm_directory(&dir) {
         end_line();
-        output::print_stderr(&format!(
-            "warning: cannot remove the temporary VM directory {}: {error}",
+        warn(&format!(
+            "cannot remove the temporary VM directory {}: {error}",
             dir.path().display()
         ));
     }

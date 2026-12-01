@@ -65,7 +65,7 @@ use super::session::{AttachmentCancellation, Session};
 use super::shell::format_command;
 use super::snapshots::{self, Name};
 use super::store;
-use super::{Exit, Result, check_interrupt, output};
+use super::{Exit, Result, check_interrupt, one_line, output};
 use crate::ErrorCode;
 use crate::hex::hex;
 use crate::host::artifacts::compatibility::compatibility;
@@ -1119,12 +1119,7 @@ fn run_cold(
         }
         let status = finish_foreground(&mut output, status)?;
         if let Err(error) = stopped.report {
-            output::print_stderr(&format!(
-                "error[io]: {}",
-                error_with_cause(error)
-                    .message()
-                    .unwrap_or("cannot read VM outcome")
-            ));
+            error_with_cause(error).report();
         }
         if status != 0
             && let Some(guidance) = cpu_profile::guidance(
@@ -1140,10 +1135,10 @@ fn run_cold(
         Err(Exit::Status(status))
     })();
     if cleanup && let Err(error) = remove_vm_directory(&vm_dir) {
-        output::print_stderr(&format!(
+        output::print_stderr(&one_line(&format!(
             "cannot remove the temporary VM directory {}: {error}",
             vm_dir.path().display()
-        ));
+        )));
         if result.is_ok() || matches!(result, Err(Exit::Status(0))) {
             return Err(error);
         }

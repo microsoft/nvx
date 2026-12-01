@@ -36,8 +36,8 @@
 //! name, such as `nvx run`, with one of the `argument-*` codes, and exit with status 2, as
 //! `argparse` does. Help prints the usage and every option of the parser, and exits with status 0.
 //! Each error is one line: a line break in a value that its message names, such as a path, prints
-//! as `\n` or `\r`. A warning names a failure that does not end the command by its message, in
-//! which a line break prints so too, as in
+//! as `\n` or `\r`. So is each warning, `warning: MESSAGE`, as when it names a failure that does
+//! not end the command by its message, as in
 //! `warning: managed guest shutdown failed: managed control endpoint closed`. Ctrl-C prints
 //! `Interrupted` and exits with status 130. Text ends its lines as Python's `print` ends them:
 //! `\r\n` on Windows, and `\n` elsewhere.
@@ -310,6 +310,13 @@ fn one_line(message: &str) -> Cow<'_, str> {
     } else {
         Cow::Borrowed(message)
     }
+}
+
+/// Prints the warning `message` on standard error as `warning: MESSAGE`, on one line, as
+/// [`one_line`] writes it, so that a path that the warning names cannot split it into lines that
+/// read as errors.
+fn warn(message: &str) {
+    output::print_stderr(&format!("warning: {}", one_line(message)));
 }
 
 /// The result of a command.
