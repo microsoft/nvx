@@ -146,6 +146,7 @@ fn provision_refuses_a_distro_layer_that_every_start_refuses() {
         ram_upper_percent: None,
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: None,
         export: None,
         network: None,
     };

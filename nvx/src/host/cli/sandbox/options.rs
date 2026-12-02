@@ -58,6 +58,10 @@ options:
   --workload-user UID:GID
                         fixed non-root workload identity (default:
                         65534:65534)
+  --workload-snapshots   enable workload checkpoints (provision only)
+  --workload-snapshot-hook COMMAND
+                        required repair command for workload snapshots;
+                        --workload-snapshot-hook= explicitly selects no hook
   --memory-mib MEMORY_MIB
   --processors {1,2,4,8}
                         the microVM processor count of run and provision
@@ -172,7 +176,7 @@ pub(in crate::host::cli) fn mount_owner(value: &str) -> std::result::Result<Moun
 
 /// The options of `nvx sandbox`, which parse with the defaults of the former
 /// `nvx.py sandbox`.
-pub(in crate::host::cli) const OPTIONS: [Spec; 39] = [
+pub(in crate::host::cli) const OPTIONS: [Spec; 41] = [
     Spec::one("--layer"),
     Spec::one("--layer-format"),
     Spec::one("--scratch"),
@@ -183,6 +187,8 @@ pub(in crate::host::cli) const OPTIONS: [Spec; 39] = [
     Spec::one("--arg"),
     Spec::one("--hostname"),
     Spec::one("--workload-user"),
+    Spec::flag("--workload-snapshots"),
+    Spec::one("--workload-snapshot-hook"),
     Spec::one("--memory-mib"),
     Spec::one("--processors"),
     Spec::one("--timeout"),
@@ -239,6 +245,10 @@ pub(crate) struct Options {
     pub(crate) hostname: String,
     /// `--workload-user`.
     pub(crate) workload_user: (u32, u32),
+    /// The provision-only capture opt-in.
+    pub(crate) workload_snapshots: bool,
+    /// The required repair command; an explicit empty command is distinct from omission.
+    pub(crate) workload_snapshot_hook: Option<String>,
     /// `--memory-mib`, 256 by default.
     pub(crate) memory_mib: u64,
     /// `--processors`, if given, which [`processors`] accepts; a launch boots 1 processor without
@@ -294,6 +304,8 @@ impl Default for Options {
             args: Vec::new(),
             hostname: DEFAULT_HOSTNAME.to_owned(),
             workload_user: DEFAULT_WORKLOAD_IDENTITY,
+            workload_snapshots: false,
+            workload_snapshot_hook: None,
             memory_mib: 256,
             processors: None,
             timeout: 60.0,
@@ -359,6 +371,8 @@ impl Receiver for Options {
                 self.workload_user =
                     parse_workload_identity(&text()).map_err(|error| error.message().to_owned())?;
             }
+            "--workload-snapshots" => self.workload_snapshots = true,
+            "--workload-snapshot-hook" => self.workload_snapshot_hook = Some(text()),
             "--memory-mib" => self.memory_mib = integer(&text(), 1..=MAX_MEMORY_MIB)?,
             "--processors" => self.processors = Some(processors(&text())?),
             "--timeout" => self.timeout = seconds(&text())?,

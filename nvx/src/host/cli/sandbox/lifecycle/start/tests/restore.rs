@@ -783,6 +783,7 @@ fn deprovision_removes_a_restored_sandboxs_view_only_under_its_snapshots_lock() 
         ram_upper_percent: None,
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: None,
         export: None,
         network: None,
     };
@@ -832,6 +833,7 @@ fn deprovision_removes_a_restored_sandbox_from_inside_its_view() {
         ram_upper_percent: None,
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: None,
         export: None,
         network: None,
     };
@@ -920,6 +922,7 @@ fn a_restored_start_refuses_a_share_of_its_snapshot_store() {
         ram_upper_percent: None,
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: None,
         export: export.as_ref(),
         network: None,
     };
@@ -1042,7 +1045,7 @@ fn snapshot_restore_records_its_source_and_starts_a_restore_of_it() {
     );
     let record = read_config(&state.join(CONFIG_NAME)).unwrap();
     assert_eq!(record["source_snapshot"], "source");
-    assert_eq!(record["workload"], json!(workload));
+    assert_eq!(record["source_workload"], json!(workload));
     assert_eq!(
         Config::new(record).unwrap().source().unwrap(),
         Some(Source {

@@ -1438,6 +1438,32 @@ fn failed_start(root: &Root) {
     operate(root, "deprovision", "state", &[]).assert_silent_success();
 }
 
+#[test]
+fn first_start_reports_missing_freezer_and_leaves_no_runtime() {
+    let root = Root::new();
+    root.write("distro.erofs", "d".repeat(4096));
+    root.write("scratch.ext4", "s".repeat(4096));
+    root.nvx(&provision(
+        "{root/state}",
+        &[
+            "--workload-snapshots",
+            "--workload-snapshot-hook=",
+            "--cmdline",
+            "fake_exit_during_attach=60",
+        ],
+    ))
+    .assert_silent_success();
+    let outcome = operate(&root, "start", "state", &["--timeout", "5"]);
+    assert_refused(
+        &root,
+        &outcome,
+        "exited",
+        &["workload snapshots require an available guest cgroup v2 freezer"],
+    );
+    assert_eq!(entries(&root.below("state")), STOPPED);
+    operate(&root, "deprovision", "state", &[]).assert_silent_success();
+}
+
 /// A start without the OpenVMM of the root fails before it changes anything, and deprovision,
 /// which needs no OpenVMM, removes the sandbox.
 fn start_without_openvmm(root: &Root) {

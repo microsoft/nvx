@@ -38,6 +38,7 @@ use crate::host::sandbox::mount::{MOUNT_TAG, plan_mounts, validate_mounts};
 use crate::host::sandbox::options::{SandboxOperation, SandboxOptions, sandbox_mounts};
 use crate::protocol::export::{EXPORT_DIRECTORY, ExportMode};
 use crate::protocol::root::RootUpper;
+use crate::protocol::workload_snapshot::WorkloadSnapshotConfig;
 
 use self::lifecycle::ProvisionConfig;
 #[cfg(windows)]
@@ -212,6 +213,7 @@ pub(super) fn restore_once(root: Option<&str>, options: Options, source: Source)
 /// Runs the operation of `options`, recording `source` with the sandbox that it provisions.
 fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Result {
     let operation = options.operation;
+    check_workload_snapshot_options(&options)?;
     if !matches!(
         operation,
         SandboxOperation::Run | SandboxOperation::Provision
@@ -350,7 +352,16 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
         // `provision` records its binding, which `start` checks without reading the layer again.
         let binding = DistroBinding::verify(&layer)?;
         // The network's policy is checked before anything launches or is recorded.
-        sandbox_network(&options.network, &rules)?;
+        let resolved_network = sandbox_network(&options.network, &rules)?;
+        if options.workload_snapshots {
+            resolved_network
+                .as_ref()
+                .map(|network| {
+                    crate::host::snapshot::CapturedNetworkPolicy::from_policy(&network.policy)
+                })
+                .transpose()
+                .map_err(error_with_cause)?;
+        }
         let network = NetworkRecord::new(&options.network, &rules);
         Some((layer, scratch, export, binding, network))
     } else {
@@ -488,9 +499,65 @@ fn recorded<'a>(
         ram_upper_percent: options.ram_upper_percent,
         hostname: &options.hostname,
         workload_identity: options.workload_user,
+        workload_snapshot_hook: options.workload_snapshot_hook.as_deref(),
         export,
         network,
     }
+}
+
+fn check_workload_snapshot_options(options: &Options) -> Result {
+    let refused = |message: &str| Exit::error(ErrorCode::Unsupported, message);
+    if (options.workload_snapshots || options.workload_snapshot_hook.is_some())
+        && options.operation != SandboxOperation::Provision
+    {
+        return Err(refused(
+            "--workload-snapshots and --workload-snapshot-hook are only valid for sandbox provision",
+        ));
+    }
+    match (options.workload_snapshots, &options.workload_snapshot_hook) {
+        (true, None) => {
+            return Err(refused(
+                "--workload-snapshots requires --workload-snapshot-hook (an empty command is allowed)",
+            ));
+        }
+        (false, Some(_)) => {
+            return Err(refused(
+                "--workload-snapshot-hook requires --workload-snapshots",
+            ));
+        }
+        _ => {}
+    }
+    WorkloadSnapshotConfig {
+        enabled: options.workload_snapshots,
+        hook: options.workload_snapshot_hook.clone(),
+    }
+    .tokens()
+    .map_err(|error| refused(error.into_message().as_str()))?;
+    if options.workload_snapshots {
+        for (blocked, message) in [
+            (
+                options.network.network_ingress == Some("allow"),
+                "workload snapshots refuse --network-ingress allow",
+            ),
+            (
+                options.network.host_loopback == Some("allow"),
+                "workload snapshots refuse --host-loopback allow",
+            ),
+            (
+                !options.network.host_loopback_forward.is_empty(),
+                "workload snapshots refuse --host-loopback-forward",
+            ),
+            (
+                !options.mounts.is_empty(),
+                "workload snapshots do not support host shares",
+            ),
+        ] {
+            if blocked {
+                return Err(refused(message));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Refuses a share of the sandbox's own files: one whose host path equals, contains, or lies

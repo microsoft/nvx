@@ -396,6 +396,16 @@ pub(crate) fn exited_during_startup(
     restore: Option<&RestoreError>,
     log: &Path,
 ) -> Exit {
+    if report.as_ref().is_some_and(|report| {
+        report.category.as_deref() == Some("guest-exit")
+            && report.status_code == Some(i64::from(protocol::status::WORKLOAD_FREEZER_UNAVAILABLE))
+    }) {
+        return Exit::error(
+            ErrorCode::Exited,
+            "workload snapshots require an available guest cgroup v2 freezer \
+             (guest-exit status 60)",
+        );
+    }
     let guest_ended = report
         .as_ref()
         .and_then(|report| report.category.as_deref())
@@ -1100,6 +1110,12 @@ fn check_command_line(config: &Config, vm: &VmConfig) -> Result {
         .as_ref()
         .map_or(0, |plan| export_tokens(plan).len());
     if line.len() + shares + 1 > COMMAND_LINE_BUDGET {
+        if config.workload().is_some() {
+            return Err(refused(&format!(
+                "sandbox kernel command line exceeds its {COMMAND_LINE_BUDGET}-byte x86 budget; \
+                 shorten --workload-snapshot-hook or the other kernel parameters"
+            )));
+        }
         return Err(refused(&format!(
             "sandbox kernel command line exceeds its {COMMAND_LINE_BUDGET}-byte x86 budget; use \
              shorter arguments and kernel parameters"

@@ -58,6 +58,7 @@ fn run_checks_again_that_its_shares_do_not_overlap() {
         ram_upper_percent: None,
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: None,
         export: export.as_ref(),
         network: None,
     };
@@ -128,6 +129,7 @@ fn starts_check_the_kernel_command_line_that_they_launch() {
             ram_upper_percent: None,
             hostname: DEFAULT_HOSTNAME,
             workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+            workload_snapshot_hook: None,
             export,
             network: None,
         };

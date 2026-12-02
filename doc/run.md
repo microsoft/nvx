@@ -1891,6 +1891,27 @@ boots its guest; a sandbox provisioned without it boots with 1. A sandbox that
 online. `start` takes no `--processors` of its own, so changing a sandbox's
 processors means deprovisioning it and provisioning it again.
 
+`sandbox provision --workload-snapshots --workload-snapshot-hook=COMMAND`
+opts a cold-booted sandbox into workload checkpoints. The hook option is
+required; `--workload-snapshot-hook=` explicitly selects no command. A
+nonempty command runs as `/bin/sh -c COMMAND` in the captured workload root
+with the workload identity and dropped privileges, outside the frozen
+workload cgroup, with a 10-second deadline. It repairs runtime randomness
+before a restored clone thaws; the image must supply `/bin/sh`. The command
+is hex-encoded in the kernel command line, whose complete rendered tokens
+must fit the 1,024-byte budget, so the usable hook length is smaller than the
+codec's 512-byte limit. Do not put secrets in kernel command-line hooks.
+Only `sandbox provision` accepts these two options, not `sandbox run` or
+`snapshot restore`.
+
+The opt-in refuses host shares, ingress, explicit `--host-loopback allow`,
+loopback forwards, and the image's own machine ID. Egress, including
+`--network-egress allow` and the default outbound-only host-loopback posture,
+remains available. Provision records the random nonzero storage generation
+and verified lower binding without booting a probe. At the first start,
+the guest must establish a private cgroup v2 freezer before admitting any
+workload.
+
 Lifecycle transitions fail closed: `start` rejects a sandbox that is already
 running; `exec` and `stop` require a live OpenVMM process; and `deprovision`
 refuses to remove a running sandbox or unknown files. The state directory is

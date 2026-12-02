@@ -8,6 +8,131 @@ use crate::host::sandbox::mount::PolicyKind;
 use crate::host::sandbox::options::PolicyPathOption;
 
 #[test]
+fn workload_snapshot_options_are_provision_only_and_require_an_explicit_hook() {
+    let default = parse(&[]).unwrap().0;
+    assert!(!default.workload_snapshots);
+    assert_eq!(default.workload_snapshot_hook, None);
+    for operation in ["run", "start", "exec", "stop", "deprovision"] {
+        for flags in [
+            vec!["--workload-snapshots"],
+            vec!["--workload-snapshot-hook="],
+        ] {
+            let arguments: Vec<_> = std::iter::once(operation)
+                .chain(flags)
+                .map(str::to_owned)
+                .collect();
+            let options = parse(&arguments).unwrap().0;
+            let error = run(None, options).unwrap_err();
+            assert!(
+                error
+                    .message()
+                    .unwrap()
+                    .contains("only valid for sandbox provision")
+            );
+        }
+    }
+    for (flags, problem) in [
+        (
+            vec!["--workload-snapshots"],
+            "requires --workload-snapshot-hook",
+        ),
+        (
+            vec!["--workload-snapshot-hook="],
+            "requires --workload-snapshots",
+        ),
+    ] {
+        let arguments: Vec<_> = std::iter::once("provision")
+            .chain(flags)
+            .map(str::to_owned)
+            .collect();
+        let error = run(None, parse(&arguments).unwrap().0).unwrap_err();
+        assert!(error.message().unwrap().contains(problem));
+    }
+    for hook in ["", "printf 'repair a runtime'; echo λ"] {
+        let options = parse(&[
+            "provision".to_owned(),
+            "--workload-snapshots".to_owned(),
+            format!("--workload-snapshot-hook={hook}"),
+        ])
+        .unwrap()
+        .0;
+        check_workload_snapshot_options(&options).unwrap();
+        assert_eq!(options.workload_snapshot_hook.as_deref(), Some(hook));
+    }
+}
+
+#[test]
+fn workload_provision_refuses_live_attachments_before_creating_state() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = directory.path().join("state");
+    for (flags, problem) in [
+        (
+            vec!["--network-ingress", "allow"],
+            "--network-ingress allow",
+        ),
+        (vec!["--host-loopback", "allow"], "--host-loopback allow"),
+        (
+            vec!["--host-loopback-forward", "tcp:8080:80"],
+            "--host-loopback-forward",
+        ),
+        (
+            vec!["--mount", "/work,missing"],
+            "do not support host shares",
+        ),
+    ] {
+        let mut arguments = vec![
+            "provision".to_owned(),
+            "--workload-snapshots".to_owned(),
+            "--workload-snapshot-hook=".to_owned(),
+            "--state-dir".to_owned(),
+            state.to_str().unwrap().to_owned(),
+        ];
+        arguments.extend(flags.into_iter().map(str::to_owned));
+        let error = run(None, parse(&arguments).unwrap().0).unwrap_err();
+        assert!(error.message().unwrap().contains(problem), "{error}");
+        assert!(!state.exists());
+    }
+}
+
+#[test]
+fn workload_provision_checks_the_hex_hook_in_the_full_command_line_before_state() {
+    let directory = tempfile::tempdir().unwrap();
+    let image = directory.path().join("distro.erofs");
+    std::fs::write(&image, vec![0; 512]).unwrap();
+    let state = directory.path().join("state");
+    let arguments = |hook: &str| {
+        vec![
+            "provision".to_owned(),
+            "--state-dir".to_owned(),
+            state.to_str().unwrap().to_owned(),
+            "--layer".to_owned(),
+            format!(
+                "distro,{},11111111-1111-1111-1111-111111111111",
+                image.display()
+            ),
+            "--upper".to_owned(),
+            "ram".to_owned(),
+            "--workload-snapshots".to_owned(),
+            format!("--workload-snapshot-hook={hook}"),
+        ]
+    };
+    let error = run(None, parse(&arguments(&"x".repeat(512))).unwrap().0).unwrap_err();
+    assert!(
+        error
+            .message()
+            .unwrap()
+            .contains("--workload-snapshot-hook")
+    );
+    assert!(error.message().unwrap().contains("1024"));
+    assert!(!state.exists());
+    // The image's machine ID cannot be injected into the generated, clone-safe view.
+    let mut invalid_view = arguments("");
+    invalid_view.extend(["--cmdline".to_owned(), "nvx_machine_id=image".to_owned()]);
+    assert!(run(None, parse(&invalid_view).unwrap().0).is_err());
+    assert!(!state.exists());
+}
+
+#[test]
 fn exec_wait_defaults_to_sixty_seconds_and_uses_timeout_number_rules() {
     assert_eq!(parse(&["exec".to_owned()]).unwrap().0.wait, 60.0);
     let (options, unknown) =

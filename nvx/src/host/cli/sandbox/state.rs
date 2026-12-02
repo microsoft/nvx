@@ -62,9 +62,14 @@ use crate::host::sandbox::layer::{LayerRole, SandboxLayer};
 use crate::host::sandbox::mount::{HostQueries, check_distinct_export_roots, os_error};
 use crate::host::sandbox::scratch::ScratchBinding;
 use crate::host::sandbox::{DEFAULT_ENTRYPOINT, has_kernel_separator, require_file};
+use crate::host::snapshot::{
+    CapturedNetworkPolicy, ScratchRestoreMode, SnapshotTier, StorageGenerationId,
+    WorkloadProjection, WorkloadRoot, WorkloadUpper,
+};
 use crate::net::is_valid_hostname;
 use crate::protocol::root::{Journal, OverlayMode, RAM_UPPER_CAPS, RootImage};
 use crate::protocol::view::{MachineIdMode, View};
+use crate::protocol::workload_snapshot::WorkloadSnapshotConfig;
 use crate::uuid::Uuid;
 
 #[cfg(test)]
@@ -432,7 +437,7 @@ pub(super) fn serialize_launch(
     source: Option<&Source>,
 ) -> Result<String> {
     let (workload_uid, workload_gid) = config.workload_identity;
-    let record = Config {
+    let mut record = Config {
         format: CONFIG_FORMAT,
         image: distro.image.clone(),
         upper: match scratch {
@@ -462,8 +467,16 @@ pub(super) fn serialize_launch(
         source_store: source
             .map(|source| path_string(&source.store))
             .transpose()?,
-        workload: source.map(|source| source.workload.clone()),
+        source_workload: source.map(|source| source.workload.clone()),
+        workload: None,
     };
+    if let Some(hook) = config.workload_snapshot_hook {
+        record.workload = Some(WorkloadConfig {
+            tier: SnapshotTier::WorkloadStart,
+            generation_id: StorageGenerationId::random().map_err(super::error_with_cause)?,
+            projection: record.workload_projection(hook)?,
+        });
+    }
     record.check()?;
     record
         .vm_config()?
@@ -533,9 +546,20 @@ pub(super) struct Config {
     /// The store of the snapshot of a restored sandbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_store: Option<String>,
-    /// The workload that each restore of a restored sandbox runs.
+    /// The workload that each platform restore runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    workload: Option<Vec<String>>,
+    source_workload: Option<Vec<String>>,
+    /// The opt-in and immutable captured settings, absent for ordinary sandboxes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workload: Option<WorkloadConfig>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WorkloadConfig {
+    pub(super) tier: SnapshotTier,
+    pub(super) generation_id: StorageGenerationId,
+    pub(super) projection: WorkloadProjection,
 }
 
 impl Config {
@@ -544,7 +568,11 @@ impl Config {
     /// A configuration that records only part of a source, a store that is not absolute, or an
     /// empty workload fails as `sandbox configuration is malformed`.
     pub(super) fn source(&self) -> Result<Option<Source>> {
-        match (&self.source_snapshot, &self.source_store, &self.workload) {
+        match (
+            &self.source_snapshot,
+            &self.source_store,
+            &self.source_workload,
+        ) {
             (None, None, None) => Ok(None),
             (Some(snapshot), Some(store), Some(workload))
                 if Path::new(store).is_absolute() && !workload.is_empty() =>
@@ -643,6 +671,17 @@ impl Config {
     /// profile that `--cpu-profile` refuses, or a recorded processor count other than 1, 2, 4, or
     /// 8, which `--processors` refuses, makes the configuration malformed too.
     pub(super) fn check(&self) -> Result {
+        if let Some(workload) = &self.workload {
+            workload
+                .projection
+                .check()
+                .map_err(super::error_with_cause)?;
+            if workload.tier != SnapshotTier::WorkloadStart
+                || workload.projection != self.workload_projection(&workload.projection.hook)?
+            {
+                return Err(malformed());
+            }
+        }
         if let Upper::Ram { max_memory_percent } = &self.upper
             && !RAM_UPPER_CAPS.contains(max_memory_percent)
         {
@@ -715,6 +754,50 @@ impl Config {
         &self.distro_binding
     }
 
+    pub(super) fn workload(&self) -> Option<&WorkloadConfig> {
+        self.workload.as_ref()
+    }
+
+    fn workload_projection(&self, hook: &str) -> Result<WorkloadProjection> {
+        if self.export.is_some() {
+            return Err(Exit::error(
+                ErrorCode::Unsupported,
+                "workload snapshots do not support host shares",
+            ));
+        }
+        let network = self
+            .network
+            .as_ref()
+            .map(|network| {
+                CapturedNetworkPolicy::from_policy(&network.config()?.policy)
+                    .map_err(super::error_with_cause)
+            })
+            .transpose()?;
+        Ok(WorkloadProjection {
+            lower: self
+                .distro_binding
+                .snapshot_record(&self.distro())
+                .map_err(super::error_with_cause)?,
+            root: WorkloadRoot {
+                upper: match self.upper {
+                    Upper::Ram { max_memory_percent } => WorkloadUpper::Ram { max_memory_percent },
+                    Upper::Scratch { .. } => WorkloadUpper::Scratch {
+                        journal: true,
+                        restore_mode: ScratchRestoreMode::PrivateCopy,
+                    },
+                },
+                trust_lowers: true,
+                gpt_first_partition_bound: None,
+            },
+            hostname: self.hostname.as_bytes().to_vec(),
+            uid: self.workload_uid,
+            gid: self.workload_gid,
+            workload_snapshots: true,
+            hook: hook.to_owned(),
+            network,
+        })
+    }
+
     /// Reads the binding of the scratch image that the configuration records, which `start`
     /// checks and claims, or `None` for an upper in RAM, whose configuration records `null`.
     ///
@@ -749,6 +832,18 @@ impl Config {
         };
         let (uid, gid) = self.workload_identity();
         let mut command_line = format!("nvx_sandbox=1 nvx_mode=managed nvx_identity={uid}:{gid}");
+        if let Some(workload) = &self.workload {
+            for token in (WorkloadSnapshotConfig {
+                enabled: true,
+                hook: Some(workload.projection.hook.clone()),
+            })
+            .tokens()
+            .map_err(|error| Exit::error(ErrorCode::Unsupported, error.into_message()))?
+            {
+                command_line.push(' ');
+                command_line.push_str(&token);
+            }
+        }
         if !self.cmdline.is_empty() {
             command_line.push(' ');
             command_line.push_str(&self.cmdline);

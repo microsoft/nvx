@@ -5,6 +5,69 @@ use crate::host::sandbox::layer::LayerRole;
 use crate::host::sandbox::mount::{MountKind, MountOwner, MountPolicy, SandboxMount, plan_mounts};
 use crate::host::sandbox::{DEFAULT_HOSTNAME, DEFAULT_WORKLOAD_IDENTITY};
 
+#[test]
+fn workload_config_round_trips_generation_hook_binding_and_allowed_egress() {
+    let directory = tempfile::tempdir().unwrap();
+    let image = directory.path().join("distro.erofs");
+    std::fs::write(&image, vec![0; 512]).unwrap();
+    let layer = SandboxLayer::new(
+        LayerRole::Distro,
+        image.to_str().unwrap(),
+        "11111111-1111-1111-1111-111111111111",
+    );
+    let distro = RecordedDistro::new(&layer, DistroBinding::verify(&layer).unwrap()).unwrap();
+    let mut network = NetworkOptions::default();
+    for (name, value) in [
+        ("--net", "10.0.0.2/24"),
+        ("--network-profile", "portable"),
+        ("--network-egress", "allow"),
+    ] {
+        network.take(name, value).unwrap();
+    }
+    let rules = network.egress_rules().unwrap();
+    let network = NetworkRecord::new(&network, &rules);
+    for hook in [None, Some(""), Some("echo 'repair λ'")] {
+        let options = ProvisionConfig {
+            hypervisor: "kvm",
+            cpu_profile: None,
+            processors: None,
+            memory_mib: 256,
+            cmdline: "",
+            ram_upper_percent: None,
+            hostname: DEFAULT_HOSTNAME,
+            workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+            workload_snapshot_hook: hook,
+            export: None,
+            network: network.as_ref(),
+        };
+        let text = serialize_launch(&distro, None, &options, None).unwrap();
+        let object: Object = serde_json::from_str(&text).unwrap();
+        assert_eq!(object["format"], 10);
+        assert_eq!(object.contains_key("workload"), hook.is_some());
+        let config = Config::new(object.clone()).unwrap();
+        config.check().unwrap();
+        let line = config.vm_config().unwrap().kernel_command_line().unwrap();
+        let parsed = WorkloadSnapshotConfig::parse(line.as_bytes()).unwrap();
+        assert_eq!(parsed.enabled, hook.is_some());
+        assert_eq!(parsed.hook.as_deref(), hook);
+        if let Some(record) = config.workload() {
+            assert_ne!(record.generation_id.as_bytes(), &[0; 16]);
+            assert_eq!(record.tier, SnapshotTier::WorkloadStart);
+            assert!(record.projection.network.as_ref().unwrap().allow_egress);
+            assert_eq!(
+                record.projection.network.as_ref().unwrap().host_loopback,
+                crate::host::snapshot::CapturedHostLoopback::Outbound,
+            );
+            assert_eq!(record.projection.lower.path, image);
+            for field in ["tier", "generation_id", "projection"] {
+                let mut damaged = object.clone();
+                damaged["workload"].as_object_mut().unwrap().remove(field);
+                assert!(Config::new(damaged).is_err(), "{field}");
+            }
+        }
+    }
+}
+
 /// A configuration records the export's description, its paths alone, under `export`, and its
 /// pins beside it under `export_pins`, and reads both back. Each start's check, which comes before
 /// the VM's configuration takes the description, refuses a pin that names another object now, as
@@ -46,6 +109,7 @@ fn records_keep_the_export_with_its_pins_and_starts_refuse_changed_pins() {
         ram_upper_percent: None,
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: None,
         export: Some(&export),
         network: None,
     };
@@ -117,6 +181,7 @@ fn restored_sandbox_records_round_trip_only_their_own_source() {
         ram_upper_percent: None,
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: None,
         export: None,
         network: None,
     };
@@ -128,7 +193,7 @@ fn restored_sandbox_records_round_trip_only_their_own_source() {
         });
         let text = serialize_launch(&distro, None, &options, source.as_ref()).unwrap();
         let object: Object = serde_json::from_str(&text).unwrap();
-        for key in ["source_snapshot", "source_store", "workload"] {
+        for key in ["source_snapshot", "source_store", "source_workload"] {
             assert_eq!(object.contains_key(key), name.is_some(), "{key}");
         }
         assert_eq!(
@@ -145,8 +210,8 @@ fn restored_sandbox_records_round_trip_only_their_own_source() {
             ("source_snapshot", None),
             ("source_store", None),
             ("source_store", Some(json!("relative"))),
-            ("workload", None),
-            ("workload", Some(json!([]))),
+            ("source_workload", None),
+            ("source_workload", Some(json!([]))),
         ] {
             let mut malformed = object.clone();
             match value {
@@ -186,6 +251,7 @@ fn records_keep_the_cpu_profile_that_their_starts_request() {
         ram_upper_percent: None,
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: None,
         export: None,
         network: None,
     };
@@ -248,6 +314,7 @@ fn records_keep_the_processors_with_which_their_cold_starts_boot() {
         ram_upper_percent: None,
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: None,
         export: None,
         network: None,
     };
@@ -318,6 +385,7 @@ fn starts_refuse_a_recorded_cpu_profile_that_no_built_in_profile_has() {
         ram_upper_percent: None,
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: None,
         export: None,
         network: None,
     };
@@ -397,6 +465,7 @@ fn images_refuse_a_scratch_image_that_is_the_distro_layer() {
         ram_upper_percent: None,
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: None,
         export: None,
         network: None,
     };
