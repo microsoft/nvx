@@ -100,7 +100,7 @@ pub(crate) const APP_CANCEL: u8 = 4;
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]
 pub(crate) const APP_MAPS: u8 = 6;
-/// Request that nvx-init capture the VM after optionally killing its executions.
+/// Request that nvx-init capture the VM in the payload's capture mode.
 #[cfg(all(feature = "guest", target_os = "linux", target_arch = "x86_64"))]
 pub(crate) const APP_CAPTURE: u8 = 7;
 /// Response that acknowledges a request.
@@ -202,20 +202,40 @@ pub(crate) struct AppFrame<'a> {
     pub(crate) payload: &'a [u8],
 }
 
-/// Encodes the capture request's flag as one byte, 0 or 1.
-#[cfg(feature = "cli")]
-pub(crate) fn encode_capture_payload(kill_executions: bool) -> [u8; 1] {
-    [u8::from(kill_executions)]
+/// The capture request's one-byte mode, shared by the host and guest.
+#[cfg(any(
+    feature = "cli",
+    all(feature = "guest", target_os = "linux", target_arch = "x86_64")
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CaptureMode {
+    /// Capture an idle, rootless platform boot without killing processes.
+    PlatformIdle,
+    /// Kill and sweep executions before capturing a rootless platform boot.
+    PlatformKill,
+    /// Freeze and capture an opted-in workload.
+    Workload,
 }
 
-/// Decodes the capture request's sole kill-executions flag.
+/// Encodes the capture request's mode in its existing one-byte payload.
+#[cfg(feature = "cli")]
+pub(crate) fn encode_capture_payload(mode: CaptureMode) -> [u8; 1] {
+    [match mode {
+        CaptureMode::PlatformIdle => 0,
+        CaptureMode::PlatformKill => 1,
+        CaptureMode::Workload => 2,
+    }]
+}
+
+/// Decodes exactly one known capture mode.
 #[cfg(all(feature = "guest", target_os = "linux", target_arch = "x86_64"))]
-pub(crate) fn decode_capture_payload(payload: &[u8]) -> Result<bool, ProtocolError> {
+pub(crate) fn decode_capture_payload(payload: &[u8]) -> Result<CaptureMode, ProtocolError> {
     match payload {
-        [0] => Ok(false),
-        [1] => Ok(true),
+        [0] => Ok(CaptureMode::PlatformIdle),
+        [1] => Ok(CaptureMode::PlatformKill),
+        [2] => Ok(CaptureMode::Workload),
         _ => Err(violation(
-            "the capture request must contain one kill-executions flag",
+            "the capture request must contain one known capture mode",
         )),
     }
 }

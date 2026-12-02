@@ -371,11 +371,17 @@ fn queue(
 }
 
 #[test]
-fn capture_refuses_active_execution_without_kill_and_validates_the_existing_flag() {
+fn capture_refuses_active_execution_without_kill_and_validates_the_mode() {
     let invalid = protocol::INVALID_REQUEST.as_bytes();
     for (payload, kind, status, category) in [
         (b"\0".as_slice(), APP_BUSY, 0, b"".as_slice()),
-        (b"\x02".as_slice(), APP_ERROR, Errno::EINVAL as i32, invalid),
+        (b"\x03".as_slice(), APP_ERROR, Errno::EINVAL as i32, invalid),
+        (
+            b"\x02".as_slice(),
+            APP_ERROR,
+            Errno::ENOTSUP as i32,
+            b"unsupported-operation".as_slice(),
+        ),
         (b"".as_slice(), APP_ERROR, Errno::EINVAL as i32, invalid),
     ] {
         let (mut session, mut peer) = connected(true);
@@ -389,11 +395,11 @@ fn capture_refuses_active_execution_without_kill_and_validates_the_existing_flag
 }
 
 #[test]
-fn rooted_capture_refuses_both_kill_flags_without_acknowledgement_or_pending_cleanup() {
+fn rooted_capture_refuses_all_modes_without_acknowledgement_or_pending_cleanup() {
     for active in [false, true] {
-        for kill in [0, 1] {
+        for mode in [0, 1, 2] {
             let (mut session, mut peer) = connected(false);
-            assert!(!queue(&mut session, &mut peer, 37, &[kill], active));
+            assert!(!queue(&mut session, &mut peer, 37, &[mode], active));
             assert!(!session.capture_pending());
             assert!(session.finish_capture().unwrap().is_none());
             peer.app(

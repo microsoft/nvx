@@ -773,7 +773,9 @@ fn ready_must_carry_the_protocol_version() {
         let message = format!("the guest agent speaks NVXC version {version}, not version 2");
         let error = attached(answer).ping(deadline()).unwrap_err();
         assert_violation(&error, &message, "a ping");
-        let error = attached(answer).capture(false, deadline()).unwrap_err();
+        let error = attached(answer)
+            .capture(protocol::CaptureMode::PlatformIdle, deadline())
+            .unwrap_err();
         assert_violation(&error, &message, "a capture");
         let error = attached(answer)
             .map_host_paths(&maps, deadline())
@@ -872,17 +874,24 @@ fn a_stop_ends_the_execution_that_runs_and_skips_its_frames() {
 }
 
 #[test]
-fn capture_sends_both_kill_flags_and_waits_for_acknowledgement() {
+fn capture_sends_all_modes_and_waits_for_acknowledgement() {
     let (mut session, requests) = attached_recording(|kind, id| {
         assert_eq!(kind, CAPTURE);
         assert_ne!(id, 0);
         ready_frame(id, &[])
     });
-    session.capture(false, deadline()).unwrap();
-    session.capture(true, deadline()).unwrap();
+    session
+        .capture(protocol::CaptureMode::PlatformIdle, deadline())
+        .unwrap();
+    session
+        .capture(protocol::CaptureMode::PlatformKill, deadline())
+        .unwrap();
+    session
+        .capture(protocol::CaptureMode::Workload, deadline())
+        .unwrap();
     assert_eq!(
         *requests.lock().unwrap(),
-        [(CAPTURE, vec![0]), (CAPTURE, vec![1])]
+        [(CAPTURE, vec![0]), (CAPTURE, vec![1]), (CAPTURE, vec![2])]
     );
 }
 
@@ -895,7 +904,9 @@ fn capture_refuses_invalid_acknowledgements() {
         |_, id| ready_frame(id, b"x"),
     ];
     for answer in answers {
-        let error = attached(answer).capture(false, deadline()).unwrap_err();
+        let error = attached(answer)
+            .capture(protocol::CaptureMode::PlatformIdle, deadline())
+            .unwrap_err();
         assert_violation(
             &error,
             "the guest agent did not acknowledge capture",
@@ -904,7 +915,7 @@ fn capture_refuses_invalid_acknowledgements() {
     }
     // Version 2 has no status in a READY.
     let error = attached(|_, id| patched(ready_frame(id, &[]), 16, &[1]))
-        .capture(false, deadline())
+        .capture(protocol::CaptureMode::PlatformIdle, deadline())
         .unwrap_err();
     assert_violation(
         &error,
@@ -943,7 +954,9 @@ fn a_capture_report_fails_the_capture_and_waiting_for_one_does_not() {
         let (mut session, _) = responding(Box::new(move |_, id| {
             vec![ready_frame(id, &[]), encode(id ^ flipped, report)]
         }));
-        let id = session.capture(false, deadline()).unwrap();
+        let id = session
+            .capture(protocol::CaptureMode::PlatformIdle, deadline())
+            .unwrap();
         assert_violation(
             &session.capture_report(id, deadline()).unwrap_err(),
             message,
@@ -952,7 +965,9 @@ fn a_capture_report_fails_the_capture_and_waiting_for_one_does_not() {
     }
     // The guest has not reported yet: the capture may still be taking its snapshot.
     let mut session = attached(|_, id| ready_frame(id, &[]));
-    let id = session.capture(false, deadline()).unwrap();
+    let id = session
+        .capture(protocol::CaptureMode::PlatformIdle, deadline())
+        .unwrap();
     session.capture_report(id, deadline()).unwrap();
 }
 

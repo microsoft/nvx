@@ -529,7 +529,7 @@ fn request_and_wait(
     let attached = ControlSession::attach(transport.map_err(error_with_cause)?, capability, until);
     check_interrupt()?;
     let mut session = attached.map_err(control_error)?;
-    let requested = session.capture(false, until);
+    let requested = session.capture(crate::protocol::CaptureMode::PlatformIdle, until);
     check_interrupt()?;
     let request_id = requested.map_err(control_error)?;
     let mut session = Some(session);

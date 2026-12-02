@@ -329,6 +329,12 @@ nvx-init captures only the Fresh boot of a platform capture,
 execution: a session with a root, cold-booted or restored, refuses the request
 with `ENOTSUP` before it checks or kills anything.
 
+The capture payload stays one byte: `0` requests an idle platform capture,
+`1` permits the platform kill-and-sweep, and `2` requests a workload capture.
+Other bytes and lengths are invalid. Workload capture is not yet admitted:
+both rooted and rootless sessions refuse mode `2` with `ENOTSUP`, without
+killing or quiescing anything.
+
 An init captures before it mounts anything from the devices that a restore
 replaces: the `distro` image, the scratch and the host filesystem device, and
 any overlay. `capture` refuses while one is mounted, but the decision to

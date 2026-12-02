@@ -300,7 +300,7 @@ fn maps_tables_cross_unchanged_in_order() {
     assert_eq!(received, table);
 }
 
-/// The capture request's flag crosses version 2 unchanged, from the host's encoder to the guest's
+/// The capture request's mode crosses version 2 unchanged, from the host's encoder to the guest's
 /// decoder.
 #[cfg(all(
     feature = "cli",
@@ -309,16 +309,20 @@ fn maps_tables_cross_unchanged_in_order() {
     target_arch = "x86_64"
 ))]
 #[test]
-fn capture_requests_carry_their_flag_unchanged() {
-    use crate::protocol::{decode_capture_payload, encode_capture_payload};
+fn capture_requests_carry_their_mode_unchanged() {
+    use crate::protocol::{CaptureMode, decode_capture_payload, encode_capture_payload};
 
-    for kill_executions in [false, true] {
-        let payload = encode_capture_payload(kill_executions);
+    for mode in [
+        CaptureMode::PlatformIdle,
+        CaptureMode::PlatformKill,
+        CaptureMode::Workload,
+    ] {
+        let payload = encode_capture_payload(mode);
         let bytes = Frame::Capture(&payload).encode(ID).unwrap();
         let Ok((ID, Frame::Capture(carried))) = Frame::decode(&bytes) else {
             panic!("the CAPTURE frame does not decode");
         };
-        assert_eq!(decode_capture_payload(carried).unwrap(), kill_executions);
+        assert_eq!(decode_capture_payload(carried).unwrap(), mode);
     }
 }
 

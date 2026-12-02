@@ -96,6 +96,11 @@ pub(crate) use app::APP_HEADER_LEN;
 pub(crate) use app::AppFrame;
 #[cfg(any(
     feature = "cli",
+    all(feature = "guest", target_os = "linux", target_arch = "x86_64")
+))]
+pub(crate) use app::CaptureMode;
+#[cfg(any(
+    feature = "cli",
     feature = "testing",
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]

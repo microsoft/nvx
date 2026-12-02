@@ -16,7 +16,7 @@
 //! | `STOP` | `0x03` | Host | None |
 //! | `CANCEL` | `0x04` | Host | None |
 //! | `MAPS` | `0x06` | Host | A `MAPS` payload |
-//! | `CAPTURE` | `0x07` | Host | The capture request's flag |
+//! | `CAPTURE` | `0x07` | Host | One mode byte: `0` platform idle, `1` platform kill, `2` workload |
 //! | `STDIN` | `0x09` | Host | 1 or more bytes of an execution's standard input |
 //! | `STDIN_END` | `0x0a` | Host | None |
 //! | `READY` | `0x81` | Guest | The protocol version, one byte, then, in answer to a restored clone's `PING`, what Ready reports about the guest restore |

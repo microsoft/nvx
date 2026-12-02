@@ -335,7 +335,7 @@ impl<'r> Session<'r> {
             .failure_status(Instant::now())
     }
 
-    /// Refuses rooted callers before validating the flag or reserving workload cleanup.
+    /// Refuses rooted callers before validating the mode or reserving workload cleanup.
     pub(crate) fn queue_capture(
         &mut self,
         request: protocol::AppFrame<'_>,
@@ -350,7 +350,16 @@ impl<'r> Session<'r> {
             return Ok(false);
         }
         let kill = match protocol::decode_capture_payload(request.payload) {
-            Ok(kill) => kill,
+            Ok(protocol::CaptureMode::PlatformIdle) => false,
+            Ok(protocol::CaptureMode::PlatformKill) => true,
+            Ok(protocol::CaptureMode::Workload) => {
+                self.send_error(
+                    request.request_id,
+                    Errno::ENOTSUP as i32,
+                    "unsupported-operation",
+                )?;
+                return Ok(false);
+            }
             Err(_) => {
                 self.send_error(
                     request.request_id,

@@ -190,20 +190,22 @@ fn records_match_their_vectors() {
     target_arch = "x86_64"
 ))]
 #[test]
-fn capture_requests_round_trip_both_kill_flags() {
-    for (payload, kill_executions) in [([0], false), ([1], true)] {
-        assert_eq!(app::encode_capture_payload(kill_executions), payload);
-        assert_eq!(
-            app::decode_capture_payload(&payload).unwrap(),
-            kill_executions
-        );
+fn capture_modes_round_trip() {
+    use app::CaptureMode;
+    for (payload, mode) in [
+        ([0], CaptureMode::PlatformIdle),
+        ([1], CaptureMode::PlatformKill),
+        ([2], CaptureMode::Workload),
+    ] {
+        assert_eq!(app::encode_capture_payload(mode), payload);
+        assert_eq!(app::decode_capture_payload(&payload).unwrap(), mode);
     }
 }
 
 #[cfg(all(feature = "guest", target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn capture_requests_refuse_unknown_or_mis_sized_flags() {
-    for payload in [&[][..], &[2], &[1, 0]] {
+fn capture_rejects_unknown_modes_and_lengths() {
+    for payload in [&[][..], &[3], &[255], &[0, 0], &[1, 0], &[2, 0]] {
         assert!(app::decode_capture_payload(payload).is_err());
     }
 }

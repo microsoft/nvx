@@ -192,14 +192,14 @@ impl ControlSession {
             .map(|_| ())
     }
 
-    /// Asks nvx-init to capture the VM, killing its executions first when requested, and returns
+    /// Asks nvx-init to capture the VM in `mode`, and returns
     /// the request's ID, which [`capture_report`](Self::capture_report) takes.
     pub(crate) fn capture(
         &mut self,
-        kill_executions: bool,
+        mode: protocol::CaptureMode,
         deadline: Instant,
     ) -> Result<u64, SessionError> {
-        let payload = protocol::encode_capture_payload(kill_executions);
+        let payload = protocol::encode_capture_payload(mode);
         self.acknowledged(Frame::Capture(&payload), "capture", deadline)
     }
 
