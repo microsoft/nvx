@@ -1,11 +1,13 @@
-//! The first V9 proof: a live-capture launch switches roots, places EXEC in the private freezer,
-//! keeps its controls unreachable, and stops without requesting a snapshot.
+//! V9: rooted workload capture, rollback and independently repaired clones through the library.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
+
+use crate::guest_restore::GuestRestoreReady;
 use crate::host::config::workload::{
     BindingFormat, DistroBindingRecord, WorkloadArtifactId, WorkloadProjection, WorkloadRoot,
     WorkloadUpper,
@@ -19,12 +21,25 @@ use crate::host::runtime::{
 };
 use crate::host::seal::FileSeal;
 use crate::host::session::{self, ControlSession, ExecEvent};
-use crate::host::snapshot::StorageGenerationId;
+use crate::host::snapshot::{
+    CaptureContext, ScratchRestoreMode, Snapshot, StorageGenerationId, finish_workload_capture,
+};
 use crate::host::vm::{self, Launched, VmDir};
-use crate::protocol::root::OverlayMode;
+use crate::protocol::root::{Journal, OverlayMode};
 use crate::protocol::view::{MachineIdMode, View};
 use crate::protocol::workload_snapshot::WorkloadSnapshotConfig;
-use crate::protocol::{Workload, WorkloadEnvironment};
+use crate::protocol::{CaptureMode, Workload, WorkloadEnvironment};
+
+const TREE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../scripts/nvx_tools/microvm_test_scripts/workload-rooted-tree.sh.in"
+));
+const HOOK: &str = "set -eu;d=/dev/shm/nvx-v9;a=$(cat $d/parent);b=$(cat $d/grandchild);\
+    sleep .1;test \"$a\" = \"$(cat $d/parent)\";test \"$b\" = \"$(cat $d/grandchild)\";\
+    test \"$(cat /proc/self/cgroup)\" = 0::/;test \"$(id -u):$(id -g)\" = 1000:1001;\
+    grep -q '^CapEff:.*0000000000000000$' /proc/self/status;\
+    grep -q '^NoNewPrivs:.*1$' /proc/self/status;\
+    printf '%s %s\\n' \"$a\" \"$b\" >$d/hook";
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,28 +50,88 @@ struct Inputs {
     initramfs: PathBuf,
     image: PathBuf,
     image_uuid: String,
+    scratch_template: PathBuf,
     vm_dir: PathBuf,
     cpu_profile: Option<String>,
     memory_mib: u64,
     timeout_seconds: f64,
 }
 
-struct Running(Launched);
+struct Running {
+    launched: Launched,
+    console: Option<std::thread::JoinHandle<io::Result<()>>>,
+    timeout: Duration,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
         let now = Instant::now();
         let _ = vm::stop(
-            &self.0.process,
-            &self.0.outputs,
+            &self.launched.process,
+            &self.launched.outputs,
             |_| false,
             now,
             now + Duration::from_secs(10),
         );
+        if let Some(console) = self.console.take() {
+            let _ = console.join();
+        }
     }
 }
 
-fn configuration(inputs: &Inputs) -> VmConfig {
+impl Running {
+    fn connect(&self) -> ControlSession {
+        let deadline = Instant::now() + self.timeout;
+        let process = self.launched.process.reference();
+        let transport = session::connect(
+            &self.launched.outputs.endpoint,
+            process.pid,
+            process.start_time,
+            deadline,
+        )
+        .unwrap();
+        ControlSession::attach(transport, self.launched.capability.as_bytes(), deadline).unwrap()
+    }
+
+    fn stop(&self, session: &mut ControlSession) {
+        session.stop(Instant::now() + self.timeout).unwrap();
+        assert!(
+            self.launched
+                .process
+                .wait(Instant::now() + self.timeout)
+                .unwrap()
+                .is_some()
+        );
+        let report = crate::host::report::read(&self.launched.outputs.outcome)
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.category.as_deref(), Some("success"));
+        assert_eq!(report.status_code, Some(0));
+        assert_eq!(report.teardown_complete, Some(true));
+    }
+}
+
+fn runtime(inputs: &Inputs) -> Runtime {
+    assert_eq!(inputs.backend, "kvm", "V9 currently proves only KVM");
+    let artifact = ArtifactIdentity::new("nvx-workload-rooted-snapshot-fixture").unwrap();
+    Runtime {
+        openvmm: inputs.openvmm.clone(),
+        kernel: inputs.kernel.clone(),
+        initramfs: inputs.initramfs.clone(),
+        identity: RuntimeIdentity::new(
+            artifact.clone(),
+            artifact.clone(),
+            artifact,
+            CompatibilityIdentity::new("nvx-workload-rooted-snapshot").unwrap(),
+        ),
+        hypervisor: Hypervisor::Kvm,
+        cpu_profile: inputs.cpu_profile.clone(),
+        windows_breakaway: false,
+        options: LaunchOptions::default(),
+    }
+}
+
+fn configuration(inputs: &Inputs, scratch: Option<&Path>, hook: Option<&str>) -> VmConfig {
     let image = File::open(&inputs.image).unwrap();
     let geometry =
         crate::host::sandbox::block_geometry(&image, &inputs.image, "bound lower").unwrap();
@@ -64,7 +139,7 @@ fn configuration(inputs: &Inputs) -> VmConfig {
     manifest.push(crate::host::artifacts::DISTRO_MANIFEST_SUFFIX);
     let manifest = match File::open(PathBuf::from(manifest)) {
         Ok(file) => Some(FileSeal::of(&file).unwrap()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => panic!("cannot seal the layer manifest: {error}"),
     };
     let lower = DistroBindingRecord {
@@ -77,35 +152,48 @@ fn configuration(inputs: &Inputs) -> VmConfig {
         policy_revision: 1,
         policy_accepted: true,
     };
-    let snapshot = WorkloadSnapshotConfig {
-        enabled: true,
-        hook: Some(String::new()),
-    };
-    let root = WorkloadRoot {
-        upper: WorkloadUpper::Ram {
-            max_memory_percent: 50,
-        },
-        trust_lowers: true,
-        gpt_first_partition_bound: None,
-    };
     let view = View {
         hostname: b"rooted-workload".to_vec(),
         machine_id: MachineIdMode::Generated,
     };
-    let capture = CaptureConfig {
+    let upper = scratch.map_or(
+        UpperConfig::Ram {
+            max_memory_percent: 50,
+        },
+        |path| UpperConfig::Scratch {
+            path: path.to_owned(),
+            journal: Journal::Allowed,
+        },
+    );
+    let capture = hook.map(|hook| CaptureConfig {
         disks: DiskCapture::Live {
             image: geometry,
-            scratch: None,
+            scratch: scratch.map(|path| {
+                crate::host::sandbox::block_geometry(&File::open(path).unwrap(), path, "scratch")
+                    .unwrap()
+            }),
             generation_id: StorageGenerationId::random().unwrap(),
             artifact_id: WorkloadArtifactId::random().unwrap(),
             workload: Box::new(WorkloadProjection {
                 lower: lower.clone(),
-                root,
+                root: WorkloadRoot {
+                    upper: scratch.map_or(
+                        WorkloadUpper::Ram {
+                            max_memory_percent: 50,
+                        },
+                        |_| WorkloadUpper::Scratch {
+                            journal: true,
+                            restore_mode: ScratchRestoreMode::PrivateCopy,
+                        },
+                    ),
+                    trust_lowers: true,
+                    gpt_first_partition_bound: None,
+                },
                 hostname: view.hostname.clone(),
                 uid: 1000,
                 gid: 1001,
                 workload_snapshots: true,
-                hook: String::new(),
+                hook: hook.to_owned(),
                 network: None,
             }),
         },
@@ -118,7 +206,14 @@ fn configuration(inputs: &Inputs) -> VmConfig {
             capacity: inputs.memory_mib,
         },
         invariants: Invariants::new(),
-    };
+    });
+    let tokens = WorkloadSnapshotConfig {
+        enabled: hook.is_some(),
+        hook: hook.map(str::to_owned),
+    }
+    .tokens()
+    .unwrap()
+    .join(" ");
     VmConfig {
         processors: 1,
         memory_mib: inputs.memory_mib,
@@ -126,9 +221,7 @@ fn configuration(inputs: &Inputs) -> VmConfig {
             image: inputs.image.clone(),
             format: lower.root_image().unwrap(),
             gpt_first_partition_bound: None,
-            upper: UpperConfig::Ram {
-                max_memory_percent: 50,
-            },
+            upper,
             overlay: OverlayMode::TrustedLowers,
         }),
         view,
@@ -137,53 +230,30 @@ fn configuration(inputs: &Inputs) -> VmConfig {
         console: ConsoleAttachment::Listener,
         boot: Some(Boot {
             command_line: format!(
-                "nvx_sandbox=1 nvx_mode=managed nvx_identity=1000:1001 \
-                 nvx_workload_account=create {}",
-                snapshot.tokens().unwrap().join(" "),
+                "nvx_sandbox=1 nvx_mode=managed nvx_identity=1000:1001 nvx_workload_account=create {tokens}",
             ),
             memory_capacity_mib: None,
-            capture: Some(capture),
+            capture,
         }),
     }
 }
 
-#[test]
-#[ignore = "boots a VM; run scripts/nvx.py test-microvm --scenario workload-rooted-snapshot"]
-fn workload_rooted_snapshot() {
-    let inputs: Inputs = serde_json::from_str(
-        &std::env::var("NVX_WORKLOAD_ROOTED_SNAPSHOT").expect("the scenario supplies its inputs"),
-    )
-    .unwrap();
+fn launch(
+    inputs: &Inputs,
+    runtime: &Runtime,
+    config: &VmConfig,
+    path: &Path,
+    snapshot: Option<&Snapshot>,
+) -> (Running, Option<CaptureContext>) {
     let timeout = Duration::from_secs_f64(inputs.timeout_seconds);
-    let artifact = ArtifactIdentity::new("nvx-workload-rooted-snapshot-fixture").unwrap();
-    let runtime = Runtime {
-        openvmm: inputs.openvmm.clone(),
-        kernel: inputs.kernel.clone(),
-        initramfs: inputs.initramfs.clone(),
-        identity: RuntimeIdentity::new(
-            artifact.clone(),
-            artifact.clone(),
-            artifact,
-            CompatibilityIdentity::new("nvx-workload-rooted-snapshot").unwrap(),
-        ),
-        hypervisor: match inputs.backend.as_str() {
-            "kvm" => Hypervisor::Kvm,
-            "mshv" => Hypervisor::Mshv,
-            "whp" => Hypervisor::Whp,
-            backend => panic!("unknown backend {backend}"),
-        },
-        cpu_profile: inputs.cpu_profile.clone(),
-        windows_breakaway: false,
-        options: LaunchOptions::default(),
-    };
-    vm::create_private_dir(&inputs.vm_dir).unwrap();
-    let dir = VmDir::open(&inputs.vm_dir).unwrap();
-    let prepared = vm::create(&runtime, &configuration(&inputs), None, &dir).unwrap();
-    let running = Running(vm::spawn(prepared).unwrap());
-    let launched = &running.0;
+    vm::create_private_dir(path).unwrap();
+    let dir = VmDir::open(path).unwrap();
+    let prepared = vm::create(runtime, config, snapshot, &dir).unwrap();
+    let context = prepared.capture_context().cloned();
+    let mut launched = vm::spawn(prepared).unwrap();
     let mut console = launched.console(Instant::now() + timeout).unwrap();
-    let mut log = File::create(inputs.vm_dir.join("guest.log")).unwrap();
-    let copy = std::thread::spawn(move || -> io::Result<()> {
+    let mut log = File::create(path.join("guest.log")).unwrap();
+    let console = std::thread::spawn(move || {
         let mut bytes = [0; 4096];
         loop {
             match console.read(&mut bytes, Some(Instant::now() + timeout)) {
@@ -201,67 +271,414 @@ fn workload_rooted_snapshot() {
             }
         }
     });
-    let process = launched.process.reference();
-    let deadline = Instant::now() + timeout;
-    let transport = session::connect(
-        &launched.outputs.endpoint,
-        process.pid,
-        process.start_time,
-        deadline,
+    if let Some(ready) = &mut launched.ready {
+        let mut bytes = Vec::new();
+        let deadline = Instant::now() + timeout;
+        while ready
+            .receive(
+                &launched.process,
+                &mut bytes,
+                4096,
+                deadline.saturating_duration_since(Instant::now()),
+            )
+            .unwrap()
+        {
+            assert!(Instant::now() < deadline, "restore-ready timed out");
+        }
+        crate::protocol::restore_ready::parse_ready_event(&bytes).unwrap();
+    }
+    (
+        Running {
+            launched,
+            console: Some(console),
+            timeout,
+        },
+        context,
     )
-    .unwrap();
-    let mut session =
-        ControlSession::attach(transport, launched.capability.as_bytes(), deadline).unwrap();
-    session.ping(deadline).unwrap();
-    let script = r#"set -eu
-printf 'self='; cat /proc/self/cgroup
-printf 'init='; cat /proc/1/cgroup
-test ! -e /sys/fs/cgroup/nvx-workload/cgroup.procs
-for fd in /proc/self/fd/*; do
-    target=$(readlink "$fd" 2>/dev/null) || continue
-    case "$target" in *cgroup*) exit 90;; esac
-done
-"#;
+}
+
+fn exec(session: &mut ControlSession, argv: Vec<String>, timeout: Duration) -> Vec<u8> {
     let workload = Workload {
-        argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
+        argv,
         timeout_ms: 5_000,
         cwd: None,
         environment: WorkloadEnvironment::Default,
     };
     let payload = crate::protocol::encode_exec_payload(&workload).unwrap();
+    let id = super::super::request_id().unwrap();
     let deadline = Instant::now() + timeout;
-    session.start_exec(17, &payload, deadline).unwrap();
-    session.close_stdin(17, deadline).unwrap();
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
+    session.start_exec(id, &payload, deadline).unwrap();
+    session.close_stdin(id, deadline).unwrap();
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     loop {
-        match session.next_exec_event(17, Some(deadline)).unwrap() {
+        match session.next_exec_event(id, Some(deadline)).unwrap() {
             ExecEvent::Stdout(bytes) => stdout.extend(bytes),
             ExecEvent::Stderr(bytes) => stderr.extend(bytes),
             ExecEvent::Exit { category, status } => {
-                assert_eq!(category, crate::protocol::v2::Outcome::Exit);
+                assert_eq!(
+                    category,
+                    crate::protocol::v2::Outcome::Exit,
+                    "{}",
+                    String::from_utf8_lossy(&stderr)
+                );
                 assert_eq!(status, 0, "{}", String::from_utf8_lossy(&stderr));
-                break;
+                return stdout;
             }
-            event => panic!("unexpected EXEC event: {event:?}"),
+            event => panic!(
+                "unexpected EXEC event: {event:?}; {}",
+                String::from_utf8_lossy(&stderr)
+            ),
         }
     }
-    assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
-    assert_eq!(stdout, b"self=0::/nvx-workload\ninit=0::/\n");
-    std::fs::write(inputs.vm_dir.join("placement.txt"), &stdout).unwrap();
-    session.stop(Instant::now() + timeout).unwrap();
-    assert!(
-        launched
-            .process
-            .wait(Instant::now() + timeout)
-            .unwrap()
-            .is_some()
+}
+
+fn shell(session: &mut ControlSession, script: &str, timeout: Duration) -> String {
+    String::from_utf8(exec(
+        session,
+        vec!["/bin/sh".into(), "-c".into(), script.into()],
+        timeout,
+    ))
+    .unwrap()
+}
+
+fn counters(session: &mut ControlSession, timeout: Duration) -> [u64; 2] {
+    let text = shell(
+        session,
+        "cat /dev/shm/nvx-v9/parent /dev/shm/nvx-v9/grandchild",
+        timeout,
     );
-    copy.join().unwrap().unwrap();
-    let report = crate::host::report::read(&launched.outputs.outcome)
-        .unwrap()
+    let values: Vec<_> = text
+        .split_whitespace()
+        .map(|number| number.parse().unwrap())
+        .collect();
+    values.try_into().expect("two whole counters")
+}
+
+fn progressing(session: &mut ControlSession, timeout: Duration) -> ([u64; 2], [u64; 2]) {
+    let before = counters(session, timeout);
+    std::thread::sleep(Duration::from_millis(100));
+    let after = counters(session, timeout);
+    assert!(
+        after
+            .iter()
+            .zip(before)
+            .all(|(after, before)| *after > before),
+        "{before:?} -> {after:?}"
+    );
+    (before, after)
+}
+
+fn random_probe() -> String {
+    // A standalone x86-64 ELF: getrandom(stack,16,0), require 16 bytes, write them, exit.
+    // It uses no interpreter, library, entropy device or hash.
+    let code: &[u8] = &[
+        0x48, 0x83, 0xec, 0x10, 0xb8, 0x3e, 0x01, 0, 0, 0x48, 0x89, 0xe7, 0xbe, 0x10, 0, 0, 0,
+        0x31, 0xd2, 0x0f, 0x05, 0x48, 0x83, 0xf8, 0x10, 0x75, 0x1d, 0xb8, 1, 0, 0, 0, 0xbf, 1, 0,
+        0, 0, 0x48, 0x89, 0xe6, 0xba, 0x10, 0, 0, 0, 0x0f, 0x05, 0x31, 0xff, 0xb8, 0x3c, 0, 0, 0,
+        0x0f, 0x05, 0xbf, 1, 0, 0, 0, 0xb8, 0x3c, 0, 0, 0, 0x0f, 0x05,
+    ];
+    let mut elf = vec![0; 120];
+    elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    for (offset, value) in [(16, 2u16), (18, 62), (52, 64), (54, 56), (56, 1)] {
+        elf[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+    for (offset, value) in [
+        (24, 0x400078u64),
+        (32, 64),
+        (80, 0x400000),
+        (96, 120 + code.len() as u64),
+        (104, 120 + code.len() as u64),
+        (112, 4096),
+    ] {
+        elf[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    elf[64..68].copy_from_slice(&1u32.to_le_bytes());
+    elf[68..72].copy_from_slice(&5u32.to_le_bytes());
+    elf.extend_from_slice(code);
+    elf.iter().map(|byte| format!("\\{byte:03o}")).collect()
+}
+
+fn start_tree(session: &mut ControlSession, timeout: Duration) -> String {
+    shell(
+        session,
+        &TREE.replace("@GETRANDOM@", &random_probe()),
+        timeout,
+    )
+}
+
+fn capture_case(
+    inputs: &Inputs,
+    runtime: &Runtime,
+    name: &str,
+    scratch: bool,
+    hook: &str,
+) -> Value {
+    let timeout = Duration::from_secs_f64(inputs.timeout_seconds);
+    let root = inputs.vm_dir.parent().unwrap();
+    let source = if name == "ram-empty" {
+        inputs.vm_dir.clone()
+    } else {
+        root.join(name)
+    };
+    let scratch_path = scratch.then(|| {
+        let path = root.join(format!("{name}.ext4"));
+        fs::copy(&inputs.scratch_template, &path).unwrap();
+        path
+    });
+    let config = configuration(inputs, scratch_path.as_deref(), Some(hook));
+    let (running, context) = launch(inputs, runtime, &config, &source, None);
+    let mut session = running.connect();
+    session.ping(Instant::now() + timeout).unwrap();
+    let placement = start_tree(&mut session, timeout);
+    assert_eq!(placement, "self=0::/nvx-workload\ninit=0::/\n");
+    fs::write(source.join("placement.txt"), &placement).unwrap();
+    let source_id = shell(&mut session, "cat /etc/machine-id", timeout);
+    let (_, at_capture) = progressing(&mut session, timeout);
+    let request = session
+        .capture(CaptureMode::Workload, Instant::now() + timeout)
         .unwrap();
-    assert_eq!(report.category.as_deref(), Some("success"));
-    assert_eq!(report.status_code, Some(0));
-    assert_eq!(report.teardown_complete, Some(true));
+    let exited = running
+        .launched
+        .process
+        .wait(Instant::now() + timeout)
+        .unwrap()
+        .expect("capture must end its VM");
+    assert!(
+        session
+            .capture_report(request, Instant::now() + timeout)
+            .is_err()
+    );
+    finish_workload_capture(&VmDir::open(&source).unwrap(), &context.unwrap(), &exited).unwrap();
+    drop(session);
+    drop(running);
+    let artifact = source.join("capture");
+    assert_eq!(artifact.join("openvmm/scratch.img").exists(), scratch);
+    let snapshot = Snapshot::open(&artifact).unwrap();
+    let mut restored_config = config.clone();
+    restored_config.boot = None;
+    if scratch {
+        let RootConfig::Layered(root) = &mut restored_config.root else {
+            unreachable!()
+        };
+        root.upper = UpperConfig::PairedSnapshot {
+            journal: Journal::Allowed,
+        };
+    }
+    let mut clones = Vec::new();
+    for clone in 0..2 {
+        let path = root.join(format!("{name}-clone-{clone}"));
+        let started = Instant::now();
+        let (running, context) = launch(inputs, runtime, &restored_config, &path, Some(&snapshot));
+        assert!(context.is_none());
+        let mut session = running.connect();
+        assert_eq!(
+            session.ready(Instant::now() + timeout).unwrap(),
+            GuestRestoreReady::Resumed
+        );
+        let restore_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let id = shell(&mut session, "cat /etc/machine-id", timeout);
+        assert_ne!(id, source_id);
+        assert_eq!(
+            shell(&mut session, "cat /proc/sys/kernel/hostname", timeout),
+            "rooted-workload\n"
+        );
+        let random = exec(&mut session, vec!["/tmp/nvx-v9-random".into()], timeout);
+        assert_eq!(
+            random.len(),
+            16,
+            "the getrandom syscall must return 16 bytes"
+        );
+        let frozen = if hook.is_empty() {
+            assert_eq!(
+                shell(
+                    &mut session,
+                    "test ! -e /dev/shm/nvx-v9/hook; printf empty",
+                    timeout
+                ),
+                "empty"
+            );
+            None
+        } else {
+            let marker = shell(&mut session, "cat /dev/shm/nvx-v9/hook", timeout);
+            let values: Vec<u64> = marker
+                .split_whitespace()
+                .map(|value| value.parse().unwrap())
+                .collect();
+            assert_eq!(values.len(), 2);
+            assert!(
+                values
+                    .iter()
+                    .zip(at_capture)
+                    .all(|(frozen, before)| *frozen >= before)
+            );
+            Some(values)
+        };
+        let (before, after) = progressing(&mut session, timeout);
+        if let Some(frozen) = &frozen {
+            assert!(
+                after
+                    .iter()
+                    .zip(frozen)
+                    .all(|(after, frozen)| after > frozen)
+            );
+        }
+        clones.push(json!({
+            "machineId": id.trim(), "getrandom": crate::hex::hex(&random),
+            "frozenInHook": frozen, "before": before, "after": after,
+            "hostname": "rooted-workload", "resumedReady": "02", "restoreMs": restore_ms,
+        }));
+        running.stop(&mut session);
+        drop(session);
+        drop(running);
+    }
+    assert_ne!(clones[0]["machineId"], clones[1]["machineId"]);
+    assert_ne!(clones[0]["getrandom"], clones[1]["getrandom"]);
+    json!({ "name": name, "scratch": scratch, "hook": if hook.is_empty() { "empty" } else { "checked" },
+        "sourceMachineId": source_id.trim(), "atCapture": at_capture, "clones": clones })
+}
+
+fn disabled_case(inputs: &Inputs, runtime: &Runtime) -> Value {
+    let timeout = Duration::from_secs_f64(inputs.timeout_seconds);
+    let path = inputs.vm_dir.parent().unwrap().join("disabled");
+    let (running, _) = launch(
+        inputs,
+        runtime,
+        &configuration(inputs, None, None),
+        &path,
+        None,
+    );
+    let mut session = running.connect();
+    session.ping(Instant::now() + timeout).unwrap();
+    let before = shell(
+        &mut session,
+        "printf unchanged >/tmp/off; cat /proc/self/cgroup /proc/1/cgroup",
+        timeout,
+    );
+    assert!(
+        before.is_empty(),
+        "disabled boot must create no cgroup hierarchy"
+    );
+    let failure = session
+        .capture(CaptureMode::Workload, Instant::now() + timeout)
+        .unwrap_err();
+    assert!(failure.to_string().contains("unsupported-operation"));
+    assert_eq!(
+        shell(
+            &mut session,
+            "cat /tmp/off; cat /proc/self/cgroup /proc/1/cgroup",
+            timeout
+        ),
+        "unchanged"
+    );
+    running.stop(&mut session);
+    json!({ "noWorkloadCgroup": true, "refusal": failure.to_string(), "execUsable": true })
+}
+
+#[cfg(unix)]
+fn rollback_case(inputs: &Inputs, runtime: &Runtime, scratch: bool) -> Value {
+    use std::os::unix::fs::PermissionsExt;
+    struct Permissions(PathBuf);
+    impl Drop for Permissions {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+    let timeout = Duration::from_secs_f64(inputs.timeout_seconds);
+    let root = inputs.vm_dir.parent().unwrap();
+    let path = root.join(if scratch {
+        "rollback-scratch"
+    } else {
+        "rollback"
+    });
+    let scratch_path = scratch.then(|| {
+        let path = root.join("rollback.ext4");
+        fs::copy(&inputs.scratch_template, &path).unwrap();
+        path
+    });
+    let (running, _) = launch(
+        inputs,
+        runtime,
+        &configuration(inputs, scratch_path.as_deref(), Some("")),
+        &path,
+        None,
+    );
+    let mut session = running.connect();
+    session.ping(Instant::now() + timeout).unwrap();
+    start_tree(&mut session, timeout);
+    let (_, before) = progressing(&mut session, timeout);
+    let permissions = Permissions(path.clone());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o500)).unwrap();
+    let request = session
+        .capture(CaptureMode::Workload, Instant::now() + timeout)
+        .unwrap();
+    let failure = session
+        .capture_report(request, Instant::now() + timeout)
+        .unwrap_err();
+    assert!(
+        failure.to_string().contains("capture-continued")
+            || failure.to_string().contains("capture-failed")
+    );
+    drop(permissions);
+    assert!(!path.join("openvmm-capture").exists());
+    assert_eq!(
+        shell(
+            &mut session,
+            "printf writable >/tmp/rollback-write; cat /tmp/rollback-write",
+            timeout
+        ),
+        "writable",
+    );
+    let (_, after) = progressing(&mut session, timeout);
+    assert!(
+        after
+            .iter()
+            .zip(before)
+            .all(|(after, before)| *after > before)
+    );
+    running.stop(&mut session);
+    json!({ "before": before, "after": after, "report": failure.to_string(),
+        "artifactPublished": false, "execUsable": true, "upperWritable": true, "scratch": scratch })
+}
+
+#[cfg(not(unix))]
+fn rollback_case(_: &Inputs, _: &Runtime, _: bool) -> Value {
+    panic!("V9 currently proves only KVM")
+}
+
+#[test]
+#[ignore = "boots VMs; run scripts/nvx.py test-microvm --scenario workload-rooted-snapshot"]
+fn workload_rooted_snapshot() {
+    let inputs: Inputs = serde_json::from_str(
+        &std::env::var("NVX_WORKLOAD_ROOTED_SNAPSHOT").expect("the scenario supplies its inputs"),
+    )
+    .unwrap();
+    let runtime = runtime(&inputs);
+    assert!(HOOK.len() <= crate::protocol::workload_snapshot::MAX_WORKLOAD_HOOK_LEN);
+    let mut cases = Vec::new();
+    for (name, scratch, hook) in [
+        ("ram-empty", false, ""),
+        ("ram-hook", false, HOOK),
+        ("scratch-hook", true, HOOK),
+    ] {
+        println!("V9 {name}");
+        cases.push(capture_case(&inputs, &runtime, name, scratch, hook));
+        fs::write(
+            inputs.vm_dir.join("evidence.json"),
+            serde_json::to_vec_pretty(&cases).unwrap(),
+        )
+        .unwrap();
+    }
+    let disabled = disabled_case(&inputs, &runtime);
+    let rollback = json!({
+        "ram": rollback_case(&inputs, &runtime, false),
+        "scratch": rollback_case(&inputs, &runtime, true),
+    });
+    let evidence = json!({ "captures": cases, "disabled": disabled, "rollback": rollback });
+    fs::write(
+        inputs.vm_dir.join("evidence.json"),
+        serde_json::to_vec_pretty(&evidence).unwrap(),
+    )
+    .unwrap();
+    println!("V9 evidence: {evidence}");
 }

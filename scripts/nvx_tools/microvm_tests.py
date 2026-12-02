@@ -1784,7 +1784,7 @@ def run_workload_rooted_snapshot(
     output_dir: Path,
     cpu_profile: str | None = None,
 ) -> None:
-    """Prove opted-in private cgroup placement through a Rust live-capture session."""
+    """Prove rooted workload capture, rollback and per-clone repair through Rust."""
     cargo = shutil.which("cargo")
     if cargo is None:
         raise ScriptError("workload-rooted-snapshot requires Cargo on PATH")
@@ -1803,6 +1803,7 @@ def run_workload_rooted_snapshot(
             "initramfs": os.fspath(initrd.resolve()),
             "image": os.fspath(artifacts.distro.resolve()),
             "image_uuid": artifacts.layer_uuid,
+            "scratch_template": os.fspath(artifacts.scratch_template.resolve()),
             "vm_dir": os.fspath(vm_dir),
             "cpu_profile": cpu_profile,
             "memory_mib": memory_mib,
@@ -1842,10 +1843,24 @@ def run_workload_rooted_snapshot(
                     terminate_process_tree(process, process_group=False)
                     raise
         finally:
-            for name in (LOG, OUTCOME, "placement.txt", "guest.log"):
+            for name in (LOG, OUTCOME, "placement.txt", "guest.log", "evidence.json"):
                 source = vm_dir / name
                 if source.is_file():
                     shutil.copyfile(source, output_dir / f"workload-rooted-{name}")
+            for source in root.rglob("*"):
+                if source.is_file() and source.name in (
+                    LOG,
+                    OUTCOME,
+                    "placement.txt",
+                    "guest.log",
+                ):
+                    destination = (
+                        output_dir
+                        / "workload-rooted-details"
+                        / source.relative_to(root)
+                    )
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source, destination)
             survivors = end_openvmm_processes(root.name, timeout)
         if returncode != 0:
             raise RuntimeError(
@@ -13723,7 +13738,7 @@ def _run_scenarios(
     if "workload-rooted-snapshot" in scenarios:
         report.start(
             "workload-rooted-snapshot",
-            f"Running private workload cgroup placement on OpenVMM/{args.backend}",
+            f"Running rooted workload capture and repair on OpenVMM/{args.backend}",
         )
         run_workload_rooted_snapshot(
             executable,

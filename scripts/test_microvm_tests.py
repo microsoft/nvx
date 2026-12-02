@@ -6241,6 +6241,7 @@ class WorkloadRootedSnapshotTests(unittest.TestCase):
                         "outcome.json",
                         "placement.txt",
                         "guest.log",
+                        "evidence.json",
                     ):
                         (vm_dir / name).write_bytes(name.encode())
                     child = MagicMock()
@@ -6297,6 +6298,9 @@ class WorkloadRootedSnapshotTests(unittest.TestCase):
                 inputs = json.loads(environment["NVX_WORKLOAD_ROOTED_SNAPSHOT"])
                 self.assertEqual(inputs["cpu_profile"], "host")
                 self.assertEqual(inputs["memory_mib"], 128)
+                self.assertEqual(
+                    inputs["scratch_template"], os.fspath(artifacts.scratch_template)
+                )
                 self.assertTrue(Path(inputs["vm_dir"]).is_absolute())
                 self.assertFalse(Path(inputs["vm_dir"]).exists())
                 for name in (
@@ -6304,6 +6308,7 @@ class WorkloadRootedSnapshotTests(unittest.TestCase):
                     "outcome.json",
                     "placement.txt",
                     "guest.log",
+                    "evidence.json",
                 ):
                     self.assertEqual(
                         (output / f"workload-rooted-{name}").read_bytes(), name.encode()

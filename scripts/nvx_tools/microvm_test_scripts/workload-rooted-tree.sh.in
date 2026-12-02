@@ -1,0 +1,43 @@
+set -eu
+d=/dev/shm/nvx-v9
+mkdir -p "$d"
+printf 'self='; cat /proc/self/cgroup
+printf 'init='; cat /proc/1/cgroup
+test ! -e /sys/fs/cgroup/nvx-workload/cgroup.procs
+for fd in /proc/self/fd/*; do
+    target=$(readlink "$fd" 2>/dev/null) || continue
+    case "$target" in
+        *cgroup*)
+            exit 90
+            ;;
+    esac
+done
+printf '@GETRANDOM@' >/tmp/nvx-v9-random
+chmod 700 /tmp/nvx-v9-random
+cat >"$d/counter.sh" <<'COUNTER'
+set -eu
+d=/dev/shm/nvx-v9
+name=$1
+printf '%s\n' "$$" >"$d/$name.pid"
+if [ "$name" = parent ]; then
+    setsid /bin/sh "$d/counter.sh" grandchild </dev/null >/dev/null 2>&1 &
+fi
+n=0
+while :; do
+    n=$((n + 1))
+    printf '%s\n' "$n" >"$d/$name.next"
+    mv "$d/$name.next" "$d/$name"
+    sleep .01
+done
+COUNTER
+setsid /bin/sh "$d/counter.sh" parent </dev/null >/dev/null 2>&1 &
+tries=0
+while [ ! -s "$d/parent" ] || [ ! -s "$d/grandchild" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 500 ]
+    sleep .01
+done
+for name in parent grandchild; do
+    pid=$(cat "$d/$name.pid")
+    test "$(cat "/proc/$pid/cgroup")" = 0::/nvx-workload
+done
