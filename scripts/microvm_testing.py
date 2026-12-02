@@ -111,3 +111,22 @@ class RecordedSockets:
 # builds, where the test compiles no egress policy, and the start of the
 # command line of the scenario's public runs.
 FAKE_PUBLIC_RUN = [os.fspath(FAKE_NVX), "--root", os.fspath(nvx_cli.ROOT), "run"]
+
+
+# OpenVMM's warning of a cold boot whose --cpu-profile auto falls back to a
+# host profile (openvmm_core's time_abi host_profile_warning), on stderr.
+FALLBACK_WARNING = (
+    "   0.012345s  WARN openvmm_core::worker::dispatch::time_abi: "
+    "NVX-CPU-PROFILE-FALLBACK: no built-in CPU profile serves this host's CPU, "
+    "GenuineIntel 6/106/6 (Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz), so "
+    f"--cpu-profile auto fell back to intel.host.v1 (sha256:{'cd' * 32}), a "
+    "profile derived from this host's kvm backend for development.\n"
+    "It is not pinned: a microcode, firmware, hypervisor, or OS update can change "
+    "it. Each cold boot fingerprints the backend first, which took 14.2 ms here, "
+    "and its snapshots restore only on hosts of the same CPU model and stepping "
+    "whose hypervisor supports it.\n"
+    "Help NVX add a built-in profile for this CPU: run\n"
+    "  openvmm --hypervisor kvm --cpu-fingerprint fingerprint.json\n"
+    "and attach fingerprint.json to a CPU profile request:\n"
+    f"  {time_abi.CPU_PROFILE_REQUEST_URL}&signature=GenuineIntel%206%2F106%2F6\n"
+).encode()
