@@ -282,7 +282,9 @@ class RamUpperAcceptance(LifecycleAcceptance):
         self.require_processes((), f"after the {description}")
 
 
-def run_sandbox_ram_upper(backend: str, *, timeout: float, output_dir: Path) -> None:
+def run_sandbox_ram_upper(
+    backend: str, *, timeout: float, output_dir: Path, cpu_profile: str | None = None
+) -> None:
     artifacts = load_workload_artifacts()
     output_dir.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="nvx-public-ram-upper-"))
@@ -293,5 +295,6 @@ def run_sandbox_ram_upper(backend: str, *, timeout: float, output_dir: Path) -> 
             output_dir=output_dir,
             artifacts=artifacts,
             root=root,
+            cpu_profile=cpu_profile,
         )
     )

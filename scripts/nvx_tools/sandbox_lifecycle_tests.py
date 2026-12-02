@@ -417,8 +417,10 @@ class LifecycleAcceptance:
         output_dir: Path,
         artifacts: WorkloadArtifacts,
         root: Path,
+        cpu_profile: str | None = None,
     ) -> None:
         self.backend = backend
+        self.cpu_profile = cpu_profile
         self.timeout = timeout
         self.output_dir = output_dir
         self.artifacts = artifacts
@@ -453,7 +455,9 @@ class LifecycleAcceptance:
     ) -> subprocess.CompletedProcess[bytes]:
         """Runs one public operation with `nvx sandbox`, under the artifact
         root `root`, or else under this checkout."""
-        command = nvx_cli.command_line(("sandbox", operation), root=root)
+        command = nvx_cli.command_line(
+            ("sandbox", operation), root=root, cpu_profile=self.cpu_profile
+        )
         if state is not None:
             command.extend(("--state-dir", str(state)))
         command.extend(("--timeout", str(self.timeout), *arguments))
@@ -1120,7 +1124,9 @@ def run_acceptance(acceptance: LifecycleAcceptance) -> None:
     shutil.rmtree(acceptance.root)
 
 
-def run_sandbox_lifecycle(backend: str, *, timeout: float, output_dir: Path) -> None:
+def run_sandbox_lifecycle(
+    backend: str, *, timeout: float, output_dir: Path, cpu_profile: str | None = None
+) -> None:
     artifacts = load_workload_artifacts()
     output_dir.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="nvx-public-lifecycle-"))
@@ -1131,5 +1137,6 @@ def run_sandbox_lifecycle(backend: str, *, timeout: float, output_dir: Path) -> 
             output_dir=output_dir,
             artifacts=artifacts,
             root=root,
+            cpu_profile=cpu_profile,
         )
     )

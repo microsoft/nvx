@@ -312,13 +312,26 @@ def require_binary() -> Path:
     return find_binary() or build_binary()
 
 
-def command_line(arguments: Sequence[str], *, root: Path | None = None) -> list[str]:
+def command_line(
+    arguments: Sequence[str],
+    *,
+    root: Path | None = None,
+    cpu_profile: str | None = None,
+) -> list[str]:
     """Return the command line `nvx --root ROOT ARGUMENTS`, which runs the
     nvx that nvx.py runs, built first if needed, on the artifacts of `root`,
     this checkout by default, as the microVM scenarios run their sandboxes and
     microVMs."""
     root = ROOT if root is None else root
-    return [os.fspath(require_binary()), "--root", os.fspath(root), *arguments]
+    command = [os.fspath(require_binary()), "--root", os.fspath(root), *arguments]
+    cold = tuple(arguments[:2]) in (
+        ("sandbox", "provision"),
+        ("sandbox", "run"),
+        ("snapshot", "capture"),
+    ) or (tuple(arguments[:1]) == ("run",) and "--restore-snapshot" not in arguments)
+    if cold and cpu_profile is not None and "--cpu-profile" not in arguments:
+        command.extend(("--cpu-profile", cpu_profile))
+    return command
 
 
 # nvx reports an error on standard error as `error[CODE]: MESSAGE`, and a

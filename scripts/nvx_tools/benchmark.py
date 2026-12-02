@@ -2508,6 +2508,7 @@ def workload_boot_command(
     cmdline: str,
     *,
     processors: int = 1,
+    cpu_profile: str | None = None,
     command_prefix: Sequence[str] = (),
     network: str | None = None,
     mount: str | None = None,
@@ -2541,6 +2542,8 @@ def workload_boot_command(
         "--cmdline",
         cmdline,
     ]
+    if cpu_profile is not None:
+        command.extend(("--cpu-profile", cpu_profile))
     if network is not None:
         append_network_arguments(command, network)
     if mount is not None:

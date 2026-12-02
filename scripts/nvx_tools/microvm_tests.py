@@ -849,6 +849,14 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--guest", choices=GUEST_NAMES, default="alpine")
     parser.add_argument(
+        "--cpu-profile",
+        metavar="ID",
+        help=(
+            "CPU profile for cold boots and public sandbox provision/capture; "
+            "restores inherit their snapshot's profile"
+        ),
+    )
+    parser.add_argument(
         "--scenario",
         action="append",
         choices=(*MICROVM_TEST_SCENARIOS, *MICROVM_EXPLICIT_SCENARIOS),
@@ -1309,6 +1317,7 @@ def run_guest_boot(
     memory_mib: int,
     timeout: float,
     log_path: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     command = workload_boot_command(
         executable,
@@ -1317,6 +1326,7 @@ def run_guest_boot(
         initrd,
         memory_mib,
         "quiet loglevel=0",
+        cpu_profile=cpu_profile,
     )
     run_guest_script(
         command,
@@ -1343,6 +1353,7 @@ def run_guest_identity(
     memory_mib: int,
     timeout: float,
     log_path: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     command = workload_boot_command(
         executable,
@@ -1351,6 +1362,7 @@ def run_guest_identity(
         initrd,
         memory_mib,
         "quiet loglevel=0",
+        cpu_profile=cpu_profile,
     )
     run_guest_script(
         command,
@@ -1390,6 +1402,7 @@ def run_lifecycle(
     memory_mib: int,
     timeout: float,
     log_path: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Run lifecycle.sh in a quiet boot with the boot console.
 
@@ -1407,6 +1420,7 @@ def run_lifecycle(
         initrd,
         memory_mib,
         "quiet loglevel=0",
+        cpu_profile=cpu_profile,
     )
     stderr = bytearray()
     result = run_guest_script(
@@ -1436,6 +1450,7 @@ def run_workload_identity(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     def command(identity: str, cli_identity: str | None = None) -> list[str]:
         # The guest's init reads the identity from the CLI's token, and boots
@@ -1447,7 +1462,13 @@ def run_workload_identity(
             tokens += f" nvx_identity={cli_identity}"
         return [
             *workload_boot_command(
-                executable, backend, kernel, initrd, memory_mib, tokens
+                executable,
+                backend,
+                kernel,
+                initrd,
+                memory_mib,
+                tokens,
+                cpu_profile=cpu_profile,
             ),
             "--microvm-workload-identity",
             identity,
@@ -1570,6 +1591,7 @@ def run_managed_lifecycle(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Run the managed lifecycle of a guest whose init hands the boot to the
     managed agent.
@@ -1608,6 +1630,7 @@ def run_managed_lifecycle(
             memory_mib,
             f"quiet loglevel=0 {MANAGED_LIFECYCLE_TOKENS}",
             boot_console=False,
+            cpu_profile=cpu_profile,
         )
         command.extend(
             (
@@ -1702,6 +1725,7 @@ def run_managed_lifecycle(
         initrd,
         memory_mib,
         f"quiet loglevel=0 {MANAGED_LIFECYCLE_TOKENS}",
+        cpu_profile=cpu_profile,
     )
     invalid.extend(
         (
@@ -1982,6 +2006,7 @@ def write_gpt_layer(
     backend: str,
     timeout: float,
     log_path: Path,
+    cpu_profile: str | None = None,
 ) -> str:
     """Write a new GPT disk at ``disk`` whose layer partition holds an ext4
     copy of the tree of the EROFS layer ``distro``, and return its GUID.
@@ -2003,6 +2028,7 @@ def write_gpt_layer(
         initrd,
         GPT_LAYER_MEMORY_MIB,
         "quiet loglevel=0",
+        cpu_profile=cpu_profile,
     )
     command.extend(
         (
@@ -2040,6 +2066,7 @@ class GptLayerAcceptance(LifecycleAcceptance):
         executable: Path,
         kernel: Path,
         initrd: Path,
+        cpu_profile: str | None = None,
     ) -> None:
         super().__init__(
             backend,
@@ -2047,6 +2074,7 @@ class GptLayerAcceptance(LifecycleAcceptance):
             output_dir=output_dir,
             artifacts=artifacts,
             root=root,
+            cpu_profile=cpu_profile,
         )
         self.executable = executable
         self.kernel = kernel
@@ -2076,6 +2104,7 @@ class GptLayerAcceptance(LifecycleAcceptance):
             backend=self.backend,
             timeout=self.timeout,
             log_path=self.output_dir / f"{self.evidence_prefix}disk.log",
+            cpu_profile=self.cpu_profile,
         )
 
     def options(self, upper: str, scratch_name: str) -> list[str]:
@@ -2236,6 +2265,7 @@ def run_sandbox_gpt_layer(
     *,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Run the CLI's cold cells of a GPT disk, over a scratch upper and a RAM
     upper, whose disk a guest of `executable`, `kernel`, and `initrd` writes
@@ -2253,6 +2283,7 @@ def run_sandbox_gpt_layer(
             executable=executable,
             kernel=kernel,
             initrd=initrd,
+            cpu_profile=cpu_profile,
         )
     )
 
@@ -2487,6 +2518,7 @@ class SnapshotAcceptance(LifecycleAcceptance):
         output_dir: Path,
         artifacts: WorkloadArtifacts,
         root: Path,
+        cpu_profile: str | None = None,
     ) -> None:
         super().__init__(
             backend,
@@ -2494,6 +2526,7 @@ class SnapshotAcceptance(LifecycleAcceptance):
             output_dir=output_dir,
             artifacts=artifacts,
             root=root,
+            cpu_profile=cpu_profile,
         )
         self.store = root / "store"
         # run_acceptance keeps the fixture if cleanup leaves this directory,
@@ -2525,7 +2558,7 @@ class SnapshotAcceptance(LifecycleAcceptance):
         when given."""
         started = time.time()
         result = subprocess.run(
-            nvx_cli.command_line(arguments),
+            nvx_cli.command_line(arguments, cpu_profile=self.cpu_profile),
             cwd=BuildConstants.REPO_ROOT,
             capture_output=True,
             timeout=2 * self.timeout + 30,
@@ -3272,7 +3305,9 @@ def require_holding(
         raise RuntimeError(f"the {label} restore ended before the scenario released it")
 
 
-def run_snapshot_core(backend: str, *, timeout: float, output_dir: Path) -> None:
+def run_snapshot_core(
+    backend: str, *, timeout: float, output_dir: Path, cpu_profile: str | None = None
+) -> None:
     """Capture a named snapshot with nvx-init as the guest and restore it, as
     SnapshotCoreAcceptance describes."""
     artifacts = load_workload_artifacts()
@@ -3285,6 +3320,7 @@ def run_snapshot_core(backend: str, *, timeout: float, output_dir: Path) -> None
             output_dir=output_dir,
             artifacts=artifacts,
             root=root,
+            cpu_profile=cpu_profile,
         )
     )
 
@@ -3316,6 +3352,7 @@ class SnapshotTiersAcceptance(SnapshotAcceptance):
         executable: Path,
         kernel: Path,
         initrd: Path,
+        cpu_profile: str | None = None,
     ) -> None:
         super().__init__(
             backend,
@@ -3323,6 +3360,7 @@ class SnapshotTiersAcceptance(SnapshotAcceptance):
             output_dir=output_dir,
             artifacts=artifacts,
             root=root,
+            cpu_profile=cpu_profile,
         )
         self.executable = executable
         self.kernel = kernel
@@ -3340,6 +3378,7 @@ class SnapshotTiersAcceptance(SnapshotAcceptance):
             backend=self.backend,
             timeout=self.timeout,
             log_path=self.output_dir / f"{self.evidence_prefix}disk.log",
+            cpu_profile=self.cpu_profile,
         )
         # Each image format, with its image, its identity, and the layer of
         # the image that the guest's root has as its lower directory.
@@ -3421,6 +3460,7 @@ def run_snapshot_tiers(
     *,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Restore a named snapshot of each image format over each upper, as
     SnapshotTiersAcceptance describes, with a GPT disk that a guest of
@@ -3439,6 +3479,7 @@ def run_snapshot_tiers(
             executable=executable,
             kernel=kernel,
             initrd=initrd,
+            cpu_profile=cpu_profile,
         )
     )
 
@@ -3452,6 +3493,7 @@ def run_structured_outcome(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="nvx-structured-outcome-") as temporary:
         root = Path(temporary)
@@ -3465,6 +3507,7 @@ def run_structured_outcome(
             memory_mib,
             "quiet loglevel=0 nvx_report_secret=sensitive-command-value",
             network=DIRECTIONAL_NETWORK_CIDR,
+            cpu_profile=cpu_profile,
         )
         command.extend(
             (
@@ -3537,6 +3580,7 @@ def run_structured_outcome(
             memory_mib,
             "quiet loglevel=0",
             network=DIRECTIONAL_NETWORK_CIDR,
+            cpu_profile=cpu_profile,
         )
         rejected.extend(
             (
@@ -3589,6 +3633,7 @@ def run_console_exit(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Check that a guest-requested exit keeps the guest's last output and its
     exit status.
@@ -3615,6 +3660,7 @@ def run_console_exit(
                 memory_mib,
                 "quiet loglevel=0",
                 processors=processors,
+                cpu_profile=cpu_profile,
             )
             capture_snapshot(
                 [*boot_command, "--snapshot-destination", str(snapshot_path)],
@@ -3688,6 +3734,7 @@ def run_smp(
     timeout: float,
     log_path: Path,
     counting_lapic: bool = False,
+    cpu_profile: str | None = None,
 ) -> None:
     command = workload_boot_command(
         executable,
@@ -3697,6 +3744,7 @@ def run_smp(
         memory_mib,
         "quiet loglevel=0",
         processors=processors,
+        cpu_profile=cpu_profile,
     )
     script = (
         smp_probe_script(processors, exit_guest=False)
@@ -3934,6 +3982,7 @@ def run_time_abi_conformance(
     memory_mib: int,
     timeout: float,
     log_path: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Run the guest's exhaustive CI conformance check on every CPU."""
     command = workload_boot_command(
@@ -3944,6 +3993,7 @@ def run_time_abi_conformance(
         memory_mib,
         "quiet loglevel=0",
         processors=processors,
+        cpu_profile=cpu_profile,
     )
     result = run_guest_script(
         command,
@@ -3966,6 +4016,7 @@ def run_virtio_net(
     memory_mib: int,
     timeout: float,
     log_path: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     command = workload_boot_command(
         executable,
@@ -3975,6 +4026,7 @@ def run_virtio_net(
         memory_mib,
         "quiet loglevel=0",
         network="10.0.0.2/24",
+        cpu_profile=cpu_profile,
     )
     _append_endpoint_policy(command, ENDPOINT_POLICY)
     run_guest_script(
@@ -3993,6 +4045,7 @@ def command_line_limit_command(
     backend: str,
     memory_mib: int,
     padding: int,
+    cpu_profile: str | None = None,
 ) -> list[str]:
     """Return the command line limit scenario's OpenVMM command, whose caller
     tokens include a padding token with a value of ``padding`` bytes."""
@@ -4006,6 +4059,7 @@ def command_line_limit_command(
         memory_mib,
         f"quiet loglevel=0 {COMMAND_LINE_PADDING}{'x' * padding}",
         network=COMMAND_LINE_LIMIT_NETWORK,
+        cpu_profile=cpu_profile,
     )
 
 
@@ -4018,6 +4072,7 @@ def run_command_line_limit(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Boot a kernel command line that fills the guest kernel's buffer.
 
@@ -4034,7 +4089,13 @@ def run_command_line_limit(
     def boot(padding: int, log_name: str) -> str:
         result = run_guest_script(
             command_line_limit_command(
-                executable, kernel, initrd, backend, memory_mib, padding
+                executable,
+                kernel,
+                initrd,
+                backend,
+                memory_mib,
+                padding,
+                cpu_profile=cpu_profile,
             ),
             _read_script("command-line-limit.sh"),
             COMMAND_LINE_LIMIT_COMPLETION_MARKER,
@@ -4073,7 +4134,13 @@ def run_command_line_limit(
 
     with OpenvmmProcess(
         command_line_limit_command(
-            executable, kernel, initrd, backend, memory_mib, padding + 1
+            executable,
+            kernel,
+            initrd,
+            backend,
+            memory_mib,
+            padding + 1,
+            cpu_profile=cpu_profile,
         ),
         output_dir / "command-line-limit-over.log",
     ) as process:
@@ -4098,6 +4165,7 @@ def _directional_network_command(
     *,
     egress: str,
     ingress: str,
+    cpu_profile: str | None = None,
 ) -> list[str]:
     if egress not in ("allow", "deny") or ingress not in ("allow", "deny"):
         raise ValueError("directional network actions must be 'allow' or 'deny'")
@@ -4109,6 +4177,7 @@ def _directional_network_command(
         memory_mib,
         "quiet loglevel=0",
         network=DIRECTIONAL_NETWORK_CIDR,
+        cpu_profile=cpu_profile,
     )
     command.extend(("--network-egress", egress, "--network-ingress", ingress))
     return command
@@ -4123,6 +4192,7 @@ def run_directional_network_policy(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.bind(("127.0.0.1", 0))
@@ -4166,6 +4236,7 @@ def run_directional_network_policy(
             memory_mib,
             egress="allow",
             ingress="deny",
+            cpu_profile=cpu_profile,
         )
         with OpenvmmProcess(
             allow_command,
@@ -4220,6 +4291,7 @@ def run_directional_network_policy(
             memory_mib,
             egress="deny",
             ingress="deny",
+            cpu_profile=cpu_profile,
         )
         run_guest_script(
             deny_command,
@@ -4349,6 +4421,7 @@ def run_l3_l4_egress_policy(
     timeout: float,
     output_dir: Path,
     guest: str = "alpine",
+    cpu_profile: str | None = None,
 ) -> None:
     tcp, udp = _bind_egress_ports()
     for endpoint in (*tcp, *udp):
@@ -4407,7 +4480,7 @@ def run_l3_l4_egress_policy(
             policy_file=policy_path,
         )
         command = [
-            *nvx_cli.command_line(("run",)),
+            *nvx_cli.command_line(("run",), cpu_profile=cpu_profile),
             "--guest",
             guest,
             "--hypervisor",
@@ -4516,6 +4589,7 @@ def run_l3_l4_egress_policy(
                 memory_mib,
                 "quiet loglevel=0",
                 network=DIRECTIONAL_NETWORK_CIDR,
+                cpu_profile=cpu_profile,
             )
             invalid.extend(extra)
             with OpenvmmProcess(
@@ -4747,6 +4821,7 @@ def run_l3_l4_egress_protocols(
     timeout: float,
     output_dir: Path,
     guest: str = "alpine",
+    cpu_profile: str | None = None,
 ) -> None:
     tcp, udp = _bind_dual_protocol_ports(2)
     try:
@@ -4774,7 +4849,7 @@ def run_l3_l4_egress_protocols(
                 encoding="utf-8",
             )
             command = [
-                *nvx_cli.command_line(("run",)),
+                *nvx_cli.command_line(("run",), cpu_profile=cpu_profile),
                 "--guest",
                 guest,
                 "--hypervisor",
@@ -4834,6 +4909,7 @@ def run_l3_l4_egress_protocols(
                 memory_mib,
                 "quiet loglevel=0",
                 network=DIRECTIONAL_NETWORK_CIDR,
+                cpu_profile=cpu_profile,
             )
             invalid.extend(("--network-egress", "deny", "--network-egress-allow", rule))
             with OpenvmmProcess(
@@ -4925,6 +5001,7 @@ def run_l3_l4_egress_port_ranges(
     timeout: float,
     output_dir: Path,
     guest: str = "alpine",
+    cpu_profile: str | None = None,
 ) -> None:
     tcp, udp = _bind_dual_protocol_ports(len(L3_L4_EGRESS_RANGE_POSITIONS))
     try:
@@ -4952,7 +5029,7 @@ def run_l3_l4_egress_port_ranges(
             ABOVE_PORT=str(ports["above"]),
         )
         public_run = [
-            *nvx_cli.command_line(("run",)),
+            *nvx_cli.command_line(("run",), cpu_profile=cpu_profile),
             "--guest",
             guest,
             "--hypervisor",
@@ -5049,6 +5126,7 @@ def run_l3_l4_egress_port_ranges(
                 memory_mib,
                 "quiet loglevel=0",
                 network=DIRECTIONAL_NETWORK_CIDR,
+                cpu_profile=cpu_profile,
             )
             invalid.extend(("--network-egress", "deny", "--network-egress-allow", rule))
             with OpenvmmProcess(
@@ -5289,6 +5367,7 @@ def _run_ipv6_egress_snapshot(
     output_dir: Path,
     endpoint: socket.socket,
     named_port: int,
+    cpu_profile: str | None = None,
 ) -> None:
     """Check that a restored NIC keeps its IPv6 identity and policy."""
     ipv6_rule = f"{DIRECTIONAL_NETWORK_GATEWAY_IPV6}/128:tcp:{named_port}"
@@ -5306,6 +5385,7 @@ def _run_ipv6_egress_snapshot(
                 memory_mib,
                 "quiet loglevel=0",
                 network=DIRECTIONAL_NETWORK_CIDR,
+                cpu_profile=cpu_profile,
             ),
             "--snapshot-destination",
             str(snapshot_path),
@@ -5389,6 +5469,7 @@ def run_ipv6_egress_policy(
     timeout: float,
     output_dir: Path,
     guest: str = "alpine",
+    cpu_profile: str | None = None,
 ) -> None:
     endpoints = _bind_ipv6_egress_ports()
     try:
@@ -5415,7 +5496,7 @@ def run_ipv6_egress_policy(
             )
             native = compile_egress_policy(policy_path)
             command = [
-                *nvx_cli.command_line(("run",)),
+                *nvx_cli.command_line(("run",), cpu_profile=cpu_profile),
                 "--guest",
                 guest,
                 "--hypervisor",
@@ -5481,6 +5562,7 @@ def run_ipv6_egress_policy(
             output_dir=output_dir,
             endpoint=endpoints["tcp6-named"],
             named_port=named_port,
+            cpu_profile=cpu_profile,
         )
 
         invalid = workload_boot_command(
@@ -5491,6 +5573,7 @@ def run_ipv6_egress_policy(
             memory_mib,
             "quiet loglevel=0",
             network=DIRECTIONAL_NETWORK_CIDR,
+            cpu_profile=cpu_profile,
         )
         invalid.extend(
             _ipv6_egress_rule_arguments(f"{DIRECTIONAL_NETWORK_GATEWAY_IPV6}/129")
@@ -5691,6 +5774,7 @@ def run_host_loopback_policy(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     with ExitStack() as listeners:
         denied_general, denied_general_udp = _bind_tcp_udp_listener_pair(
@@ -5729,6 +5813,7 @@ def run_host_loopback_policy(
             memory_mib,
             "quiet loglevel=0",
             network=DIRECTIONAL_NETWORK_CIDR,
+            cpu_profile=cpu_profile,
         )
         control_command.extend(
             ("--network-egress", "allow", "--network-ingress", "deny")
@@ -5894,6 +5979,7 @@ def run_host_loopback_policy(
             memory_mib,
             "quiet loglevel=0",
             network=DIRECTIONAL_NETWORK_CIDR,
+            cpu_profile=cpu_profile,
         )
         # Egress admits only the guest's own connection to the general host
         # service and its datagrams to the UDP services, so the guest's
@@ -5983,6 +6069,7 @@ def run_host_loopback_policy(
         memory_mib=memory_mib,
         timeout=timeout,
         output_dir=output_dir,
+        cpu_profile=cpu_profile,
     )
 
 
@@ -6173,6 +6260,7 @@ def run_host_loopback_rejections(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     for name, network, extra, expected in (
         (
@@ -6218,6 +6306,7 @@ def run_host_loopback_rejections(
             memory_mib,
             "quiet loglevel=0",
             network=network,
+            cpu_profile=cpu_profile,
         )
         invalid.extend(extra)
         with tempfile.TemporaryDirectory(prefix="nvx-loopback-rejection-") as temporary:
@@ -6390,6 +6479,7 @@ def _private_ingress_command(
     backend: str,
     memory_mib: int,
     *policy: str,
+    cpu_profile: str | None = None,
 ) -> list[str]:
     command = workload_boot_command(
         executable,
@@ -6399,6 +6489,7 @@ def _private_ingress_command(
         memory_mib,
         "quiet loglevel=0",
         network=DIRECTIONAL_NETWORK_CIDR,
+        cpu_profile=cpu_profile,
     )
     command.extend(policy)
     return command
@@ -6455,6 +6546,7 @@ def run_private_network_ingress(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Verify that ``--network-ingress allow`` publishes the guest's listeners.
 
@@ -6528,6 +6620,7 @@ def run_private_network_ingress(
                 "allow",
                 "--host-loopback",
                 "allow",
+                cpu_profile=cpu_profile,
             ),
             ingress="allow",
             expect="reached",
@@ -6587,6 +6680,7 @@ def run_private_network_ingress(
             "allow",
             "--host-loopback",
             "deny",
+            cpu_profile=cpu_profile,
         ),
         ingress="allow",
         expect="unreached",
@@ -6623,6 +6717,7 @@ def run_private_network_ingress(
             "allow",
             "--network-ingress",
             "deny",
+            cpu_profile=cpu_profile,
         ),
         ingress="deny",
         expect="unreached",
@@ -6645,6 +6740,7 @@ def run_private_network_ingress(
             "allow",
             "--snapshot-destination",
             str(Path(temporary) / "snapshot"),
+            cpu_profile=cpu_profile,
         )
         with OpenvmmProcess(
             invalid,
@@ -6794,6 +6890,7 @@ def run_denied_filesystem_paths(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="nvx-denied-paths-") as temporary:
         root = Path(temporary) / "share"
@@ -6828,6 +6925,7 @@ def run_denied_filesystem_paths(
             memory_mib,
             "quiet loglevel=0",
             mount=f"/mnt/share,{root},rw",
+            cpu_profile=cpu_profile,
         )
         command.extend(("--mount-deny", str(secrets)))
         run_guest_script(
@@ -6865,6 +6963,7 @@ def run_denied_filesystem_paths(
                 memory_mib,
                 "quiet loglevel=0",
                 mount=f"/mnt/share,{root},rw",
+                cpu_profile=cpu_profile,
             )
             for path in denied_paths:
                 invalid.extend(("--mount-deny", str(path)))
@@ -6963,6 +7062,7 @@ def run_filesystem_owner(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     def boot_command(mount: str) -> list[str]:
         command = workload_boot_command(
@@ -6973,6 +7073,7 @@ def run_filesystem_owner(
             memory_mib,
             "quiet loglevel=0",
             mount=mount,
+            cpu_profile=cpu_profile,
         )
         command.extend(("--mount-owner", "caller"))
         return command
@@ -7111,6 +7212,7 @@ def run_sandbox_blocks(
     memory_mib: int,
     timeout: float,
     log_path: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="nvx-sandbox-blocks-") as temporary:
         root = Path(temporary)
@@ -7121,6 +7223,7 @@ def run_sandbox_blocks(
             initrd,
             memory_mib,
             "quiet loglevel=0",
+            cpu_profile=cpu_profile,
         )
         for role in ("distro", "scratch"):
             path = root / f"{role}.img"
@@ -7214,6 +7317,7 @@ def run_virtio_features(
     memory_mib: int,
     timeout: float,
     log_path: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Boot a microVM with every fixed virtio device, the NIC, the dormant
     host filesystem slot, both consoles, and both sandbox blocks, and check
@@ -7228,6 +7332,7 @@ def run_virtio_features(
             memory_mib,
             "quiet loglevel=0",
             network=VIRTIO_FEATURES_NETWORK,
+            cpu_profile=cpu_profile,
         )
         command.extend(("--microvm-control-console", "none"))
         for role in ("distro", "scratch"):
@@ -7429,6 +7534,7 @@ def run_interrupt_map(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Check the interrupt map of the architecture guide (2.4.2 and Table
     2.7) end to end.
@@ -7457,6 +7563,7 @@ def run_interrupt_map(
             "quiet loglevel=0",
             network=INTERRUPT_MAP_NETWORK,
             mount=mount,
+            cpu_profile=cpu_profile,
         )
         command.extend(("--microvm-control-console", "none"))
         for role in ("distro", "scratch"):
@@ -7488,6 +7595,7 @@ def run_interrupt_map(
                 "quiet loglevel=0",
                 network=INTERRUPT_MAP_NETWORK,
                 mount=mount,
+                cpu_profile=cpu_profile,
             ),
             "--snapshot-destination",
             str(snapshot_path),
@@ -7638,6 +7746,7 @@ def run_smp_snapshot(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     counts = list(dict.fromkeys(processor_counts))
     for processors in counts:
@@ -7654,6 +7763,7 @@ def run_smp_snapshot(
                 memory_mib,
                 "quiet loglevel=0",
                 processors=processors,
+                cpu_profile=cpu_profile,
             )
             capture_snapshot(
                 [*boot_command, "--snapshot-destination", str(snapshot_path)],
@@ -8331,6 +8441,7 @@ def run_time_host_correction(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Check that the guest applies the host's clock correction that OpenVMM
     publishes with each time sample, through the ``host-rate-offset-ppm`` test
@@ -8352,6 +8463,7 @@ def run_time_host_correction(
         memory_mib,
         "quiet loglevel=0",
         processors=1,
+        cpu_profile=cpu_profile,
     )
     completion = f"echo {TIME_HOST_CORRECTION_COMPLETION_MARKER.decode()}\nnvx-exit 0\n"
     context = "host clock correction probe"
@@ -8473,6 +8585,7 @@ def run_restore_processors(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     capacity = 8
     boot_online = 1
@@ -8495,6 +8608,7 @@ def run_restore_processors(
             memory_mib,
             cmdline,
             processors=capacity,
+            cpu_profile=cpu_profile,
         )
         capture_snapshot(
             [*boot_command, "--snapshot-destination", str(snapshot_path)],
@@ -8561,6 +8675,7 @@ def run_platform_restore_processors(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Bring a different vCPU prefix online in each clone of one platform
     snapshot.
@@ -8594,6 +8709,7 @@ def run_platform_restore_processors(
             memory_mib,
             f"maxcpus={boot_online}",
             processors=capacity,
+            cpu_profile=cpu_profile,
         )
         capture_snapshot(
             [
@@ -8728,6 +8844,7 @@ def run_platform_zero_fill(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Restore one platform snapshot with a shorter distro image and with its
     fresh scratch declared absent.
@@ -8757,7 +8874,13 @@ def run_platform_zero_fill(
         _write_pattern(longer_image, capacity + 512, 0xC3)
         _write_pattern(restore_scratch, PLATFORM_ZERO_FILL_SCRATCH, 0x5A)
         boot_command = workload_boot_command(
-            executable, backend, kernel, initrd, memory_mib, ""
+            executable,
+            backend,
+            kernel,
+            initrd,
+            memory_mib,
+            "",
+            cpu_profile=cpu_profile,
         )
         capture_snapshot(
             [
@@ -9089,6 +9212,7 @@ def run_platform_network_policy(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Restore one NIC template with four network policies of its clones' own.
 
@@ -9141,6 +9265,7 @@ def run_platform_network_policy(
                 memory_mib,
                 "",
                 network=PLATFORM_NETWORK_CIDR,
+                cpu_profile=cpu_profile,
             ),
             "--microvm-sandbox-block",
             _block_arg("distro", placeholder, read_only=True),
@@ -9657,12 +9782,15 @@ def _run_untiered_network_restore(
 
 
 def _untiered_network_cli(
-    arguments: Sequence[str], *, timeout: float
+    arguments: Sequence[str],
+    *,
+    timeout: float,
+    cpu_profile: str | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run `nvx ARGUMENTS` on the artifacts of this checkout, within twice
     ``timeout`` and half a minute, and return its status and output."""
     return subprocess.run(
-        nvx_cli.command_line(arguments),
+        nvx_cli.command_line(arguments, cpu_profile=cpu_profile),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         timeout=2 * timeout + 30,
@@ -9671,11 +9799,16 @@ def _untiered_network_cli(
 
 
 def _check_untiered_network_cli(
-    arguments: Sequence[str], *, timeout: float, log_path: Path, context: str
+    arguments: Sequence[str],
+    *,
+    timeout: float,
+    log_path: Path,
+    context: str,
+    cpu_profile: str | None = None,
 ) -> None:
     """Run `nvx ARGUMENTS` as _untiered_network_cli does, keep its output
     at ``log_path``, and fail unless it succeeds."""
-    result = _untiered_network_cli(arguments, timeout=timeout)
+    result = _untiered_network_cli(arguments, timeout=timeout, cpu_profile=cpu_profile)
     log_path.write_bytes(result.stdout + result.stderr)
     if result.returncode != 0:
         reported = nvx_cli.reported_error(result.stderr)
@@ -9803,7 +9936,11 @@ def _clean_up_untiered_network_policy(
 
 
 def run_untiered_network_policy(
-    backend: str, *, timeout: float, output_dir: Path
+    backend: str,
+    *,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Restore one NIC template without a tier with four network policies.
 
@@ -9843,6 +9980,7 @@ def run_untiered_network_policy(
             root=root,
             timeout=timeout,
             output_dir=output_dir,
+            cpu_profile=cpu_profile,
         )
     except BaseException as error:
         errors = _clean_up_untiered_network_policy(root, timeout, output_dir)
@@ -9857,7 +9995,13 @@ def run_untiered_network_policy(
 
 
 def _run_untiered_network_policy(
-    backend: str, *, layer: str, root: Path, timeout: float, output_dir: Path
+    backend: str,
+    *,
+    layer: str,
+    root: Path,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Run the untiered-network-policy scenario in ``root``, whose sandboxes
     run the distro layer ``layer``, as run_untiered_network_policy says."""
@@ -9910,6 +10054,7 @@ def _run_untiered_network_policy(
             timeout=timeout,
             log_path=output_dir / "untiered-network-policy-capture.log",
             context="the capture of the NIC template",
+            cpu_profile=cpu_profile,
         )
         template = (
             store / "snapshots" / UNTIERED_NETWORK_SNAPSHOT.encode().hex() / "openvmm"
@@ -10008,6 +10153,7 @@ def run_platform_filesystem(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Attach a host directory to the filesystem slot that a platform snapshot
     left dormant, and use it from the clone.
@@ -10030,7 +10176,13 @@ def run_platform_filesystem(
         share.mkdir()
         (share / "host-seed").write_bytes(PLATFORM_FILESYSTEM_HOST_SEED)
         boot_command = workload_boot_command(
-            executable, backend, kernel, initrd, memory_mib, ""
+            executable,
+            backend,
+            kernel,
+            initrd,
+            memory_mib,
+            "",
+            cpu_profile=cpu_profile,
         )
         # Without --mount, the capture leaves the filesystem slot dormant.
         capture_snapshot(
@@ -10095,6 +10247,7 @@ def run_platform_aggregate_export(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Attach an aggregate of host directories and files to the filesystem
     slot that a platform snapshot left dormant, and use it from the clone.
@@ -10129,7 +10282,13 @@ def run_platform_aggregate_export(
         data_contents = _tree_contents(data)
         files_contents = _tree_contents(files)
         boot_command = workload_boot_command(
-            executable, backend, kernel, initrd, memory_mib, ""
+            executable,
+            backend,
+            kernel,
+            initrd,
+            memory_mib,
+            "",
+            cpu_profile=cpu_profile,
         )
         # Without --mount or --mount-aggregate, the capture leaves the
         # filesystem slot dormant.
@@ -10298,6 +10457,7 @@ def run_restore_downtime(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Restore snapshots after a downtime longer than the RCU stall timeout,
     and again after a simulated year.
@@ -10342,6 +10502,7 @@ def run_restore_downtime(
                 memory_mib,
                 cmdline,
                 processors=processors,
+                cpu_profile=cpu_profile,
             )
             # The real downtime of a restore is at most the time since this.
             started = time.monotonic()
@@ -10691,6 +10852,7 @@ def run_restore_memory(
     *,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     base_mib = 512
     capacity_mib = 2048
@@ -10704,6 +10866,7 @@ def run_restore_memory(
             initrd,
             base_mib,
             "quiet loglevel=0",
+            cpu_profile=cpu_profile,
         )
         capture_snapshot(
             [
@@ -10861,6 +11024,7 @@ def run_snapshot_rollback(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Fail a capture after a complete quiesce, and check that the source
     resumes and can capture again.
@@ -10886,6 +11050,7 @@ def run_snapshot_rollback(
                 initrd,
                 memory_mib,
                 "quiet loglevel=0",
+                cpu_profile=cpu_profile,
             ),
             "--snapshot-destination",
             str(snapshot_path),
@@ -10998,6 +11163,7 @@ def check_tcp_boot_console_refused(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Check that OpenVMM refuses a boot console on TCP before it boots a guest.
 
@@ -11031,6 +11197,7 @@ def check_tcp_boot_console_refused(
                 "quiet loglevel=0",
                 network=network,
                 boot_console=False,
+                cpu_profile=cpu_profile,
             ),
             "--virtio-console",
             endpoint,
@@ -11052,6 +11219,7 @@ def run_console_snapshot(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     check_tcp_boot_console_refused(
         executable,
@@ -11061,6 +11229,7 @@ def run_console_snapshot(
         memory_mib=memory_mib,
         timeout=timeout,
         output_dir=output_dir,
+        cpu_profile=cpu_profile,
     )
     script, tx_count, queued_rx = _console_snapshot_script(backend)
     with tempfile.TemporaryDirectory(prefix="nvx-console-snapshot-") as temporary:
@@ -11076,6 +11245,7 @@ def run_console_snapshot(
                 memory_mib,
                 "quiet loglevel=0",
                 boot_console=False,
+                cpu_profile=cpu_profile,
             ),
             "--snapshot-destination",
             str(snapshot_path),
@@ -11197,6 +11367,7 @@ def run_endpoint_policy_snapshot(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="nvx-endpoint-policy-") as temporary:
         snapshot_path = Path(temporary) / "snapshot"
@@ -11209,6 +11380,7 @@ def run_endpoint_policy_snapshot(
                 memory_mib,
                 "quiet loglevel=0",
                 network="10.0.0.2/24",
+                cpu_profile=cpu_profile,
             ),
             "--snapshot-destination",
             str(snapshot_path),
@@ -11315,6 +11487,7 @@ def run_network_snapshot(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     tcp_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     tcp_listener.bind(("127.0.0.1", 0))
@@ -11377,6 +11550,7 @@ def run_network_snapshot(
                     memory_mib,
                     "quiet loglevel=0",
                     network="10.0.0.2/24",
+                    cpu_profile=cpu_profile,
                 ),
                 "--snapshot-destination",
                 str(snapshot_path),
@@ -11506,6 +11680,7 @@ def run_filesystem_snapshot(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="nvx-filesystem-snapshot-") as temporary:
         root = Path(temporary)
@@ -11522,6 +11697,7 @@ def run_filesystem_snapshot(
                 memory_mib,
                 "quiet loglevel=0",
                 mount=f"/mnt/share,{read_only_root},ro",
+                cpu_profile=cpu_profile,
             ),
             _read_script("filesystem-read-only.sh"),
             FILESYSTEM_READ_ONLY_MARKER,
@@ -11542,6 +11718,7 @@ def run_filesystem_snapshot(
                 initrd,
                 memory_mib,
                 "quiet loglevel=0",
+                cpu_profile=cpu_profile,
             ),
             "--snapshot-destination",
             str(dormant_snapshot),
@@ -11636,6 +11813,7 @@ def run_filesystem_snapshot(
                 memory_mib,
                 "quiet loglevel=0",
                 mount=f"/mnt/share,{live_root},rw",
+                cpu_profile=cpu_profile,
             ),
             "--snapshot-destination",
             str(live_snapshot),
@@ -11849,6 +12027,7 @@ def _shares_command(
     toolcache: Path,
     data: Path,
     files: Path,
+    cpu_profile: str | None = None,
 ) -> list[str]:
     command = workload_boot_command(
         executable,
@@ -11857,6 +12036,7 @@ def _shares_command(
         initrd,
         memory_mib,
         f"quiet loglevel=0 {_SHARE_TOKENS}",
+        cpu_profile=cpu_profile,
     )
     command.extend(_aggregate_arguments(workspace, toolcache, data, files))
     return command
@@ -11903,6 +12083,7 @@ def run_filesystem_shares(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Attach a read-write workspace, a read-only tool cache, a data directory
     with a hidden root, and a read-only and a read-write file, each without
@@ -11924,6 +12105,7 @@ def run_filesystem_shares(
             toolcache,
             data,
             files,
+            cpu_profile=cpu_profile,
         )
         command.extend(
             (
@@ -12035,7 +12217,13 @@ def run_filesystem_shares(
             ),
         ):
             invalid = workload_boot_command(
-                executable, backend, kernel, initrd, memory_mib, "quiet loglevel=0"
+                executable,
+                backend,
+                kernel,
+                initrd,
+                memory_mib,
+                "quiet loglevel=0",
+                cpu_profile=cpu_profile,
             )
             invalid.extend(arguments)
             _expect_boot_failure(
@@ -12061,6 +12249,7 @@ def run_filesystem_shares(
                 toolcache,
                 data,
                 files,
+                cpu_profile=cpu_profile,
             )
             invalid.extend(arguments)
             _expect_boot_failure(
@@ -12081,6 +12270,7 @@ def run_filesystem_shares(
                     toolcache,
                     data,
                     files,
+                    cpu_profile=cpu_profile,
                 ),
                 "--snapshot-destination",
                 str(snapshot),
@@ -12227,6 +12417,7 @@ def run_filesystem_policy(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     """Narrow a read-write share's writes and expose a path in a hidden subtree.
 
@@ -12260,6 +12451,7 @@ def run_filesystem_policy(
                 memory_mib,
                 "quiet loglevel=0",
                 mount=f"/workspace,{share},{mode}",
+                cpu_profile=cpu_profile,
             )
 
         run_guest_script(
@@ -12411,6 +12603,7 @@ def run_filesystem_comma_paths(
     timeout: float,
     output_dir: Path,
     guest: str = "alpine",
+    cpu_profile: str | None = None,
 ) -> None:
     """Share host directories whose paths contain commas through `nvx run`:
     a read-write `alpha,beta` and a read-only `2026, final`, each with a
@@ -12441,7 +12634,7 @@ def run_filesystem_comma_paths(
             ("aggregate", (alpha, reports)),
         ):
             command = [
-                *nvx_cli.command_line(("run",)),
+                *nvx_cli.command_line(("run",), cpu_profile=cpu_profile),
                 "--guest",
                 guest,
                 "--hypervisor",
@@ -12507,6 +12700,7 @@ def run_scratch_snapshot(
     memory_mib: int,
     timeout: float,
     output_dir: Path,
+    cpu_profile: str | None = None,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="nvx-scratch-snapshot-") as temporary:
         root = Path(temporary)
@@ -12526,6 +12720,7 @@ def run_scratch_snapshot(
                 initrd,
                 memory_mib,
                 "quiet loglevel=0",
+                cpu_profile=cpu_profile,
             ),
             "--snapshot-destination",
             str(paired_snapshot),
@@ -12674,6 +12869,7 @@ def run_scratch_snapshot(
                 initrd,
                 memory_mib,
                 "",
+                cpu_profile=cpu_profile,
             ),
             "--snapshot-destination",
             str(fresh_snapshot),
@@ -12914,6 +13110,8 @@ def _run_scenarios(
 ) -> None:
     """Run the selected scenarios in their fixed order, and time each
     execution in `report`."""
+    profile: str | None = getattr(args, "cpu_profile", None)
+    launch_options = {} if profile is None else {"cpu_profile": profile}
     if "guest-boot" in scenarios:
         report.start(
             "guest-boot",
@@ -12929,6 +13127,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             log_path=output_dir / f"{descriptor.name}-guest-boot.log",
+            **launch_options,
         )
     if "guest-identity" in scenarios:
         report.start(
@@ -12945,6 +13144,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             log_path=output_dir / f"{descriptor.name}-guest-identity.log",
+            **launch_options,
         )
     if "console-exit" in scenarios:
         for processors in dict.fromkeys(args.processors):
@@ -12963,6 +13163,7 @@ def _run_scenarios(
                 memory_mib=args.memory_mib,
                 timeout=args.timeout,
                 output_dir=output_dir,
+                **launch_options,
             )
     if "console-snapshot" in scenarios:
         report.start(
@@ -12977,6 +13178,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "cpu-profile-fallback" in scenarios:
         report.start(
@@ -13007,6 +13209,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "filesystem-shares" in scenarios:
         report.start(
@@ -13022,6 +13225,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "filesystem-policy" in scenarios:
         report.start(
@@ -13037,6 +13241,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "filesystem-comma-paths" in scenarios:
         report.start(
@@ -13050,6 +13255,7 @@ def _run_scenarios(
             timeout=args.timeout,
             output_dir=output_dir,
             guest=descriptor.name,
+            **launch_options,
         )
     if "filesystem-snapshot" in scenarios:
         report.start(
@@ -13064,6 +13270,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "lifecycle" in scenarios:
         report.start(
@@ -13078,6 +13285,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             log_path=output_dir / "lifecycle.log",
+            **launch_options,
         )
     if "workload-identity" in scenarios:
         report.start(
@@ -13092,6 +13300,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "managed-exec-config" in scenarios:
         report.start(
@@ -13099,28 +13308,32 @@ def _run_scenarios(
             f"Running public managed execution configuration on OpenVMM/{args.backend}",
         )
         run_managed_exec_configuration(
-            args.backend, timeout=args.timeout, output_dir=output_dir
+            args.backend, timeout=args.timeout, output_dir=output_dir, **launch_options
         )
     if "sandbox-lifecycle" in scenarios:
         report.start(
             "sandbox-lifecycle",
             f"Running public managed sandbox lifecycle on OpenVMM/{args.backend}",
         )
-        run_sandbox_lifecycle(args.backend, timeout=args.timeout, output_dir=output_dir)
+        run_sandbox_lifecycle(
+            args.backend, timeout=args.timeout, output_dir=output_dir, **launch_options
+        )
     if "sandbox-proxy-only" in scenarios:
         report.start(
             "sandbox-proxy-only",
             f"Running public proxy-only sandbox networking on OpenVMM/{args.backend}",
         )
         run_sandbox_proxy_only(
-            args.backend, timeout=args.timeout, output_dir=output_dir
+            args.backend, timeout=args.timeout, output_dir=output_dir, **launch_options
         )
     if "sandbox-ram-upper" in scenarios:
         report.start(
             "sandbox-ram-upper",
             f"Running public RAM-upper sandboxes on OpenVMM/{args.backend}",
         )
-        run_sandbox_ram_upper(args.backend, timeout=args.timeout, output_dir=output_dir)
+        run_sandbox_ram_upper(
+            args.backend, timeout=args.timeout, output_dir=output_dir, **launch_options
+        )
     if "sandbox-gpt-layer" in scenarios:
         report.start(
             "sandbox-gpt-layer",
@@ -13133,6 +13346,7 @@ def _run_scenarios(
             args.backend,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "vm-lifecycle" in scenarios:
         report.start(
@@ -13160,6 +13374,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "structured-outcome" in scenarios:
         report.start(
@@ -13174,6 +13389,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "l3-l4-egress-policy" in scenarios:
         report.start(
@@ -13190,6 +13406,7 @@ def _run_scenarios(
             timeout=args.timeout,
             output_dir=output_dir,
             guest=descriptor.name,
+            **launch_options,
         )
     if "l3-l4-egress-protocols" in scenarios:
         report.start(
@@ -13206,6 +13423,7 @@ def _run_scenarios(
             timeout=args.timeout,
             output_dir=output_dir,
             guest=descriptor.name,
+            **launch_options,
         )
     if "l3-l4-egress-port-ranges" in scenarios:
         report.start(
@@ -13222,6 +13440,7 @@ def _run_scenarios(
             timeout=args.timeout,
             output_dir=output_dir,
             guest=descriptor.name,
+            **launch_options,
         )
     if "ipv6-egress-policy" in scenarios:
         report.start(
@@ -13238,6 +13457,7 @@ def _run_scenarios(
             timeout=args.timeout,
             output_dir=output_dir,
             guest=descriptor.name,
+            **launch_options,
         )
     if "host-loopback-policy" in scenarios:
         report.start(
@@ -13252,6 +13472,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "private-network-ingress" in scenarios:
         report.start(
@@ -13266,6 +13487,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "denied-filesystem-paths" in scenarios:
         report.start(
@@ -13280,6 +13502,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "filesystem-owner" in scenarios:
         report.start(
@@ -13294,6 +13517,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "network-snapshot" in scenarios:
         report.start(
@@ -13308,6 +13532,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     for scenario, counting_lapic in (("smp", False), ("smp-lapic", True)):
         if scenario not in scenarios:
@@ -13329,6 +13554,7 @@ def _run_scenarios(
                 timeout=args.timeout,
                 log_path=output_dir / f"{scenario}-{processors}.log",
                 counting_lapic=counting_lapic,
+                **launch_options,
             )
     if "sandbox-blocks" in scenarios:
         report.start(
@@ -13343,6 +13569,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             log_path=output_dir / "sandbox-blocks.log",
+            **launch_options,
         )
     if "scratch-snapshot" in scenarios:
         report.start(
@@ -13357,6 +13584,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "smp-snapshot" in scenarios:
         report.start(
@@ -13373,6 +13601,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "restore-processors" in scenarios:
         report.start(
@@ -13389,6 +13618,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "platform-restore-processors" in scenarios:
         report.start(
@@ -13410,6 +13640,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "platform-zero-fill" in scenarios:
         report.start(
@@ -13425,6 +13656,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "platform-network-policy" in scenarios:
         report.start(
@@ -13440,6 +13672,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "untiered-network-policy" in scenarios:
         report.start(
@@ -13448,7 +13681,7 @@ def _run_scenarios(
             f"OpenVMM/{args.backend}",
         )
         run_untiered_network_policy(
-            args.backend, timeout=args.timeout, output_dir=output_dir
+            args.backend, timeout=args.timeout, output_dir=output_dir, **launch_options
         )
     if "platform-filesystem" in scenarios:
         report.start(
@@ -13464,6 +13697,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "platform-aggregate-export" in scenarios:
         report.start(
@@ -13479,6 +13713,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "restore-downtime" in scenarios:
         report.start(
@@ -13494,6 +13729,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "restore-memory" in scenarios:
         report.start(
@@ -13507,13 +13743,16 @@ def _run_scenarios(
             args.backend,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "snapshot-core" in scenarios:
         report.start(
             "snapshot-core",
             f"Running public named snapshot restores on OpenVMM/{args.backend}",
         )
-        run_snapshot_core(args.backend, timeout=args.timeout, output_dir=output_dir)
+        run_snapshot_core(
+            args.backend, timeout=args.timeout, output_dir=output_dir, **launch_options
+        )
     if "snapshot-rollback" in scenarios:
         report.start(
             "snapshot-rollback",
@@ -13527,6 +13766,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "snapshot-tiers" in scenarios:
         report.start(
@@ -13541,6 +13781,7 @@ def _run_scenarios(
             args.backend,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "directional-network-policy" in scenarios:
         report.start(
@@ -13555,6 +13796,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "time-abi-conformance" in scenarios:
         processors = max(args.processors)
@@ -13573,6 +13815,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             log_path=output_dir / "time-abi-conformance.log",
+            **launch_options,
         )
     if "time-host-correction" in scenarios:
         report.start(
@@ -13587,6 +13830,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "virtio-net" in scenarios:
         report.start(
@@ -13601,6 +13845,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             log_path=output_dir / "virtio-net.log",
+            **launch_options,
         )
     if "virtio-features" in scenarios:
         report.start(
@@ -13616,6 +13861,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             log_path=output_dir / "virtio-features.log",
+            **launch_options,
         )
     if "interrupt-map" in scenarios:
         report.start(
@@ -13630,6 +13876,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )
     if "command-line-limit" in scenarios:
         report.start(
@@ -13645,4 +13892,5 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+            **launch_options,
         )

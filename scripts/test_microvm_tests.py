@@ -465,6 +465,103 @@ class MicrovmTestParserTests(unittest.TestCase):
         self.assertIsNone(args.memory_mib)
 
 
+class MicrovmCpuProfileTests(unittest.TestCase):
+    def test_profile_reaches_cold_scenarios_but_not_the_fallback_probe(self):
+        args = nvx.parse_args(
+            ["test-microvm", "--backend", "kvm", "--cpu-profile", "host"]
+        )
+        self.assertEqual(args.cpu_profile, "host")
+        with (
+            patch.object(microvm_tests, "run_guest_script") as guest,
+            patch.object(microvm_tests, "run_sandbox_lifecycle") as sandbox,
+            patch.object(microvm_tests, "run_snapshot_core") as snapshot,
+            patch.object(microvm_tests, "run_cpu_profile_fallback") as fallback,
+        ):
+            microvm_tests._run_scenarios(
+                MagicMock(),
+                args,
+                (
+                    "guest-boot",
+                    "sandbox-lifecycle",
+                    "snapshot-core",
+                    "cpu-profile-fallback",
+                ),
+                descriptor=microvm_tests.guest_descriptor("alpine"),
+                executable=Path("openvmm"),
+                kernel=Path("kernel"),
+                initrd=Path("initrd"),
+                output_dir=Path("results"),
+            )
+        command = guest.call_args.args[0]
+        self.assertEqual(command[command.index("--cpu-profile") + 1], "host")
+        for scenario in (sandbox, snapshot):
+            self.assertEqual(scenario.call_args.kwargs["cpu_profile"], "host")
+        self.assertNotIn("cpu_profile", fallback.call_args.kwargs)
+        restore = benchmark.snapshot_restore_command(
+            Path("openvmm"), "kvm", Path("snap")
+        )
+        self.assertNotIn("--cpu-profile", restore)
+
+    def test_public_launches_select_a_profile_and_restores_never_do(self):
+        for arguments, expected in (
+            (("run",), True),
+            (("sandbox", "run"), True),
+            (("sandbox", "provision"), True),
+            (("snapshot", "capture", "base"), True),
+            (("sandbox", "start"), False),
+            (("sandbox", "exec"), False),
+            (("snapshot", "restore", "base"), False),
+            (("run", "--restore-snapshot", "base"), False),
+        ):
+            with (
+                self.subTest(arguments=arguments),
+                patch.object(nvx_cli, "require_binary", return_value=_FAKE_NVX),
+            ):
+                command = nvx_cli.command_line(arguments, cpu_profile="host")
+            self.assertEqual("--cpu-profile" in command, expected)
+            if expected:
+                self.assertEqual(command[-2:], ["--cpu-profile", "host"])
+        with patch.object(nvx_cli, "require_binary", return_value=_FAKE_NVX):
+            command = nvx_cli.command_line(
+                ("run", "--cpu-profile", "auto"), cpu_profile="host"
+            )
+        self.assertEqual(command.count("--cpu-profile"), 1)
+        self.assertEqual(command[-1], "auto")
+
+    def test_public_fixtures_forward_the_profile_to_creation_only(self):
+        artifacts = managed_exec_tests.WorkloadArtifacts(
+            Path("distro"), "layer-id", Path("scratch")
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = microvm_tests.SnapshotAcceptance(
+                "kvm",
+                timeout=10,
+                output_dir=root,
+                artifacts=artifacts,
+                root=root,
+                cpu_profile="host",
+            )
+            with (
+                patch.object(nvx_cli, "require_binary", return_value=_FAKE_NVX),
+                patch.object(
+                    subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0, b"", b""),
+                ) as run,
+                patch.object(fixture, "record"),
+                patch.object(fixture, "save_evidence"),
+            ):
+                fixture.run_cli("provision", state=root)
+                fixture.run_cli("start", state=root)
+                fixture.nvx("capture", "snapshot", "capture", "base")
+                fixture.nvx("restore", "snapshot", "restore", "base")
+            self.assertEqual(
+                ["--cpu-profile" in call.args[0] for call in run.call_args_list],
+                [True, False, True, False],
+            )
+
+
 class PublicManagedExecAcceptanceTests(unittest.TestCase):
     def _run_acceptance(
         self,
@@ -9868,6 +9965,7 @@ class MicrovmTests(unittest.TestCase):
             Path("initrd"),
             128,
             "quiet loglevel=0",
+            cpu_profile=None,
         )
         self.assertEqual(run_guest_script.call_args.args[0], ["openvmm", "boot"])
         script = run_guest_script.call_args.args[1]
@@ -10155,6 +10253,7 @@ class MicrovmTests(unittest.TestCase):
             256,
             "quiet loglevel=0",
             processors=4,
+            cpu_profile=None,
         )
         smp_probe_script.assert_called_once_with(4, exit_guest=False)
         run_guest_script.assert_called_once_with(
@@ -10383,6 +10482,7 @@ class MicrovmTests(unittest.TestCase):
             128,
             "quiet loglevel=0",
             network="10.0.0.2/24",
+            cpu_profile=None,
         )
         command = run_guest_script.call_args.args[0]
         self.assertEqual(command.count("--allow-endpoint"), 3)
@@ -15498,9 +15598,10 @@ class MicrovmTests(unittest.TestCase):
         simulated_guest = guest or self._simulate_untiered_network_guest
 
         def run_cli(
-            arguments: Sequence[str], *, timeout: float
+            arguments: Sequence[str], *, timeout: float, cpu_profile: str | None = None
         ) -> subprocess.CompletedProcess[bytes]:
             del timeout
+            self.assertIsNone(cpu_profile)
             call = tuple(arguments)
             calls.append(call)
             if cli is not None and (result := cli(call)) is not None:

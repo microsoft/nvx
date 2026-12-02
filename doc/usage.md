@@ -1341,6 +1341,7 @@ OpenVMM's tests, and CI checks that it passed the pinned revision with
 python3 scripts/nvx.py test-microvm
     --backend {kvm,mshv,whp}
     [--guest {alpine,ubuntu,azurelinux}]
+    [--cpu-profile ID]
     [--scenario SCENARIO]...
     [--debug-kernel]
     [--shard INDEX/COUNT]
@@ -1354,7 +1355,13 @@ Runs NVX-owned Linux, SMP, virtio, sandbox, and snapshot correctness scenarios
 against the public OpenVMM CLI. Repeat `--scenario` to select a subset; without
 it, every scenario supported by the selected guest runs, except `smp-lapic`,
 which runs only when named: it repeats `smp` and also asserts that every CPU
-uses the one-shot counting LAPIC. `managed-exec-config`, `sandbox-lifecycle`,
+uses the one-shot counting LAPIC. `--cpu-profile ID` selects the profile of
+raw cold boots and public CLI `run`, `sandbox run`/`provision`, and
+`snapshot capture` operations, for example `--cpu-profile host` for a host
+development profile. Restores inherit their snapshot's profile and receive
+no override. `cpu-profile-fallback` retains its own `auto` selection, and
+`vm-lifecycle` builds its configuration in the public API test rather than
+through these launch commands. `managed-exec-config`, `sandbox-lifecycle`,
 `sandbox-proxy-only`, `sandbox-ram-upper`, and `sandbox-gpt-layer`, the public
 sandbox scenarios, drive the public `nvx sandbox` lifecycle commands (see
 [Run](run.md#managed-lifecycle)), `snapshot-core`, `snapshot-tiers`, and

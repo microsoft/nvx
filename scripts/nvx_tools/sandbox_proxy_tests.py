@@ -496,7 +496,9 @@ class ProxyOnlyAcceptance(LifecycleAcceptance):
                 )
 
 
-def run_sandbox_proxy_only(backend: str, *, timeout: float, output_dir: Path) -> None:
+def run_sandbox_proxy_only(
+    backend: str, *, timeout: float, output_dir: Path, cpu_profile: str | None = None
+) -> None:
     artifacts = load_workload_artifacts()
     output_dir.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="nvx-public-proxy-"))
@@ -507,5 +509,6 @@ def run_sandbox_proxy_only(backend: str, *, timeout: float, output_dir: Path) ->
             output_dir=output_dir,
             artifacts=artifacts,
             root=root,
+            cpu_profile=cpu_profile,
         )
     )

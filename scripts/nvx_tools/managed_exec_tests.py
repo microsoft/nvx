@@ -174,7 +174,7 @@ def format_errors(errors: list[Exception]) -> str:
 
 
 def run_managed_exec_configuration(
-    backend: str, *, timeout: float, output_dir: Path
+    backend: str, *, timeout: float, output_dir: Path, cpu_profile: str | None = None
 ) -> None:
     artifacts = load_workload_artifacts()
     distro = artifacts.distro
@@ -287,6 +287,7 @@ def run_managed_exec_configuration(
 
         invoke(
             "provision",
+            *(("--cpu-profile", cpu_profile) if cpu_profile is not None else ()),
             "--layer",
             f"distro,{distro},{layer_uuid}",
             "--scratch",
