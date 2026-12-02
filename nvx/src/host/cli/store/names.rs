@@ -138,6 +138,7 @@ impl CaptureEntry {
             {
                 Some(Self::Memory)
             }
+
             _ if name
                 .strip_prefix(".openvmm-capture.staging-")
                 .is_some_and(|suffix| {
@@ -155,5 +156,22 @@ impl CaptureEntry {
             }
             _ => None,
         }
+    }
+}
+
+/// OpenVMM's private per-restore materialization, independent of a capture plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::host::cli) enum RestoreEntry {
+    PrivateScratch,
+}
+
+impl RestoreEntry {
+    pub(in crate::host::cli) fn named(name: &str) -> Option<Self> {
+        name.strip_prefix(".openvmm-private-scratch-")
+            .filter(|suffix| {
+                suffix.len() == RANDOM_STAGING_CHARS
+                    && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+            .map(|_| Self::PrivateScratch)
     }
 }

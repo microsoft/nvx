@@ -153,7 +153,9 @@ fn provision_refuses_a_distro_layer_that_every_start_refuses() {
     let restored = Source {
         snapshot: Name::try_from("source".to_owned()).unwrap(),
         store: root.join("store"),
-        workload: vec!["/bin/true".to_owned()],
+        mode: super::super::state::SourceMode::Platform {
+            workload: vec!["/bin/true".to_owned()],
+        },
     };
     let state = root.join("state");
     for source in [None, Some(&restored)] {

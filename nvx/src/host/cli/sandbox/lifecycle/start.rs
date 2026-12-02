@@ -29,7 +29,7 @@ use crate::host::cli::exec_lock::ExecLock;
 use crate::host::cli::output::ConsoleOutput;
 use crate::host::cli::sandbox::lock::LifecycleLock;
 use crate::host::cli::sandbox::state::{
-    Config, RecordedDistro, RecordedScratch, Source, read_config, serialize_launch,
+    Config, RecordedDistro, RecordedScratch, Source, SourceMode, read_config, serialize_launch,
 };
 use crate::host::cli::sandbox::{
     Artifacts, Options, check_hypervisor, error_with_cause, export_tokens, path_string,
@@ -206,7 +206,9 @@ fn launch_locked(
     spawn: impl FnOnce(Prepared) -> crate::Result<Launched>,
 ) -> Result {
     let dir = VmDir::open(lock.locked().dir()).map_err(error_with_cause)?;
-    if restore.is_some()
+    if restore
+        .as_ref()
+        .is_some_and(|restore| !restore.source.is_workload())
         && matches!(&config.root, RootConfig::Layered(root)
             if matches!(root.upper, UpperConfig::Scratch { .. }))
         && fs::symlink_metadata(dir.path().join(OPENVMM_DIR)).is_ok()
@@ -232,6 +234,11 @@ fn launch_locked(
     if let Some(held) = &held {
         held.remove_view(&dir)?;
         let opened = held.open()?;
+        restore
+            .as_ref()
+            .expect("a held snapshot has a restore")
+            .source
+            .check_snapshot(&opened)?;
         config = restored_config(config, &opened);
         snapshot = Some(opened);
     }
@@ -254,7 +261,7 @@ fn launch_locked(
     let mut prepared =
         vm::create(runtime, &config, snapshot.as_ref(), &dir).map_err(error_with_cause)?;
     let activation = match (&snapshot, &restore) {
-        (Some(_), Some(restore)) => {
+        (Some(_), Some(restore)) if !restore.source.is_workload() => {
             let record = prepared
                 .guest_restore_record(TransactionId::from_bytes(random_bytes()?))
                 .map_err(error_with_cause)?;
@@ -309,6 +316,7 @@ fn launch_locked(
                 lock.locked()
                     .recover(Instant::now() + KILL_TIMEOUT)
                     .map_err(error_with_cause)?;
+                lock.clear_runtime()?;
             }
             return Err(error_with_cause(error));
         }
@@ -327,10 +335,15 @@ fn launch_locked(
     let ready = starting
         .record_process(&saved.process)
         .map_err(error_with_cause)
-        .and_then(|()| match (&activation, &restore) {
-            (Some(record), Some(restore)) => {
-                restore_guest(&mut launched, record, restore, &maps, timeout, &mut failure)
-            }
+        .and_then(|()| match &restore {
+            Some(restore) => restore_guest(
+                &mut launched,
+                activation.as_ref(),
+                restore,
+                &maps,
+                timeout,
+                &mut failure,
+            ),
             _ => check_ready(&saved, runtime, timeout).and_then(|mut session| {
                 if maps.is_empty() {
                     return Ok(());
@@ -562,20 +575,23 @@ fn check_ready(saved: &SavedVm, runtime: &Runtime, timeout: f64) -> Result<Sessi
 /// and keeps the restore driver's error in `failure`.
 fn restore_guest(
     launched: &mut Launched,
-    record: &GuestRestoreRecord,
+    record: Option<&GuestRestoreRecord>,
     restore: &Restore<'_>,
     maps: &[HostMap],
     timeout: f64,
     failure: &mut Option<RestoreError>,
 ) -> Result {
-    let workload = Workload {
-        exec: protocol::Workload {
-            argv: restore.source.workload.clone(),
-            timeout_ms: 0,
-            cwd: None,
-            environment: WorkloadEnvironment::Default,
-        },
-        request_id: 1,
+    let workload = match &restore.source.mode {
+        SourceMode::Platform { workload } => Some(Workload {
+            exec: protocol::Workload {
+                argv: workload.clone(),
+                timeout_ms: 0,
+                cwd: None,
+                environment: WorkloadEnvironment::Default,
+            },
+            request_id: 1,
+        }),
+        SourceMode::Workload { .. } => None,
     };
     let deadline = Deadline::after(timeout);
     let cancel = Cancel::new(false);
@@ -590,12 +606,22 @@ fn restore_guest(
                 }
             }
         });
-        restore_driver::restore(launched, record, &workload, maps, &cancel)
+        match (&workload, record) {
+            (Some(workload), Some(record)) => {
+                restore_driver::restore(launched, record, workload, maps, &cancel)
+            }
+            (None, None) => restore_driver::resume(launched, &cancel),
+            _ => unreachable!("only a platform restore supplies activation"),
+        }
     });
     // Closing the session at once can lose the workload's Start, so the start keeps the session
     // until the workload ends, reading its events in slices that let Ctrl-C through.
     let error = match restored {
+        Ok(_) if workload.is_none() => return Ok(()),
         Ok(mut session) => {
+            let workload = workload
+                .as_ref()
+                .expect("platform restores start a workload");
             let (mut stdout, mut stderr) = (ConsoleOutput::new(), ConsoleOutput::stderr());
             let ended = loop {
                 if platform::interrupted() {
@@ -1069,6 +1095,7 @@ pub(super) fn check_restore(record: &str, source: &Source, timeout: f64) -> Resu
     let store = Store::open(&source.store)?;
     let held = store.lock(&source.snapshot, Deadline::after(timeout))?;
     let snapshot = held.open()?;
+    source.check_snapshot(&snapshot)?;
     snapshot
         .accepts_configuration(&restored_config(config.vm_config()?, &snapshot))
         .map_err(error_with_cause)?;
@@ -1099,6 +1126,9 @@ fn restored_config(mut config: VmConfig, snapshot: &Snapshot) -> VmConfig {
 /// disk's base beside a RAM upper; and one that hides from Linux the tokens that OpenVMM appends
 /// to it, with a `--` or an unclosed quote, as Linux reads them.
 fn check_command_line(config: &Config, vm: &VmConfig) -> Result {
+    if config.source()?.is_some_and(|source| source.is_workload()) {
+        return Ok(());
+    }
     let refused = |message: &str| Exit::error(ErrorCode::Unsupported, message);
     let user = config.cmdline().as_bytes();
     if user.contains(&0) {

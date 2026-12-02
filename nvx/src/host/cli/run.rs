@@ -153,7 +153,8 @@ options:
                         restore the named snapshot of --store-dir, which
                         snapshot capture captured, once, in place of a cold
                         boot, run the workload of the options below, and exit
-                        with its status; a raw OpenVMM snapshot is refused
+                        with its status; raw and workload snapshots are
+                        refused; use nvx snapshot restore for workload clones
   --store-dir PATH      the named snapshot store
   --state-dir STATE_DIR
                         the restore's sandbox, outside the store, on its
@@ -540,6 +541,12 @@ fn restore(root: Option<&str>, options: Options) -> Result {
         )));
     }
     let (source, nic) = snapshots::restore_source(name, store_dir, &sandbox)?;
+    if source.is_workload() {
+        return Err(refused(
+            "workload snapshots restore with nvx snapshot restore; run cannot reattach a captured execution"
+                .to_owned(),
+        ));
+    }
     sandbox.network = restored_network(options.network, nic)?;
     sandbox.hypervisor = options.hypervisor;
     sandbox.memory_mib = options.memory_mib.unwrap_or(sandbox.memory_mib);

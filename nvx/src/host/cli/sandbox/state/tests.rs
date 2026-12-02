@@ -1,6 +1,61 @@
 use serde_json::json;
 
 use super::*;
+
+#[test]
+fn stale_workload_binding_refuses_a_lower_that_reverification_would_accept() {
+    use crate::host::snapshot::tests::RestoreFixture;
+    let fixture = RestoreFixture::workload(true, false);
+    let mut binding = fixture
+        .opened()
+        .key()
+        .workload()
+        .unwrap()
+        .projection
+        .lower
+        .clone();
+    binding.manifest = None;
+    let manifest = PathBuf::from(format!("{}.manifest.json", binding.path.display()));
+    let _ = std::fs::remove_file(manifest);
+    let imported = RecordedDistro::from_snapshot(&binding).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&binding.path)
+        .unwrap()
+        .set_len(binding.image.length - 512)
+        .unwrap();
+    assert!(DistroBinding::verify(&imported.image.layer()).is_ok());
+    assert!(RecordedDistro::from_snapshot(&binding).is_err());
+}
+
+#[test]
+fn restored_distro_import_checks_metadata_without_reading_or_reverifying_the_manifest() {
+    use crate::host::seal::FileSeal;
+    use crate::host::snapshot::tests::RestoreFixture;
+    let fixture = RestoreFixture::workload(true, false);
+    let mut binding = fixture
+        .opened()
+        .key()
+        .workload()
+        .unwrap()
+        .projection
+        .lower
+        .clone();
+    let manifest = PathBuf::from(format!("{}.manifest.json", binding.path.display()));
+    std::fs::write(&manifest, b"not JSON; verification must not run").unwrap();
+    binding.manifest = Some(FileSeal::of(&std::fs::File::open(&manifest).unwrap()).unwrap());
+    let distro = RecordedDistro::from_snapshot(&binding).unwrap();
+    assert_eq!(
+        distro
+            .binding
+            .snapshot_record(&distro.image.layer())
+            .unwrap(),
+        binding
+    );
+    assert!(DistroBinding::verify(&distro.image.layer()).is_err());
+    std::fs::write(&manifest, b"stale").unwrap();
+    assert!(RecordedDistro::from_snapshot(&binding).is_err());
+}
 use crate::host::sandbox::layer::LayerRole;
 use crate::host::sandbox::mount::{MountKind, MountOwner, MountPolicy, SandboxMount, plan_mounts};
 use crate::host::sandbox::{DEFAULT_HOSTNAME, DEFAULT_WORKLOAD_IDENTITY};
@@ -202,11 +257,13 @@ fn restored_sandbox_records_round_trip_only_their_own_source() {
         let source = name.map(|name| Source {
             snapshot: SnapshotName::try_from(name.to_owned()).unwrap(),
             store: directory.path().join("store"),
-            workload: vec!["/bin/echo".to_owned(), name.to_owned()],
+            mode: SourceMode::Platform {
+                workload: vec!["/bin/echo".to_owned(), name.to_owned()],
+            },
         });
         let text = serialize_launch(&distro, None, &options, source.as_ref()).unwrap();
         let object: Object = serde_json::from_str(&text).unwrap();
-        for key in ["source_snapshot", "source_store", "source_workload"] {
+        for key in ["source_snapshot", "source_store", "source_mode"] {
             assert_eq!(object.contains_key(key), name.is_some(), "{key}");
         }
         assert_eq!(
@@ -223,8 +280,8 @@ fn restored_sandbox_records_round_trip_only_their_own_source() {
             ("source_snapshot", None),
             ("source_store", None),
             ("source_store", Some(json!("relative"))),
-            ("source_workload", None),
-            ("source_workload", Some(json!([]))),
+            ("source_mode", None),
+            ("source_mode", Some(json!({"Platform": {"workload": []}}))),
         ] {
             let mut malformed = object.clone();
             match value {

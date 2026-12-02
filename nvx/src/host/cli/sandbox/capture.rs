@@ -1,4 +1,4 @@
-//! Exit-only cleanup of the fixed capture inventory. Recovery never finishes or publishes it.
+//! Exit-only cleanup of capture output and private restore scratch; never recovery publication.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,20 +8,31 @@ use super::error_with_cause;
 use crate::ErrorCode;
 use crate::host::cli::deadline::Deadline;
 use crate::host::cli::snapshots::Store;
-use crate::host::cli::store::{CaptureEntry, LockedState, split_staging};
+use crate::host::cli::store::{CaptureEntry, LockedState, RestoreEntry, StateFile, split_staging};
 use crate::host::cli::{Exit, Result, io_error};
 use crate::host::platform;
+use crate::host::sandbox::scratch::{CLAIM_RELEASE_WAIT, retry_claim};
 use crate::host::snapshot::{DESCRIPTION_FILE, KEY_FILE, OPENVMM_DIR, SnapshotArtifact};
+use crate::host::vm::VmDir;
 
 /// Called only after the launch journal or the verified process has proved exit.
 pub(super) fn cleanup(state: &LockedState) -> Result {
-    let Some(plan) = state.capture_plan().map_err(error_with_cause)? else {
-        return Ok(());
-    };
+    let plan = state.capture_plan().map_err(error_with_cause)?;
     let mut inventory = Inventory::default();
+    let mut private_scratch = false;
     for entry in fs::read_dir(state.dir()).map_err(Exit::from_os_error)? {
         let entry = entry.map_err(Exit::from_os_error)?;
-        let Some(kind) = entry.file_name().to_str().and_then(CaptureEntry::named) else {
+        let name = entry.file_name();
+        if name.to_str().and_then(RestoreEntry::named).is_some() {
+            inventory.private_scratch(&entry.path())?;
+            private_scratch = true;
+            continue;
+        }
+        let Some(kind) = name
+            .to_str()
+            .filter(|_| plan.is_some())
+            .and_then(CaptureEntry::named)
+        else {
             continue;
         };
         match kind {
@@ -30,7 +41,33 @@ pub(super) fn cleanup(state: &LockedState) -> Result {
             CaptureEntry::Finished => inventory.snapshot(&entry.path())?,
         }
     }
-    if let Some(publication) = &plan.publication {
+    if plan.is_none() && !private_scratch {
+        return Ok(());
+    }
+    if private_scratch {
+        let log = state.dir().join(StateFile::Log.name());
+        match platform::file_identity(&log) {
+            Ok(identity) => {
+                let released = retry_claim(std::time::Instant::now() + CLAIM_RELEASE_WAIT, || {
+                    platform::log_claim_held(&log, identity)
+                        .map(|held| (!held).then_some(()))
+                        .map_err(|error| {
+                            crate::Error::io("cannot check the exited VM's log claim")
+                                .with_source(error)
+                        })
+                })
+                .map_err(error_with_cause)?;
+                if released.is_none() {
+                    return Err(Exit::error(
+                        ErrorCode::StillRunning,
+                        "the exited VM's log claim is still held; private scratch is retained",
+                    ));
+                }
+            }
+            Err(error) => return Err(io_error(ErrorCode::Io, &error, &log)),
+        }
+    }
+    if let Some(publication) = plan.as_ref().and_then(|plan| plan.publication.as_ref()) {
         let probe = state.dir().join(publication.staging.as_str());
         match fs::symlink_metadata(&probe) {
             Ok(_) => inventory.probe(&probe)?,
@@ -55,7 +92,10 @@ pub(super) fn cleanup(state: &LockedState) -> Result {
         inventory.remove()?;
     }
     platform::sync_dir(state.dir()).map_err(error_with_cause)?;
-    state.remove_capture_plan().map_err(error_with_cause)
+    if plan.is_some() {
+        state.remove_capture_plan().map_err(error_with_cause)?;
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -65,6 +105,44 @@ struct Inventory {
 }
 
 impl Inventory {
+    fn private_scratch(&mut self, path: &Path) -> Result {
+        VmDir::open(path.parent().expect("private scratch is a direct VM child"))
+            .map_err(error_with_cause)?;
+        #[cfg(unix)]
+        let entries = {
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            // OpenVMM's temporary directory follows its umask. The checked private parent
+            // prevents access through group/other bits, but the child must still be ours.
+            let directory = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(
+                    (nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_DIRECTORY).bits(),
+                )
+                .open(path)
+                .map_err(|error| io_error(ErrorCode::ForeignFiles, &error, path))?;
+            if directory.metadata().map_err(Exit::from_os_error)?.uid()
+                != nix::unistd::Uid::effective().as_raw()
+            {
+                return Err(foreign(path, "is not owned by the current user"));
+            }
+            fs::read_dir(path).map_err(|error| io_error(ErrorCode::Io, &error, path))?
+        };
+        #[cfg(not(unix))]
+        let entries = self.directory(path)?;
+        for entry in entries {
+            let entry = entry.map_err(Exit::from_os_error)?;
+            if entry.file_name() != "scratch.img" {
+                return Err(foreign(
+                    &entry.path(),
+                    "is not the fixed private scratch image",
+                ));
+            }
+            self.file(&entry.path())?;
+        }
+        self.directories.push(path.to_owned());
+        Ok(())
+    }
+
     fn probe(&mut self, path: &Path) -> Result {
         if let Some(entry) = self.directory(path)?.next() {
             return Err(foreign(
@@ -132,12 +210,9 @@ impl Inventory {
             let identity = platform::file_id(path).map_err(Exit::from_os_error)?;
             *identities.entry(identity).or_insert(0_u64) += 1;
         }
-        #[cfg(unix)]
         for path in &self.files {
-            use std::os::unix::fs::MetadataExt;
-            let metadata = fs::symlink_metadata(path).map_err(Exit::from_os_error)?;
             let identity = platform::file_id(path).map_err(Exit::from_os_error)?;
-            if metadata.nlink() != identities[&identity] {
+            if link_count(path)? != identities[&identity] {
                 return Err(foreign(
                     path,
                     "has links outside this capture's owned inventory",
@@ -153,6 +228,36 @@ impl Inventory {
         }
         Ok(())
     }
+}
+
+fn link_count(path: &Path) -> Result<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(fs::symlink_metadata(path)
+            .map_err(Exit::from_os_error)?
+            .nlink())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let file = platform::open_regular(path).map_err(Exit::from_os_error)?;
+        // SAFETY: this output-only structure accepts an all-zero initial value.
+        let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the live file handle and writable output structure outlast the call.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
+            return Err(Exit::from_os_error(std::io::Error::last_os_error()));
+        }
+        Ok(u64::from(information.nNumberOfLinks))
+    }
+    #[cfg(not(any(unix, windows)))]
+    Err(Exit::error(
+        ErrorCode::Unsupported,
+        "cannot check owned file links on this host",
+    ))
 }
 
 fn metadata_temporary(name: &str) -> bool {

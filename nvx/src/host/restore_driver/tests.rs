@@ -290,8 +290,12 @@ struct Peer {
 
 impl Peer {
     fn start(case: &str) -> Self {
+        Self::reporting(case, GuestRestoreReady::of(&record()))
+    }
+
+    fn reporting(case: &str, ready_report: GuestRestoreReady) -> Self {
         let vm = Vm::spawn(true, |directory, outputs, ready| {
-            let activation = hex(&GuestRestoreReady::of(&record()).encode());
+            let activation = hex(&ready_report.encode());
             ["-c", PEER, case, &outputs.endpoint, ready]
                 .map(OsString::from)
                 .into_iter()
@@ -328,6 +332,41 @@ fn machine(error: ControlRestoreError) -> RestoreError {
     match error {
         ControlRestoreError::Machine(error) => error,
         error => panic!("not a failure of the machine: {error:?}"),
+    }
+}
+
+#[test]
+fn workload_resume_reconnects_without_activation_maps_or_start() {
+    let mut peer = Peer::reporting("reconnect", GuestRestoreReady::Resumed);
+    let mut session = resume(&mut peer.vm.launched, &Cancel::new(false)).unwrap();
+    assert_eq!(peer.kinds(), [1, 1, 1]);
+    assert!(
+        peer.requests()
+            .iter()
+            .all(|request| request["payload"] == "")
+    );
+    assert_eq!(
+        session
+            .ready(Instant::now() + Duration::from_secs(5))
+            .unwrap(),
+        GuestRestoreReady::Resumed
+    );
+    assert!(!peer.vm.launched.process.has_exited().unwrap());
+}
+
+#[test]
+fn workload_resume_refuses_cold_or_platform_ready() {
+    for ready in [GuestRestoreReady::Cold, GuestRestoreReady::of(&record())] {
+        let mut peer = Peer::reporting("ready", ready);
+        let error = machine(
+            resume(&mut peer.vm.launched, &Cancel::new(false))
+                .err()
+                .unwrap(),
+        );
+        assert_eq!(error.phase, RestorePhase::Ready);
+        assert_eq!(error.evidence, RestoreEvidence::Malformed);
+        assert_eq!(peer.kinds(), [1]);
+        assert!(!peer.vm.launched.process.has_exited().unwrap());
     }
 }
 

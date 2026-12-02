@@ -20,7 +20,7 @@ mod checkpoint;
 mod lifecycle;
 mod lock;
 mod options;
-mod state;
+pub(super) mod state;
 
 use std::path::{Path, PathBuf};
 
@@ -163,7 +163,17 @@ pub(super) fn run(root: Option<&str>, options: Options) -> Result {
 /// snapshot that each of its starts restores, then starts it, as `snapshot restore` does.
 pub(super) fn restore(root: Option<&str>, options: Options, source: Source) -> Result {
     let (state_dir, timeout) = (options.state_dir.clone(), options.timeout);
-    run_from(root, options, Some(&source))?;
+    if source.is_workload() {
+        lifecycle::provision_workload(
+            state_dir.as_deref().unwrap_or_default(),
+            &source,
+            hypervisor(options.hypervisor),
+            &Artifacts { root },
+            timeout,
+        )?;
+    } else {
+        run_from(root, options, Some(&source))?;
+    }
     lifecycle::start(
         state_dir
             .as_deref()

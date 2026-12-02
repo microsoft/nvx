@@ -97,6 +97,17 @@ impl Fixture {
     fn captured_by(nic: bool, backend: Hypervisor) -> Self {
         let mut restore = RestoreFixture::current(nic);
         restore.captured_by(backend);
+        Self::with_restore(restore)
+    }
+
+    fn workload(ram: bool, networked: bool) -> Self {
+        let mut restore = RestoreFixture::workload(ram, networked);
+        restore.retime(crate::host::snapshot::HostTime::now().unwrap());
+        restore.captured_by(HOST_BACKEND);
+        Self::with_restore(restore)
+    }
+
+    fn with_restore(restore: RestoreFixture) -> Self {
         let root = tempfile::tempdir().unwrap();
         let store = Store::create(&root.path().join("store")).unwrap();
         let snapshot = restore.opened();
@@ -121,10 +132,19 @@ impl Fixture {
     }
 
     fn source(&self) -> Source {
+        let held = self.store.lock(&name(), Deadline::after(10.0)).unwrap();
+        let snapshot = held.open().unwrap();
         Source {
             snapshot: name(),
             store: self.root.path().join("store"),
-            workload: WORKLOAD.map(str::to_owned).to_vec(),
+            mode: snapshot.key().workload().map_or_else(
+                || SourceMode::Platform {
+                    workload: WORKLOAD.map(str::to_owned).to_vec(),
+                },
+                |workload| SourceMode::Workload {
+                    snapshot_id: workload.artifact_id,
+                },
+            ),
         }
     }
 
@@ -184,6 +204,17 @@ impl Fixture {
             "trace": state_dir.with_extension("trace"), "outcome": prepared.outputs().outcome,
             "activation": option("--restore-activation-record"),
         });
+        if let Some(view) = option("--restore-snapshot")
+            && Path::new(&view).join("scratch.img").exists()
+        {
+            let private = state_dir.join(".openvmm-private-scratch-Ab3xY9");
+            vm::create_private_dir(&private).unwrap();
+            fs::copy(
+                Path::new(&view).join("scratch.img"),
+                private.join("scratch.img"),
+            )
+            .unwrap();
+        }
         fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
         let mut spawned = self.spawned.lock().unwrap();
         let exited = spawned
@@ -258,6 +289,260 @@ impl Drop for Fixture {
             }
         }
     }
+}
+
+#[test]
+fn workload_restore_projects_the_key_and_waits_for_resumed_ready_without_start() {
+    for ram in [true, false] {
+        let fixture = Fixture::workload(ram, true);
+        let state = fixture.state("state");
+        let source = fixture.source();
+        let root = artifact_root(&fixture.state("checkout"));
+        let artifacts = Artifacts { root: Some(&root) };
+        super::super::super::provision_workload(
+            state.to_str().unwrap(),
+            &source,
+            HOST_BACKEND.as_str(),
+            &artifacts,
+            10.0,
+        )
+        .unwrap();
+        let record = Config::new(read_config(&state.join(CONFIG_NAME)).unwrap()).unwrap();
+        assert!(record.vm_config().unwrap().boot.is_none());
+        assert!(record.scratch().is_none());
+        assert!(record.scratch_binding().unwrap().is_none());
+        assert_eq!(record.source().unwrap(), Some(source));
+        fixture
+            .start("state", record.vm_config().unwrap(), "ready", 10.0)
+            .unwrap();
+        assert_eq!(
+            fixture
+                .requests("state")
+                .iter()
+                .map(|(kind, _)| *kind)
+                .collect::<Vec<_>>(),
+            [PING]
+        );
+        assert!(!state.join(StateFile::ActivationRecord.name()).exists());
+        assert!(!state.join(StateFile::CapturePlan.name()).exists());
+        let arguments = &fixture.spawned()[0].1;
+        assert!(arguments.iter().any(|arg| arg == "--restore-generation-id"));
+        for forbidden in [
+            "--restore-activation-record",
+            "--restore-network-policy",
+            "--restore-memory",
+            "--restore-processors",
+            "--restore-absent-scratch",
+            "--net",
+            "--kernel",
+            "--cmdline",
+        ] {
+            assert!(!arguments.iter().any(|arg| arg == forbidden), "{forbidden}");
+        }
+        assert_eq!(
+            arguments
+                .iter()
+                .filter(|arg| *arg == "--microvm-sandbox-block")
+                .count(),
+            1
+        );
+        assert_eq!(state.join(".openvmm-private-scratch-Ab3xY9").exists(), !ram);
+        let Opened::Running(process) = Process::open(&fixture.spawned()[0].0).unwrap() else {
+            panic!()
+        };
+        process.kill().unwrap();
+        process
+            .wait(Instant::now() + KILL_TIMEOUT)
+            .unwrap()
+            .unwrap();
+        let lock = LifecycleLock::acquire(&state, 5.0, false).unwrap();
+        lock.clear_runtime().unwrap();
+        drop(lock);
+        assert!(!state.join(".openvmm-private-scratch-Ab3xY9").exists());
+        // A paired restart restores the original artifact, never a previous clone's upper.
+        fixture
+            .start("state", record.vm_config().unwrap(), "ready", 10.0)
+            .unwrap();
+        assert_eq!(fixture.spawned().len(), 2);
+    }
+}
+
+#[test]
+fn workload_restore_refuses_cold_or_platform_ready_and_cleans_failed_start() {
+    for behavior in ["cold-ready", "platform-ready"] {
+        let fixture = Fixture::workload(false, false);
+        let error = fixture
+            .start("state", fixture.restore.config.clone(), behavior, 10.0)
+            .unwrap_err();
+        assert_eq!(error.code(), Some(ErrorCode::Protocol), "{error:?}");
+        assert!(fixture.exited(0));
+        assert_eq!(
+            fixture
+                .requests("state")
+                .iter()
+                .map(|(kind, _)| *kind)
+                .collect::<Vec<_>>(),
+            [PING]
+        );
+        let state = fixture.state("state");
+        assert!(!state.join(".openvmm-private-scratch-Ab3xY9").exists());
+        assert!(!state.join(StateFile::Runtime.name()).exists());
+        assert!(!state.join(StateFile::Journal.name()).exists());
+    }
+}
+
+#[test]
+fn workload_restore_refuses_explicit_overrides_before_provision() {
+    let fixture = Fixture::workload(true, true);
+    let store = fixture.root.path().join("store");
+    let state = fixture.state("command");
+    for (option, value) in [
+        ("--hostname", "nvx"),
+        ("--workload-user", "65534:65534"),
+        ("--memory-mib", "256"),
+        ("--memory-mib", "512"),
+        ("--upper", "ram"),
+        ("--ram-upper-percent", "50"),
+        ("--layer-format", "erofs"),
+        ("--scratch", "must-not-open"),
+        ("--entrypoint", "/bin/sh"),
+        ("--arg", "must-not-run"),
+        ("--mount", "/data,must-not-open,ro"),
+        ("--mount-owner", "vmm"),
+        ("--network-profile", "portable"),
+        ("--network-egress", "allow"),
+        ("--network-ingress", "deny"),
+        ("--network-egress-policy-file", "must-not-open"),
+        ("--host-loopback", "deny"),
+    ] {
+        let arguments = [
+            "restore",
+            "source",
+            "--store-dir",
+            store.to_str().unwrap(),
+            "--state-dir",
+            state.to_str().unwrap(),
+            option,
+            value,
+        ]
+        .map(str::to_owned);
+        let (command, extras) = snapshots::parse(&arguments).unwrap();
+        assert!(extras.is_empty());
+        let error = snapshots::run(None, command).unwrap_err();
+        assert_eq!(
+            error.code(),
+            Some(ErrorCode::Unsupported),
+            "{option}: {error:?}"
+        );
+        assert!(error.message().unwrap().contains(option), "{error:?}");
+        assert!(!state.exists(), "{option}");
+    }
+}
+
+#[test]
+fn workload_restore_accepts_only_the_same_bound_lower_and_stale_binding_never_falls_back() {
+    let fixture = Fixture::workload(true, false);
+    let store = fixture.root.path().join("store");
+    let state = fixture.state("command");
+    let RootConfig::Layered(root) = &fixture.restore.config.root else {
+        panic!()
+    };
+    let bound = fixture
+        .store
+        .lock(&name(), Deadline::after(10.0))
+        .unwrap()
+        .open()
+        .unwrap()
+        .key()
+        .workload()
+        .unwrap()
+        .projection
+        .lower
+        .clone();
+    let root_dir = artifact_root(&fixture.state("checkout"));
+    let args = |layer: String| {
+        [
+            "restore".to_owned(),
+            "source".to_owned(),
+            "--store-dir".to_owned(),
+            store.to_str().unwrap().to_owned(),
+            "--state-dir".to_owned(),
+            state.to_str().unwrap().to_owned(),
+            "--layer".to_owned(),
+            layer,
+        ]
+    };
+    let given = format!("distro,{},{}", root.image.display(), bound.identity);
+    let (command, _) = snapshots::parse(&args(given.clone())).unwrap();
+    // The fake artifacts fail runtime compatibility only after successful metadata-only provision.
+    let error = snapshots::run(Some(&root_dir), command).unwrap_err();
+    assert!(
+        error
+            .message()
+            .is_some_and(|message| message.starts_with(RUNTIME_IDENTITY_REFUSAL)),
+        "{error:?}"
+    );
+    assert!(state.join(CONFIG_NAME).exists());
+    deprovision(
+        state.to_str().unwrap(),
+        &Artifacts {
+            root: Some(&root_dir),
+        },
+        5.0,
+    )
+    .unwrap();
+    for layer in [
+        format!(
+            "distro,{},22222222-2222-2222-2222-222222222222",
+            root.image.display()
+        ),
+        format!("distro,{},{}", store.display(), bound.identity),
+    ] {
+        let (command, _) = snapshots::parse(&args(layer)).unwrap();
+        let error = snapshots::run(None, command).unwrap_err();
+        assert!(
+            error.message().unwrap().contains("same bound lower"),
+            "{error:?}"
+        );
+        assert!(!state.exists());
+    }
+    OpenOptions::new()
+        .write(true)
+        .open(&root.image)
+        .unwrap()
+        .set_len(4096)
+        .unwrap();
+    let (command, _) = snapshots::parse(&args(given)).unwrap();
+    let error = snapshots::run(None, command).unwrap_err();
+    assert!(error.message().unwrap().contains("binding"), "{error:?}");
+    assert!(!state.exists());
+}
+
+#[test]
+fn run_restore_snapshot_refuses_a_workload_snapshot_before_provision() {
+    let fixture = Fixture::workload(true, false);
+    let state = fixture.state("one-off");
+    let store = fixture.root.path().join("store");
+    let error = run::run(
+        None,
+        run_options(&[
+            "--restore-snapshot",
+            "source",
+            "--store-dir",
+            store.to_str().unwrap(),
+            "--state-dir",
+            state.to_str().unwrap(),
+        ]),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .message()
+            .unwrap()
+            .contains("run cannot reattach a captured execution"),
+        "{error:?}"
+    );
+    assert!(!state.exists());
 }
 
 /// Returns the configuration of a restore of `fixture`, of a GPT image if `gpt`, with an upper in
@@ -1045,13 +1330,18 @@ fn snapshot_restore_records_its_source_and_starts_a_restore_of_it() {
     );
     let record = read_config(&state.join(CONFIG_NAME)).unwrap();
     assert_eq!(record["source_snapshot"], "source");
-    assert_eq!(record["source_workload"], json!(workload));
+    assert_eq!(
+        record["source_mode"],
+        json!({"Platform": {"workload": workload}})
+    );
     assert_eq!(
         Config::new(record).unwrap().source().unwrap(),
         Some(Source {
             snapshot: name(),
             store: resolve(&store).unwrap(),
-            workload: workload.map(str::to_owned).to_vec(),
+            mode: SourceMode::Platform {
+                workload: workload.map(str::to_owned).to_vec()
+            },
         })
     );
     assert_eq!(fixture.view("command"), 0);
@@ -1511,10 +1801,19 @@ fn serve(stream: &mut (impl Read + Write), capability: &[u8], epoch: u64, recipe
             // launch supplied, and reports its transaction to the host's request for Ready.
             PING => {
                 assert!(payload.is_empty());
-                let record = fs::read(recipe["activation"].as_str().unwrap()).unwrap();
-                vec![ready(
-                    &GuestRestoreReady::of(&activation(&record).0).encode(),
-                )]
+                let reported = match recipe["behavior"].as_str() {
+                    Some("cold-ready") => GuestRestoreReady::Cold,
+                    Some("platform-ready") => GuestRestoreReady::Activated {
+                        transaction: TransactionId::from_bytes([1; 16]),
+                    },
+                    _ => match recipe["activation"].as_str() {
+                        Some(path) => {
+                            GuestRestoreReady::of(&activation(&fs::read(path).unwrap()).0)
+                        }
+                        None => GuestRestoreReady::Resumed,
+                    },
+                };
+                vec![ready(&reported.encode())]
             }
             MAPS => vec![ready(&[])],
             // The workload reads its standard input until its end, which follows the Start,

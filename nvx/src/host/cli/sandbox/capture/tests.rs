@@ -5,6 +5,92 @@ use crate::host::cli::store::{StateDir, StateFile};
 use crate::host::snapshot::tests::workload_context;
 use serde_json::json;
 
+#[test]
+fn private_scratch_cleanup_needs_no_capture_plan_and_preserves_external_files() {
+    let (root, state) = state();
+    fs::remove_file(state.path(StateFile::CapturePlan)).unwrap();
+    file(&state.path(StateFile::Log));
+    let private = StateDir::create(&state.dir().join(".openvmm-private-scratch-Ab3xY9")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(private.dir(), fs::Permissions::from_mode(0o775)).unwrap();
+    }
+    file(&private.dir().join("scratch.img"));
+    let external = root.path().join("external-scratch.img");
+    file(&external);
+    file(&state.dir().join(".openvmm-private-scratch-foreign"));
+    drop(LifecycleLock::acquire(state.dir(), 1.0, false).unwrap());
+    assert!(!private.dir().exists());
+    assert!(external.exists());
+    assert!(
+        state
+            .dir()
+            .join(".openvmm-private-scratch-foreign")
+            .exists()
+    );
+}
+
+#[test]
+fn private_scratch_cleanup_refuses_unknown_children_and_links_without_partial_removal() {
+    let (root, state) = state();
+    fs::remove_file(state.path(StateFile::CapturePlan)).unwrap();
+    file(&state.path(StateFile::Log));
+    let path = state.dir().join(".openvmm-private-scratch-Ab3xY9");
+    let private = StateDir::create(&path).unwrap();
+    let image = private.dir().join("scratch.img");
+    file(&image);
+    file(&path.join("foreign"));
+    assert!(LifecycleLock::acquire(state.dir(), 1.0, false).is_err());
+    assert!(image.exists());
+    fs::remove_file(path.join("foreign")).unwrap();
+    let external = root.path().join("external.img");
+    fs::hard_link(&image, &external).unwrap();
+    assert!(LifecycleLock::acquire(state.dir(), 1.0, false).is_err());
+    assert!(image.exists());
+    fs::remove_file(&external).unwrap();
+    fs::remove_file(&image).unwrap();
+    file(&external);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&external, &image).unwrap();
+    #[cfg(windows)]
+    crate::host::tests::junction(&image, root.path());
+    assert!(LifecycleLock::acquire(state.dir(), 1.0, false).is_err());
+    assert!(external.exists());
+}
+
+#[test]
+fn private_scratch_is_kept_until_the_exited_vms_inherited_log_claim_is_released() {
+    let (_root, state) = state();
+    fs::remove_file(state.path(StateFile::CapturePlan)).unwrap();
+    let private = StateDir::create(&state.dir().join(".openvmm-private-scratch-Ab3xY9")).unwrap();
+    file(&private.dir().join("scratch.img"));
+    let log = platform::create_new(&state.path(StateFile::Log)).unwrap();
+    platform::claim_log(&log).unwrap();
+    let error = LifecycleLock::acquire(state.dir(), 1.0, false)
+        .err()
+        .unwrap();
+    assert_eq!(error.code(), Some(ErrorCode::StillRunning));
+    assert!(private.dir().join("scratch.img").exists());
+    drop(log);
+    drop(LifecycleLock::acquire(state.dir(), 1.0, false).unwrap());
+    assert!(!private.dir().exists());
+}
+
+#[test]
+fn private_scratch_without_log_claim_evidence_is_retained() {
+    let (_root, state) = state();
+    fs::remove_file(state.path(StateFile::CapturePlan)).unwrap();
+    let private = StateDir::create(&state.dir().join(".openvmm-private-scratch-Ab3xY9")).unwrap();
+    let image = private.dir().join("scratch.img");
+    file(&image);
+    let error = LifecycleLock::acquire(state.dir(), 1.0, false)
+        .err()
+        .unwrap();
+    assert_eq!(error.code(), Some(ErrorCode::Io));
+    assert!(image.exists());
+}
+
 fn state() -> (tempfile::TempDir, StateDir) {
     let root = tempfile::tempdir().unwrap();
     let state = StateDir::create(&root.path().join("state")).unwrap();

@@ -33,7 +33,7 @@ pub enum RestorePhase {
     ReadyEvent,
     /// Connecting and preparing the caller's verified control session.
     Connect,
-    /// Asking for the guest's Ready, which must echo the guest restore's transaction.
+    /// Asking for the guest's Ready, matching the restore's expected mode.
     Ready,
 }
 
@@ -206,7 +206,7 @@ pub struct RestoreError {
 
 impl RestoreError {
     /// Captures failure facts while retaining the original cause and its complete messages.
-    fn new(
+    pub(super) fn new(
         phase: RestorePhase,
         evidence: RestoreEvidence,
         guest_may_have_run: bool,
@@ -295,7 +295,7 @@ pub enum RestoreAction {
     /// the request carries none of it, and a session that replaces a lost one sends nothing
     /// more.
     RequestReady,
-    /// Ready echoed the expected transaction; no mappings or workload Start were sent.
+    /// Ready matched the restore mode; no mappings or workload Start were sent.
     Done,
     /// The restore failed; its VM process remains the caller's.
     Fail(RestoreError),
@@ -332,11 +332,12 @@ impl MachineState {
 
 /// The ordered rules of one restore, without I/O, a clock or a retry budget.
 ///
-/// The caller supplies the restore's guest-restore record at its launch, in its restore packet,
-/// as [`Prepared::supply_activation_record`](super::vm::Prepared::supply_activation_record) does.
+/// A platform caller supplies the guest-restore record at launch, in its restore packet, as
+/// [`Prepared::supply_activation_record`](super::vm::Prepared::supply_activation_record) does,
+/// and uses [`Self::new`]. A workload caller supplies no activation and uses [`Self::workload`].
 /// Feed [`RestoreInput::Spawned`] after launching the VM, then perform the offered actions and
-/// supply their results. Every session asks for the guest's Ready, which must echo the record's
-/// transaction. A lost session offers Connect again; the caller may instead cancel or report an
+/// supply their results. Every session asks for Ready, which must echo the platform transaction
+/// or explicitly report a resumed workload. A lost session offers Connect again; the caller may instead cancel or report an
 /// expired budget. Terminal success or failure absorbs later inputs and is offered only once.
 #[derive(Debug)]
 pub struct RestoreMachine {
@@ -351,6 +352,19 @@ pub struct RestoreMachine {
 }
 
 impl RestoreMachine {
+    /// Waits for a workload clone's repaired and thawed, resumed Ready.
+    ///
+    /// No activation record is supplied. Cold and platform Ready responses are refused, and
+    /// every replacement control session must request resumed Ready again.
+    pub fn workload() -> Self {
+        Self {
+            expected: GuestRestoreReady::Resumed,
+            guest_may_have_run: false,
+            state: MachineState::Spawn,
+            action: None,
+        }
+    }
+
     /// Latches the record's expected transaction.
     ///
     /// A cold record without a restore transaction queues Fail immediately. A valid restore
@@ -409,9 +423,8 @@ impl RestoreMachine {
                         RestorePhase::Ready,
                         RestoreEvidence::Malformed,
                         Some(Box::new(Error::protocol(format!(
-                            "Ready echoed transaction {:?}, not {:?}",
-                            reported.transaction(),
-                            self.expected.transaction()
+                            "Ready reported {reported:?}, not {:?}",
+                            self.expected
                         )))),
                     );
                 }

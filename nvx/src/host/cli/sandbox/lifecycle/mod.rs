@@ -30,14 +30,17 @@ use std::time::Duration;
 use crate::ErrorCode;
 use crate::host::artifacts::{Guest, KERNEL_NAME};
 use crate::host::cli::artifacts::{Located, locate};
+use crate::host::cli::deadline::Deadline;
 use crate::host::cli::deadline::RETRY_INTERVAL;
+use crate::host::cli::download::Hold;
 use crate::host::cli::sandbox::lock::LifecycleLock;
 use crate::host::cli::sandbox::state::{
     Config, NetworkRecord, RecordedDistro, RecordedScratch, Source, check_images, read_config,
     serialize_launch, write_json,
 };
-use crate::host::cli::sandbox::{Artifacts, error_with_cause};
+use crate::host::cli::sandbox::{Artifacts, error_with_cause, refuse_own_files};
 use crate::host::cli::session::Session;
+use crate::host::cli::snapshots::Store;
 use crate::host::cli::store::StateFile;
 use crate::host::cli::{Exit, Result};
 use crate::host::filesystem::PlannedExport;
@@ -138,6 +141,55 @@ pub(crate) fn provision(
         ));
     }
     check_images(layer, scratch, config.export)?;
+    write_json(&config_path, &record()?)
+}
+
+/// Provisions only the key's captured settings, importing its lower binding without hashing.
+pub(super) fn provision_workload(
+    state_path: &str,
+    source: &Source,
+    hypervisor: &str,
+    artifacts: &Artifacts<'_>,
+    timeout: f64,
+) -> Result {
+    let _hold = match artifacts.hold() {
+        Err(Exit::Interrupted) => return Err(Exit::Interrupted),
+        held => held.unwrap_or_else(|_| Hold::none()),
+    };
+    let store = Store::open(&source.store)?;
+    let record = || -> Result<String> {
+        let held = store.lock(&source.snapshot, Deadline::after(timeout))?;
+        let snapshot = held.open()?;
+        let config = Config::restored_workload(&snapshot, source, hypervisor)?;
+        let image = config.distro();
+        let located = locate(artifacts.root).ok();
+        for protected in [
+            ("state directory", Path::new(state_path)),
+            ("snapshot store", source.store.as_path()),
+        ] {
+            refuse_own_files(Some(protected), image.path(), None, None, located.as_ref())?;
+        }
+        let vm = config.vm_config()?;
+        snapshot
+            .accepts_configuration(&vm)
+            .map_err(error_with_cause)?;
+        snapshot
+            .accepts_hypervisor(hypervisor.parse().map_err(error_with_cause)?)
+            .map_err(error_with_cause)?;
+        let text = config.serialize()?;
+        check_record(&text)?;
+        Ok(text)
+    };
+    record()?;
+    let state_dir = provision_state_directory(state_path, true)?;
+    let config_path = state_dir.join(CONFIG_NAME);
+    let _lock = LifecycleLock::acquire(&state_dir, timeout, true)?;
+    if config_path.exists() || state_dir.join(StateFile::Runtime.name()).exists() {
+        return Err(Exit::error(
+            ErrorCode::SandboxProvisioned,
+            "sandbox is already provisioned",
+        ));
+    }
     write_json(&config_path, &record()?)
 }
 

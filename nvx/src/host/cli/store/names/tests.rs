@@ -1,4 +1,18 @@
-use super::{CaptureEntry, is_random_staging, split_staging};
+use super::{CaptureEntry, RestoreEntry, is_random_staging, split_staging};
+
+#[test]
+fn private_scratch_names_are_typed_and_bounded() {
+    assert_eq!(
+        RestoreEntry::named(".openvmm-private-scratch-Ab3xY9"),
+        Some(RestoreEntry::PrivateScratch)
+    );
+    for suffix in ["", "abcde", "abcdefg", "abc-ef", "abc/ef", "../abc"] {
+        assert_eq!(
+            RestoreEntry::named(&format!(".openvmm-private-scratch-{suffix}")),
+            None
+        );
+    }
+}
 
 #[test]
 fn capture_names_have_typed_fixed_or_generated_ownership() {

@@ -753,6 +753,63 @@ fn restore_machine_checks_the_transaction_and_refuses_a_cold_record() {
 }
 
 #[test]
+fn workload_resume_requires_the_event_and_resumed_ready_in_each_session() {
+    for ready in [
+        GuestRestoreReady::Cold,
+        GuestRestoreReady::of(&restore_record()),
+        GuestRestoreReady::Resumed,
+    ] {
+        let mut machine = RestoreMachine::workload();
+        machine.input(RestoreInput::Spawned(ProcessRef {
+            pid: 7,
+            start_time: 11,
+            boot: BootId::from_bytes([3; 16]),
+        }));
+        assert!(matches!(
+            machine.next_action(),
+            Some(RestoreAction::AwaitReadyEvent)
+        ));
+        machine.input(RestoreInput::ReadyEvent(
+            b"OPENVMM_RESTORE_READY_V1\n".to_vec(),
+        ));
+        assert!(matches!(
+            machine.next_action(),
+            Some(RestoreAction::Connect)
+        ));
+        machine.input(RestoreInput::Connected);
+        assert!(matches!(
+            machine.next_action(),
+            Some(RestoreAction::RequestReady)
+        ));
+        machine.input(RestoreInput::SessionLost);
+        assert!(matches!(
+            machine.next_action(),
+            Some(RestoreAction::Connect)
+        ));
+        machine.input(RestoreInput::Connected);
+        assert!(matches!(
+            machine.next_action(),
+            Some(RestoreAction::RequestReady)
+        ));
+        machine.input(RestoreInput::GuestReady(ready));
+        if ready == GuestRestoreReady::Resumed {
+            assert!(matches!(machine.next_action(), Some(RestoreAction::Done)));
+        } else {
+            assert_eq!(
+                restore_failure(&mut machine).evidence,
+                RestoreEvidence::Malformed
+            );
+        }
+    }
+    let mut machine = RestoreMachine::workload();
+    machine.input(RestoreInput::Connected);
+    assert_eq!(
+        restore_failure(&mut machine).phase,
+        RestorePhase::ReadyEvent
+    );
+}
+
+#[test]
 fn restore_machine_session_loss_invalidates_each_session_phase() {
     for phase in [RestorePhase::Connect, RestorePhase::Ready] {
         let mut machine = restore_machine_at(phase);

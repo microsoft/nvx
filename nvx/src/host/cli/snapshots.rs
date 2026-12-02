@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use super::args::{Parser, Receiver, Spec, Syntax, choice};
 use super::deadline::Deadline;
+use super::sandbox::state::SourceMode;
 use super::sandbox::{self, Source};
 use super::session::{ExecRequest, Session};
 use super::store::{LockedState, StateDir};
@@ -60,8 +61,15 @@ const RESTORE_SYNTAX: Syntax = Syntax {
     command: "snapshot restore",
     arguments: "[-h] --store-dir PATH --state-dir PATH [OPTIONS] NAME",
     help: "\
-Provision a managed sandbox with the options of sandbox provision, then start
-it from a named snapshot, under the snapshot's lock, and run its workload, the
+Restore a named snapshot into a new persistent sandbox, under its lock.
+A workload-start snapshot resumes its captured processes after repair and
+thaw, without activation or a new workload. Settings come only from its key;
+only --timeout, --hypervisor and an optional --layer naming the same bound
+lower accompany the store and state paths. No scratch, root, identity, hook,
+share, network or resource overrides are allowed. Each start restores it
+again, privately copying a paired scratch. Recapture is not yet supported.
+
+A platform snapshot takes the options of sandbox provision and runs its workload, the
 entrypoint and its arguments, which must exit with status 0 within the
 timeout. Each later start of the sandbox restores the snapshot again. The
 sandbox's NIC comes from the snapshot, which snapshot capture --net gives one,
@@ -141,10 +149,15 @@ pub(super) struct RestoreOptions {
     store_dir: String,
     /// The options of the sandbox, whose operation is `provision`.
     sandbox: sandbox::Options,
+    /// Explicit options, distinguished from defaults for immutable workload restores.
+    supplied: Vec<&'static str>,
 }
 
 impl Receiver for RestoreOptions {
     fn take(&mut self, name: &'static str, value: Option<&str>) -> std::result::Result<(), String> {
+        if name.starts_with("--") {
+            self.supplied.push(name);
+        }
         let text = value.unwrap_or_default().to_owned();
         match name {
             "NAME" => self.name = Some(Name::try_from(text).map_err(|error| error.to_string())?),
@@ -181,6 +194,7 @@ pub(super) fn parse(arguments: &[String]) -> Result<(Command, Vec<String>)> {
             operation: SandboxOperation::Provision,
             ..sandbox::Options::default()
         },
+        supplied: Vec::new(),
     };
     extras.extend(
         Parser::new(&restore_options(), &[Spec::one("NAME")])
@@ -232,11 +246,33 @@ fn restore(root: Option<&str>, options: RestoreOptions) -> Result {
         name,
         store_dir,
         sandbox: mut options,
+        supplied,
     } = options;
     sandbox::check_hypervisor(options.hypervisor)?;
     let snapshot = name.expect("the parser requires a snapshot name");
     let (source, nic) = restore_source(snapshot, &store_dir, &options)?;
-    options.network = super::run::restored_network(options.network, nic)?;
+    if source.is_workload() {
+        for option in supplied {
+            if ![
+                "--store-dir",
+                "--state-dir",
+                "--layer",
+                "--timeout",
+                "--hypervisor",
+            ]
+            .contains(&option)
+            {
+                return Err(Exit::error(
+                    ErrorCode::Unsupported,
+                    format!(
+                        "workload snapshot restore takes captured settings; {option} is not allowed"
+                    ),
+                ));
+            }
+        }
+    } else {
+        options.network = super::run::restored_network(options.network, nic)?;
+    }
     sandbox::restore(root, options, source)
 }
 
@@ -273,14 +309,32 @@ pub(super) fn restore_source(
         environment: None,
         inherit_default_environment: false,
     })?;
-    let nic = Store::open(&store)?
-        .lock(&snapshot, Deadline::after(options.timeout))?
-        .open()?
-        .nic();
+    let snapshots = Store::open(&store)?;
+    let held = snapshots.lock(&snapshot, Deadline::after(options.timeout))?;
+    let opened = held.open()?;
+    let nic = opened.nic();
+    let mode = if let Some(workload) = opened.key().workload() {
+        for layer in &options.layers {
+            let bound = &workload.projection.lower;
+            let given = paths::resolve(layer.path())
+                .map_err(|error| io_error(ErrorCode::Io, &error, layer.path()))?;
+            if options.layers.len() != 1 || given != bound.path || layer.uuid() != bound.identity {
+                return Err(Exit::error(
+                    ErrorCode::Unsupported,
+                    "--layer must name the workload snapshot's same bound lower",
+                ));
+            }
+        }
+        SourceMode::Workload {
+            snapshot_id: workload.artifact_id,
+        }
+    } else {
+        SourceMode::Platform { workload }
+    };
     let source = Source {
         snapshot,
         store,
-        workload,
+        mode,
     };
     Ok((source, nic))
 }

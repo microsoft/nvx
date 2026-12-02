@@ -107,9 +107,8 @@ directory so that its listeners are in the destination's parent.
 outcome to be `capture`/`success`/0, checks the bound lower and strict output,
 moves the output to `VM/capture/openvmm`, and finishes the artifact in
 `VM/capture`. No restore input, socket, log or outcome is moved or published.
-A disconnect or exit 0 alone is never capture success. These host mechanisms
-require a guest implementing workload freeze, capture and repair; they do not
-add managed CLI checkpoint commands.
+A disconnect or exit 0 alone is never capture success. The bundled managed guest supplies freeze, capture and repair, and the CLI's
+[`sandbox checkpoint`](run.md#workload-checkpoints) publishes the artifact.
 
 A platform restore then:
 
@@ -152,8 +151,16 @@ is restore-only and supplies no fictitious scratch path: the immutable
 `scratch.img` is linked into the input view and OpenVMM privately materializes
 it, without modifying the source. RAM restores have no scratch artifact or
 materialization. Lower checks use metadata seals, never verification or
-hashing. The caller waits for the guest's resumed readiness after repair and
-thaw, not a platform activation transaction. `instance-checkpoint` is refused
+hashing. `RestoreMachine::workload()` waits for the peer-verified restore-ready event,
+a verified control connection, and the guest's resumed readiness after repair
+and thaw, not a platform activation transaction. Every replacement session
+asks for Ready again; cold and platform Ready responses fail closed.
+The CLI returns then without sending Start, and subsequent managed execs work.
+After proved exit and release of the VM's log claim, the caller removes its
+private scratch directory, validating the plain private directory and its
+fixed `scratch.img`, never a store artifact or caller's external scratch.
+The CLI does so for stop, forced stop, natural exit, failed start and recovery.
+Every paired restart materializes a fresh copy. `instance-checkpoint` is refused
 until the store can transfer its single-use claim safely.
 
 A restore's `config` may attach a `ConsoleAttachment::Listener` to the boot
@@ -258,10 +265,11 @@ owns the following.
   stream of a `Connection`, and frames its own messages in it. NVX's own
   control protocol is private to NVX's programs.
 - A `RestoreMachine` does no I/O: the program receives the restore-ready event,
-  connects, asks for Ready, and reads it. Then it sends the
+  connects, asks for Ready, and reads it. A platform caller then sends the
   mapping table, which `VmConfig::mapping_table` returns and
   `protocol::encode_maps_payloads` encodes, but none when the table is empty,
-  as it is without an export, and the workload, in its own protocol.
+  as it is without an export, and the workload, in its own protocol. A workload
+  restore instead returns at resumed Ready, without mappings or a new Start.
 - A program with an event loop of its own polls, on Linux, the descriptor of
   each `Connection`, which is `AsFd`, and takes the native handles
   `Process::exit_handle` and `ReadyListener::into_std`, and checks what their
@@ -277,7 +285,7 @@ owns the following.
   takes a timeout instead, which the program computes from its own deadline
   before each receive; a timeout beyond what `Instant` can represent, such as
   `Duration::MAX`, sets none.
-- A `RestoreMachine` keeps no clock and counts no retries: the program reports
+- A `RestoreMachine`, in platform or workload mode, keeps no clock and counts no retries: the program reports
   `Expired` once its budget passed, or `Cancelled`, and decides how often a lost
   session reconnects.
 - The library reads the host's time when `vm::create` checks that a snapshot

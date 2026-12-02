@@ -138,7 +138,7 @@ pub(crate) fn restore(
             ready.as_mut(),
             outputs,
             capability,
-            record,
+            RestoreMachine::new(record),
             deadline,
         )?;
         start(&watch, session, record, workload, maps)
@@ -150,16 +150,62 @@ pub(crate) fn restore(
     }
 }
 
+/// Waits for a workload clone's peer-verified restore event and resumed Ready, without
+/// activation, mappings or Start. The returned session admits subsequent exec requests.
+pub(crate) fn resume(
+    launched: &mut Launched,
+    cancel: &Cancel,
+) -> Result<ControlSession, ControlRestoreError> {
+    let deadline = Instant::now() + READY_BUDGET;
+    let Launched {
+        process,
+        outputs,
+        capability,
+        ready,
+        ..
+    } = launched;
+    let watch = Watch {
+        process,
+        cancel,
+        interrupt: OnceLock::new(),
+        #[cfg(any(target_os = "linux", windows))]
+        connection: Mutex::new(None),
+    };
+    let result = thread::scope(|scope| {
+        let (_running, stopped) = mpsc::channel::<()>();
+        scope.spawn(|| watch.run(stopped));
+        drive(
+            &watch,
+            ready.as_mut(),
+            outputs,
+            capability,
+            RestoreMachine::workload(),
+            deadline,
+        )
+    });
+    match watch.interrupted() {
+        Some(interrupt) if result.is_ok() => Err(ControlRestoreError::Machine(RestoreError::new(
+            RestorePhase::Ready,
+            match interrupt {
+                Interrupt::Cancelled => RestoreEvidence::Cancelled,
+                Interrupt::Exited => RestoreEvidence::Exited,
+            },
+            true,
+            None,
+        ))),
+        _ => result,
+    }
+}
+
 /// Drives the machine to the guest's Ready, and returns the session in which it came.
 fn drive(
     watch: &Watch<'_>,
     mut listener: Option<&mut ReadyListener>,
     outputs: &VmOutputs,
     capability: &Capability,
-    record: &GuestRestoreRecord,
+    mut machine: RestoreMachine,
     deadline: Instant,
 ) -> Result<ControlSession, ControlRestoreError> {
-    let mut machine = RestoreMachine::new(record);
     machine.input(RestoreInput::Spawned(watch.process.reference().clone()));
     let mut session = None;
     let mut sessions = 0;

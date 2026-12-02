@@ -30,8 +30,8 @@
 //!
 //! The configuration of a restored sandbox also records its [`Source`]: the name of its snapshot
 //! under `source_snapshot`, the absolute path of the snapshot's store under `source_store`, and
-//! the program and arguments of the workload that each platform restore runs under
-//! `source_workload`, which
+//! a typed `source_mode`, distinguishing a platform workload argv from a resumed workload ID.
+//! These are what
 //! [`Config::source`] reads back for `start` to restore the sandbox and for `deprovision` to
 //! remove its view of the snapshot. That of a sandbox that boots cold records none of them.
 //!
@@ -58,7 +58,8 @@ use crate::host::cli::snapshots::Name as SnapshotName;
 use crate::host::cli::{Exit, Result, io_error, io_message, temporary_path};
 use crate::host::config::{
     Boot, Capacity, CaptureConfig, ConsoleAttachment, DiskCapture, LayeredRoot, NetworkConfig,
-    PROCESSOR_COUNTS, RootConfig, UpperConfig, VmConfig, reject_container_path, reject_disk_path,
+    NicConfig, PROCESSOR_COUNTS, RootConfig, UpperConfig, VmConfig, reject_container_path,
+    reject_disk_path,
 };
 use crate::host::filesystem::{ExportPlan, Pins, PlannedExport, ReservedTargets};
 use crate::host::paths;
@@ -69,8 +70,9 @@ use crate::host::sandbox::mount::{HostQueries, check_distinct_export_roots, os_e
 use crate::host::sandbox::scratch::ScratchBinding;
 use crate::host::sandbox::{DEFAULT_ENTRYPOINT, has_kernel_separator, require_file};
 use crate::host::snapshot::{
-    CapturedNetworkPolicy, Invariants, ScratchRestoreMode, SnapshotTier, StorageGenerationId,
-    WorkloadArtifactId, WorkloadProjection, WorkloadRoot, WorkloadUpper,
+    CapturedHostLoopback, CapturedNetworkPolicy, DistroBindingRecord, Invariants, MIB,
+    ScratchRestoreMode, Snapshot, SnapshotTier, StorageGenerationId, WorkloadArtifactId,
+    WorkloadProjection, WorkloadRoot, WorkloadUpper,
 };
 use crate::net::is_valid_hostname;
 use crate::protocol::root::{Journal, OverlayMode, RAM_UPPER_CAPS, RootImage};
@@ -256,6 +258,22 @@ pub(super) struct RecordedDistro {
 }
 
 impl RecordedDistro {
+    /// Imports the key's authoritative binding. A stale binding fails without verification.
+    pub(super) fn from_snapshot(record: &DistroBindingRecord) -> Result<Self> {
+        let binding = DistroBinding::from_snapshot(record).map_err(super::error_with_cause)?;
+        let format = match record.format {
+            crate::host::config::workload::BindingFormat::Erofs => DistroFormat::Erofs,
+            crate::host::config::workload::BindingFormat::Gpt => DistroFormat::Gpt,
+        };
+        let image = Image {
+            path: path_string(&record.path)?,
+            format,
+            identity: record.identity.clone(),
+        };
+        binding.check(&image.layer(), DISTRO_POLICY_REVISION)?;
+        Ok(Self { image, binding })
+    }
+
     /// Returns the distro layer `layer` at the path that `provision` records, the path given,
     /// resolved, with a binding of the layer there: `binding`, which explicit
     /// verification of the layer at the path given made, if it holds at the recorded path, and
@@ -334,6 +352,7 @@ impl Image {
 enum Upper {
     Scratch { path: String },
     Ram { max_memory_percent: u8 },
+    PairedSnapshot { journal: bool },
 }
 
 /// The named snapshot from which each start of a restored sandbox restores it, and the workload
@@ -345,8 +364,36 @@ pub(in crate::host::cli) struct Source {
     pub(in crate::host::cli) snapshot: SnapshotName,
     /// The absolute path of the snapshot's store.
     pub(in crate::host::cli) store: PathBuf,
-    /// The program, an absolute guest path, and the arguments of the workload.
-    pub(in crate::host::cli) workload: Vec<String>,
+    /// Whether start activates a platform or resumes captured workload state.
+    pub(in crate::host::cli) mode: SourceMode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::host::cli) enum SourceMode {
+    Platform { workload: Vec<String> },
+    Workload { snapshot_id: WorkloadArtifactId },
+}
+
+impl Source {
+    pub(in crate::host::cli) fn is_workload(&self) -> bool {
+        matches!(self.mode, SourceMode::Workload { .. })
+    }
+
+    pub(in crate::host::cli) fn check_snapshot(&self, snapshot: &Snapshot) -> Result {
+        match (&self.mode, snapshot.key().workload()) {
+            (SourceMode::Platform { .. }, None) => Ok(()),
+            (SourceMode::Workload { snapshot_id }, Some(workload))
+                if *snapshot_id == workload.artifact_id =>
+            {
+                Ok(())
+            }
+            _ => Err(Exit::error(
+                ErrorCode::Unsupported,
+                "the named snapshot no longer matches the sandbox's restore source",
+            )),
+        }
+    }
 }
 
 /// The network options of a sandbox that `provision` records, from which each `start` builds the
@@ -379,6 +426,8 @@ pub(super) struct NetworkRecord {
     /// `--network-proxy`, if given.
     #[serde(deserialize_with = "Option::deserialize")]
     proxy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proxy_scheme: Option<String>,
 }
 
 impl NetworkRecord {
@@ -395,7 +444,28 @@ impl NetworkRecord {
             host_loopback: network.host_loopback.map(str::to_owned),
             host_loopback_forwards: network.host_loopback_forward.clone(),
             proxy: network.network_proxy.clone(),
+            proxy_scheme: None,
         })
+    }
+
+    fn captured(policy: &CapturedNetworkPolicy, nic: NicConfig) -> Self {
+        Self {
+            net: nic.guest_network.to_string(),
+            egress: Some(if policy.allow_egress { "allow" } else { "deny" }.to_owned()),
+            ingress: Some("deny".to_owned()),
+            egress_allow: policy.allow.clone(),
+            egress_deny: policy.deny.clone(),
+            host_loopback: match policy.host_loopback {
+                CapturedHostLoopback::Deny => Some("deny".to_owned()),
+                CapturedHostLoopback::Outbound => None,
+            },
+            host_loopback_forwards: Vec::new(),
+            proxy: policy
+                .proxy
+                .as_ref()
+                .map(|proxy| format!("{}:{}", nic.guest_network.gateway(), proxy.port)),
+            proxy_scheme: policy.proxy.as_ref().and_then(|proxy| proxy.scheme.clone()),
+        }
     }
 
     /// Returns the network that the record describes, as [`sandbox_network`] builds it from the
@@ -423,10 +493,16 @@ impl NetworkRecord {
             allow: self.egress_allow.clone(),
             deny: self.egress_deny.clone(),
         };
-        sandbox_network(&network, &rules)
+        let mut config = sandbox_network(&network, &rules)
             .ok()
             .flatten()
-            .ok_or_else(malformed)
+            .ok_or_else(malformed)?;
+        if let Some(scheme) = &self.proxy_scheme {
+            config.policy.proxy.as_mut().ok_or_else(malformed)?.scheme = Some(
+                crate::host::network::ProxyScheme::from_name(scheme).map_err(|_| malformed())?,
+            );
+        }
+        Ok(config)
     }
 }
 
@@ -473,7 +549,7 @@ pub(super) fn serialize_launch(
         source_store: source
             .map(|source| path_string(&source.store))
             .transpose()?,
-        source_workload: source.map(|source| source.workload.clone()),
+        source_mode: source.map(|source| source.mode.clone()),
         workload: None,
     };
     if let Some(hook) = config.workload_snapshot_hook {
@@ -552,9 +628,9 @@ pub(super) struct Config {
     /// The store of the snapshot of a restored sandbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_store: Option<String>,
-    /// The workload that each platform restore runs.
+    /// The platform argv or captured workload identity, never an empty-argv sentinel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_workload: Option<Vec<String>>,
+    source_mode: Option<SourceMode>,
     /// The opt-in and immutable captured settings, absent for ordinary sandboxes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workload: Option<WorkloadConfig>,
@@ -569,24 +645,83 @@ pub(super) struct WorkloadConfig {
 }
 
 impl Config {
+    /// Projects a workload key into a persistent, activation-free sandbox configuration.
+    pub(super) fn restored_workload(
+        snapshot: &Snapshot,
+        source: &Source,
+        hypervisor: &str,
+    ) -> Result<Self> {
+        source.check_snapshot(snapshot)?;
+        let key = snapshot.key();
+        let workload = key
+            .workload()
+            .filter(|_| source.is_workload())
+            .ok_or_else(malformed)?;
+        let projection = &workload.projection;
+        let distro = RecordedDistro::from_snapshot(&projection.lower)?;
+        let record = Self {
+            format: CONFIG_FORMAT,
+            image: distro.image,
+            upper: match projection.root.upper {
+                WorkloadUpper::Ram { max_memory_percent } => Upper::Ram { max_memory_percent },
+                WorkloadUpper::Scratch { journal, .. } => Upper::PairedSnapshot { journal },
+            },
+            hostname: String::from_utf8(projection.hostname.clone()).map_err(|_| malformed())?,
+            workload_uid: projection.uid,
+            workload_gid: projection.gid,
+            hypervisor: hypervisor.to_owned(),
+            cpu_profile: None,
+            processors: Some(match key.boot_processors() {
+                0 => key.processors(),
+                online => online,
+            }),
+            memory_mib: key.memory() / MIB,
+            cmdline: String::new(),
+            export: None,
+            export_pins: None,
+            distro_binding: distro.binding,
+            scratch_binding: None,
+            network: match (&projection.network, snapshot.nic()) {
+                (Some(policy), Some(nic)) => Some(NetworkRecord::captured(policy, nic)),
+                (None, None) => None,
+                _ => return Err(malformed()),
+            },
+            source_snapshot: Some(source.snapshot.clone()),
+            source_store: Some(path_string(&source.store)?),
+            source_mode: Some(source.mode.clone()),
+            workload: Some(WorkloadConfig {
+                tier: workload.tier,
+                generation_id: workload.generation_id,
+                projection: projection.clone(),
+            }),
+        };
+        record.check()?;
+        record
+            .vm_config()?
+            .check()
+            .map_err(super::error_with_cause)?;
+        Ok(record)
+    }
+
+    pub(super) fn serialize(&self) -> Result<String> {
+        pretty_serde(self, DESCRIPTION)
+    }
+
     /// Returns the [`Source`] of a restored sandbox, or `None` for one that boots cold.
     ///
     /// A configuration that records only part of a source, a store that is not absolute, or an
     /// empty workload fails as `sandbox configuration is malformed`.
     pub(super) fn source(&self) -> Result<Option<Source>> {
-        match (
-            &self.source_snapshot,
-            &self.source_store,
-            &self.source_workload,
-        ) {
+        match (&self.source_snapshot, &self.source_store, &self.source_mode) {
             (None, None, None) => Ok(None),
-            (Some(snapshot), Some(store), Some(workload))
-                if Path::new(store).is_absolute() && !workload.is_empty() =>
+            (Some(snapshot), Some(store), Some(mode))
+                if Path::new(store).is_absolute()
+                    && !matches!(mode, SourceMode::Platform { workload } if workload.is_empty()) =>
             {
                 Ok(Some(Source {
                     snapshot: snapshot.clone(),
                     store: PathBuf::from(store),
-                    workload: workload.clone(),
+                    mode: mode.clone(),
                 }))
             }
             _ => Err(malformed()),
@@ -677,6 +812,17 @@ impl Config {
     /// profile that `--cpu-profile` refuses, or a recorded processor count other than 1, 2, 4, or
     /// 8, which `--processors` refuses, makes the configuration malformed too.
     pub(super) fn check(&self) -> Result {
+        let resumed = self.source()?.is_some_and(|source| source.is_workload());
+        if !resumed && matches!(self.upper, Upper::PairedSnapshot { .. })
+            || resumed && matches!(self.upper, Upper::Scratch { .. })
+            || resumed
+                && (self.workload.is_none()
+                    || !self.cmdline.is_empty()
+                    || self.cpu_profile.is_some()
+                    || self.export.is_some())
+        {
+            return Err(malformed());
+        }
         if let Some(workload) = &self.workload {
             workload
                 .projection
@@ -733,7 +879,7 @@ impl Config {
     pub(super) fn scratch(&self) -> Option<PathBuf> {
         match &self.upper {
             Upper::Scratch { path } => Some(paths::normalized(Path::new(path))),
-            Upper::Ram { .. } => None,
+            Upper::Ram { .. } | Upper::PairedSnapshot { .. } => None,
         }
     }
 
@@ -791,9 +937,18 @@ impl Config {
                         journal: true,
                         restore_mode: ScratchRestoreMode::PrivateCopy,
                     },
+                    Upper::PairedSnapshot { journal } => WorkloadUpper::Scratch {
+                        journal,
+                        restore_mode: match self.workload_root().map(|root| root.upper) {
+                            Some(WorkloadUpper::Scratch { restore_mode, .. }) => restore_mode,
+                            _ => return Err(malformed()),
+                        },
+                    },
                 },
-                trust_lowers: true,
-                gpt_first_partition_bound: None,
+                trust_lowers: self.workload_root().is_none_or(|root| root.trust_lowers),
+                gpt_first_partition_bound: self
+                    .workload_root()
+                    .and_then(|root| root.gpt_first_partition_bound),
             },
             hostname: self.hostname.as_bytes().to_vec(),
             uid: self.workload_uid,
@@ -815,13 +970,14 @@ impl Config {
     pub(super) fn scratch_binding(&self) -> Result<Option<ScratchBinding>> {
         match (&self.upper, &self.scratch_binding) {
             (Upper::Scratch { .. }, Some(binding)) => Ok(Some(binding.clone())),
-            (Upper::Ram { .. }, None) => Ok(None),
+            (Upper::Ram { .. } | Upper::PairedSnapshot { .. }, None) => Ok(None),
             _ => Err(malformed()),
         }
     }
 
     /// The shared projection checked at provision and consumed unchanged at start.
     pub(super) fn vm_config(&self) -> Result<VmConfig> {
+        let resumed = self.source()?.is_some_and(|source| source.is_workload());
         let identity = Some(Uuid::parse(&self.image.identity).ok_or_else(malformed)?);
         let format = match self.image.format {
             DistroFormat::Erofs => RootImage::erofs(identity),
@@ -834,6 +990,13 @@ impl Config {
             },
             Upper::Ram { max_memory_percent } => UpperConfig::Ram {
                 max_memory_percent: *max_memory_percent,
+            },
+            Upper::PairedSnapshot { journal } => UpperConfig::PairedSnapshot {
+                journal: if *journal {
+                    Journal::Allowed
+                } else {
+                    Journal::Forbidden
+                },
             },
         };
         let (uid, gid) = self.workload_identity();
@@ -862,6 +1025,7 @@ impl Config {
         let capture = self
             .workload
             .as_ref()
+            .filter(|_| !resumed)
             .map(|workload| -> Result<_> {
                 let lower = workload
                     .projection
@@ -911,9 +1075,15 @@ impl Config {
             root: RootConfig::Layered(LayeredRoot {
                 image: PathBuf::from(&self.image.path),
                 format,
-                gpt_first_partition_bound: None,
+                gpt_first_partition_bound: self
+                    .workload_root()
+                    .and_then(|root| root.gpt_first_partition_bound),
                 upper,
-                overlay: OverlayMode::TrustedLowers,
+                overlay: if self.workload_root().is_none_or(|root| root.trust_lowers) {
+                    OverlayMode::TrustedLowers
+                } else {
+                    OverlayMode::UntrustedLowers
+                },
             }),
             view: View {
                 hostname: self.hostname.as_bytes().to_vec(),
@@ -924,12 +1094,19 @@ impl Config {
             network,
             filesystem: self.export.clone(),
             console: ConsoleAttachment::Disconnected,
-            boot: Some(Boot {
+            boot: (!resumed).then_some(Boot {
                 command_line,
                 memory_capacity_mib: None,
                 capture,
             }),
         })
+    }
+
+    fn workload_root(&self) -> Option<&WorkloadRoot> {
+        self.source_mode
+            .as_ref()
+            .filter(|mode| matches!(mode, SourceMode::Workload { .. }))?;
+        Some(&self.workload.as_ref()?.projection.root)
     }
 }
 

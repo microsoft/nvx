@@ -65,7 +65,8 @@ options:
   --workload-snapshots   enable workload checkpoints (provision only)
   --workload-snapshot-hook COMMAND
                         required repair command for workload snapshots;
-                        --workload-snapshot-hook= explicitly selects no hook
+                        --workload-snapshot-hook= explicitly selects no hook;
+                        restore with nvx snapshot restore, without a new exec
   --memory-mib MEMORY_MIB
   --processors {1,2,4,8}
                         the microVM processor count of run and provision

@@ -55,8 +55,8 @@ use std::path::{Path, PathBuf};
 
 pub(in crate::host::cli) use self::capture::{CapturePlan, CapturePublication};
 pub(in crate::host::cli) use self::locked::{LockedState, open_lock, transition_in_progress};
-pub(in crate::host::cli) use self::names::CaptureEntry;
 pub(in crate::host::cli) use self::names::StateFile;
+pub(in crate::host::cli) use self::names::{CaptureEntry, RestoreEntry};
 pub(in crate::host::cli) use self::names::{is_random_staging, split_staging};
 use crate::ErrorCode;
 use crate::host::cli::{Exit, Result};

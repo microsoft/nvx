@@ -858,6 +858,7 @@ struct nvx::host::restore::RestoreMachine
 method nvx::host::restore::RestoreMachine::input
 method nvx::host::restore::RestoreMachine::new
 method nvx::host::restore::RestoreMachine::next_action
+method nvx::host::restore::RestoreMachine::workload
 enum nvx::host::restore::RestorePhase
 variant nvx::host::restore::RestorePhase::Connect
 variant nvx::host::restore::RestorePhase::Ready
