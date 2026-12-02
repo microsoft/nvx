@@ -205,6 +205,7 @@ class GuestRustBuildConstants:
         "nvx-time-probe",
         "nvx-init",
     )
+    ARM_ADDED_BINARIES: Final = ("nvx-time-probe",)
     # Matches the path, relative to a checkout's root, of every input of the guest
     # executables: SOURCE_FILES, the Cargo configuration, and every source file
     # but the host side, that is, the `host` and `testing` modules and the
