@@ -20,7 +20,10 @@ use super::filesystem::{ExportPlan, ReservedTargets};
 use super::network::{self, NetworkPolicy};
 use super::runtime::{GuestPowerAction, Hypervisor, Runtime};
 use crate::error::{Error, Result};
-use crate::host::snapshot::{StorageGenerationId, WorkloadArtifactId, WorkloadProjection};
+use crate::host::snapshot::{
+    CapturedNetworkPolicy, StorageGenerationId, WorkloadArtifactId, WorkloadProjection,
+    WorkloadUpper,
+};
 use crate::net::Ipv4Cidr;
 use crate::protocol::cmdline::{self, Parameter};
 use crate::protocol::maps::HostMap;
@@ -391,7 +394,9 @@ impl VmConfig {
             .boot
             .as_ref()
             .ok_or_else(|| Error::unsupported("a kernel command line needs a cold boot's Boot"))?;
-        if let Some(capture) = &boot.capture {
+        if let Some(capture) = &boot.capture
+            && matches!(capture.disks, DiskCapture::Fresh { .. })
+        {
             return self.capture_command_line(boot, capture);
         }
         let mut tokens = Vec::new();
@@ -424,7 +429,16 @@ impl VmConfig {
         if !boot.command_line.is_empty() {
             tokens.push(boot.command_line.clone());
         }
-        Ok(tokens.join(" "))
+        let command_line = tokens.join(" ");
+        if let Some(CaptureConfig {
+            disks: DiskCapture::Live { workload, .. },
+            ..
+        }) = &boot.capture
+        {
+            workload
+                .check_command_line(&format!("{command_line} nvx_snapshot_tier=workload-start"))?;
+        }
+        Ok(command_line)
     }
 
     /// Renders a blockless capture without root, view, mapping or workload tokens.
@@ -762,7 +776,9 @@ impl VmConfig {
         }
         if let Some(network) = &self.network {
             let guest_network = network.cold_nic()?.guest_network.to_string();
-            let mut nic = if capture.is_some() {
+            let mut nic = if capture
+                .is_some_and(|capture| matches!(capture.disks, DiskCapture::Fresh { .. }))
+            {
                 network::template_arguments(&guest_network)
             } else {
                 network::openvmm_arguments(Some(&network.policy), &guest_network)?
@@ -841,6 +857,36 @@ impl VmConfig {
         }
         if let Some(capture) = self.boot.as_ref().and_then(|boot| boot.capture.as_ref()) {
             capture.check()?;
+            if let DiskCapture::Live { workload, .. } = &capture.disks {
+                let RootConfig::Layered(root) = &self.root else {
+                    return Err(Error::unsupported("a live capture requires a layered root"));
+                };
+                if self.filesystem.is_some() {
+                    return Err(Error::unsupported(
+                        "workload snapshots do not support host shares",
+                    ));
+                }
+                if !workload.root.matches(&workload.lower, root)?
+                    || self.view.hostname != workload.hostname
+                    || self.view.machine_id != crate::protocol::view::MachineIdMode::Generated
+                    || u64::from(self.processors) != capture.processors.boot
+                    || self.memory_mib != capture.memory.boot
+                {
+                    return Err(Error::unsupported(
+                        "the live capture configuration differs from its workload projection",
+                    ));
+                }
+                let network = self
+                    .network
+                    .as_ref()
+                    .map(|network| CapturedNetworkPolicy::from_policy(&network.policy))
+                    .transpose()?;
+                if network != workload.network {
+                    return Err(Error::unsupported(
+                        "the live capture must keep its original egress policy",
+                    ));
+                }
+            }
         }
         if let Some(boot) = &self.boot {
             // OpenVMM takes `--memory-capacity` only with `--snapshot-destination`.
@@ -878,19 +924,17 @@ impl VmConfig {
                     )));
                 }
             }
-            // A capture's tokens must be among OpenVMM's platform tokens, which its renderer
-            // checks.
-            if boot.capture.is_none()
-                && let Some(name) = profile_owned_token(&boot.command_line)
-            {
+            let platform_capture = boot
+                .capture
+                .as_ref()
+                .is_some_and(|capture| matches!(capture.disks, DiskCapture::Fresh { .. }));
+            if !platform_capture && let Some(name) = profile_owned_token(&boot.command_line) {
                 return Err(Error::unsupported(format!(
                     "Boot.command_line uses the token {name:?}, which OpenVMM's machine profile \
                      owns"
                 )));
             }
-            if boot.capture.is_none()
-                && let Some(name) = clock_parameter(&boot.command_line)
-            {
+            if !platform_capture && let Some(name) = clock_parameter(&boot.command_line) {
                 return Err(Error::unsupported(format!(
                     "Boot.command_line sets the clock parameter {name:?}, which OpenVMM's time ABI \
                      refuses at every cold boot"
@@ -1024,13 +1068,33 @@ impl LayeredRoot {
 
 impl CaptureConfig {
     /// The capacity and platform tier shared by capture argument checks and rendering.
-    fn openvmm_arguments(&self) -> [OsString; 4] {
-        [
+    fn openvmm_arguments(&self) -> Vec<OsString> {
+        let mut arguments = vec![
             "--memory-capacity".into(),
             format!("{}M", self.memory.capacity).into(),
             "--snapshot-tier".into(),
-            "platform".into(),
-        ]
+        ];
+        match &self.disks {
+            DiskCapture::Fresh { .. } => arguments.push("platform".into()),
+            DiskCapture::Live {
+                generation_id,
+                workload,
+                ..
+            } => {
+                arguments.extend([
+                    "workload-start".into(),
+                    "--snapshot-generation-id".into(),
+                    generation_id.to_string().into(),
+                ]);
+                if let WorkloadUpper::Scratch { restore_mode, .. } = workload.root.upper {
+                    arguments.extend([
+                        "--snapshot-scratch-restore-mode".into(),
+                        restore_mode.as_str().into(),
+                    ]);
+                }
+            }
+        }
+        arguments
     }
 
     /// Checks the capture's settings without reading the host.
@@ -1206,4 +1270,4 @@ pub(in crate::host) fn check_endpoint(endpoint: &str, name: &str) -> Result<()> 
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

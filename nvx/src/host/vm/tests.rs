@@ -201,6 +201,146 @@ fn capture_config(_vm: &VmDir) -> VmConfig {
     }
 }
 
+/// Binds actual sparse source disks for a live workload launch.
+fn live_config(vm: &VmDir, ram: bool) -> VmConfig {
+    let mut config = crate::host::config::tests::live_capture(ram);
+    let RootConfig::Layered(root) = &mut config.root else {
+        unreachable!()
+    };
+    root.image = vm.path().parent().unwrap().join("distro.erofs");
+    let lower = platform::create_new(&root.image).unwrap();
+    platform::make_sparse(&lower).unwrap();
+    lower.set_len(16 << 20).unwrap();
+    let capture = config.boot.as_mut().unwrap().capture.as_mut().unwrap();
+    let DiskCapture::Live {
+        image,
+        scratch,
+        workload,
+        ..
+    } = &mut capture.disks
+    else {
+        unreachable!()
+    };
+    *image = crate::host::sandbox::block_geometry(&lower, &root.image, "lower").unwrap();
+    workload.lower.path = root.image.clone();
+    workload.lower.image = crate::host::snapshot::BindingSeal::of(&lower).unwrap();
+    if let UpperConfig::Scratch { path, .. } = &mut root.upper {
+        *path = vm.path().parent().unwrap().join("source-scratch.raw");
+        let file = platform::create_new(path).unwrap();
+        platform::make_sparse(&file).unwrap();
+        file.set_len(8 << 20).unwrap();
+        *scratch = Some(crate::host::sandbox::block_geometry(&file, path, "scratch").unwrap());
+    }
+    config
+}
+
+#[test]
+fn live_ram_capture_creates_no_placeholder_or_scratch() {
+    let (_directory, vm) = vm_dir();
+    let config = live_config(&vm, true);
+    let runtime = Runtime {
+        hypervisor: Hypervisor::Kvm,
+        ..cold_runtime()
+    };
+    let prepared = create(&runtime, &config, None, &vm).unwrap();
+    let destination = vm.path().join(WORKLOAD_CAPTURE_DIR);
+    assert_eq!(
+        argument_values(prepared.arguments(), "--snapshot-destination"),
+        [destination.as_os_str()]
+    );
+    assert_eq!(destination.parent(), Some(vm.path()));
+    assert_eq!(
+        argument_values(prepared.arguments(), "--microvm-sandbox-block").len(),
+        1
+    );
+    assert!(!vm.path().join(CAPTURE_IMAGE).exists());
+    assert!(!vm.path().join(CAPTURE_SCRATCH).exists());
+    assert!(!vm.path().join(OPENVMM).exists());
+    assert!(!destination.exists());
+    let context = prepared.capture_context().unwrap();
+    assert!(matches!(
+        context.capture.disks,
+        DiskCapture::Live { scratch: None, .. }
+    ));
+    assert_eq!(
+        context.capture,
+        *config.boot.as_ref().unwrap().capture.as_ref().unwrap()
+    );
+    assert_eq!(
+        serde_json::from_slice::<CaptureContext>(&serde_json::to_vec(context).unwrap()).unwrap(),
+        *context
+    );
+}
+
+#[test]
+fn live_paired_capture_uses_real_disks_without_mutating_sources() {
+    let (_directory, vm) = vm_dir();
+    let config = live_config(&vm, false);
+    let RootConfig::Layered(root) = &config.root else {
+        unreachable!()
+    };
+    let UpperConfig::Scratch { path, .. } = &root.upper else {
+        unreachable!()
+    };
+    let seal =
+        |path| crate::host::snapshot::BindingSeal::of(&fs::File::open(path).unwrap()).unwrap();
+    let before = [seal(&root.image), seal(path)];
+    let prepared = create(&cold_runtime(), &config, None, &vm).unwrap();
+    let blocks = argument_values(prepared.arguments(), "--microvm-sandbox-block");
+    assert_eq!(
+        blocks,
+        [
+            OsStr::new(&format!("distro:file:{},ro", root.image.display())),
+            OsStr::new(&format!("scratch:file:{}", path.display())),
+        ]
+    );
+    assert_eq!([seal(&root.image), seal(path)], before);
+    assert_eq!(
+        argument_values(prepared.arguments(), "--snapshot-scratch-restore-mode"),
+        [OsStr::new("private-copy")]
+    );
+    assert!(!vm.path().join(CAPTURE_IMAGE).exists());
+    assert!(!vm.path().join(CAPTURE_SCRATCH).exists());
+    assert_eq!(fs::read_dir(vm.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn live_capture_refuses_stale_bindings_geometry_and_existing_destinations_before_spawn() {
+    for change in 0..3 {
+        let (_directory, vm) = vm_dir();
+        let mut config = live_config(&vm, true);
+        match change {
+            0 => {
+                let RootConfig::Layered(root) = &config.root else {
+                    unreachable!()
+                };
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&root.image)
+                    .unwrap()
+                    .set_len(32 << 20)
+                    .unwrap();
+            }
+            1 => {
+                let capture = config.boot.as_mut().unwrap().capture.as_mut().unwrap();
+                let DiskCapture::Live { image, .. } = &mut capture.disks else {
+                    unreachable!()
+                };
+                image.physical_block_size *= 2;
+            }
+            _ => fs::write(vm.path().join(WORKLOAD_CAPTURE_DIR), b"foreign").unwrap(),
+        }
+        assert!(create(&cold_runtime(), &config, None, &vm).is_err());
+        assert!(!vm.path().join(LOG).exists());
+        if change == 2 {
+            assert_eq!(
+                fs::read(vm.path().join(WORKLOAD_CAPTURE_DIR)).unwrap(),
+                b"foreign"
+            );
+        }
+    }
+}
+
 fn argument_values<'a>(arguments: &'a [OsString], option: &str) -> Vec<&'a OsStr> {
     arguments
         .windows(2)

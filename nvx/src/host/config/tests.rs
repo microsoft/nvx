@@ -399,6 +399,138 @@ fn block_geometries_hold_whole_blocks_of_power_of_two_sizes() {
     }
 }
 
+/// Returns a projected live capture without reading or creating any host file.
+pub(in crate::host) fn live_capture(ram: bool) -> VmConfig {
+    let (context, _) = crate::host::snapshot::tests::workload_context(ram);
+    let DiskCapture::Live { workload, .. } = &context.capture.disks else {
+        unreachable!()
+    };
+    VmConfig {
+        processors: 2,
+        memory_mib: 512,
+        root: RootConfig::Layered(LayeredRoot {
+            image: workload.lower.path.clone(),
+            format: workload.lower.root_image().unwrap(),
+            gpt_first_partition_bound: None,
+            upper: if ram {
+                UpperConfig::Ram { max_memory_percent: 50 }
+            } else {
+                UpperConfig::Scratch { path: workload.lower.path.with_file_name("scratch.raw"), journal: Journal::Allowed }
+            },
+            overlay: OverlayMode::TrustedLowers,
+        }),
+        view: View { hostname: workload.hostname.clone(), machine_id: MachineIdMode::Generated },
+        network: None,
+        filesystem: None,
+        console: ConsoleAttachment::Disconnected,
+        boot: Some(Boot {
+            command_line: "nvx_sandbox=1 nvx_mode=managed nvx_identity=1000:1001 nvx_workload_snapshots=1 nvx_workload_snapshot_hook=".to_owned(),
+            memory_capacity_mib: None,
+            capture: Some(context.capture),
+        }),
+    }
+}
+
+#[test]
+fn live_capture_keeps_root_tokens_bound_blocks_and_egress() {
+    for ram in [true, false] {
+        let mut config = live_capture(ram);
+        let policy = NetworkPolicy::new(Access::Allow).with_deny(EgressRule::to("192.0.2.0/24"));
+        let capture = config.boot.as_mut().unwrap().capture.as_mut().unwrap();
+        let DiskCapture::Live { workload, .. } = &mut capture.disks else {
+            unreachable!()
+        };
+        workload.network = Some(CapturedNetworkPolicy::from_policy(&policy).unwrap());
+        config.network = Some(NetworkConfig {
+            guest_network: None,
+            policy,
+        });
+        let arguments = config
+            .openvmm_arguments(&runtime(), "/control", Path::new("/report"), None)
+            .unwrap();
+        let values = |name| {
+            arguments
+                .windows(2)
+                .filter(|pair| pair[0] == name)
+                .map(|pair| pair[1].to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let command = config.kernel_command_line().unwrap();
+        for token in [
+            "nvx_layer=",
+            "nvx_hostname=",
+            "nvx_identity=1000:1001",
+            "nvx_workload_snapshot_hook=",
+        ] {
+            assert!(command.contains(token), "{command}");
+        }
+        assert_eq!(command.contains("nvx_overlay_upper=ramfs"), ram);
+        assert!(!command.contains("nvx_snapshot_tier="));
+        assert_eq!(values("--snapshot-tier"), ["workload-start"]);
+        assert_eq!(values("--snapshot-generation-id"), ["03".repeat(16)]);
+        assert_eq!(values("--network-egress"), ["allow"]);
+        assert_eq!(values("--network-egress-deny"), ["192.0.2.0/24"]);
+        assert_eq!(
+            values("--microvm-sandbox-block").len(),
+            if ram { 1 } else { 2 }
+        );
+        assert!(values("--microvm-sandbox-block")[0].ends_with(",ro"));
+    }
+}
+
+#[test]
+fn live_capture_keeps_profile_and_clock_parameter_refusals() {
+    for token in [
+        "console=hvc0",
+        "nvx_snapshot_tier=workload-start",
+        "nr_cpus=2",
+        "nvx_workload_uid=1",
+        "tsc_early_khz=1",
+        "lapic-timer-hz=1",
+        "tsc-early-khz",
+    ] {
+        let mut config = live_capture(true);
+        config
+            .boot
+            .as_mut()
+            .unwrap()
+            .command_line
+            .push_str(&format!(" {token}"));
+        assert!(config.check().is_err(), "{token}");
+    }
+}
+
+#[test]
+fn live_capture_refuses_configuration_or_hook_projection_changes() {
+    let changes: &[fn(&mut VmConfig)] = &[
+        |config| config.memory_mib += 128,
+        |config| config.processors = 1,
+        |config| config.view.hostname = b"changed".to_vec(),
+        |config| config.view.machine_id = MachineIdMode::Image,
+        |config| config.root = RootConfig::Blockless,
+        |config| config.filesystem = Some(export("/work")),
+        |config| {
+            config.network = Some(NetworkConfig {
+                guest_network: None,
+                policy: NetworkPolicy::new(Access::Allow),
+            })
+        },
+        |config| {
+            config
+                .boot
+                .as_mut()
+                .unwrap()
+                .command_line
+                .push_str(" nvx_workload_snapshot_hook=74727565")
+        },
+    ];
+    for change in changes {
+        let mut config = live_capture(true);
+        change(&mut config);
+        assert!(config.kernel_command_line().is_err());
+    }
+}
+
 /// Returns a fresh capture of 1 processor online of 2, and of 256 MiB of memory of 512.
 pub(super) fn capture() -> CaptureConfig {
     let image = BlockGeometry {

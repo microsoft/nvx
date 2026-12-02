@@ -86,6 +86,8 @@ pub const KEY_FILE: &str = "key.bin";
 pub const DESCRIPTION_FILE: &str = "snapshot.json";
 /// The directory of OpenVMM's manifest, RAM and saved state.
 pub const OPENVMM_DIR: &str = "openvmm";
+/// A live capture's OpenVMM output, directly beneath its VM directory.
+pub const WORKLOAD_CAPTURE_DIR: &str = "openvmm-capture";
 
 /// The checked configuration and effective devices of a blockless platform capture.
 ///

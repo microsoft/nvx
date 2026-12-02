@@ -25,6 +25,8 @@ use super::{
 };
 
 pub(super) mod codec;
+#[cfg(test)]
+mod tests;
 
 /// Longest persisted resolved lower path, in UTF-8 bytes.
 pub(super) const MAX_PATH_LEN: usize = 4096;
@@ -358,7 +360,11 @@ impl WorkloadRoot {
     }
 
     /// Compares the caller's root shape without opening a scratch image.
-    pub(super) fn matches(&self, lower: &DistroBindingRecord, root: &LayeredRoot) -> Result<bool> {
+    pub(in crate::host) fn matches(
+        &self,
+        lower: &DistroBindingRecord,
+        root: &LayeredRoot,
+    ) -> Result<bool> {
         let layout = self.layout(lower)?;
         let upper = match (&root.upper, self.upper) {
             (
@@ -432,7 +438,7 @@ impl WorkloadProjection {
     }
 
     /// Checks the projection against the immutable effective guest command line.
-    pub(super) fn check_command_line(&self, command_line: &str) -> Result<()> {
+    pub(in crate::host) fn check_command_line(&self, command_line: &str) -> Result<()> {
         self.check()?;
         let layout = RootLayout::parse(command_line.as_bytes())
             .map_err(|error| Error::io(format!("the workload root tokens are invalid: {error}")))?;

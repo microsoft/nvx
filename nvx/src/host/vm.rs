@@ -34,12 +34,12 @@ use crate::host::config::{
 };
 use crate::host::filesystem;
 use crate::host::network;
-use crate::host::paths::absolute;
+use crate::host::paths::{absolute, normalized};
 use crate::host::platform;
 use crate::host::report::{self, Report};
 use crate::host::restore::ReadyListener;
 use crate::host::runtime::{Hypervisor, Runtime, RuntimeIdentity};
-use crate::host::snapshot::{CaptureContext, HostTime, Snapshot, mib_bytes};
+use crate::host::snapshot::{CaptureContext, HostTime, Snapshot, WORKLOAD_CAPTURE_DIR, mib_bytes};
 use crate::host::spawn;
 #[cfg(feature = "cli")]
 use crate::host::transport::{self, HostConnection};
@@ -701,50 +701,62 @@ pub fn create(
             .as_ref()
             .map(NetworkConfig::cold_nic)
             .transpose()?;
-        let capture_context = if let Some(capture) = capture {
-            let image_path = dir.path().join(CAPTURE_IMAGE);
-            let scratch_path = dir.path().join(CAPTURE_SCRATCH);
-            let destination = dir.path().join(OPENVMM);
-            for path in [&image_path, &scratch_path, &destination] {
-                unused_output(path)?;
+        let capture_context = match capture {
+            Some(capture) if matches!(capture.disks, DiskCapture::Live { .. }) => {
+                let destination = dir.path().join(WORKLOAD_CAPTURE_DIR);
+                unused_output(&destination)?;
+                let context = live_capture_context(&runtime, &config, capture, nic)?;
+                arguments.extend([
+                    "--snapshot-destination".into(),
+                    destination.into_os_string(),
+                ]);
+                fit_process_command_line(runtime.openvmm.as_os_str(), &arguments, 0)?;
+                Some(context)
             }
-            for path in [&image_path, &scratch_path] {
-                if path.to_str().is_none() {
-                    return Err(Error::unsupported(
-                        "capture block paths must be Unicode for OpenVMM",
-                    ));
+            Some(capture) => {
+                let image_path = dir.path().join(CAPTURE_IMAGE);
+                let scratch_path = dir.path().join(CAPTURE_SCRATCH);
+                let destination = dir.path().join(OPENVMM);
+                for path in [&image_path, &scratch_path, &destination] {
+                    unused_output(path)?;
                 }
-                reject_disk_path(path, &path.display().to_string())?;
+                for path in [&image_path, &scratch_path] {
+                    if path.to_str().is_none() {
+                        return Err(Error::unsupported(
+                            "capture block paths must be Unicode for OpenVMM",
+                        ));
+                    }
+                    reject_disk_path(path, &path.display().to_string())?;
+                }
+                arguments.extend([
+                    "--microvm-sandbox-block".into(),
+                    format!("distro:file:{},ro", image_path.display()).into(),
+                    "--microvm-sandbox-block".into(),
+                    format!("scratch:file:{}", scratch_path.display()).into(),
+                    "--snapshot-destination".into(),
+                    destination.into_os_string(),
+                ]);
+                fit_process_command_line(runtime.openvmm.as_os_str(), &arguments, 0)?;
+                let DiskCapture::Fresh { image, scratch } = &capture.disks else {
+                    return Err(Error::unsupported(
+                        "live capture lowering requires bound workload disks",
+                    ));
+                };
+                let image = capture_disk(&image_path, *image, &mut created)?;
+                let scratch = capture_disk(&scratch_path, *scratch, &mut created)?;
+                Some(CaptureContext {
+                    capture: CaptureConfig {
+                        disks: DiskCapture::Fresh { image, scratch },
+                        ..capture.clone()
+                    },
+                    nic,
+                    console: config.console,
+                    runtime: runtime.identity.clone(),
+                    hypervisor: runtime.hypervisor,
+                    cpu_profile: runtime.cpu_profile.clone(),
+                })
             }
-            arguments.extend([
-                "--microvm-sandbox-block".into(),
-                format!("distro:file:{},ro", image_path.display()).into(),
-                "--microvm-sandbox-block".into(),
-                format!("scratch:file:{}", scratch_path.display()).into(),
-                "--snapshot-destination".into(),
-                destination.into_os_string(),
-            ]);
-            fit_process_command_line(runtime.openvmm.as_os_str(), &arguments, 0)?;
-            let DiskCapture::Fresh { image, scratch } = &capture.disks else {
-                return Err(Error::unsupported(
-                    "live capture lowering requires bound workload disks",
-                ));
-            };
-            let image = capture_disk(&image_path, *image, &mut created)?;
-            let scratch = capture_disk(&scratch_path, *scratch, &mut created)?;
-            Some(CaptureContext {
-                capture: CaptureConfig {
-                    disks: DiskCapture::Fresh { image, scratch },
-                    ..capture.clone()
-                },
-                nic,
-                console: config.console,
-                runtime: runtime.identity.clone(),
-                hypervisor: runtime.hypervisor,
-                cpu_profile: runtime.cpu_profile.clone(),
-            })
-        } else {
-            None
+            None => None,
         };
         Ok((capability, arguments, nic, capture_context))
     })();
@@ -781,6 +793,78 @@ pub fn create(
             ))
         }
     }
+}
+
+/// Checks a live capture's real bound lower and optional writable scratch, without creating disks.
+fn live_capture_context(
+    runtime: &Runtime,
+    config: &VmConfig,
+    capture: &CaptureConfig,
+    nic: Option<NicConfig>,
+) -> Result<CaptureContext> {
+    let DiskCapture::Live {
+        image,
+        scratch,
+        workload,
+        ..
+    } = &capture.disks
+    else {
+        return Err(Error::unsupported(
+            "a live context needs live capture disks",
+        ));
+    };
+    let RootConfig::Layered(root) = &config.root else {
+        return Err(Error::unsupported("a live capture needs a layered root"));
+    };
+    if normalized(&root.image) != normalized(&workload.lower.path) {
+        return Err(Error::unsupported(
+            "a live capture must keep its bound lower path",
+        ));
+    }
+    let lower = workload.lower.check()?;
+    let actual_image = crate::host::sandbox::block_geometry(&lower, &root.image, "bound lower")?;
+    if &actual_image != image {
+        return Err(Error::unsupported(
+            "the live capture lower geometry differs from its bound disk",
+        ));
+    }
+    match (scratch, &root.upper) {
+        (None, UpperConfig::Ram { .. }) => {}
+        (Some(expected), UpperConfig::Scratch { path, .. }) => {
+            let file = crate::host::seal::open_read(path).map_err(|error| {
+                Error::io(format!(
+                    "cannot open live capture scratch {}",
+                    path.display()
+                ))
+                .with_source(error)
+            })?;
+            if !file
+                .metadata()
+                .map_err(|error| {
+                    Error::io("cannot examine live capture scratch").with_source(error)
+                })?
+                .is_file()
+                || crate::host::sandbox::block_geometry(&file, path, "live scratch")? != *expected
+            {
+                return Err(Error::unsupported(
+                    "the live capture scratch geometry differs from its real disk",
+                ));
+            }
+        }
+        _ => {
+            return Err(Error::unsupported(
+                "the live capture upper differs from its checked disks",
+            ));
+        }
+    }
+    Ok(CaptureContext {
+        capture: capture.clone(),
+        nic,
+        console: config.console,
+        runtime: runtime.identity.clone(),
+        hypervisor: runtime.hypervisor,
+        cpu_profile: runtime.cpu_profile.clone(),
+    })
 }
 
 /// Renders a restore without cold-boot inputs or a store/lease dependency.

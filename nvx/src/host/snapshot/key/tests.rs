@@ -918,6 +918,9 @@ fn workload_key_rejects_noncanonical_truncated_and_mismatched_metadata() {
     let mut changed = made;
     changed.workload.as_mut().unwrap().tier = SnapshotTier::InstanceCheckpoint;
     assert!(SnapshotKey::from_bytes(&changed.to_bytes()).is_err());
+    let mut different_console = context.clone();
+    different_console.console = crate::host::config::ConsoleAttachment::Listener;
+    assert!(SnapshotKey::from_capture(&different_console, &manifest(&spec)).is_err());
     spec.contract().blocks[0].identity = vec![8; 16];
     spec.contract().blocks[1].identity = vec![8; 16];
     assert!(SnapshotKey::from_capture(&context, &manifest(&spec)).is_err());

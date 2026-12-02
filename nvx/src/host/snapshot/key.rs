@@ -14,7 +14,7 @@ use super::{RestorePolicy, SnapshotTier, WorkloadSnapshot};
 use crate::error::{Error, Result};
 use crate::guest_restore;
 use crate::hex::{parse_hex, write_hex};
-use crate::host::config::{DiskCapture, check_setting};
+use crate::host::config::{ConsoleAttachment, DiskCapture, check_setting};
 use crate::host::runtime::{Hypervisor, RuntimeIdentity};
 use crate::host::sandbox::mount::MOUNT_TAG;
 
@@ -284,6 +284,8 @@ struct CaptureInputs<'a> {
     scratch: Option<&'a BlockGeometry>,
     /// The caller-vouched workload binding and captured configuration.
     workload: Option<WorkloadSnapshot>,
+    /// The effective boot-console attachment of the capture.
+    console: ConsoleAttachment,
     /// The resolved NIC address, without a network policy.
     guest_network: Option<String>,
     /// The caller's invariant settings.
@@ -355,6 +357,7 @@ impl SnapshotKey {
                 distro: image,
                 scratch,
                 workload,
+                console: context.console,
                 guest_network: context.nic.map(|nic| nic.guest_network.to_string()),
                 invariants: &context.capture.invariants,
             },
@@ -438,7 +441,21 @@ impl SnapshotKey {
         }
         match (&class.workload, manifest.tier()) {
             (None, SnapshotTier::Platform) => {}
-            (Some(workload), SnapshotTier::WorkloadStart) => workload.check_manifest(manifest)?,
+            (Some(workload), SnapshotTier::WorkloadStart) => {
+                workload.check_manifest(manifest)?;
+                let expected = match class.console {
+                    ConsoleAttachment::Listener => "recreate-listener",
+                    ConsoleAttachment::Disconnected => "discard-while-disconnected",
+                };
+                if !manifest.attachments.iter().any(|attachment| {
+                    attachment.stable_id == "console:microvm-virtio0"
+                        && attachment.reconnect_policy == expected
+                }) {
+                    return Err(Error::io(
+                        "the live capture console differs from its checked attachment",
+                    ));
+                }
+            }
             _ => {
                 return Err(Error::io(
                     "the capture tier differs from its checked context",
