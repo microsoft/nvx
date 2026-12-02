@@ -56,11 +56,11 @@ pub(crate) enum ViolationCode {
     KmsgOverrun,
     /// The kernel marked the TSC unstable.
     TscUnstable,
-    /// The clocksource watchdog marked a clocksource unstable.
+    /// The clocksource watchdog marked a clocksource unstable for its frequency skew.
     ClocksourceUnstable,
     /// The kernel switched clocksources.
     ClocksourceSwitch,
-    /// The clocksource watchdog measured a skew between CPUs.
+    /// The clocksource watchdog marked a clocksource unstable for a skew between CPUs.
     ClocksourceSkew,
     /// The kernel found the TSCs of two CPUs out of step.
     TscWarp,

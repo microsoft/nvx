@@ -837,8 +837,8 @@ const WATCH_RULES: &[WatchRule] = &[
     WatchRule {
         code: ViolationCode::ClocksourceUnstable,
         all: &[
-            "timekeeping watchdog on CPU",
-            "as unstable because the skew is too large",
+            "clocksource: Marking clocksource ",
+            " unstable due to frequency skew",
         ],
         any: &[],
     },
@@ -849,8 +849,11 @@ const WATCH_RULES: &[WatchRule] = &[
     },
     WatchRule {
         code: ViolationCode::ClocksourceSkew,
-        all: &["clocksource: "],
-        any: &[" ahead of CPU ", " behind CPU "],
+        all: &[
+            "clocksource: Marking clocksource ",
+            " unstable due to inter CPU skew",
+        ],
+        any: &[],
     },
     WatchRule {
         code: ViolationCode::TscWarp,
@@ -895,8 +898,11 @@ const WATCH_RULES: &[WatchRule] = &[
     },
     WatchRule {
         code: ViolationCode::HungTask,
-        all: &["INFO: task ", " blocked for more than "],
-        any: &[],
+        all: &["INFO: task "],
+        any: &[
+            " blocked for more than ",
+            " blocked in I/O wait for more than ",
+        ],
     },
     WatchRule {
         code: ViolationCode::UncheckedMsr,

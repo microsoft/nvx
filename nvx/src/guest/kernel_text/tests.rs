@@ -2,9 +2,9 @@
 
 use super::*;
 
-/// An excerpt of a Linux 6 `/proc/timer_list` with one CPU.
+/// An excerpt of a Linux 7.3 `/proc/timer_list` with one CPU.
 const TIMER_LIST: &str = "\
-Timer List Version: v0.10
+Timer List Version: v0.11
 HRTIMER_MAX_CLOCK_BASES: 8
 now at 1234567890 nsecs
 
@@ -13,7 +13,7 @@ cpu: 0
   .base:       00000000a1b2c3d4
   .index:      0
 active timers:
- #0: <00000000deadbeef>, tick_nohz_highres_handler, S:01
+ #0: <00000000deadbeef>, tick_nohz_handler, S:01
   .expires_next   : 1235000000 nsecs
   .hres_active    : 1
   .nr_events      : 12345
