@@ -92,7 +92,12 @@ The space's inputs are public contracts:
   `protocol::export::HostExport` parses, or the live shares of NVX's CLI,
   whose targets `protocol::share` restricts; the DNS server, which
   `protocol::cmdline::dns_server` reads; and the number of host mappings,
-  which `MappingTable::announced` reads.
+  which `MappingTable::announced` reads. The shared
+  `protocol::workload_snapshot::WorkloadSnapshotConfig` codec reads the
+  optional `nvx_workload_snapshots=1` with its required
+  `nvx_workload_snapshot_hook=HEX`: lowercase hex of at most 512 UTF-8
+  bytes, without a NUL. An empty hook is explicit and starts no process;
+  a missing hook is refused. Disabled boots carry neither token.
 - After a restore, the accepted `guest_restore::GuestRestoreRecord` holds the
   launch's settings, and the configuration that the snapshot captured, the
   same for each restore, holds the assembly's fixed inputs: the runtime
@@ -131,6 +136,11 @@ nvx-init's space keeps these rules:
   it, which refuses the targets that the runtime reserves; it keeps the
   export's source root. A mapping binds beneath these descriptors, never by
   path, so both outlive the switch.
+- **The workload-snapshot opt-in.** nvx-init checks it before root assembly,
+  requires a generated machine-ID backing rather than the image's ID, and
+  retains the decoded hostname and hook. A `workload-start` tier routes to
+  cold boot only with root tokens and the opt-in. A Fresh platform capture
+  refuses either token; `instance-checkpoint` is unsupported.
 - **The helpers.** Every helper runs, and every descriptor that later work
   needs is open, before the switch: the root holds neither the initramfs's
   programs nor the control device. nvx-init's early boot starts its helpers,

@@ -24,6 +24,7 @@ use crate::protocol::root::{
     DISTRO_MMIO_BASE, ImageFormat, RootLayout, RootUpper, SCRATCH_MMIO_BASE,
 };
 use crate::protocol::view::View;
+use crate::protocol::workload_snapshot::WorkloadSnapshotConfig;
 use crate::protocol::{self, ProtocolError, status};
 use crate::{Error, Result};
 
@@ -39,6 +40,8 @@ pub(super) struct Layered {
     pub(super) table: MappingTable,
     pub(super) mapper: Mapper,
     pub(super) export: Option<SourceRoot>,
+    pub(super) view: View,
+    pub(super) workload_snapshots: WorkloadSnapshotConfig,
 }
 
 /// Initializes every fixed input before the VM's only switch; MAPS uses the retained handles.
@@ -89,6 +92,8 @@ pub(super) fn cold_boot(command_line: &[u8]) -> Result<Layered> {
         table: tokens.table,
         mapper,
         export,
+        view: tokens.view,
+        workload_snapshots: tokens.workload_snapshots,
     })
 }
 
@@ -106,6 +111,7 @@ struct Tokens {
     identity: (u32, u32),
     create_account: bool,
     control: PathBuf,
+    workload_snapshots: WorkloadSnapshotConfig,
 }
 
 /// OpenVMM's one filesystem device: a managed export or the CLI's live shares.
@@ -129,6 +135,14 @@ impl Tokens {
         let view = protocol::view::parse(command_line)
             .map_err(protocol_error)?
             .ok_or_else(|| Error::unsupported("a layered cold boot needs view tokens"))?;
+        let workload_snapshots =
+            WorkloadSnapshotConfig::parse(command_line).map_err(protocol_error)?;
+        if workload_snapshots.enabled && view.machine_id != protocol::view::MachineIdMode::Generated
+        {
+            return Err(Error::unsupported(
+                "workload snapshots require nvx_machine_id=generated",
+            ));
+        }
         let table = MappingTable::announced(command_line).map_err(protocol_error)?;
         let filesystem = filesystem(command_line)?;
         if table.expected() != 0 && !matches!(filesystem, Filesystem::Export(_)) {
@@ -167,6 +181,7 @@ impl Tokens {
             identity: (id(uid)?, id(gid)?),
             create_account,
             control: Path::new("/dev").join(OsStr::from_bytes(control)),
+            workload_snapshots,
         })
     }
 }

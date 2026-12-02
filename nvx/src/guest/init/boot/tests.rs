@@ -478,6 +478,26 @@ fn tokens(extra: &str) -> Tokens {
 }
 
 #[test]
+fn workload_snapshot_tokens_require_generated_identity_and_keep_decoded_configuration() {
+    let opt_in = "nvx_workload_snapshots=1 nvx_workload_snapshot_hook=74727565";
+    let tokens = tokens(opt_in);
+    assert!(tokens.workload_snapshots.enabled);
+    assert_eq!(tokens.workload_snapshots.hook.as_deref(), Some("true"));
+    assert_eq!(tokens.view.hostname, b"box");
+    let image = format!("{ROOT} nvx_hostname=626f78 nvx_machine_id=image {CLI} {opt_in}");
+    assert!(
+        Tokens::parse(image.as_bytes())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("generated")
+    );
+    for extra in ["nvx_workload_snapshots=1", "nvx_workload_snapshot_hook="] {
+        assert!(Tokens::parse(format!("{ROOT} {VIEW} {CLI} {extra}").as_bytes()).is_err());
+    }
+}
+
+#[test]
 fn cold_boot_reads_the_actual_root_view_export_maps_and_cli_contracts() {
     let tokens = tokens(&format!(
         "nvx_ram_upper_percent=73 nvx_overlay_mode=untrusted-lowers \

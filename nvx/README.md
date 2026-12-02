@@ -105,6 +105,7 @@ changes only when the module's purpose does.
 | [`nvx::protocol::share`](#nvxprotocolshare) | The guest targets that a sandbox's live shares may not take, which the host and the guest both refuse |
 | [`nvx::protocol::status`](#nvxprotocolstatus) | The exit statuses with which a clone's guest ends its VM once it fails fast, and what each means |
 | [`nvx::protocol::view`](#nvxprotocolview) | The `View`, hostname and machine-ID mode that cold boots and restores share, with a cold boot's renderer and strict parser of their tokens |
+| [`nvx::protocol::workload_snapshot`](#nvxprotocolworkload_snapshot) | The workload-snapshot opt-in and bounded hex-encoded repair hook, with one host and guest codec |
 | [`nvx::guest_restore`](#nvxguest_restore) | The guest-restore record of a layered root, which a clone reads in place of its captured configuration, and what Ready reports |
 | [`nvx::net`](#nvxnet) | Network primitives that do not depend on the host: CIDR networks, hostnames, guest addresses, and gateways |
 | [`nvx::uuid`](#nvxuuid) | UUIDs, such as those of GPT disks and filesystems, in their canonical text and in GPT's layout |
@@ -290,6 +291,22 @@ and returns a `View`, or `None` when neither token is present. A partial pair,
 duplicate, missing value, malformed hexadecimal, overlong hostname, decoded
 NUL, or unknown machine-ID mode fails with `ProtocolError`. Restores receive
 their view through the guest-restore record instead.
+
+### `nvx::protocol::workload_snapshot`
+
+`WorkloadSnapshotConfig` renders and parses the workload-snapshot opt-in.
+Disabled boots carry neither token. Enabled boots carry exactly
+`nvx_workload_snapshots=1` and `nvx_workload_snapshot_hook=HEX`.
+The hook is UTF-8 encoded as lowercase hexadecimal, at most
+`MAX_WORKLOAD_HOOK_LEN`, 512, bytes before encoding, without a NUL. The final
+command-line limit can lower this bound. An empty value explicitly starts no
+hook process; a missing hook is refused. Bare names, duplicate tokens,
+partial pairs, quoting, other flag values and noncanonical hex are refused.
+
+nvx-init checks these tokens and requires `nvx_machine_id=generated` before
+switching roots. The `workload-start` tier reaches rooted cold boot only
+with the opt-in and root tokens. A rootless platform capture refuses both
+tokens, and `instance-checkpoint` remains unsupported.
 
 ### `nvx::guest_restore`
 

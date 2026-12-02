@@ -7,7 +7,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::hex::hex;
 use crate::host::artifacts::DISTRO_MANIFEST_SUFFIX;
 use crate::host::config::{LayeredRoot, UpperConfig};
 use crate::host::network::{
@@ -16,6 +15,7 @@ use crate::host::network::{
 use crate::host::seal::{self, FileKind, FileSeal, SealScheme};
 use crate::protocol::root::{ImageFormat, Journal, OverlayMode, RootImage, RootLayout, RootUpper};
 use crate::protocol::view::{self, MachineIdMode};
+use crate::protocol::workload_snapshot::WorkloadSnapshotConfig;
 use crate::uuid::Uuid;
 use crate::{Error, Result};
 
@@ -26,11 +26,7 @@ mod tests;
 
 /// Longest persisted resolved lower path, in UTF-8 bytes.
 pub(in crate::host) const MAX_PATH_LEN: usize = 4096;
-/// Longest runtime hook in UTF-8 bytes, before hexadecimal kernel-token encoding.
-///
-/// 512 bytes need 1,024 hex characters, reserving about 1 KiB of the microVM's 2 KiB command line
-/// for other tokens. OpenVMM checks the final rendered command line, which may lower this limit.
-pub const MAX_WORKLOAD_HOOK_LEN: usize = 512;
+pub use crate::protocol::workload_snapshot::MAX_WORKLOAD_HOOK_LEN;
 /// Longest canonical native egress rule.
 pub(in crate::host) const MAX_RULE_LEN: usize = 128;
 
@@ -484,12 +480,19 @@ impl WorkloadProjection {
                 "the workload projection differs from its captured root or view",
             ));
         }
-        for (name, value) in [
-            ("nvx_workload_snapshots", "1".to_owned()),
-            ("nvx_workload_snapshot_hook", hex(self.hook.as_bytes())),
-            ("nvx_identity", format!("{}:{}", self.uid, self.gid)),
-        ] {
-            let expected = format!("{name}={value}");
+        let snapshot_tokens = WorkloadSnapshotConfig {
+            enabled: self.workload_snapshots,
+            hook: Some(self.hook.clone()),
+        }
+        .tokens()
+        .map_err(|error| Error::unsupported(error.to_string()))?;
+        for expected in snapshot_tokens
+            .into_iter()
+            .chain([format!("nvx_identity={}:{}", self.uid, self.gid)])
+        {
+            let (name, _) = expected
+                .split_once('=')
+                .expect("a rendered token has a value");
             let tokens: Vec<_> = command_line
                 .split_ascii_whitespace()
                 .filter(|token| {

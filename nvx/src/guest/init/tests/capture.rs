@@ -318,6 +318,10 @@ fn fresh_capture_selects_the_rootless_control_entry_without_root_tokens() {
         "nvx_share=0",
         "nvx_identity=1000:1000",
         "nvx_workload_account=create",
+        "nvx_workload_snapshots=1",
+        "nvx_workload_snapshot_hook=",
+        "nvx_workload_snapshots",
+        "nvx_workload_snapshot_hook",
         "nvx_entrypoint=/bin/work",
         "nvx_arg=work",
         "nvx_env=HOME=/work",
@@ -344,6 +348,25 @@ fn fresh_capture_selects_the_rootless_control_entry_without_root_tokens() {
             fresh_capture_control(command_line.as_bytes()).is_err(),
             "{command_line}"
         );
+    }
+}
+
+#[test]
+fn workload_tier_reaches_cold_boot_only_with_opt_in_and_root_tokens() {
+    let root = "nvx_layer=distro,0xd0003000,erofs nvx_overlay_upper=ramfs";
+    let opt_in = "nvx_workload_snapshots=1 nvx_workload_snapshot_hook=";
+    let base = "nvx_sandbox=1 nvx_snapshot_tier=workload-start";
+    let valid = format!("{base} {root} {opt_in}");
+    assert_eq!(fresh_capture_control(valid.as_bytes()).unwrap(), None);
+    for line in [
+        format!("{base} {root}"),
+        format!("{base} {root} nvx_workload_snapshots=1"),
+        format!("{base} {opt_in}"),
+        format!("{base} {root} {opt_in} nvx_workload_snapshot_hook="),
+        format!("nvx_snapshot_tier=workload-start {root} {opt_in}"),
+        format!("nvx_sandbox=1 nvx_snapshot_tier=instance-checkpoint {root} {opt_in}"),
+    ] {
+        assert!(fresh_capture_control(line.as_bytes()).is_err(), "{line}");
     }
 }
 

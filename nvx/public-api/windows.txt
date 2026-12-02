@@ -1001,6 +1001,16 @@ field nvx::protocol::view::View::hostname
 field nvx::protocol::view::View::machine_id
 fn nvx::protocol::view::parse
 fn nvx::protocol::view::tokens
+mod nvx::protocol::workload_snapshot
+const nvx::protocol::workload_snapshot::ENABLED_PARAMETER
+const nvx::protocol::workload_snapshot::HOOK_PARAMETER
+const nvx::protocol::workload_snapshot::MAX_WORKLOAD_HOOK_LEN
+const nvx::protocol::workload_snapshot::PARAMETERS
+struct nvx::protocol::workload_snapshot::WorkloadSnapshotConfig
+field nvx::protocol::workload_snapshot::WorkloadSnapshotConfig::enabled
+field nvx::protocol::workload_snapshot::WorkloadSnapshotConfig::hook
+method nvx::protocol::workload_snapshot::WorkloadSnapshotConfig::parse
+method nvx::protocol::workload_snapshot::WorkloadSnapshotConfig::tokens
 mod nvx::testing (hidden)
 mod nvx::testing::fake_openvmm (hidden)
 fn nvx::testing::fake_openvmm::main (hidden)

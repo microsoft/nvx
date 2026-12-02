@@ -18,6 +18,7 @@
 //! - [`root`]: the boot tokens of a layered root, which name its image's format and identity and
 //!   its upper, with the host's renderer and the guest's parser.
 //! - [`view`]: a cold boot's hostname bytes and machine-ID mode, with their renderer and parser.
+//! - [`workload_snapshot`]: the explicit workload-snapshot opt-in and hex-encoded repair hook.
 //! - [`export`]: the boot tokens of the host export, the aggregate virtio-fs device from which a
 //!   guest maps host paths, and the guest's strict parser of them.
 //! - [`share`]: the guest targets that a sandbox's live shares may not take, which the host and
@@ -79,6 +80,7 @@ pub mod status;
 #[cfg(test)]
 mod tests;
 pub mod view;
+pub mod workload_snapshot;
 
 #[cfg(all(feature = "guest", target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use app::ACTIVATION_IDENTITY_LEN;

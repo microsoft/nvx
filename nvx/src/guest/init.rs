@@ -1010,6 +1010,7 @@ fn serve_boot(runtime: &mut Runtime) -> Result<u8, String> {
     // Keeps the switched root, with its runtime directory's lock and the descriptors of its view
     // and live shares, until the VM's service ends.
     let _root = boot.root;
+    let _snapshot_config = (boot.workload_snapshots, boot.view);
     runtime.system.report(
         format!(
             "NVX-INIT-ROOT: switched mappings={}\n",
@@ -1026,7 +1027,7 @@ fn serve_boot(runtime: &mut Runtime) -> Result<u8, String> {
         )
 }
 
-/// Selects only the fixed rootless Fresh entry; malformed capture tokens never fall back.
+/// Selects the rootless platform entry, or routes an opted-in workload tier to cold boot.
 fn fresh_capture_control(command_line: &[u8]) -> Result<Option<PathBuf>, String> {
     let tokens: Vec<_> = cmdline::init_tokens(command_line).collect();
     let parameter = |name: &[u8]| {
@@ -1045,7 +1046,25 @@ fn fresh_capture_control(command_line: &[u8]) -> Result<Option<PathBuf>, String>
     match parameter(b"nvx_snapshot_tier")? {
         None => return Ok(None),
         Some(b"platform") => {}
-        Some(_) => return Err("nvx_snapshot_tier must be platform".to_owned()),
+        Some(b"workload-start") => {
+            let config =
+                crate::protocol::workload_snapshot::WorkloadSnapshotConfig::parse(command_line)
+                    .map_err(|error| error.to_string())?;
+            if !config.enabled {
+                return Err("workload-start requires nvx_workload_snapshots=1".to_owned());
+            }
+            if parameter(b"nvx_sandbox")? != Some(b"1") {
+                return Err("a workload capture boot needs nvx_sandbox=1".to_owned());
+            }
+            crate::protocol::root::RootLayout::parse(command_line)
+                .map_err(|error| error.to_string())?
+                .ok_or("workload-start requires root tokens")?;
+            return Ok(None);
+        }
+        Some(b"instance-checkpoint") => {
+            return Err("nvx_snapshot_tier=instance-checkpoint is unsupported".to_owned());
+        }
+        Some(_) => return Err("nvx_snapshot_tier must be platform or workload-start".to_owned()),
     }
     if parameter(b"nvx_sandbox")? != Some(b"1") {
         return Err("a Fresh capture needs nvx_sandbox=1".to_owned());
@@ -1074,6 +1093,9 @@ fn fresh_capture_control(command_line: &[u8]) -> Result<Option<PathBuf>, String>
                 | b"nvx_workload_uid"
                 | b"nvx_workload_gid"
         ) || token.name.starts_with(b"virtfs_")
+            || crate::protocol::workload_snapshot::PARAMETERS
+                .iter()
+                .any(|name| token.name == name.as_bytes())
         {
             return Err(format!(
                 "a Fresh capture cannot carry {}",
