@@ -36,6 +36,11 @@ class GuestInitRoutingTests(unittest.TestCase):
         # The kernel's default, so that the init opens the ICMP echo sockets
         # here rather than in the host's own setting.
         (self.root / "ping_group_range").write_text("1\t0\n", encoding="utf-8")
+        # The kernel's default hostname, which a boot that sets none keeps.
+        self.hostname = self.root / "hostname"
+        self.hostname.write_bytes(b"(none)\n")
+        # Makes the kernel refuse the hostname while it exists.
+        self.hostname_refused = self.root / "hostname-refused"
         self.helpers: dict[str, Path] = {}
         for name, script in {
             "nvx-time": f"printf '4242\\n' >{shlex.quote(self.pid.as_posix())}\n",
@@ -76,11 +81,19 @@ class GuestInitRoutingTests(unittest.TestCase):
             source = source.replace(original, target)
         source = source.replace("/sbin/nvx-exit", "nvx_exit")
         source = source.replace("/sbin/nvx-snapshot", "nvx_snapshot")
+        source = source.replace("/bin/busybox reboot -f", "nvx_reboot")
+        source = source.replace("/bin/busybox hostname", "nvx_sethostname")
+        hostname = shlex.quote(self.hostname.as_posix())
+        refused = shlex.quote(self.hostname_refused.as_posix())
         return subprocess.run(
             [self.shell, "-s"],
             input=(
                 "mount() { :; }\nifconfig() { :; }\nroute() { :; }\n"
                 'nvx_exit() { exit "$1"; }\n'
+                "nvx_reboot() { echo reboot; }\n"
+                # sethostname(2) takes the argument's bytes whole.
+                f'nvx_sethostname() {{ [ "$1" = -- ] && [ ! -e {refused} ] && '
+                f'printf %s "$2" >{hostname}; }}\n'
                 "nvx_snapshot() { echo blockless-snapshot; }\n"
                 f"{source}"
             ),
@@ -168,6 +181,73 @@ class GuestInitRoutingTests(unittest.TestCase):
                 if tokens == "shellsnap snap":
                     self.assertEqual(result.stdout.count("blockless-snapshot\n"), 2)
                     self.assertIn("SNAP-RESTORE-OK\n", result.stdout)
+
+    def test_blockless_boots_take_the_hostname_of_their_view(self):
+        # Every cold boot of nvx carries its view's hostname as the hexadecimal
+        # of its bytes, and a console guest that nvx run starts keeps the
+        # kernel's (none) unless its /init applies it (#2319).
+        for tokens, expected in (
+            ("nvx_hostname=6e7678 nvx_machine_id=image nvx_mode=one-shot", b"nvx"),
+            ("nvx_machine_id=generated nvx_hostname=626f78", b"box"),
+            *(
+                (f"nvx_hostname={name.hex()} nvx_machine_id=image", name)
+                for name in (
+                    b"x\ny",
+                    b"z\n\n",
+                    b"-s",
+                    b"z" * 64,
+                    # Every byte but a NUL, which sethostname(2) takes whole.
+                    *(
+                        bytes(range(start, min(start + 64, 256)))
+                        for start in (1, 65, 129, 193)
+                    ),
+                )
+            ),
+        ):
+            with self.subTest(tokens=tokens):
+                self.hostname.write_bytes(b"(none)\n")
+                result = self._run(f"console=hvc0 {tokens}")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("blockless-shell\n", result.stdout)
+                self.assertEqual(self.hostname.read_bytes(), expected)
+
+    def test_blockless_boots_refuse_a_hostname_that_they_cannot_set(self):
+        malformed = (
+            "the nvx_hostname kernel parameter must encode 1 to 64 bytes as "
+            "lowercase hexadecimal"
+        )
+        for tokens, error in (
+            ("nvx_hostname=", malformed),
+            ("nvx_hostname=6E7678", malformed),
+            ("nvx_hostname=6e767", malformed),
+            (f"nvx_hostname={'7a' * 65}", malformed),
+            ("nvx_hostname=6e0078", "the nvx_hostname kernel parameter encodes a NUL"),
+            (
+                "nvx_hostname=6e7678 nvx_hostname=6e7678",
+                "the nvx_hostname kernel parameter is repeated",
+            ),
+        ):
+            with self.subTest(tokens=tokens):
+                result = self._run(f"console=hvc0 {tokens} nvx_machine_id=image")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout, "reboot\n")
+                self.assertEqual(result.stderr, f"{error}\n")
+                self.assertEqual(self.hostname.read_bytes(), b"(none)\n")
+        self.hostname_refused.touch()
+        result = self._run("console=hvc0 nvx_hostname=6e7678 nvx_machine_id=image")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.stdout, "reboot\n")
+        self.assertEqual(result.stderr, "cannot set the kernel hostname\n")
+
+    def test_sandbox_boots_leave_the_hostname_to_the_new_init(self):
+        for hostname in ("6e7678", "6e0078", "6e7678 nvx_hostname=6e7678"):
+            with self.subTest(hostname=hostname):
+                result = self._run(
+                    f"nvx_sandbox=1 nvx_snapshot_tier=platform nvx_hostname={hostname}"
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "new-init <4242>\n")
+                self.assertEqual(self.hostname.read_bytes(), b"(none)\n")
 
     def test_new_init_receives_the_announcers_process_id_when_present(self):
         for ingress in ("allow", "host-loopback"):

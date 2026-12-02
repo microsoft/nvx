@@ -287,7 +287,7 @@ class FieldParsingTests(unittest.TestCase):
                 "intel.icelake-sp.v1",
                 "intel.emeraldrapids.v1",
                 "intel.graniterapids.v1",
-                "intel.alderlake.v1",
+                "intel.alderlake.v2",
                 "amd.milan.v1",
                 "amd.genoa.v2",
                 "amd.turin.v2",
@@ -2069,7 +2069,7 @@ class DoctorTests(unittest.TestCase):
         with patch.object(doctor, "host_cpu", return_value=alder_lake):
             result = doctor.check_cpu(doctor_context(self.root, "whp"))
         self.assertTrue(result.passed, result.detail)
-        self.assertIn("generation=alderlake profile=intel.alderlake.v1", result.detail)
+        self.assertIn("generation=alderlake profile=intel.alderlake.v2", result.detail)
         emerald = dict(CPU, model="207", stepping="2")
         with patch.object(doctor, "host_cpu", return_value=emerald):
             for backend in ("kvm", "mshv", "whp"):

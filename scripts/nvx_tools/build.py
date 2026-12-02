@@ -433,7 +433,7 @@ def _restore_openvmm_packages(config: OpenVmmBuildConfig) -> None:
     if config.skip_restore:
         return
     _run_openvmm_command(
-        ["cargo", "xflowey", "restore-packages", "--no-compat-igvm"],
+        ["cargo", "xflowey", "restore-packages"],
         cwd=config.directory,
     )
 

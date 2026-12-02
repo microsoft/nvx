@@ -6,10 +6,17 @@
   The v9.0 reorganization moved the chain from `2df58398b634dc67ec0106cc35776953d69592d3`, the fork base of v8.1.
 - Mapped fork tip: `2fe7c87e1f25f41448dfb6859b1bc609455fc759`, position 126. The graph, PR summary, and exact mapping
   cover positions 001-126.
-- NVX's pinned OpenVMM revision: `78536a30a9252d24343fb8419017d20a6d5f8b6a`, position 394, the head
-  of `feature/microvm/release/v9.0`. Positions 001-394 reorganize the v8.1 line through its last NVX
-  pin, `8a41259cf5222fa61a0b3cf36b925e702b683bf3`, with its nine fixups folded into the commits that
-  they fix. The pin is 268 commits past the mapped tip. Positions 127-394 remain unassigned.
+- NVX's pinned OpenVMM revision: `e10461f266e405f9ca4f992d96abdbb277866c33`, position 408, the head
+  of microsoft/openvmm#5355 and of `feature/microvm/dev`, to which microsoft/openvmm#5349-#5355
+  fast-forwarded positions 399-408 from position 398, `1a3bebc85`, the head of
+  microsoft/openvmm#5344, which had fast-forwarded its commit, position 398, from position 397,
+  `7546c09ca`, the head to which microsoft/openvmm#5327 had fast-forwarded positions 395-397 from
+  position 394, `78536a30a`, the head of `feature/microvm/release/v9.0`.
+  Positions 001-394 reorganize the v8.1 line through its last NVX pin,
+  `8a41259cf5222fa61a0b3cf36b925e702b683bf3`, with its nine fixups folded into the commits that
+  they fix. The pin is 282 commits past the mapped tip. Positions 127-408 remain unassigned, and
+  position 397 backports upstream's microsoft/openvmm#5324, which the next rebase drops; see
+  [Commits after the mapped tip](#commits-after-the-mapped-tip).
 - Upstream main: `c47844ce83f6b2e0f0270326568afdb2445e180e` (2026-11-30), 21 commits past the
   fork base; see [Upstream main past the fork base](#upstream-main-past-the-fork-base).
 
@@ -1601,7 +1608,7 @@ returns nothing, which position 026 makes fallible with `StateUnit::start`.
 
 As of 2026-11-30, upstream main, `c47844ce8`, is 21 commits past the v9.0 base, `de11aa1b6`. One
 of them, `06c5d08bf` (microsoft/openvmm#5291), lands position 393's patch unchanged, so the next
-rebase drops 393 as landed. Merged with the pin, four of them conflict, in nine hunks of five files,
+rebase drops 393 as landed. Merged with the pin, five of them conflict, in ten hunks of six files,
 beside code that chain commits add, so the next rebase resolves them:
 
 - `1837cbb1e` (microsoft/openvmm#4935) has `net_tap` hand a received 802.1Q tag in the receive
@@ -1636,8 +1643,16 @@ beside code that chain commits add, so the next rebase resolves them:
   `write_register` and `restore` merge without a conflict and take the `Option` that its
   `cluster_mode` returns, so keeping 369's behavior also means keeping their lines from the pin.
   With either behavior, `virt_support_apic`'s tests pass on Windows.
+- `1c923ed5c` (microsoft/openvmm#5184) cleans up the VMM tests' filter expressions and test
+  construction, and in `flowey_hvlite`'s `checkin_gates.rs` sets each job's `mshv_test_kernel_x64`
+  in the job's prebuilt artifacts rather than from its `mshv_root` after them. In the
+  x64-linux-amd-kvm job's prebuilt artifacts, its `mshv_test_kernel_x64: true` conflicts in one
+  hunk with the `release_openhcl_standard_x64: false` that position 397, the chain's backport of
+  microsoft/openvmm#5324, adds there. An upstream main that also has microsoft/openvmm#5324's
+  `1fac079a2` has both lines, so the next rebase takes upstream's lines there and drops position
+  397 as landed.
 
-The other 16 merge with the pin without a textual conflict.
+The other 15 merge with the pin without a textual conflict.
 
 The only commit that upstream main had past the v8.1 base, `2df58398b`, was `de11aa1b6`
 (microsoft/openvmm#5292), which updates the firmware dependency in four files that no commit of the
@@ -1962,7 +1977,18 @@ de11aa1b6
   -> microVM aggregate restores that refuse the synthetic root's node as the next node [392]
   -> directory listings that close a descriptor that fdopendir refuses [393]
   -> IA32_FEATURE_CONTROL written only where KVM runs on VMX [394]
-  -> 78536a30a (NVX pin)
+  -> tied CPU profile derivation votes settled by the previous revision [395]
+  -> Alder Lake's profile with 39 address bits and without TAA_NO and FB_CLEAR [396]
+  -> upstream's release/1.8.2607 OpenHCL baseline for the VMM tests, microsoft/openvmm#5324 [397]
+  -> NXDOMAIN answers for names that the Windows DNS resolver rejects [398]
+  -> state units that check their references and refuse dependency cycles when added [399-400]
+  -> VM time sources built while VM time runs [401]
+  -> VM time keeper stops that are cancel safe [402]
+  -> KVM resets and restores that clear a pending NMI and the interrupt shadow [403]
+  -> ReadMemory ranges checked before their buffers are allocated [404]
+  -> VPCI buses kept open while their channels are revoked [405-406]
+  -> faults outside trycopy's recovery regions passed on and reported [407-408]
+  -> e10461f26 (NVX pin)
 ```
 
 For upstream review, PR01-PR03, PR05, PR06, and PR14 can be rebased independently onto current
@@ -1987,27 +2013,29 @@ see [The v6.0 reorganization](#the-v60-reorganization),
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past position 126 without merges, by 268 commits, none of which is
-assigned to a PR yet. Each of positions 127-181 combines the v2.4 commits that the table lists, as
+The NVX pin extends the chain past position 126 without merges, by 282 commits, none of which is
+assigned to a PR yet, and position 397 backports upstream's microsoft/openvmm#5324, which the next
+rebase drops. Each of positions 127-181 combines the v2.4 commits that the table lists, as
 v3.0 positions 145-160 and 162-200 did, which developed one concept; "(part)" marks a v2.4 fixup
 that split across commits. Positions 182-186 followed the v3.0 reorganization, positions 187-200 are
 the ABI restart of the v4.0 reorganization, positions 201-206 followed it, positions 207-213
 followed the v5.0 reorganization, positions 214 and 215 followed the v5.1 rebase, positions 216-253
 followed the v6.0 reorganization, positions 254-296 followed the v6.1 rebase, positions 297-314
 followed the v7.0 reorganization, positions 315-331 followed the v7.1 rebase, positions 332-355
-followed the v7.2 rebase, positions 356-393 followed the v8.0 reorganization, and position 394
-followed the v8.1 rebase, so they combine none, apart from position 215, which combines v5.1
+followed the v7.2 rebase, positions 356-393 followed the v8.0 reorganization, position 394
+followed the v8.1 rebase, and positions 395-408 followed the v9.0 reorganization, so they
+combine none, apart from position 215, which combines v5.1
 positions 222 and 223, and the commits that the v7.0, v8.0, and v9.0 reorganizations folded into
 them. The v8.1 column counts the old chain through `8a41259cf`, so through position 374 a commit's
 v8.1 position is its own, and the v8.0 column counts the old chain through `ee66d2311`. The table
 also gives each commit's v7.2 position, which through position 301 is its own, since the v8.0
 reorganization folded v7.2 positions 302, 316, 333, 335-340, 342, 345, 347, 349, 351, and 365, and
-which positions 356-394 lack. Each commit through v7.2 position 316 has the position that it had in
+which positions 356-408 lack. Each commit through v7.2 position 316 has the position that it had in
 v7.0 and v7.1, and each of v7.2 positions 317-334 is its v7.1 position less one, since the v7.2
 rebase dropped v7.1 position 317, upstream's microsoft/openvmm#5160, which v7.1 had backported. Each
 commit's v6.1 position is its v6.0 position less seven, the number of commits that the v6.1 rebase
 dropped before it, and its v6.0 position is its v5.1 position through 147 and one less from v5.1
-position 149 on, and positions 297-394 have no position before v7.0; see [The v9.0
+position 149 on, and positions 297-408 have no position before v7.0; see [The v9.0
 reorganization](#the-v90-reorganization), [The v8.0 reorganization](#the-v80-reorganization),
 [Conflicts of the v7.2 rebase](#conflicts-of-the-v72-rebase), [The v7.0
 reorganization](#the-v70-reorganization), [Conflicts of the v6.1
@@ -2291,6 +2319,20 @@ whose first 220 commits are those of `feature/microvm/release/v6.0`, and a v4.0 
 | 392 | `742fb42e3` | 398 | 398 | - | - | - | - | - | - | - | virtiofs: refuse a microVM aggregate state whose next node ID is 1 (microsoft/openvmm#5290) |
 | 393 | `f37798e56` | 399 | 399 | - | - | - | - | - | - | - | lxutil: close the descriptor when fdopendir fails in DirectoryEnumerator::new (microsoft/openvmm#5293) |
 | 394 | `78536a30a` | 402 | - | - | - | - | - | - | - | - | virt_kvm: set IA32_FEATURE_CONTROL only where KVM runs on VMX (microsoft/openvmm#5307) |
+| 395 | `613ceaf66` | - | - | - | - | - | - | - | - | - | cpu_profile: settle a tied derivation vote with the previous revision (microsoft/openvmm#5327) |
+| 396 | `b1843e59c` | - | - | - | - | - | - | - | - | - | cpu_profile: pin intel.alderlake.v2 with 39 address bits and no TAA_NO (microsoft/openvmm#5327) |
+| 397 | `7546c09ca` | - | - | - | - | - | - | - | - | - | flowey: refresh latest OpenHCL release baseline (microsoft/openvmm#5324, backported by microsoft/openvmm#5327 from upstream's `1fac079a2`); the next rebase drops it |
+| 398 | `1a3bebc85` | - | - | - | - | - | - | - | - | - | consomme: answer NXDOMAIN for names the Windows resolver rejects (microsoft/openvmm#5344) |
+| 399 | `59d91f06a` | - | - | - | - | - | - | - | - | - | state_unit: check a new unit's references before registering it (microsoft/openvmm#5349) |
+| 400 | `2ad8ff6ab` | - | - | - | - | - | - | - | - | - | state_unit: reject dependency cycles when a unit is added (microsoft/openvmm#5349) |
+| 401 | `96ffb857d` | - | - | - | - | - | - | - | - | - | vmcore: join the running clock when building a VM time source (microsoft/openvmm#5350) |
+| 402 | `dbc4b6b8e` | - | - | - | - | - | - | - | - | - | vmcore: make the VM time keeper's stop cancel safe (microsoft/openvmm#5351) |
+| 403 | `cc7b9ccb2` | - | - | - | - | - | - | - | - | - | virt_kvm: clear a pending NMI and the interrupt shadow on reset and restore (microsoft/openvmm#5352) |
+| 404 | `1227028bc` | - | - | - | - | - | - | - | - | - | openvmm_core: check a ReadMemory range before allocating its buffer (microsoft/openvmm#5353) |
+| 405 | `2bc85958c` | - | - | - | - | - | - | - | - | - | vpci: revoke a bus's channel without borrowing the bus (microsoft/openvmm#5354) |
+| 406 | `242c527cf` | - | - | - | - | - | - | - | - | - | vmm_core: keep a removed VPCI bus open while its channel is revoked (microsoft/openvmm#5354) |
+| 407 | `367c28c5b` | - | - | - | - | - | - | - | - | - | trycopy: pass faults outside recovery regions to the previous handler (microsoft/openvmm#5355) |
+| 408 | `e10461f26` | - | - | - | - | - | - | - | - | - | trycopy: report faults outside recovery regions on stderr (microsoft/openvmm#5355) |
 
 The remarks below retain the historical SHAs and review evidence of their original mappings.
 The remarks that say whether commits apply to upstream main record what was found on upstream main
@@ -2305,7 +2347,9 @@ for positions 325 and 326, `bf353460f`, upstream main on 2026-11-21 and the fork
 v8.0, for positions 327-355, `b50d0c979`, upstream main later on 2026-11-23, for position 356,
 `5d6ab1cfa`, upstream main later that day, for positions 357-368, `efe0b08df`, upstream main later
 still, for positions 369-374, `8d4e03132`, upstream main on 2026-11-24, for positions
-375-393, and `de11aa1b6`, upstream main on 2026-11-26 and the fork base of v9.0, for position 394.
+375-393, `de11aa1b6`, upstream main on 2026-11-26 and the fork base of v9.0, for positions
+394-396, `c0e957917`, upstream main on 2026-12-01, for position 397, and `c47844ce8`, the upstream
+main of the Scope, for positions 398-408.
 They name the positions that the commits have now, but neither the v9.0 reorganization on
 `de11aa1b6`, the v8.1 rebase on `2df58398b`,
 the v8.0 reorganization and the v7.2 rebase, both on `bf353460f`, the v7.1 rebase on `9a875b563`,
@@ -6135,6 +6179,374 @@ writes the MSR the same way, but replaying the commit there conflicts in `x86_64
 position 284's `kvm_tests`, after which it adds its test, it sets the field from position 304's
 `KvmSupport`, which upstream main lacks, and its test sets the fields of `ProtoPartitionConfig` that
 positions 036 and 127 add, so it cannot go upstream on its own.
+
+Position 395 has the CPU profile derivation settle a tied vote with the generation's previous
+pinned revision (microsoft/nvx#1194). Position 133's derivation decides each descriptive CPUID
+register, such as the CPU's signature or a cache descriptor, by majority, and failed on a tie, so a
+generation's next revision could not add a host of another model or SKU: the WHP of the Core
+i9-12900H that position 144's `intel.alderlake.v1` derives from and that of a Core i9-12900KF tie
+on leaf 1's signature and on leaf 4's L3 cache. `derive_profile` now gives a tied vote the value of
+the generation's latest pinned revision below the one that it derives, which `catalog.rs`'s new
+`previous_revision` finds, when that is one of the tied values, and the profile's provenance names
+each vote that it settled; any other tie stays an error, as every tie of a generation's first
+revision does. A derivation without a tie, every pinned profile's and every host profile's
+included, derives the same bytes as before, so the policy keeps its name. In `derive.rs`, which
+positions 141, 144, 145, 147, 148, 216-219, and 257 also change, it replaces position 133's
+`majority` with a vote that takes the earlier revision's value, threads that revision through
+position 133's `combine` and `derive`, and adds its test after position 133's test of
+descriptive votes, which now derives a first revision for its tie; in `catalog.rs`, which
+positions 140, 141, 144, 145, 147-149, 218, 219, and 257 also change, it adds `previous_revision`
+after position 133's `pinned`; and it documents the rule in position 133's `derive_profile`
+example. It follows position 394; of positions 258-394, none changes its files. It is not a fixup,
+since it changes no line that a mapped PR adds. Upstream main, `de11aa1b6`, has no `cpu_profile`
+crate, which position 133 adds, so it cannot go upstream on its own.
+
+Position 396 pins `intel.alderlake.v2`, which `--cpu-profile auto` selects on every Alder Lake host
+instead of position 144's `intel.alderlake.v1` (microsoft/nvx#1194). v1 pins what the WHP of one
+Core i9-12900H presents, which not every Alder Lake host presents: a 46-bit guest physical address
+width, where the WHP of a Core i9-12900KF offers 39 bits, and `TAA_NO` and `FB_CLEAR` in
+`IA32_ARCH_CAPABILITIES`, of which Linux's KVM clears `TAA_NO` on every CPU without TSX, so the
+12900H's KVM under WSL 2 fails v1 too. v2 is the derivation's profile of those three hosts, v1 with
+a 39-bit width and without the two bits; position 395's rule settles the WHP hosts' ties on the
+CPU's signature and L3 cache with v1's values. It adds the profile's JSON file, its static data in
+`pinned_data.rs`, which positions 141, 144, 145, 148, 218, and 219 also change, and its entry in
+position 141's `FILES` table; the three hosts' fingerprints as fixtures after position 218's
+Granite Rapids fixtures in `test_support.rs`; tests of the derivation after position 219's Turin
+test, and of the support check after position 148's Genoa test in `check.rs`; and the new
+fixtures in position 257's `recorded_fingerprints`. It changes the selections that
+`catalog.rs`'s tests expect on Alder Lake from v1 to v2, adds v2 to the lists of profiles that
+enumerate SPEC_CTRL controls and WAITPKG in the tests that positions 272 and 277 add to `virt`'s
+`x86/mod.rs`, and adds v2 to position 142's paragraph on the pinned profiles and position 272's on
+SPEC_CTRL in the Guide's `snapshots.md`. It follows position 395, which also changes `derive.rs`
+and `catalog.rs`; of positions 313-394, none changes its files. It is not a fixup, since it changes
+no line that a mapped PR adds. Upstream main, `de11aa1b6`, has neither the `cpu_profile` crate nor
+those tests and paragraphs, so it cannot go upstream on its own.
+
+Position 397 is upstream's `1fac079a2`, which microsoft/openvmm#5324 merged on 2026-12-01, after
+`c47844ce8`, cherry-picked with a note in its message. It has OpenVMM's VMM tests take the latest
+OpenHCL release, which they use for compatibility testing, from `release/1.8.2607` instead of
+`release/1.7.2511`, whose last successful run's artifacts expired on 2026-11-30. From then on,
+every `run vmm-tests` job of every OpenVMM pull request failed at
+`download artifacts from github actions run`, and in the first run of microsoft/openvmm#5327,
+which held only positions 395 and 396, so did the jobs on the x64-linux-amd-kvm,
+x64-linux-intel-mshv, x64-windows-intel, and x64-windows-amd hosts, which NVX's `openvmm-ci` job
+requires. It also has `restore-packages` no longer download those images and drops its
+`--no-compat-igvm` option, which NVX's scripts stop passing at this pin. Its added and removed lines
+are upstream's, in order, and none of the lines that it removes is one that a commit of the chain
+changed. In `checkin_gates.rs`, which positions 122, 123, and 181 also change, the
+x64-linux-amd-kvm job's prebuilt artifacts, to which it adds `release_openhcl_standard_x64: false`,
+lack the `mshv_test_kernel_x64: true` beside it upstream, which microsoft/openvmm#5184 added after
+the fork base, since the chain still sets that field from the job's `mshv_root`; the pipelines,
+which positions 122 and 123 also change, are those that `cargo xflowey regen` generates from the
+chain's flowey code. It follows position 181; of positions 182-396, none changes its files. It is
+not a fixup of a mapped PR. The next rebase onto an upstream main that has it, such as
+`c0e957917`, drops it as landed, and [Landed upstream](#landed-upstream) then lists it.
+
+Position 398 has consomme's Windows DNS resolver answer NXDOMAIN instead of SERVFAIL for a name
+that `DnsQueryRaw` refuses with `DNS_ERROR_INVALID_NAME_CHAR` (9560), such as `(none)`, the
+kernel's default hostname (microsoft/nvx#2319). musl's resolver retries SERVFAIL until it times
+out, so a lookup of such a name in an Alpine guest on a Windows host stalled for 10 s before it
+failed, and it takes NXDOMAIN as final. In `dns_resolver/mod.rs`, `build_servfail_response` now
+delegates to a `build_dns_error_response` that takes the response code, which the new Windows-only
+`build_nxdomain_response` also uses. In `dns_resolver/windows/mod.rs`, a status of 9560 gets
+NXDOMAIN and every other failure SERVFAIL, both when `DnsQueryRaw` fails at once and when its
+callback reports the query's failure, which the callback answered with SERVFAIL before, and the
+new `windows/tests.rs` tests both answers. It follows position 397; no earlier commit of the
+chain changes its files. It is not a fixup, since it changes no line that a mapped PR adds. It
+merges cleanly with upstream main, `c47844ce8`, and `cargo check -p consomme --all-targets` passes
+on the merged tree on Windows, so it can go upstream on its own.
+
+Position 399 has `state_unit`'s `UnitBuilder::build` check the new unit's name and every unit that
+it refers to before it registers anything, so that a unit that `depends_on` or `dependency_of` names
+and that is removed before `build` fails the build with the set unchanged, instead of panicking it
+(microsoft/nvx#1165). Upstream's `build` registers the name and inserts reverse edges into each
+dependency and dependent before it looks those units up, and unwraps each lookup, so such a build
+panics after the name and some edges are in place, while `next_id` has not advanced. The `dev` and
+`release` profiles abort on a panic, so in OpenVMM and OpenHCL it ends the process; where the set
+survives, as in tests, the next unit takes the ID that the abandoned name still maps to, so that a
+restore delivers the abandoned unit's saved state to it and the name cannot be added again, and,
+while no unit has that ID, the stale edge makes inspecting the set or removing the dependency panic.
+`build` and `spawn` now return the new `UnitBuildError`, whose `NameInUse` variant keeps the old
+error's message and whose `RemovedUnit` variant names both units, and `NameInUse` remains as an
+alias of it, so that its users in `vmm_core` and `underhill_core` compile unchanged. In
+`state_unit`'s `lib.rs`, which PR09's positions 011, 013, and 014, PR10's position 015, and
+positions 205, 213, 236, 237, and 243 also change, it replaces upstream's `NameInUse` struct and the
+lookups of `build`, makes the builder keep the name of each unit that it refers to, and adds
+`mod build;` ahead of the test modules that positions 011, 013, 014, 205, 236, and 237 add. Its
+three tests are in the new `tests/build.rs`, which no earlier commit changes:
+`a_removed_unit_fails_the_build_without_changing_the_set`,
+`a_failed_build_does_not_route_saved_state_to_a_later_unit`, and
+`a_removal_racing_a_build_leaves_the_set_consistent`. In `vmotherboard`'s `services.rs`, which
+PR10's position 015 and positions 315, 316, and 357 also change, `FinalizeError`'s `NameInUse`
+variant becomes `AddUnit`, which carries the `UnitBuildError`, so that a failure to add the device's
+state unit is no longer always reported as "name already in use", and the one line of position 316's
+tests that matches the old variant matches the new one. It follows position 398; of positions
+358-398, none changes its files. It is not a fixup of a mapped PR: registering before the lookups is
+upstream's, and the one line that it changes of the tests is position 316's, which no PR has yet.
+Positions 399 and 400, the two commits of microsoft/openvmm#5349, replace microsoft/openvmm#4972,
+which was closed unmerged. Upstream main, `c47844ce8`, has the defect, but replaying the commit
+there conflicts in `lib.rs`, whose list of modules lacks those that positions 011, 013, 014, 205,
+236, and 237 add, and in `services.rs`, which lacks the tests that positions 315, 316, and 357 add
+around the line that it changes, so it cannot go upstream on its own.
+
+Position 400 has `UnitBuilder::build` reject a unit that would close a dependency cycle
+(microsoft/nvx#1155). Upstream's `build` accepts a unit that both depends on and is a dependency of
+the same unit, as `depends_on(&a).dependency_of(&a)` requests, and a dependency that already
+depends, through other units, on a requested dependent. An ordered state change waits for each
+unit's dependencies, and a stop for its dependents, so the units of a cycle wait for one another
+forever: a start, a reset, and a restore hang, and a unit that closes a cycle in a running set
+starts, but the next stop hangs. The VM workers of OpenVMM and OpenHCL await these changes without a
+bound. `check_new_unit`, which position 399 adds, now also walks the existing dependency edges from
+the requested dependencies, visiting each unit once and skipping the walk for a unit without
+dependents, and `build` fails with the new `UnitBuildError::DependencyCycle`, which names the unit
+and the dependent, without changing the set; only a build adds edges and a removal only deletes
+them, so a set stays acyclic. In `state_unit`'s `lib.rs`, which PR09's positions 011, 013, and 014,
+PR10's position 015, and positions 205, 213, 236, 237, 243, and 399 also change, it adds the variant
+after position 399's `RemovedUnit`, extends position 399's `check_new_unit`, rewords three lines of
+the documentation of `build` that position 399 adds, and documents on upstream's `ReadySet::wait`
+that `build` rejects dependency cycles. In `tests/build.rs`, which position 399 adds,
+`dependency_cycles_fail_the_build_without_changing_the_set` builds a direct cycle, one through two
+units, one through an edge that `dependency_of` made, and one with each edge requested twice, and
+checks that each fails without changing the set, while paths beside existing ones build;
+`rejected_cycles_leave_ordered_state_changes_able_to_complete` rejects two cycles in a running set,
+which then starts its stopped units, stops, resets, starts, and stops again. It follows position
+399, which also changes both files; of positions 244-398, none changes them. It is not a fixup of a
+mapped PR: the missing check is upstream's, and the only earlier lines that it changes are three
+lines of documentation that position 399 adds, which no PR has yet. Position 400 is the second
+commit of microsoft/openvmm#5349, which replaces microsoft/openvmm#4972. Upstream main, `c47844ce8`,
+accepts cycles, but replaying the commit there conflicts in `lib.rs`, which lacks position 399's
+`UnitBuildError`, `check_new_unit`, and documentation, and in `tests/build.rs`, which position 399
+adds, so it cannot go upstream on its own.
+
+Position 401 has `VmTimeSourceBuilder::build` join the running clock of a VM time keeper, instead of
+starting a new timer state that begins at time 0 (microsoft/nvx#1142). Upstream's `build` creates
+the timer state stopped at 0, `TimerState::new(driver, VmTime::from_100ns(0))`, and, for a running
+keeper, starts it with the keeper's start timestamp, but `TimerState::start` asserts that the
+timestamp begins at the stopped time, so building a time source panics whenever VM time runs from a
+time other than 0, after a restore to a nonzero time or after a stop and a start. `build` now stops
+the new state at the running clock's start time, and then starts it with the keeper's start
+timestamp, as the keeper started every source that was built before; the keeper's protocol and its
+saved state do not change. In `vmtime.rs`, which PR10's positions 015, 016, and 017 and positions
+151, 152, and 243 also change, it changes upstream's `build`, and adds the helpers
+`assert_keeper_time` and `check_timeout_fires` and four tests,
+`test_build_while_running_after_restore`, `test_build_while_running_after_restart`,
+`test_build_in_every_keeper_state`, and `test_build_before_and_after_keeper_requests`, between
+position 016's `test_catch_up_across_the_wrap` and upstream's `test_multi_vmtime`, each of which
+fails at the assertion in `TimerState::start` without the change. It follows position 400; of
+positions 244-400, none changes its file. It is not a fixup: the creation of the state at 0 is
+upstream's, and it changes no line that a mapped PR adds. Position 401 replaces
+microsoft/openvmm#4974, which was closed unmerged, with microsoft/openvmm#5350. Upstream main,
+`c47844ce8`, has the defect, and the change of `build` merges there, but replaying the commit
+conflicts in the tests of `vmtime.rs`, which lack the tests that PR10's positions 016 and 017 add
+before the new ones, so it cannot go upstream on its own.
+
+Position 402 makes `VmTimeKeeper::stop` cancel safe, so that dropping a polled `stop` future no
+longer leaves the keeper started after the primary and secondary keepers have stopped
+(microsoft/nvx#1166). Upstream's `stop` sends `KeeperRequest::Stop` when it is first polled and
+records the stop time only after it has awaited the reply, and dropping the future does not withdraw
+the request, so afterwards `start`, `reset`, `restore`, `advance`, and `save` panic, and a second
+`stop` sends another request, which panics keepers that have already stopped. Of the other methods,
+only `advance` is inconsistent when dropped, as position 243 has it: it records the host instant
+after `reset_to` returns, which a dropped `advance` loses. The keeper gains a `stopping` field that
+holds the pending reply, with a `finish_stop` helper; `stop` sends the request only when none is
+pending and then adopts the stop time and the stop clock's reading; `start`, `reset_to`, and
+`advance` first finish a pending stop; and `save` panics while one is pending, with a message to
+await `stop` before saving; its only production caller, the VM time state unit, saves only after its
+stop has finished, so it never reaches that panic. `reset_to` takes the instant to record, so
+`advance` no longer sets `self.resumed` after it returns. In `vmtime.rs`, which PR10's positions
+015, 016, and 017 and positions 151, 152, 243, and 401 also change, it changes upstream's calls of
+`reset_to` in `restore` and `reset`, its signature, and the lines of `stop` that assert that the
+time is started and send the request; position 015's `self.reset_to(vmtime).await;` in `advance`,
+the one line of a mapped PR that it changes, only to pass the instant; position 243's
+`self.resumed = Some(resumed);` and `self.resumed = None;`; and position 151's two lines that record
+the stop time. Its new `vmtime/cancel_tests.rs`, declared as `mod cancel_tests;` under
+`#[cfg(test)]` before `mod tests`, drops the futures of `stop`, `start`, `reset`, `restore`, and
+`advance` at their await points, with a secondary keeper that the test answers by hand. It follows
+position 401, which also changes `vmtime.rs`; of positions 244-400, none changes its files. It is
+not a fixup of a mapped PR: the defect is upstream's `stop`, the change of position 015's line only
+passes the instant, and the instant that a dropped `advance` loses is position 243's, which no PR
+has yet. Position 402 replaces microsoft/openvmm#4975, which was closed unmerged, with
+microsoft/openvmm#5351. Upstream main, `c47844ce8`, has the same `stop`, but replaying the commit
+there conflicts in six places of `vmtime.rs`, whose `VmTimeKeeper` lacks the `stop_host_time` field
+and the `StoppedTime` that position 151 adds and the `resumed` field and `advance` that positions
+015 and 243 add, and whose `SavedState` lacks `stop_host_time`, so it cannot go upstream on its own.
+
+Position 403 has the KVM backend's `set_activity` replace the pending NMI and the interrupt shadow
+with a false value too, so that a VP reset and a restore clear them (microsoft/nvx#1159).
+`KVM_SET_VCPU_EVENTS` changes the pending NMI only with `KVM_VCPUEVENT_VALID_NMI_PENDING` and the
+interrupt shadow only with `KVM_VCPUEVENT_VALID_SHADOW`, and upstream's
+`KvmVpStateAccess::set_activity` passes each flag only for a true value, so a false value keeps
+KVM's state: a VP reset keeps an NMI that the VP has not taken and the shadow of an STI or a MOV SS,
+so that the rebooted guest can take the stale NMI as soon as the VP starts, and a debug build fails
+`reset_all`'s check with a reset state mismatch; a restore onto a VP that has either set keeps it
+too. `set_activity` now always passes both flags, as the MSHV and WHP backends already replace both
+values. microsoft/openvmm#4014 had it pass a flag only for a true value, so as not to discard an NMI
+that another VP sends between reading and setting the activity, but on KVM only a reset and a
+restore set the activity, and both run while the VPs are stopped; the run loop's ExtINT injection
+still passes no flags. KVM still cannot withdraw an NMI that it handed to AMD's virtual NMI, with
+`kvm_amd`'s `vnmi=Y`, so the tests skip the pending NMI on such a host. In `virt_kvm`'s
+`arch/x86_64/vp_state.rs`, which PR10's position 024 and 22 positions that no PR has yet also
+change, it changes one hunk of upstream's `set_activity`, and adds a module `nmi_shadow_kvm_tests`
+at the end of the file, after position 378's `mp_state_kvm_tests`, with two tests that need
+`/dev/kvm` and are ignored without it: `reset_clears_a_pending_nmi_and_the_interrupt_shadow`, which
+resets a BSP and an AP after an NMI that an MSI sends, and
+`set_activity_replaces_the_pending_nmi_and_the_interrupt_shadow`, which makes every transition of
+the NMI, NMI masking, and the shadow. It follows position 402; of positions 379-402, none changes
+its file. It is not a fixup: `set_activity`'s flags are upstream's, since microsoft/openvmm#4014,
+and it changes no line that a mapped PR adds. Position 403 replaces microsoft/openvmm#4976, which
+was closed unmerged, with microsoft/openvmm#5352. Upstream main, `c47844ce8`, has the defect, and
+the change of `set_activity` merges there, but upstream's `vp_state.rs` lacks the tail of 1199
+lines, from `mp_state_from_kvm` on, that positions 245, 246, 248, 260, 263, 267, 287, 289, 292, and
+378 add, and the new module follows that tail, so replaying the commit conflicts there, and it
+cannot go upstream on its own.
+
+Position 404 has the `VmRpc::ReadMemory` handler check a range before it allocates the buffer for it
+(microsoft/nvx#1167). Upstream's handler allocates `vec![0u8; size]` before guest memory has checked
+the range, and the requester chooses `size`, so a `size` of `usize::MAX` panics with a capacity
+overflow and one of `isize::MAX` aborts the process: one `read-memory` command in the interactive
+console takes down the VM worker, and any range larger than guest memory has its whole buffer
+allocated before the read fails. The handler now calls the new `read_memory::read_guest_memory`,
+which checks the range's last byte with checked arithmetic and probes a byte of each page with
+`GuestMemory::probe_gpns`, the last page first, so that a range that guest memory does not wholly
+back, such as one around an MMIO hole, fails before anything is allocated, and only then allocates
+with `try_reserve_exact`; an empty read succeeds at any address, and a failure is a typed
+`ReadMemoryError` that names the range. In `openvmm_core`'s `worker/dispatch.rs`, which PR05's
+position 008, PR09's positions 011-013, PR10's position 015, PR12's positions 034-036, PR14's
+position 049, PR15's positions 050-052, 057, and 058, PR16's position 062, PR17's positions 067,
+068, 072, and 073, PR19's position 086, PR20's positions 090-093, and 16 positions that no PR has
+yet also change, it replaces the five lines of the handler, which are upstream's, and declares
+`mod read_memory;` between `mod pcie_wiring;` and position 034's `mod restore;`. The new
+`worker/dispatch/read_memory.rs`, which no earlier commit changes, has its tests:
+`reads_ranges_of_ram`, `range_past_ram_fails`, `range_past_address_space_fails`, and
+`range_across_hole_fails_before_allocating`. It follows position 403; of positions 237-403, none
+changes its files. It is not a fixup, since it changes no line that a mapped PR adds. Position 404
+replaces microsoft/openvmm#4977, which was closed unmerged, with microsoft/openvmm#5353. Upstream
+main, `c47844ce8`, has the defect, but replaying the commit there conflicts in the list of modules
+of `dispatch.rs`, which lacks the `mod restore;` that position 034 adds, beside which it declares
+`mod read_memory;`, so it cannot go upstream on its own.
+
+Position 405 has `VpciBus::revoke` return a future that waits for the revocation of the bus's VMBus
+channel without borrowing the bus (microsoft/nvx#1156). Upstream's `pub async fn revoke(&mut self)`
+borrows the bus mutably until that revocation completes, which takes a round trip through the VMBus
+server, which drops the channel and, if the guest opened it, closes it: that powers the device off,
+unregisters its interrupts, and clears its BARs, awaiting any write of config space that the device
+defers. A caller therefore has to keep exclusive access across the wait:
+`DynamicVpciDevice::remove`, the only caller, does so by closing the bus's `CloseableMutex`,
+although the bus stays registered for VP accesses, and its state unit can still lock it, until the
+bus is removed. `revoke` is now
+`pub fn revoke(&mut self) -> impl Future<Output = ()> + Send + use<>`, which moves the channel out,
+records the bus as revoked, and returns the future that waits for it; a caller that awaits the
+result directly compiles unchanged, and an offer that is in progress is handled as before. In
+`vpci`'s `bus.rs`, which no earlier chain commit changes, it replaces upstream's `revoke` and adds
+`bus_stays_accessible_while_its_channel_is_revoked` after
+`verify_nonzero_slot_config_accesses_do_not_touch_device`, with a `HeldChannels` `ParentBus` that
+holds the offered channel: the bus records the revocation at once, locks normally, and serves a
+config-space read through its MMIO intercept while the revocation waits, the revocation completes
+once the VMBus releases the channel, and revoking again completes at once. It follows position 404;
+no earlier commit of the chain changes its file. It is not a fixup, since it changes no line that a
+mapped PR adds. Positions 405 and 406, the two commits of microsoft/openvmm#5354, replace
+microsoft/openvmm#4978, which was closed unmerged. It merges cleanly with upstream main,
+`c47844ce8`, and `cargo check --locked -p vpci -p vmm_core --all-targets` passes on the merged tree
+on Windows, so it can go upstream on its own.
+
+Position 406 has `DynamicVpciDevice::remove` keep the VPCI bus open while it awaits the revocation
+of the bus's channel (microsoft/nvx#1156). `remove` closes the bus's `CloseableMutex` and keeps it
+closed until `VpciBus::revoke` completes, although the bus stays registered as a state unit and an
+MMIO device until `vpci_unit.remove`. Inspecting the VM, which OpenVMM's worker serves from a
+separate task even while a removal is pending, reaches the bus's state unit, whose `inspect_mut`
+locks the bus with `lock()` and panics with "lock should not be closed", which aborts the process,
+and the unit's poll loop locks the bus the same way when a deferred config-space access completes.
+VP accesses fail with `IoError::NoResponse`, since chipset dispatch uses `lock_if_open` as of
+microsoft/openvmm#4863; before it they panicked too. `remove` now takes
+`self.vpci_bus.lock().revoke()`, which position 405 makes a future that does not borrow the bus, and
+awaits it, so the bus is still revoked, and then removed, before its PCI device. In `vmm_core`'s
+`device_builder.rs`, which PR09's position 011 also changes, it changes upstream's
+`close().revoke().await` and adds a `tests` module at the end of the file, whose
+`removal_keeps_the_bus_open_while_its_channel_is_revoked` builds a dynamic VPCI device on a chipset
+and offers its channel to a VMBus that holds it: meanwhile, inspecting the bus's state unit reports
+the revoked channel and the bus locks as chipset dispatch requires, and releasing the channel
+completes the removal, which closes both devices for good; without the change, the inspection panics
+with "lock should not be closed". In `vmm_core`'s `Cargo.toml`, which PR14's position 049 also
+changes, it adds `chipset_device`, `guid`, and `inspect` with its `initiate` feature to the
+dev-dependencies, before `loader`, which position 049 adds, and `test_with_tracing`. Of the 44
+earlier commits that change `Cargo.lock`, mapped PRs' among them, only position 049 changes the
+entry of `vmm_core`, where it adds `loader`, another line than the two that position 406 adds,
+`chipset_device` and `guid`. It follows position 405; of positions 386-405, none changes its files.
+It is not a fixup, since it changes no line that a mapped PR adds. Position 406 is the second commit
+of microsoft/openvmm#5354, which replaces microsoft/openvmm#4978. Replaying the commit on upstream
+main, `c47844ce8`, conflicts only in `vmm_core`'s `Cargo.toml`, which lacks position 049's `loader`,
+beside which it adds its dev-dependencies, and it builds on position 405, whose `revoke` it calls
+without borrowing the bus, so it cannot go upstream on its own.
+
+Position 407 has `trycopy`'s Unix signal handler pass a fault that no recovery region covers to the
+action that the signal had before `trycopy` installed its handler, instead of aborting the process
+(microsoft/nvx#393). The handler of SIGSEGV and SIGBUS, and of SIGILL on Linux/aarch64, calls
+`std::process::abort()` for every such fault, and `sparse_mmap` and `guestmem` install it as soon as
+a process reserves a sparse mapping or creates mapped guest memory, as every OpenVMM and OpenHCL VM
+does, so from then on a memory fault anywhere else ends in SIGABRT without a message. It also
+replaces the Rust runtime's stack-overflow handler without chaining to it, and runs on the faulting
+stack, so a stack overflow kills the process with SIGSEGV instead of being reported.
+microsoft/nvx#393 reports that, in `ttrpc::test_ttrpc_interface` on Linux/MSHV, OpenVMM
+intermittently exited with wait status 134, SIGABRT with a core dump, while it stopped the VM worker
+after a guest power-off, with no message in its captured stderr. The commit records the actions of
+the handled signals before it installs its handler (`HANDLED_SIGNALS`, `PREVIOUS_ACTIONS`) and has
+`chain_fault` pass such a fault to the recorded action, as the Windows handler does with
+`EXCEPTION_CONTINUE_SEARCH`: normally the Rust runtime's handler, and the default action when there
+was none, so that the faulting instruction re-executes and ends the process with its own signal. It
+installs the handler with `SA_ONSTACK`, and declares it `unsafe extern "C"`. A previous handler that
+is one-shot (`SA_RESETHAND`) runs for the first unrecovered fault only, which a lock-free swap of
+`ONE_SHOT_RAN` claims on any thread, and later faults get the default action; the previous handler
+runs with the mask that the kernel would have given it, and `trycopy`'s mask is restored when it
+returns; and `errno` is restored just before the call and again before the return, explicitly rather
+than with a destructor, so that a previous handler can still `siglongjmp`. It does not fix the fault
+behind microsoft/nvx#393; it makes such a fault end the process with its own signal. In `trycopy`'s
+`lib.rs`, which no earlier chain commit changes, it replaces the abort and the `sigaction` install,
+which are upstream's, adds the statics and functions above, and adds four tests that run a child
+process: `unrecovered_fault_terminates_with_its_signal`, `unrecovered_stack_overflow_is_reported`,
+`unrecovered_fault_runs_one_shot_handler_once`, and
+`unrecovered_fault_runs_previous_handler_with_its_mask`. It follows position 406; no earlier commit
+of the chain changes its file. It is not a fixup, since it changes no line that a mapped PR adds.
+Positions 407 and 408, the two commits of microsoft/openvmm#5355, replace microsoft/openvmm#4980,
+which was closed unmerged. Upstream main, `c47844ce8`, has the abort, and its `lib.rs` equals the
+chain's at position 406, so the commit merges cleanly there, and
+`cargo check --locked -p trycopy -p sparse_mmap -p guestmem --all-targets` passes on the merged tree
+on Linux, where its `cfg(unix)` code builds, so it can go upstream on its own. It changes no public
+item of `trycopy`.
+
+Position 408 has the handler of position 407 write one line to stderr before it passes an
+unrecovered fault on, which names the signal, its code, the faulting address (of SIGSEGV and
+SIGBUS), and the faulting instruction (microsoft/nvx#393). CI often keeps neither the core nor
+anything but the exit status and the stderr, which do not say where the fault happened. On Linux the
+line also gives the instruction as an offset in the executable, so that
+`addr2line -e EXECUTABLE OFFSET` resolves it. The offset is the address minus the executable's load
+bias, which the commit takes, with the loadable segments, from the first object that
+`dl_iterate_phdr` reports, the executable, at install time (`EXECUTABLE_LAYOUT`,
+`executable_layout`), because `dl_iterate_phdr` is not async-signal-safe and the auxiliary vector
+gives the bias only through `PT_PHDR`, which the GNU linker omits from an executable without an
+interpreter, such as the static PIE executables that Rust links for `x86_64-unknown-linux-musl`. The
+line is formatted in a fixed buffer and written with `write`, both async-signal-safe, on a
+best-effort basis: only if `poll` reports within 100 ms that stderr can take it, with a single
+`write` and no retry, so that a full pipe whose reader stalled does not keep the process from
+ending, and not when `poll` reports an error or a hang-up, so that a pipe without a reader does not
+raise SIGPIPE. Both guards hold only when `poll` runs, since it reserves no room in the pipe and
+does not keep its reader alive: if another writer fills the pipe, or the reader closes it, before
+the `write`, that blocking `write` can wait indefinitely on a reader that has stalled, or raise
+SIGPIPE in a process that does not ignore it. A failing `write` changes `errno`, which the handler
+restores before it calls the previous handler and again before it returns. In `trycopy`'s `lib.rs`,
+which position 407 also changes, it
+adds `report_unrecovered_fault`, `executable_layout`, and `SignalSafeLine`, calls the first from
+position 407's `handle_signal` before `chain_fault`, and adds three tests:
+`unrecovered_fault_is_reported`, which checks the signal, the code, the address, and the executable
+offset, `unrecovered_fault_terminates_with_full_stderr`, which checks that the process still ends
+with SIGSEGV although stderr is a full pipe whose reader stalled, and
+`repaired_fault_preserves_errno`, with the helpers `repairing_handler` and
+`unrecovered_fault_child_command`. It follows position 407, which also changes `lib.rs`; no other
+earlier commit changes its file. It is not a fixup of a mapped PR: it changes only lines that
+position 407 adds, which no PR has yet. Position 408 is the second commit of microsoft/openvmm#5355,
+which replaces microsoft/openvmm#4980. Replayed alone on upstream main, `c47844ce8`, it conflicts in
+`lib.rs`, which lacks position 407; the two together merge cleanly there, and
+`cargo check --locked -p trycopy -p sparse_mmap -p guestmem --all-targets` passes on the merged tree
+on Linux, so it can go upstream only together with position 407.
 
 ## PR summary
 

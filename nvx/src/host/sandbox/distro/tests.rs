@@ -6,6 +6,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+
 use super::*;
 use crate::ErrorKind;
 use crate::host::config::BlockGeometry;
@@ -281,10 +283,25 @@ fn bindings_round_trip_through_their_serde_form() {
 }
 
 #[test]
-fn the_staged_check_reads_no_content() {
+fn verification_reads_only_the_manifest_and_the_staged_check_reads_neither_file() {
     let staged = Staged::new(true);
     let layer = staged.layer();
-    let binding = DistroBinding::verify(&layer).unwrap();
+    let manifest = staged.manifest();
+    let open = |path: &Path| {
+        if path == manifest {
+            open_read(path)
+        } else {
+            open_metadata_only(path)
+        }
+    };
+    let binding = verify_with(
+        &layer,
+        Access {
+            open: &open,
+            ..METADATA_ONLY
+        },
+    )
+    .unwrap();
     assert!(binding.manifest.is_some());
 
     // On a host that lets the check open the layer and its manifest and read their metadata, but
@@ -296,8 +313,7 @@ fn the_staged_check_reads_no_content() {
     let mut byte = [0];
     assert!((&checked._file).read(&mut byte).is_err());
 
-    // Verification, the positive control, reads both files there: the manifest first, which it
-    // fails to read...
+    // Verification cannot bind a manifest it cannot read.
     let (kind, message) = failure(verify_with(&layer, METADATA_ONLY));
     assert_eq!(kind, ErrorKind::Unsupported);
     assert!(
@@ -307,27 +323,6 @@ fn the_staged_check_reads_no_content() {
         )),
         "{message}"
     );
-    // ...and then the whole layer, which it fails to hash.
-    let manifest = staged.manifest();
-    let open = |path: &Path| {
-        if path == manifest {
-            open_read(path)
-        } else {
-            open_metadata_only(path)
-        }
-    };
-    let access = Access {
-        open: &open,
-        seal: &FileSeal::of,
-    };
-    let (kind, message) = failure(verify_with(&layer, access));
-    assert_eq!(kind, ErrorKind::Io);
-    assert!(
-        message.starts_with(&format!("{:?}: ", shown(&staged.image()))),
-        "{message}"
-    );
-    // With reads allowed, it hashes the layer and binds it, as the check found it.
-    assert_eq!(verify_with(&layer, Access::READ).unwrap(), binding);
 }
 
 /// Returns the physical block size that OpenVMM presents for the file at `path`: the I/O block
@@ -661,43 +656,32 @@ fn the_staged_check_fails_without_reading_for_another_policy_or_layer() {
 }
 
 #[test]
-fn verification_fails_if_a_file_changes_while_it_is_read() {
-    // Verification seals the manifest before and after it reads it, and then the layer before and
-    // after it hashes it. A change right after the first seal of a file is what a writer racing
-    // with verification would make.
-    for (file, seals) in [("manifest", 1), ("layer", 3)] {
-        let staged = Staged::new(true);
-        let path = if file == "layer" {
-            staged.image()
-        } else {
-            staged.manifest()
-        };
-        let taken = Cell::new(0);
-        let seal = |opened: &File| {
-            let sealed = FileSeal::of(opened);
-            taken.set(taken.get() + 1);
-            if taken.get() == seals {
-                let mut writer = OpenOptions::new().append(true).open(&path).unwrap();
-                writer.write_all(b" ").unwrap();
-            }
-            sealed
-        };
-        let access = Access {
-            open: &open_read,
-            seal: &seal,
-        };
-        assert_eq!(
-            failure(verify_with(&staged.layer(), access)),
-            (
-                ErrorKind::Io,
-                format!(
-                    "{} changed while it was verified: its length differs",
-                    shown(&path)
-                )
-            ),
-            "{file}"
-        );
-    }
+fn verification_fails_if_the_manifest_changes_while_it_is_read() {
+    let staged = Staged::new(true);
+    let path = staged.manifest();
+    let changed = Cell::new(false);
+    let seal = |opened: &File| {
+        let sealed = FileSeal::of(opened);
+        if !changed.replace(true) {
+            let mut writer = OpenOptions::new().append(true).open(&path).unwrap();
+            writer.write_all(b" ").unwrap();
+        }
+        sealed
+    };
+    let access = Access {
+        open: &open_read,
+        seal: &seal,
+    };
+    assert_eq!(
+        failure(verify_with(&staged.layer(), access)),
+        (
+            ErrorKind::Io,
+            format!(
+                "{} changed while it was verified: its length differs",
+                shown(&path)
+            )
+        )
+    );
 }
 
 #[test]

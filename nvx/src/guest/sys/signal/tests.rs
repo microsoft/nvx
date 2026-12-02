@@ -90,7 +90,14 @@ fn a_write_without_a_reader_fails_without_sigpipe() {
 
 #[test]
 fn a_thread_that_blocks_sigpipe_keeps_only_a_signal_that_was_pending() {
-    // The signals are the writing thread's own, so other test threads never see them.
+    // A child forked by another test thread could inherit the reader and keep the write
+    // from failing with EPIPE.
+    if crate::guest::sys::tests::isolate_process_test(
+        "NVX_BLOCKED_SIGPIPE_TEST_CHILD",
+        "guest::sys::signal::tests::a_thread_that_blocks_sigpipe_keeps_only_a_signal_that_was_pending",
+    ) {
+        return;
+    }
     let pipe = SigSet::from(Signal::SIGPIPE);
     let previous = pipe.thread_swap_mask(SigmaskHow::SIG_BLOCK).unwrap();
     let (reader, writer) = crate::guest::sys::create_pipe().unwrap();

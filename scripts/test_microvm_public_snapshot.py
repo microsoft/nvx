@@ -197,11 +197,11 @@ class _FakeSnapshotCli:
         dormant = _SNAPSHOT_SCRATCH_MIB << 20
         if length == dormant:
             return None
-        geometry = "BlockGeometry {{ length: {}, logical_block_size: 512 }}"
+        geometry = "{} bytes in 512-byte logical and 4096-byte physical blocks"
         return self._error(
             "unsupported",
-            f"snapshot scratch geometry {geometry.format(length)} differs "
-            f"from the dormant scratch's {geometry.format(dormant)}",
+            "snapshot scratch geometry differs from the dormant scratch's: "
+            f"{geometry.format(length)}, not {geometry.format(dormant)}",
         )
 
     def _start(

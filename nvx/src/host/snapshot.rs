@@ -72,8 +72,13 @@ pub const DESCRIPTION_FILE: &str = "snapshot.json";
 /// The directory of OpenVMM's manifest, RAM and saved state.
 pub const OPENVMM_DIR: &str = "openvmm";
 
+/// The RAM filename required by OpenVMM's platform-snapshot format.
+const MEMORY_FILE_NAME: &str = "memory.bin";
+/// The saved-state filename required by OpenVMM's platform-snapshot format.
+const STATE_FILE_NAME: &str = "state.bin";
+
 /// OpenVMM's exact platform-snapshot inventory, in name order.
-pub(super) const SNAPSHOT_ARTIFACTS: [&str; 3] = [MANIFEST_NAME, "memory.bin", "state.bin"];
+pub(super) const SNAPSHOT_ARTIFACTS: [&str; 3] = [MANIFEST_NAME, MEMORY_FILE_NAME, STATE_FILE_NAME];
 
 /// The checked configuration and effective devices of a blockless platform capture.
 ///
@@ -317,16 +322,18 @@ impl Snapshot {
             || image.physical_block_size != placeholder.physical_block_size
         {
             return Err(Error::unsupported(format!(
-                "snapshot image block sizes {image:?} differ from the placeholder's \
-                 {placeholder:?}"
+                "snapshot image block sizes differ from the placeholder's: {}, not {}",
+                image.describe_blocks(),
+                placeholder.describe_blocks()
             )));
         }
         if let UpperConfig::Scratch { path, .. } = &root.upper {
             let scratch = restore_geometry(path, "scratch")?;
             if scratch != self.key.scratch() {
                 return Err(Error::unsupported(format!(
-                    "snapshot scratch geometry {scratch:?} differs from the dormant scratch's {:?}",
-                    self.key.scratch()
+                    "snapshot scratch geometry differs from the dormant scratch's: {}, not {}",
+                    scratch.describe(),
+                    self.key.scratch().describe()
                 )));
             }
         }

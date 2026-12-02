@@ -60,7 +60,7 @@ impl SandboxOperation {
     }
 
     /// Returns whether the operation launches a sandbox: `run` or `provision`.
-    fn launches(self) -> bool {
+    pub(in crate::host) fn launches(self) -> bool {
         matches!(self, Self::Run | Self::Provision)
     }
 

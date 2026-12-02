@@ -43,6 +43,17 @@
     }
   },
   {
+    "id": "intel.alderlake.v2",
+    "vendor": "GenuineIntel",
+    "generation": {
+      "name": "alderlake",
+      "cpus": [
+        { "family": 6, "model": 151, "steppings": [0, 15] },
+        { "family": 6, "model": 154, "steppings": [0, 15] }
+      ]
+    }
+  },
+  {
     "id": "amd.milan.v1",
     "vendor": "AuthenticAMD",
     "generation": {

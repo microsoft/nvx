@@ -117,6 +117,10 @@ const CAPTURE_SUPPLIED_PARAMETERS: [&str; 13] = [
 /// The processor counts of a microVM.
 pub(in crate::host) const PROCESSOR_COUNTS: [u32; 4] = [1, 2, 4, 8];
 
+/// The number of processors for a cold `run` or sandbox boot without `--processors`.
+#[cfg(feature = "cli")]
+pub(in crate::host) const DEFAULT_PROCESSOR_COUNT: u32 = 1;
+
 /// The size of the blocks in which a restore grows a VM's memory, in MiB, of which a capture's
 /// memory capacity is a multiple.
 pub(in crate::host) const MEMORY_BLOCK_MIB: u64 = 128;
@@ -347,6 +351,21 @@ impl BlockGeometry {
         } else {
             None
         }
+    }
+
+    /// Describes the geometry in words, as messages name it, such as "2097152 bytes in 512-byte
+    /// logical and 4096-byte physical blocks".
+    pub(in crate::host) fn describe(&self) -> String {
+        format!("{} bytes in {}", self.length, self.describe_blocks())
+    }
+
+    /// Describes the block sizes in words, as messages name them, such as "512-byte logical and
+    /// 4096-byte physical blocks".
+    pub(in crate::host) fn describe_blocks(&self) -> String {
+        format!(
+            "{}-byte logical and {}-byte physical blocks",
+            self.logical_block_size, self.physical_block_size
+        )
     }
 }
 
