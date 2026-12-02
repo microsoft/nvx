@@ -262,6 +262,23 @@ fn command(arguments: &[&str]) -> Result<(Command, Vec<String>)> {
 }
 
 #[test]
+fn checkpoint_requires_a_same_filesystem_and_uses_only_owned_staging_basenames() {
+    require_checkpoint_filesystem(1, 1).unwrap();
+    let error = require_checkpoint_filesystem(1, 2).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::Unsupported));
+    assert!(error.message().unwrap().contains("same filesystem"));
+    for name in [
+        "../snapshot",
+        ".snapshot.x.tmp",
+        "/snapshot",
+        ".snapshot.0123456789abcdef0123456789abcdef.tmp/extra",
+        ".snapshot.0123456789ABCDEF0123456789abcdef.tmp",
+    ] {
+        assert!(StagingName::try_from(name.to_owned()).is_err());
+    }
+}
+
+#[test]
 fn the_snapshot_parser_selects_capture_or_a_restore_with_the_options_of_a_provision() {
     let Ok((Command::Capture(_), extras)) = command(&["capture", "name", "--store-dir", "store"])
     else {

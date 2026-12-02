@@ -214,17 +214,30 @@ impl ControlSession {
         request_id: u64,
         deadline: Instant,
     ) -> Result<(), SessionError> {
+        let Some((status, category)) = self.poll_capture_report(request_id, deadline)? else {
+            return Ok(());
+        };
+        Err(SessionError::Protocol(format!(
+            "the guest agent captured no snapshot: {category} (status {status})"
+        )))
+    }
+
+    /// Distinguishes a guest's conclusive negative report from loss of the control protocol.
+    pub(crate) fn poll_capture_report(
+        &mut self,
+        request_id: u64,
+        deadline: Instant,
+    ) -> Result<Option<(i32, String)>, SessionError> {
         let report = match self.reply(request_id, Some(deadline)) {
-            Err(SessionError::TimedOut) => return Ok(()),
+            Err(SessionError::TimedOut) => return Ok(None),
             report => report?,
         };
-        Err(SessionError::Protocol(match Frame::decode(&report)?.1 {
-            Frame::Error { status, category } => format!(
-                "the guest agent captured no snapshot: {} (status {status})",
-                error_category(category)
-            ),
-            _ => "the guest agent returned an invalid capture report".to_owned(),
-        }))
+        match Frame::decode(&report)?.1 {
+            Frame::Error { status, category } => Ok(Some((status, error_category(category)))),
+            _ => Err(SessionError::Protocol(
+                "the guest agent returned an invalid capture report".to_owned(),
+            )),
+        }
     }
 
     /// Asks a restored clone for its Ready, with a `PING`, and returns the guest restore that the

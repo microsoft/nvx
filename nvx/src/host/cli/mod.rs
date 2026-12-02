@@ -355,11 +355,12 @@ pub fn main() -> i32 {
     // Like Python, which installs its handler as it starts, run on without one if that fails.
     let _ = platform::watch_interrupts();
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let result = run(&arguments);
+    let mut owns_interruption = false;
+    let result = run(&arguments, &mut owns_interruption);
     // Python raises KeyboardInterrupt wherever Ctrl-C finds its command, so a command that Ctrl-C
-    // reached ends as interrupted even if it finished meanwhile, as a run does whose OpenVMM the
-    // same Ctrl-C ended.
-    if platform::interrupted() {
+    // reached ends as interrupted even if it finished meanwhile, except a checkpoint, which owns
+    // cancellation and must report its capture's conclusive or indeterminate result.
+    if platform::interrupted() && !owns_interruption {
         return Exit::Interrupted.report();
     }
     match result {
@@ -400,7 +401,7 @@ impl Receiver for TopLevel {
 }
 
 /// Parses the arguments, reports the unrecognized ones, and runs the command.
-fn run(arguments: &[OsString]) -> Result {
+fn run(arguments: &[OsString], owns_interruption: &mut bool) -> Result {
     let mut strings = Vec::with_capacity(arguments.len());
     for (index, argument) in arguments.iter().enumerate() {
         let text = argument.to_str().ok_or_else(|| {
@@ -464,7 +465,11 @@ fn run(arguments: &[OsString]) -> Result {
         Command::Download(options) => download::run(root, &options),
         Command::EgressCompile(path) => egress::run(&path),
         Command::Run(options) => run::run(root, *options),
-        Command::Sandbox(options) => sandbox::run(root, *options),
+        Command::Sandbox(options) => {
+            *owns_interruption =
+                options.operation == crate::host::sandbox::options::SandboxOperation::Checkpoint;
+            sandbox::run(root, *options)
+        }
         Command::Snapshot(command) => snapshots::run(root, command),
     }
 }

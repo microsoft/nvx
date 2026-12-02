@@ -1912,6 +1912,64 @@ and verified lower binding without booting a probe. At the first start,
 the guest must establish a private cgroup v2 freezer before admitting any
 workload.
 
+An opted-in cold start is capture-capable from boot, using file-backed shared
+guest RAM in the private state directory for the VM's lifetime. This consumes
+host filesystem space and can cause writeback while the VM runs, even if it
+never checkpoints. NVX renders `--memory-capacity` equal to boot memory,
+reserving no growth; opted-in `--memory-mib` must therefore be a multiple of
+128 MiB. A RAM upper keeps its provisioned storage generation. Every
+scratch-upper launch reserves a fresh generation for its one capture,
+including cold restarts after a published checkpoint.
+
+#### Workload checkpoints
+
+```bash
+nvx/target/release/nvx sandbox provision \
+  --state-dir /var/lib/nvx/states/source \
+  --layer distro,/var/lib/nvx/distro.erofs,11111111-1111-1111-1111-111111111111 \
+  --upper ram --workload-snapshots --workload-snapshot-hook=
+nvx/target/release/nvx sandbox start --state-dir /var/lib/nvx/states/source
+# Run fully detached work, with no remaining host stdio stream, before checkpointing.
+nvx/target/release/nvx sandbox checkpoint \
+  --state-dir /var/lib/nvx/states/source \
+  --store-dir /var/lib/nvx/snapshots ready-workload
+```
+
+`sandbox checkpoint` holds the lifecycle lock, then the destination's name
+lock. It refuses a non-opted-in sandbox, a launch without a checked capture
+plan, an existing name, or a state directory inside the store, before asking
+the guest to capture. STATE and `STORE/staging` must share a filesystem:
+publication moves the finished capture by rename, never by copying RAM.
+An execution still streaming to the host is refused as busy; even descendants
+that leave their process group must be detached, for example with `setsid`,
+and close their inherited host stdio before the execution returns.
+Checkpoint probes the exec admission lock without waiting and holds it through
+capture, so attaching its control session cannot reset a streaming execution.
+
+The guest freezes the private workload cgroup and, for a scratch upper,
+syncs and freezes the filesystem. A refusal or a successful rollback leaves
+the source running and its runtime record intact. Success ends the source VM
+and publishes an immutable `workload-start` snapshot containing its key,
+description, and OpenVMM artifacts; a RAM upper has no scratch artifact.
+Checkpoint does not restart the source or change its configured restore
+source. After acknowledgement, Ctrl-C and the operation deadline do not
+cancel capture: the command waits for the guest's report or verified VM
+exit. If observation is lost and exit cannot be proved, it reports an
+indeterminate checkpoint, never kills a VM that might be committing, and
+retains its runtime and capture plan for recovery.
+
+An error after source exit explicitly says whether the snapshot was not
+published, was durably published but cleanup failed, or its publication
+durability is indeterminate. Recovery after proven exit only removes owned
+unpublished output and the recorded staging entry under its name lock;
+it never rolls forward or deletes a published named snapshot. Workload
+restore and recapture through the CLI are separate follow-on work. New
+outbound connections after a workload restore use the captured egress
+policy; connections open at capture must reconnect, and ingress and shares
+remain unsupported.
+
+#### Lifecycle transitions
+
 Lifecycle transitions fail closed: `start` rejects a sandbox that is already
 running; `exec` and `stop` require a live OpenVMM process; and `deprovision`
 refuses to remove a running sandbox or unknown files. The state directory is

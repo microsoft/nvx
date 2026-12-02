@@ -30,7 +30,7 @@ use super::sandbox::{self, Source};
 use super::session::{ExecRequest, Session};
 use super::store::{LockedState, StateDir};
 use super::{Exit, Result, io_error, temporary_path};
-use crate::hex::hex;
+use crate::hex::{hex, is_lower_hex};
 use crate::host::config::NicConfig;
 use crate::host::sandbox::options::SandboxOperation;
 use crate::host::snapshot::{OPENVMM_DIR, Snapshot, SnapshotArtifact, SnapshotManifest};
@@ -289,6 +289,12 @@ pub(super) fn restore_source(
 #[serde(try_from = "String")]
 pub(super) struct Name(String);
 
+impl std::fmt::Display for Name {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
 impl TryFrom<String> for Name {
     type Error = Error;
 
@@ -317,6 +323,16 @@ pub(super) struct Store {
 }
 
 impl Store {
+    pub(super) fn check_checkpoint_state(&self, state: &Path) -> Result {
+        outside_store(self.root.dir(), state)?;
+        let device = |path| {
+            platform::file_id(path)
+                .map(|id| id.0)
+                .map_err(Exit::from_os_error)
+        };
+        require_checkpoint_filesystem(device(state)?, device(self.staging.dir())?)
+    }
+
     pub(super) fn create(root: &Path) -> Result<Self> {
         let root = StateDir::create(&std::path::absolute(root).map_err(Exit::from_os_error)?)?;
         Ok(Self {
@@ -379,10 +395,67 @@ pub(super) struct LockedSnapshot<'a> {
     _lock: LockedState,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub(super) struct StagingName(String);
+
+impl TryFrom<String> for StagingName {
+    type Error = Error;
+
+    fn try_from(value: String) -> crate::Result<Self> {
+        if !value
+            .strip_prefix(".snapshot.")
+            .and_then(|name| name.strip_suffix(".tmp"))
+            .is_some_and(|random| is_lower_hex(random, super::UUID4_HEX_LEN))
+        {
+            return Err(Error::io(
+                "the capture staging name is not an owned basename",
+            ));
+        }
+        Ok(Self(value))
+    }
+}
+
+fn require_checkpoint_filesystem(state_device: u64, staging_device: u64) -> Result {
+    if state_device != staging_device {
+        return Err(Exit::error(
+            ErrorCode::Unsupported,
+            "workload checkpoint requires the state directory and STORE/staging on the same filesystem",
+        ));
+    }
+    Ok(())
+}
+
 impl LockedSnapshot<'_> {
     pub(super) fn stage(&self) -> Result<StateDir> {
+        self.stage_reserved(&self.reserve_staging()?)
+    }
+
+    pub(super) fn reserve_staging(&self) -> Result<StagingName> {
+        let path = temporary_path(Path::new("snapshot"))?;
+        StagingName::try_from(path.to_string_lossy().into_owned()).map_err(Into::into)
+    }
+
+    pub(super) fn staging_path(&self, name: &StagingName) -> Result<PathBuf> {
         self.store.check()?;
-        StateDir::create(&temporary_path(&self.store.staging.dir().join("snapshot"))?)
+        Ok(self.store.staging.dir().join(&name.0))
+    }
+
+    pub(super) fn stage_reserved(&self, name: &StagingName) -> Result<StateDir> {
+        let path = self.staging_path(name)?;
+        crate::host::vm::create_private_dir(&path)?;
+        StateDir::open(&path)
+    }
+
+    pub(super) fn require_absent(&self) -> Result {
+        match fs::symlink_metadata(&self.dir) {
+            Ok(_) => Err(Exit::error(
+                ErrorCode::Io,
+                format!("snapshot {} already exists", self.name.0),
+            )),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io_error(ErrorCode::Io, &error, &self.dir)),
+        }
     }
 
     /// Opens the snapshot of this lock's name, as [`Snapshot::open`] checks it.
@@ -467,27 +540,52 @@ impl LockedSnapshot<'_> {
     }
 
     pub(super) fn publish(&self, staged: StateDir) -> Result<Snapshot> {
-        self.store.check()?;
-        if staged.dir().parent() != Some(self.store.staging.dir()) {
-            return Err(Exit::error(
-                ErrorCode::Io,
-                "only a private staging directory can publish a named snapshot",
-            ));
-        }
-        Snapshot::open(staged.dir())?;
-        platform::sync_dir(staged.dir())?;
-        platform::rename_no_replace(staged.dir(), &self.dir)
-            .map_err(|error| io_error(ErrorCode::Io, &error, &self.dir))?;
-        platform::sync_dir(self.store.entries.dir())?;
-        platform::sync_dir(self.store.staging.dir())?;
-        self.open()
+        self.publish_tracked(staged)
+            .map_err(|failure| failure.error)
     }
+
+    pub(super) fn publish_tracked(
+        &self,
+        staged: StateDir,
+    ) -> std::result::Result<Snapshot, PublicationFailure> {
+        let mut renamed = false;
+        let mut durable = false;
+        let result = (|| {
+            self.store.check()?;
+            if staged.dir().parent() != Some(self.store.staging.dir()) {
+                return Err(Exit::error(
+                    ErrorCode::Io,
+                    "only a private staging directory can publish a named snapshot",
+                ));
+            }
+            Snapshot::open(staged.dir())?;
+            platform::sync_dir(staged.dir())?;
+            platform::rename_no_replace(staged.dir(), &self.dir)
+                .map_err(|error| io_error(ErrorCode::Io, &error, &self.dir))?;
+            renamed = true;
+            platform::sync_dir(self.store.entries.dir())?;
+            platform::sync_dir(self.store.staging.dir())?;
+            durable = true;
+            self.open()
+        })();
+        result.map_err(|error| PublicationFailure {
+            error,
+            renamed,
+            durable,
+        })
+    }
+}
+
+pub(super) struct PublicationFailure {
+    pub(super) error: Exit,
+    pub(super) renamed: bool,
+    pub(super) durable: bool,
 }
 
 /// Refuses `dir` in the snapshot store at `root`, once the links of both are resolved: the view
 /// of a restore in that directory could take the files of the store's snapshots for its own. A
 /// path that cannot be resolved fails with its I/O error, which names it.
-fn outside_store(root: &Path, dir: &Path) -> Result {
+pub(super) fn outside_store(root: &Path, dir: &Path) -> Result {
     let resolve =
         |path: &Path| paths::resolve(path).map_err(|error| io_error(ErrorCode::Io, &error, path));
     if resolve(dir)?.starts_with(resolve(root)?) {

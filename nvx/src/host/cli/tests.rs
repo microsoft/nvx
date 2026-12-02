@@ -51,7 +51,10 @@ fn usages_are_one_line_and_helps_list_every_option() {
         (&egress::SYNTAX, &[][..]),
         (&egress::COMPILE_SYNTAX, &[][..]),
         (&run::SYNTAX, &run::options()[..]),
-        (&sandbox::tests::SYNTAX, &sandbox::tests::OPTIONS[..]),
+        (
+            &sandbox::tests::SYNTAX,
+            &sandbox::tests::parser_options()[..],
+        ),
     ] {
         let usage = syntax.usage();
         assert!(usage.starts_with("usage: nvx"), "{usage}");
@@ -61,7 +64,7 @@ fn usages_are_one_line_and_helps_list_every_option() {
     assert_eq!(run::SYNTAX.usage(), "usage: nvx run [OPTIONS]");
     assert_eq!(
         sandbox::tests::SYNTAX.usage(),
-        "usage: nvx sandbox [{run,provision,start,exec,stop,deprovision}] [OPTIONS]"
+        "usage: nvx sandbox [{run,provision,start,exec,checkpoint,stop,deprovision}] [OPTIONS] [NAME]"
     );
 }
 

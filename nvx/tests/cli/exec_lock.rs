@@ -75,6 +75,52 @@ fn script(root: &Root, state: &str, script: &str, options: &[&str]) -> Vec<Strin
 }
 
 #[test]
+fn checkpoint_refuses_streaming_exec_without_reattaching_or_cancelling_it() {
+    let root = Root::new();
+    root.write("distro.erofs", "d".repeat(4096));
+    root.nvx(&sandbox(
+        "provision",
+        "{root/state}",
+        &[
+            "--layer",
+            LAYER,
+            "--upper",
+            "ram",
+            "--workload-snapshots",
+            "--workload-snapshot-hook=",
+        ],
+    ))
+    .assert_silent_success();
+    operate(&root, "start", "state", &[]).assert_silent_success();
+    let running = Pending::spawn(
+        &root,
+        &script(
+            &root,
+            "state",
+            "touch {root/entered}; echo began; sleep 5000; echo continued",
+            &[],
+        ),
+    );
+    crate::wait_for(&root.below("entered"));
+    let sessions = crate::sessions(&root, "state");
+    let before = fs::read(root.below("state/runtime.json")).unwrap();
+    let refused = operate(
+        &root,
+        "checkpoint",
+        "state",
+        &["--store-dir", "{root/store}", "--timeout", "0.1", "B"],
+    );
+    refused.assert_error("sandbox-busy", &["streaming"]);
+    assert_eq!(crate::sessions(&root, "state"), sessions);
+    assert_eq!(fs::read(root.below("state/runtime.json")).unwrap(), before);
+    let completed = running.finish();
+    completed.assert_success();
+    assert_eq!(completed.stdout(), "began\ncontinued\n");
+    operate(&root, "stop", "state", &[]).assert_silent_success();
+    operate(&root, "deprovision", "state", &[]).assert_silent_success();
+}
+
+#[test]
 fn exec_processes_contend_but_other_sandboxes_and_stop_proceed() {
     let root = Root::new();
     start(&root, "first");

@@ -18,6 +18,72 @@ use crate::host::sandbox::{DEFAULT_HOSTNAME, DEFAULT_WORKLOAD_IDENTITY};
 mod restore;
 
 #[test]
+#[cfg(any(target_os = "linux", windows))]
+fn capture_plan_is_written_before_spawn_with_each_launchs_generation() {
+    let directory = tempfile::tempdir().unwrap();
+    let image = directory.path().join("distro.erofs");
+    let scratch = directory.path().join("scratch.ext4");
+    fs::write(&image, vec![0; 4096]).unwrap();
+    fs::write(&scratch, vec![0; 4096]).unwrap();
+    let layer = SandboxLayer::new(
+        LayerRole::Distro,
+        image.to_str().unwrap(),
+        "11111111-1111-1111-1111-111111111111",
+    );
+    let distro = RecordedDistro::new(&layer, DistroBinding::verify(&layer).unwrap()).unwrap();
+    let options = ProvisionConfig {
+        hypervisor: "kvm",
+        cpu_profile: None,
+        processors: None,
+        memory_mib: 256,
+        cmdline: "",
+        ram_upper_percent: None,
+        hostname: DEFAULT_HOSTNAME,
+        workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: Some(""),
+        export: None,
+        network: None,
+    };
+    let fixture = crate::host::snapshot::tests::RestoreFixture::current(false);
+    for (name, upper) in [("ram", None), ("scratch", Some(scratch.as_path()))] {
+        let config = record(&distro, upper, &options).unwrap();
+        let generation = config.workload().unwrap().generation_id;
+        let state = directory.path().join(name);
+        for _ in 0..2 {
+            let mut lock = LifecycleLock::acquire(&state, 2.0, true).unwrap();
+            let error = launch_locked(
+                &mut lock,
+                &fixture.runtime,
+                config.vm_config().unwrap(),
+                None,
+                None,
+                2.0,
+                |prepared| {
+                    let plan: crate::host::cli::store::CapturePlan = serde_json::from_slice(
+                        &fs::read(state.join(StateFile::CapturePlan.name())).unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(plan.context, *prepared.capture_context().unwrap());
+                    assert!(plan.process.is_none());
+                    let DiskCapture::Live { generation_id, .. } = &plan.context.capture.disks
+                    else {
+                        panic!("an opted-in launch is live-capturable");
+                    };
+                    assert_eq!(*generation_id == generation, upper.is_none());
+                    Err(crate::Error::other("stop before spawn"))
+                },
+            )
+            .unwrap_err();
+            assert!(error.message().unwrap().contains("stop before spawn"));
+            drop(lock);
+            // A spawn that never happened releases its log claim; recovery owns its outputs.
+            drop(LifecycleLock::acquire(&state, 2.0, true).unwrap());
+            assert!(!state.join(StateFile::CapturePlan.name()).exists());
+        }
+    }
+}
+
+#[test]
 fn run_checks_again_that_its_shares_do_not_overlap() {
     let directory = tempfile::tempdir().unwrap();
     let root = resolve(directory.path()).unwrap();

@@ -1,0 +1,674 @@
+#![cfg(target_os = "linux")]
+
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::host::artifacts::{
+    ArtifactDir, Guest, INITRAMFS_PROVENANCE_NAME, KERNEL_PROVENANCE_NAME, OPENVMM_PROVENANCE_NAME,
+};
+use crate::host::cli::sandbox::lifecycle::ProvisionConfig;
+use crate::host::cli::sandbox::state::{RecordedDistro, RecordedScratch, serialize_launch};
+use crate::host::cli::store::StateDir;
+use crate::host::config::DiskCapture;
+use crate::host::platform;
+use crate::host::process::Opened;
+use crate::host::runtime::{Hypervisor, LaunchOptions, Runtime};
+use crate::host::sandbox::distro::DistroBinding;
+use crate::host::sandbox::layer::{LayerRole, SandboxLayer};
+use crate::host::snapshot::MANIFEST_NAME;
+use crate::host::snapshot::tests::{SnapshotFixture, workload_context};
+use crate::host::vm::{self, SavedVm, VmDir};
+use crate::protocol::v2::{self, Frame};
+use crate::protocol::{
+    OUTER_DATA, OUTER_HEADER_LEN, OUTER_HOST_ATTACH, OUTER_READY, decode_outer_header, encode_outer,
+};
+
+const HELPER: &str = "host::cli::sandbox::checkpoint::tests::checkpoint_helper";
+const COMMAND_HELPER: &str = "host::cli::sandbox::checkpoint::tests::checkpoint_command_helper";
+
+struct Fixture {
+    root: tempfile::TempDir,
+    _snapshot: SnapshotFixture,
+    saved: SavedVm,
+}
+
+impl Fixture {
+    fn new(ram: bool, behavior: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let (snapshot, context) = SnapshotFixture::workload(ram);
+        let DiskCapture::Live {
+            generation_id,
+            workload,
+            ..
+        } = &context.capture.disks
+        else {
+            unreachable!()
+        };
+        let artifacts = ArtifactDir::from_dir(root.path()).unwrap();
+        for (artifact, provenance, field) in [
+            (
+                artifacts.openvmm(),
+                OPENVMM_PROVENANCE_NAME,
+                "executable_sha256",
+            ),
+            (artifacts.kernel(), KERNEL_PROVENANCE_NAME, "kernel_sha256"),
+            (
+                artifacts.initramfs(Guest::Alpine),
+                INITRAMFS_PROVENANCE_NAME,
+                "initramfs_sha256",
+            ),
+        ] {
+            fs::create_dir_all(artifact.parent().unwrap()).unwrap();
+            fs::write(artifact, b"fake").unwrap();
+            let path = artifacts.artifact(provenance);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, json!({"format":1, field:"ab".repeat(32)}).to_string()).unwrap();
+        }
+        let runtime = Runtime {
+            openvmm: artifacts.openvmm(),
+            kernel: artifacts.kernel(),
+            initramfs: artifacts.initramfs(Guest::Alpine),
+            identity: artifacts.runtime_identity().unwrap(),
+            hypervisor: Hypervisor::Kvm,
+            cpu_profile: None,
+            windows_breakaway: false,
+            options: LaunchOptions::default(),
+        };
+        let layer = SandboxLayer::new(
+            LayerRole::Distro,
+            workload.lower.path.to_str().unwrap(),
+            &workload.lower.identity,
+        );
+        let distro = RecordedDistro::new(
+            &layer,
+            DistroBinding::from_snapshot(&workload.lower).unwrap(),
+        )
+        .unwrap();
+        let scratch = root.path().join("scratch.ext4");
+        if !ram {
+            platform::create_new(&scratch)
+                .unwrap()
+                .set_len(64 << 20)
+                .unwrap();
+        }
+        let scratch = RecordedScratch::new((!ram).then_some(scratch.as_path())).unwrap();
+        let options = ProvisionConfig {
+            hypervisor: "kvm",
+            cpu_profile: None,
+            processors: Some(2),
+            memory_mib: 512,
+            cmdline: "",
+            ram_upper_percent: Some(50),
+            hostname: "workload",
+            workload_identity: (1000, 1001),
+            workload_snapshot_hook: Some(&workload.hook),
+            export: None,
+            network: None,
+        };
+        let mut record: Value = serde_json::from_str(
+            &serialize_launch(&distro, scratch.as_ref(), &options, None).unwrap(),
+        )
+        .unwrap();
+        record["workload"]["generation_id"] = serde_json::to_value(generation_id).unwrap();
+        let config = Config::new(record.as_object().unwrap().clone()).unwrap();
+        let state = StateDir::create(&root.path().join("state")).unwrap();
+        platform::write_private(
+            &state.path(StateFile::Config),
+            &serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        let dir = VmDir::open(state.dir()).unwrap();
+        let prepared = vm::create(&runtime, &config.vm_config().unwrap(), None, &dir).unwrap();
+        let (_, mut manifest) = workload_context(ram);
+        let DiskCapture::Live { image, scratch, .. } =
+            prepared.capture_context().unwrap().capture.disks
+        else {
+            unreachable!()
+        };
+        manifest.contract().blocks[0].physical_block_size = image.physical_block_size;
+        if let Some(scratch) = scratch {
+            manifest.contract().blocks[1].physical_block_size = scratch.physical_block_size;
+        }
+        let manifest_path = root.path().join("manifest.bin");
+        fs::write(&manifest_path, manifest.encode()).unwrap();
+        let recipe = json!({
+            "endpoint": prepared.outputs().endpoint,
+            "state": state.dir(), "behavior": behavior,
+            "manifest": manifest_path,
+            "trace": root.path().join("requests"), "ready": root.path().join("ready"),
+        });
+        let recipe_path = root.path().join("recipe.json");
+        fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
+        let mut lock = state.lock(Deadline::after(5.0)).unwrap();
+        let mut launch = lock.begin_launch(&prepared, &runtime.identity).unwrap();
+        let mut arguments = ["--exact", HELPER, "--ignored", "--nocapture"]
+            .map(OsString::from)
+            .to_vec();
+        arguments.push(recipe_path.into_os_string());
+        let launched =
+            vm::spawn(prepared.run_instead(std::env::current_exe().unwrap(), arguments)).unwrap();
+        let saved = SavedVm {
+            vm_dir: dir,
+            endpoint: launched.outputs.endpoint.clone(),
+            capability: *launched.capability.as_bytes(),
+            process: launched.process.reference().clone(),
+            runtime: runtime.identity,
+        };
+        launch.record_process(&saved.process).unwrap();
+        launch.commit(&saved).unwrap();
+        drop(lock);
+        let until = Instant::now() + Duration::from_secs(5);
+        while !root.path().join("ready").exists() {
+            assert!(Instant::now() < until, "the fake VMM did not listen");
+            thread::sleep(Duration::from_millis(5));
+        }
+        Self {
+            root,
+            _snapshot: snapshot,
+            saved,
+        }
+    }
+
+    fn checkpoint(&self, name: &str, timeout: f64) -> Result {
+        run(
+            self.saved.vm_dir.path().to_str().unwrap(),
+            self.root.path().join("store").to_str().unwrap(),
+            &Name::try_from(name.to_owned()).unwrap(),
+            &Artifacts {
+                root: self.root.path().to_str(),
+            },
+            timeout,
+        )
+    }
+
+    fn requests(&self) -> String {
+        fs::read_to_string(self.root.path().join("requests")).unwrap_or_default()
+    }
+
+    fn live(&self) -> bool {
+        matches!(
+            Process::open(&self.saved.process).unwrap(),
+            Opened::Running(_)
+        )
+    }
+
+    fn ping(&self) {
+        let Opened::Running(process) = Process::open(&self.saved.process).unwrap() else {
+            panic!("source ended")
+        };
+        let until = Instant::now() + Duration::from_secs(2);
+        let transport =
+            transport::connect_verified(&self.saved.endpoint, process.reference(), until).unwrap();
+        let mut session = ControlSession::attach(transport, &self.saved.capability, until).unwrap();
+        session.ping(until).unwrap();
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Ok(Opened::Running(process)) = Process::open(&self.saved.process) {
+            let _ = process.kill();
+            let _ = process.wait(Instant::now() + KILL_TIMEOUT);
+        }
+    }
+}
+
+#[test]
+fn disabled_or_unplanned_checkpoints_never_contact_the_guest() {
+    for disabled in [true, false] {
+        let fixture = Fixture::new(true, "publish");
+        if disabled {
+            let path = fixture.saved.vm_dir.path().join(StateFile::Config.name());
+            let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            config.as_object_mut().unwrap().remove("workload");
+            platform::write_private(&path, &serde_json::to_vec(&config).unwrap()).unwrap();
+        } else {
+            fs::remove_file(
+                fixture
+                    .saved
+                    .vm_dir
+                    .path()
+                    .join(StateFile::CapturePlan.name()),
+            )
+            .unwrap();
+        }
+        let error = fixture.checkpoint("B", 2.0).unwrap_err();
+        assert!(error.message().unwrap().contains(if disabled {
+            "--workload-snapshots"
+        } else {
+            "no capture plan"
+        }));
+        assert!(fixture.requests().is_empty());
+        assert!(fixture.live());
+    }
+}
+
+#[test]
+fn a_plan_for_another_process_never_contacts_the_guest() {
+    let fixture = Fixture::new(true, "publish");
+    let path = fixture
+        .saved
+        .vm_dir
+        .path()
+        .join(StateFile::CapturePlan.name());
+    let mut plan: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    plan["process"]["pid"] = json!(u32::MAX);
+    platform::write_private(&path, &serde_json::to_vec(&plan).unwrap()).unwrap();
+    let error = fixture.checkpoint("B", 2.0).unwrap_err();
+    assert!(error.message().unwrap().contains("does not belong"));
+    assert!(fixture.requests().is_empty());
+    assert!(fixture.live());
+}
+
+#[test]
+fn an_existing_name_or_state_inside_the_store_never_freezes_the_source() {
+    let fixture = Fixture::new(true, "publish");
+    let store = Store::create(&fixture.root.path().join("store")).unwrap();
+    let name = Name::try_from("B".to_owned()).unwrap();
+    let held = store.lock(&name, Deadline::after(1.0)).unwrap();
+    let staged = held.stage().unwrap();
+    let existing = SnapshotFixture::new();
+    for entry in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
+        fs::rename(existing.dir.join(entry), staged.dir().join(entry)).unwrap();
+    }
+    held.publish(staged).unwrap();
+    drop(held);
+    let error = fixture.checkpoint("B", 2.0).unwrap_err();
+    assert!(error.message().unwrap().contains("already exists"));
+    let error = run(
+        fixture.saved.vm_dir.path().to_str().unwrap(),
+        fixture.root.path().to_str().unwrap(),
+        &Name::try_from("C".to_owned()).unwrap(),
+        &Artifacts {
+            root: fixture.root.path().to_str(),
+        },
+        2.0,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .message()
+            .unwrap()
+            .contains("outside the snapshot store"),
+        "{error}"
+    );
+    assert!(fixture.requests().is_empty());
+    fixture.ping();
+}
+
+#[test]
+fn a_busy_refusal_and_a_rollback_leave_runtime_and_guest_usable() {
+    for behavior in ["busy", "rollback"] {
+        let fixture = Fixture::new(true, behavior);
+        let before = fs::read(fixture.saved.vm_dir.path().join(StateFile::Runtime.name())).unwrap();
+        let started = Instant::now();
+        let error = fixture.checkpoint("B", 2.0).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(error.message().unwrap().contains(if behavior == "busy" {
+            "busy"
+        } else {
+            "capture-continued"
+        }));
+        assert!(fixture.live());
+        assert_eq!(
+            fs::read(fixture.saved.vm_dir.path().join(StateFile::Runtime.name())).unwrap(),
+            before
+        );
+        fixture.ping();
+    }
+}
+
+#[test]
+fn checkpoint_during_active_exec_refuses_without_resetting_its_session() {
+    let fixture = Fixture::new(true, "publish");
+    let state = StateDir::open(fixture.saved.vm_dir.path()).unwrap();
+    let locked = state.lock(Deadline::after(1.0)).unwrap();
+    let _exec = crate::host::cli::exec_lock::ExecLock::try_acquire(&locked)
+        .unwrap()
+        .unwrap();
+    drop(locked);
+    let started = Instant::now();
+    let error = fixture.checkpoint("B", 2.0).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::SandboxBusy));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(fixture.requests().is_empty());
+    assert!(fixture.live());
+}
+
+#[test]
+fn checkpoint_needs_capture_outcome_and_proved_exit_before_publish() {
+    for ram in [true, false] {
+        let fixture = Fixture::new(ram, "publish");
+        fixture.checkpoint("B", 2.0).unwrap();
+        assert!(!fixture.live());
+        let store = Store::open(&fixture.root.path().join("store")).unwrap();
+        let name = Name::try_from("B".to_owned()).unwrap();
+        let snapshot = store
+            .lock(&name, Deadline::after(1.0))
+            .unwrap()
+            .open()
+            .unwrap();
+        assert_eq!(
+            snapshot.key().tier(),
+            crate::host::snapshot::SnapshotTier::WorkloadStart
+        );
+        assert_eq!(snapshot.key().scratch().is_none(), ram);
+        for entry in [
+            StateFile::Runtime,
+            StateFile::Capability,
+            StateFile::CapturePlan,
+        ] {
+            assert!(!fixture.saved.vm_dir.path().join(entry.name()).exists());
+        }
+        assert_eq!(
+            fs::read_dir(fixture.root.path().join("store/staging"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+    let fixture = Fixture::new(true, "wrong-outcome");
+    let error = fixture.checkpoint("B", 2.0).unwrap_err();
+    assert!(error.message().unwrap().contains("source has ended"));
+    assert!(error.message().unwrap().contains("was not published"));
+    assert!(!fixture.live());
+    assert!(
+        !fixture
+            .saved
+            .vm_dir
+            .path()
+            .join(StateFile::Runtime.name())
+            .exists()
+    );
+}
+
+#[test]
+fn acknowledgement_outlives_the_deadline_and_lost_observation_is_indeterminate() {
+    let fixture = Fixture::new(true, "delayed");
+    let started = Instant::now();
+    fixture.checkpoint("B", 0.1).unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    let fixture = Fixture::new(true, "disconnect");
+    let error = fixture.checkpoint("B", 0.1).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::VmmIndeterminate));
+    assert!(fixture.live());
+    assert!(
+        fixture
+            .saved
+            .vm_dir
+            .path()
+            .join(StateFile::Runtime.name())
+            .exists()
+    );
+    assert!(
+        fixture
+            .saved
+            .vm_dir
+            .path()
+            .join(StateFile::CapturePlan.name())
+            .exists()
+    );
+    assert!(fixture.saved.vm_dir.path().join("openvmm-capture").exists());
+    assert_eq!(
+        fs::read_dir(fixture.root.path().join("store/snapshots"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn ctrl_c_after_acknowledgement_does_not_abandon_publication() {
+    let fixture = Fixture::new(true, "signal");
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", COMMAND_HELPER, "--ignored", "--nocapture"])
+        .env("NVX_CHECKPOINT_TEST_ROOT", fixture.root.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut command = crate::host::tests::spawn_locked(&mut command).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !fixture.root.path().join("acknowledged").exists() {
+        assert!(Instant::now() < until, "the capture was not acknowledged");
+        thread::sleep(Duration::from_millis(5));
+    }
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(command.id() as i32),
+        nix::sys::signal::Signal::SIGINT,
+    )
+    .unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while command.try_wait().unwrap().is_none() {
+        if Instant::now() >= until {
+            command.kill().unwrap();
+            command.wait().unwrap();
+            panic!("the checkpoint did not finish after its source exited");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let output = command.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!fixture.live());
+    assert!(fixture.root.path().join("completed").exists());
+    let store = Store::open(&fixture.root.path().join("store")).unwrap();
+    store
+        .lock(
+            &Name::try_from("B".to_owned()).unwrap(),
+            Deadline::after(1.0),
+        )
+        .unwrap()
+        .open()
+        .unwrap();
+}
+
+#[test]
+#[ignore = "checkpoint command in its own signal-handling process"]
+fn checkpoint_command_helper() {
+    platform::watch_interrupts().unwrap();
+    let root = PathBuf::from(std::env::var_os("NVX_CHECKPOINT_TEST_ROOT").unwrap());
+    let arguments = [
+        OsString::from("--root"),
+        root.as_os_str().to_owned(),
+        "sandbox".into(),
+        "checkpoint".into(),
+        "--state-dir".into(),
+        root.join("state").into_os_string(),
+        "--store-dir".into(),
+        root.join("store").into_os_string(),
+        "--timeout=0.1".into(),
+        "B".into(),
+    ];
+    let mut owns_interruption = false;
+    crate::host::cli::run(&arguments, &mut owns_interruption).unwrap();
+    assert!(owns_interruption);
+    assert!(platform::interrupted());
+    fs::write(root.join("completed"), b"published despite Ctrl-C").unwrap();
+}
+
+#[test]
+fn publication_failure_reports_ended_source_keeps_parent_and_retains_cleanup_ownership() {
+    let fixture = Fixture::new(true, "stage-failure");
+    let store = Store::create(&fixture.root.path().join("store")).unwrap();
+    let name = Name::try_from("A".to_owned()).unwrap();
+    let named = store.lock(&name, Deadline::after(1.0)).unwrap();
+    let staged = named.stage().unwrap();
+    let parent = SnapshotFixture::new();
+    for entry in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
+        fs::rename(parent.dir.join(entry), staged.dir().join(entry)).unwrap();
+    }
+    let parent = named.publish(staged).unwrap();
+    let key = fs::read(parent.dir.join(KEY_FILE)).unwrap();
+    drop(named);
+    let error = fixture.checkpoint("B", 2.0).unwrap_err();
+    assert!(
+        error.message().unwrap().contains("source has ended"),
+        "{error}"
+    );
+    assert!(
+        error.message().unwrap().contains("was not published"),
+        "{error}"
+    );
+    assert!(!fixture.live());
+    let plan = fixture
+        .saved
+        .vm_dir
+        .path()
+        .join(StateFile::CapturePlan.name());
+    assert!(plan.exists(), "failed cleanup must retain its owner");
+    let recorded: Value = serde_json::from_slice(&fs::read(plan).unwrap()).unwrap();
+    assert_eq!(recorded["publication"]["name"], "B");
+    fs::set_permissions(
+        fixture.root.path().join("store/staging"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    crate::host::cli::sandbox::lifecycle::deprovision(
+        fixture.saved.vm_dir.path().to_str().unwrap(),
+        &Artifacts {
+            root: fixture.root.path().to_str(),
+        },
+        2.0,
+    )
+    .unwrap();
+    assert_eq!(fs::read(parent.dir.join(KEY_FILE)).unwrap(), key);
+    store
+        .lock(&name, Deadline::after(1.0))
+        .unwrap()
+        .open()
+        .unwrap();
+}
+
+fn record(stream: &mut impl Read) -> (u8, Vec<u8>) {
+    let mut header = [0; OUTER_HEADER_LEN];
+    stream.read_exact(&mut header).unwrap();
+    let header = decode_outer_header(&header).unwrap();
+    let mut bytes = vec![0; header.length];
+    stream.read_exact(&mut bytes).unwrap();
+    (header.record_type, bytes)
+}
+
+#[test]
+#[ignore = "authenticated fake VMM subprocess, not real KVM evidence"]
+fn checkpoint_helper() {
+    let recipe: Value = serde_json::from_slice(
+        &fs::read(PathBuf::from(std::env::args_os().last().unwrap())).unwrap(),
+    )
+    .unwrap();
+    let state = PathBuf::from(recipe["state"].as_str().unwrap());
+    let mut capability = Vec::new();
+    std::io::stdin().read_to_end(&mut capability).unwrap();
+    let server = UnixListener::bind(recipe["endpoint"].as_str().unwrap()).unwrap();
+    fs::write(recipe["ready"].as_str().unwrap(), b"ready").unwrap();
+    for epoch in 1.. {
+        let mut stream = server.accept().unwrap().0;
+        let (kind, bytes) = record(&mut stream);
+        assert_eq!(kind, OUTER_HOST_ATTACH);
+        assert_eq!(bytes, capability);
+        stream
+            .write_all(&encode_outer(OUTER_READY, &[7; 16], epoch, 0, &[]).unwrap())
+            .unwrap();
+        let (kind, bytes) = record(&mut stream);
+        assert_eq!(kind, OUTER_DATA);
+        let (request, frame) = Frame::decode(&bytes).unwrap();
+        let trace = recipe["trace"].as_str().unwrap();
+        let mut log = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(trace)
+            .unwrap();
+        writeln!(log, "{frame:?}").unwrap();
+        let capture = matches!(frame, Frame::Capture(_));
+        if capture {
+            assert_eq!(frame, Frame::Capture(&[2]));
+        }
+        let behavior = recipe["behavior"].as_str().unwrap();
+        let reply = if capture && behavior == "busy" {
+            Frame::Error {
+                status: 16,
+                category: b"busy",
+            }
+        } else {
+            Frame::Ready {
+                version: v2::VERSION,
+                activation: &[],
+            }
+        }
+        .encode(request)
+        .unwrap();
+        stream
+            .write_all(&encode_outer(OUTER_DATA, &[7; 16], epoch, 1, &reply).unwrap())
+            .unwrap();
+        if !capture || behavior == "busy" {
+            continue;
+        }
+        if behavior == "signal" {
+            fs::write(state.parent().unwrap().join("acknowledged"), b"ack").unwrap();
+            thread::sleep(Duration::from_secs(3));
+        }
+        if behavior == "rollback" {
+            let reply = Frame::Error {
+                status: 11,
+                category: b"capture-continued",
+            }
+            .encode(request)
+            .unwrap();
+            stream
+                .write_all(&encode_outer(OUTER_DATA, &[7; 16], epoch, 2, &reply).unwrap())
+                .unwrap();
+            continue;
+        }
+        if behavior == "delayed" {
+            thread::sleep(Duration::from_millis(350));
+        }
+        let manifest_bytes = fs::read(recipe["manifest"].as_str().unwrap()).unwrap();
+        let manifest = crate::host::snapshot::SnapshotManifest::parse(&manifest_bytes).unwrap();
+        let output = StateDir::create(&state.join("openvmm-capture")).unwrap();
+        for artifact in manifest.artifacts() {
+            let path = output.dir().join(artifact.name);
+            if artifact.name == MANIFEST_NAME {
+                platform::write_private(&path, &manifest_bytes).unwrap();
+            } else {
+                platform::create_new(&path)
+                    .unwrap()
+                    .set_len(artifact.length.unwrap())
+                    .unwrap();
+            }
+        }
+        let operation = if behavior == "wrong-outcome" {
+            "run"
+        } else {
+            "capture"
+        };
+        platform::write_private(
+            &state.join("outcome.json"),
+            &serde_json::to_vec(&json!({
+                "outcome":{"operation":operation,"category":"success","status_code":0},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        if behavior == "stage-failure" {
+            fs::set_permissions(
+                state.parent().unwrap().join("store/staging"),
+                fs::Permissions::from_mode(0o500),
+            )
+            .unwrap();
+        }
+        if behavior == "disconnect" {
+            drop(stream);
+            loop {
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
+        std::process::exit(0);
+    }
+}

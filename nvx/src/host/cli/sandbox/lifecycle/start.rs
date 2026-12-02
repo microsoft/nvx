@@ -40,7 +40,7 @@ use crate::host::cli::shell::format_command;
 use crate::host::cli::snapshots::Store;
 use crate::host::cli::store::{self, StateFile};
 use crate::host::cli::{Exit, Result, io_error, output, random_bytes};
-use crate::host::config::{COMMAND_LINE_BUDGET, RootConfig, UpperConfig, VmConfig};
+use crate::host::config::{COMMAND_LINE_BUDGET, DiskCapture, RootConfig, UpperConfig, VmConfig};
 use crate::host::platform;
 use crate::host::process::{KILL_TIMEOUT, Process};
 use crate::host::report::Report;
@@ -50,7 +50,7 @@ use crate::host::runtime::{ArtifactIdentity, Runtime, RuntimeIdentity};
 use crate::host::sandbox::distro::DISTRO_POLICY_REVISION;
 use crate::host::sandbox::scratch::{CLAIM_RELEASE_WAIT, CheckedScratch};
 use crate::host::session::{ExecEvent, SessionError};
-use crate::host::snapshot::{OPENVMM_DIR, Snapshot};
+use crate::host::snapshot::{OPENVMM_DIR, Snapshot, StorageGenerationId};
 use crate::host::vm::{self, Launched, Prepared, SavedVm, VmDir, VmOutputs};
 use crate::protocol::cmdline::{self, Parameter};
 use crate::protocol::root::RootLayout;
@@ -234,6 +234,21 @@ fn launch_locked(
         let opened = held.open()?;
         config = restored_config(config, &opened);
         snapshot = Some(opened);
+    }
+    if let Some(capture) = config.boot.as_mut().and_then(|boot| boot.capture.as_mut())
+        && let DiskCapture::Live {
+            scratch: Some(_),
+            generation_id,
+            ..
+        } = &mut capture.disks
+    {
+        loop {
+            let fresh = StorageGenerationId::random().map_err(error_with_cause)?;
+            if fresh != *generation_id {
+                *generation_id = fresh;
+                break;
+            }
+        }
     }
     lock.clear_outputs()?;
     let mut prepared =

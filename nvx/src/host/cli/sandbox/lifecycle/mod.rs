@@ -48,6 +48,7 @@ use crate::host::sandbox::require_file;
 use crate::host::vm::SavedVm;
 
 pub(crate) use self::directory::create_state_directory;
+pub(super) use self::directory::prepare_state_directory;
 use self::directory::provision_state_directory;
 pub(crate) use self::outcome::{
     copy_openvmm_outcome, validate_outcome_destination, write_exec_outcome,
@@ -199,15 +200,15 @@ fn mismatched(saved: &SavedVm, differences: &[IdentityPart]) -> Exit {
 }
 
 /// The running VM of a sandbox, and the capability with which its control session attaches.
-struct Running {
+pub(super) struct Running {
     /// The VM.
-    saved: SavedVm,
+    pub(super) saved: SavedVm,
     /// The held, identity-verified process.
-    process: Process,
+    pub(super) process: Process,
 }
 
 /// Returns the running VM of the sandbox in the locked store of `state_dir`, as exec requires it.
-fn running_vm(
+pub(super) fn running_vm(
     state_dir: &Path,
     lock: &mut LifecycleLock,
     artifacts: &Artifacts<'_>,
@@ -281,7 +282,7 @@ fn connect(saved: &SavedVm, artifacts: &Artifacts<'_>, timeout: f64) -> Result<S
 
 /// Checks that `state_dir` holds the configuration of a provisioned sandbox: a directory without
 /// it holds none, whatever else it holds.
-fn require_config(state_dir: &Path) -> Result {
+pub(super) fn require_config(state_dir: &Path) -> Result {
     require_file(&state_dir.join(CONFIG_NAME), "sandbox configuration")
         .map_err(|error| Exit::error(ErrorCode::SandboxNotProvisioned, error.message()))
 }

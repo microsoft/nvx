@@ -64,6 +64,19 @@ fn workload_config_round_trips_generation_hook_binding_and_allowed_egress() {
                 damaged["workload"].as_object_mut().unwrap().remove(field);
                 assert!(Config::new(damaged).is_err(), "{field}");
             }
+            for path in [
+                &["projection", "network"][..],
+                &["projection", "lower", "manifest"][..],
+                &["projection", "root", "gpt_first_partition_bound"][..],
+            ] {
+                let mut damaged = object.clone();
+                let mut value = &mut damaged["workload"];
+                for component in &path[..path.len() - 1] {
+                    value = &mut value[*component];
+                }
+                value.as_object_mut().unwrap().remove(path[path.len() - 1]);
+                assert!(Config::new(damaged).is_err(), "{path:?}");
+            }
         }
     }
 }

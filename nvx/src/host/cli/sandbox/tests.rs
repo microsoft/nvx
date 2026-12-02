@@ -2,7 +2,7 @@
 
 use proptest::prelude::*;
 
-pub(in crate::host::cli) use super::options::{OPTIONS, SYNTAX};
+pub(in crate::host::cli) use super::options::{SYNTAX, parser_options};
 use super::*;
 use crate::host::sandbox::mount::PolicyKind;
 use crate::host::sandbox::options::PolicyPathOption;
@@ -12,13 +12,16 @@ fn workload_snapshot_options_are_provision_only_and_require_an_explicit_hook() {
     let default = parse(&[]).unwrap().0;
     assert!(!default.workload_snapshots);
     assert_eq!(default.workload_snapshot_hook, None);
-    for operation in ["run", "start", "exec", "stop", "deprovision"] {
+    for operation in ["run", "start", "exec", "checkpoint", "stop", "deprovision"] {
         for flags in [
             vec!["--workload-snapshots"],
             vec!["--workload-snapshot-hook="],
         ] {
             let arguments: Vec<_> = std::iter::once(operation)
                 .chain(flags)
+                .chain((operation == "checkpoint").then_some("B"))
+                .chain((operation == "checkpoint").then_some("--store-dir=store"))
+                .chain((operation == "checkpoint").then_some("--state-dir=state"))
                 .map(str::to_owned)
                 .collect();
             let options = parse(&arguments).unwrap().0;
@@ -59,6 +62,50 @@ fn workload_snapshot_options_are_provision_only_and_require_an_explicit_hook() {
         check_workload_snapshot_options(&options).unwrap();
         assert_eq!(options.workload_snapshot_hook.as_deref(), Some(hook));
     }
+}
+
+#[test]
+fn checkpoint_parses_its_name_and_store_without_inheriting_store_into_restore() {
+    let (options, unknown) = parse(
+        &[
+            "checkpoint",
+            "--state-dir",
+            "state",
+            "--store-dir",
+            "store",
+            "B",
+        ]
+        .map(str::to_owned),
+    )
+    .unwrap();
+    assert!(unknown.is_empty());
+    assert_eq!(options.operation, SandboxOperation::Checkpoint);
+    assert_eq!(options.snapshot_name.unwrap().to_string(), "B");
+    assert_eq!(options.store_dir.as_deref(), Some("store"));
+    assert_eq!(
+        super::super::snapshots::restore_options()
+            .iter()
+            .filter(|spec| spec.name == "--store-dir")
+            .count(),
+        1
+    );
+    for arguments in [
+        vec!["checkpoint", "--state-dir", "state", "B"],
+        vec!["checkpoint", "--store-dir", "store", "B"],
+        vec!["checkpoint", "--state-dir", "state", "--store-dir", "store"],
+    ] {
+        assert!(parse(&arguments.into_iter().map(str::to_owned).collect::<Vec<_>>()).is_err());
+    }
+    let options = parse(&["run", "--store-dir", "store"].map(str::to_owned))
+        .unwrap()
+        .0;
+    assert!(
+        run(None, options)
+            .unwrap_err()
+            .message()
+            .unwrap()
+            .contains("only valid for sandbox checkpoint")
+    );
 }
 
 #[test]
@@ -125,6 +172,17 @@ fn workload_provision_checks_the_hex_hook_in_the_full_command_line_before_state(
     );
     assert!(error.message().unwrap().contains("1024"));
     assert!(!state.exists());
+    for (line, problem) in [
+        ("console=hvc0", "machine profile"),
+        ("tsc_early_khz=1000", "clock parameter"),
+        ("lapic_timer_hz=1000", "clock parameter"),
+    ] {
+        let mut invalid = arguments("");
+        invalid.extend(["--cmdline".to_owned(), line.to_owned()]);
+        let error = run(None, parse(&invalid).unwrap().0).unwrap_err();
+        assert!(error.message().unwrap().contains(problem), "{error}");
+        assert!(!state.exists());
+    }
     // The image's machine ID cannot be injected into the generated, clone-safe view.
     let mut invalid_view = arguments("");
     invalid_view.extend(["--cmdline".to_owned(), "nvx_machine_id=image".to_owned()]);

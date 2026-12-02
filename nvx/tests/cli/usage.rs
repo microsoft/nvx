@@ -847,29 +847,37 @@ struct Help {
 
 /// The command lines that print help, which comes before any value that the parser would refuse
 /// after it.
-const HELP: [Help; 6] = [
+const HELP: [Help; 7] = [
     Help {
         name: "sandbox",
         arguments: &["sandbox", "-h"],
-        usage: "usage: nvx sandbox [{run,provision,start,exec,stop,deprovision}] [OPTIONS]",
+        usage: "usage: nvx sandbox [{run,provision,start,exec,checkpoint,stop,deprovision}] [OPTIONS] [NAME]",
         options: &[
             "--layer ROLE,PATH,IMAGE_UUID",
             "--layer-format {erofs,gpt}",
             "--upper {scratch,ram}",
             "--ram-upper-percent PERCENT",
             "--state-dir STATE_DIR",
+            "--workload-snapshots",
+            "--workload-snapshot-hook COMMAND",
             "--dry-run",
         ],
     },
     Help {
         name: "sandbox after an operation",
         arguments: &["sandbox", "exec", "--help"],
-        usage: "usage: nvx sandbox [{run,provision,start,exec,stop,deprovision}] [OPTIONS]",
+        usage: "usage: nvx sandbox [{run,provision,start,exec,checkpoint,stop,deprovision}] [OPTIONS] [NAME]",
         options: &[
             "--environment KEY=VALUE",
             "--outcome-report OUTCOME_REPORT",
             "--wait WAIT",
         ],
+    },
+    Help {
+        name: "sandbox checkpoint",
+        arguments: &["sandbox", "checkpoint", "--help"],
+        usage: "usage: nvx sandbox [{run,provision,start,exec,checkpoint,stop,deprovision}] [OPTIONS] [NAME]",
+        options: &["--state-dir STATE_DIR", "--store-dir STORE_DIR"],
     },
     Help {
         name: "run",

@@ -13,6 +13,9 @@
 //!   control.sock          the control endpoint of its VM, on Linux
 //!   openvmm.log           OpenVMM's output
 //!   outcome.json          OpenVMM's outcome report of the latest start
+//!   capture-plan.json     checked per-launch capture and optional store-staging ownership
+//!   openvmm-capture/      OpenVMM's workload capture, present only after publication
+//!   capture/              finished workload output, moved to the named store after exit proof
 //! ```
 //!
 //! The files have the names under which state directories have always kept them.
@@ -35,6 +38,10 @@
 //! Taking the next lock recovers an interrupted, uncommitted launch before allowing mutation:
 //! it ends only a verified process, removes its journal and capability only after proved exit,
 //! and refuses indeterminate recovery without changing that evidence.
+//! A capture plan is written before spawn and bound to that launch's log and process. Lifecycle
+//! cleanup removes only its typed outputs after exit proof, including recorded store staging
+//! under the destination's name lock. It never completes or publishes an abandoned capture.
+mod capture;
 mod files;
 mod launch;
 mod liveness;
@@ -46,7 +53,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub(in crate::host::cli) use self::capture::{CapturePlan, CapturePublication};
 pub(in crate::host::cli) use self::locked::{LockedState, open_lock, transition_in_progress};
+pub(in crate::host::cli) use self::names::CaptureEntry;
 pub(in crate::host::cli) use self::names::StateFile;
 pub(in crate::host::cli) use self::names::{is_random_staging, split_staging};
 use crate::ErrorCode;

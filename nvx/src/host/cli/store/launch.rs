@@ -2,10 +2,11 @@
 
 use std::time::Instant;
 
-use super::StateFile;
 use super::files;
 use super::locked::LockedState;
 use super::record::{LaunchJournal, RuntimeRecord};
+use super::{CapturePlan, StateFile};
+use crate::host::config::DiskCapture;
 use crate::host::process::{BootId, KILL_TIMEOUT, Opened, Process, ProcessRef};
 use crate::host::runtime::RuntimeIdentity;
 use crate::host::sandbox::scratch::{CLAIM_RELEASE_WAIT, retry_claim};
@@ -91,6 +92,18 @@ impl LockedState {
             ));
         }
         let journal = LaunchJournal::prepared(self, prepared, runtime)?;
+        if self.capture_plan()?.is_some() {
+            return Err(Error::io("an earlier launch still owns a capture plan"));
+        }
+        if let Some(context) = prepared.capture_context()
+            && matches!(context.capture.disks, DiskCapture::Live { .. })
+        {
+            self.write_capture_plan(&CapturePlan::new(
+                self,
+                context.clone(),
+                journal.log_identity,
+            )?)?;
+        }
         files::replace(self, StateFile::Capability, &journal.capability)?;
         self.write_record(StateFile::Journal, &journal)?;
         Ok(Launch {
@@ -153,6 +166,10 @@ impl Launch<'_> {
             ..self.journal.clone()
         };
         self.locked.write_record(StateFile::Journal, &journal)?;
+        if let Some(mut plan) = self.locked.capture_plan()? {
+            plan.process = Some(process.clone());
+            self.locked.write_capture_plan(&plan)?;
+        }
         self.journal = journal;
         Ok(())
     }

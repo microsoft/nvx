@@ -93,6 +93,7 @@ pub struct DistroBindingRecord {
     /// The image's metadata seal.
     pub image: FileSeal,
     /// Its manifest's seal, or the recorded absence of a manifest.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub manifest: Option<FileSeal>,
     /// The revision of the distro policy that verified the lower.
     pub policy_revision: u32,
@@ -204,6 +205,7 @@ pub struct CapturedProxy {
     /// The host loopback TCP port relayed through the guest gateway.
     pub port: u16,
     /// The optional URL scheme, `http` or `https`.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub scheme: Option<String>,
 }
 
@@ -229,6 +231,7 @@ pub struct CapturedNetworkPolicy {
     /// Canonical native deny rules, in lowering order.
     pub deny: Vec<String>,
     /// The optional proxy-only endpoint.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub proxy: Option<CapturedProxy>,
 }
 
@@ -340,6 +343,7 @@ pub struct WorkloadRoot {
     /// Whether overlayfs trusts lower xattrs.
     pub trust_lowers: bool,
     /// A GPT first-partition bound, absent for EROFS.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub gpt_first_partition_bound: Option<u64>,
 }
 
@@ -433,6 +437,7 @@ pub struct WorkloadProjection {
     /// The runtime repair command; an empty value starts no process.
     pub hook: String,
     /// The original resolved policy, absent without a NIC.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub network: Option<CapturedNetworkPolicy>,
 }
 

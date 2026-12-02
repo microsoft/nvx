@@ -146,7 +146,7 @@ impl LockedState {
             .transpose()
     }
 
-    fn read_record<T: DeserializeOwned>(&self, name: StateFile) -> Result<Option<T>> {
+    pub(super) fn read_record<T: DeserializeOwned>(&self, name: StateFile) -> Result<Option<T>> {
         files::read(self, name)?
             .map(|bytes| {
                 serde_json::from_slice(&bytes).map_err(|error| {

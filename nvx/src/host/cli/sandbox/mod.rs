@@ -15,6 +15,8 @@
 //! choices, and ends a usage error with status 2. The `--mount-deny`, `--mount-allow`, and
 //! `--mount-write` options name paths of the `--mount` before them.
 
+mod capture;
+mod checkpoint;
 mod lifecycle;
 mod lock;
 mod options;
@@ -214,6 +216,12 @@ pub(super) fn restore_once(root: Option<&str>, options: Options, source: Source)
 fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Result {
     let operation = options.operation;
     check_workload_snapshot_options(&options)?;
+    if operation != SandboxOperation::Checkpoint && options.store_dir.is_some() {
+        return Err(Exit::error(
+            ErrorCode::Unsupported,
+            "--store-dir is only valid for sandbox checkpoint",
+        ));
+    }
     if !matches!(
         operation,
         SandboxOperation::Run | SandboxOperation::Provision
@@ -449,6 +457,18 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
         (SandboxOperation::Stop, _) => {
             lifecycle::stop(state_dir("stop")?, &artifacts, options.timeout)
         }
+        (SandboxOperation::Checkpoint, _) => checkpoint::run(
+            state_dir("checkpoint")?,
+            options.store_dir.as_deref().unwrap_or_default(),
+            options.snapshot_name.as_ref().ok_or_else(|| {
+                Exit::error(
+                    ErrorCode::ArgumentMissing,
+                    "sandbox checkpoint requires NAME",
+                )
+            })?,
+            &artifacts,
+            options.timeout,
+        ),
         (SandboxOperation::Deprovision, _) => {
             lifecycle::deprovision(state_dir("deprovision")?, &artifacts, options.timeout)
         }

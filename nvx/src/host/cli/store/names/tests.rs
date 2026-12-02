@@ -1,4 +1,29 @@
-use super::{is_random_staging, split_staging};
+use super::{CaptureEntry, is_random_staging, split_staging};
+
+#[test]
+fn capture_names_have_typed_fixed_or_generated_ownership() {
+    for (name, kind) in [
+        ("openvmm-capture", CaptureEntry::Openvmm),
+        ("capture", CaptureEntry::Finished),
+        (".openvmm-microvm-memory-Ab3xY9", CaptureEntry::Memory),
+        (".openvmm-capture.staging-123-0-0", CaptureEntry::Staging),
+    ] {
+        assert_eq!(CaptureEntry::named(name), Some(kind));
+    }
+    for name in [
+        ".openvmm-foreign",
+        ".openvmm-microvm-memory-",
+        ".openvmm-microvm-memory-abcdefg",
+        ".openvmm-microvm-memory-abc-ef",
+        ".openvmm-capture.staging-",
+        ".openvmm-capture.staging-1-2",
+        ".openvmm-capture.staging-0-0-0",
+        ".openvmm-capture.staging-01-0-0",
+        ".openvmm-capture.staging-1-0-0/foreign",
+    ] {
+        assert_eq!(CaptureEntry::named(name), None, "{name}");
+    }
+}
 
 #[test]
 fn random_staging_names_have_six_ascii_letters_or_digits_after_the_prefix() {

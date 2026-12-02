@@ -1,6 +1,7 @@
 //! The files that the sandbox commands keep in a state directory.
 
 use crate::host::cli::UUID4_HEX_LEN;
+use crate::host::snapshot::{WORKLOAD_CAPTURE_DIR, WORKLOAD_OUTPUT_DIR};
 use crate::host::{vm, vm_directory};
 
 #[cfg(test)]
@@ -62,6 +63,8 @@ pub(in crate::host::cli) enum StateFile {
     /// The activation record that the latest start of a restored sandbox handed its guest in its
     /// restore packet.
     ActivationRecord,
+    /// The checked capture output and its cleanup ownership for this launch.
+    CapturePlan,
 }
 
 impl StateFile {
@@ -82,7 +85,7 @@ impl StateFile {
     }
 
     /// Every file that the sandbox commands keep in a state directory.
-    pub(in crate::host::cli) const ALL: [Self; 9] = [
+    pub(in crate::host::cli) const ALL: [Self; 10] = [
         Self::Config,
         Self::Lock,
         Self::Journal,
@@ -92,6 +95,7 @@ impl StateFile {
         Self::Log,
         Self::Outcome,
         Self::ActivationRecord,
+        Self::CapturePlan,
     ];
 
     /// Returns the name of the file in the state directory.
@@ -106,6 +110,50 @@ impl StateFile {
             Self::Log => vm_directory::LOG,
             Self::Outcome => vm_directory::OUTCOME,
             Self::ActivationRecord => vm::ACTIVATION_RECORD,
+            Self::CapturePlan => "capture-plan.json",
+        }
+    }
+}
+
+/// Capture output names, owned only while a checked per-launch plan exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::host::cli) enum CaptureEntry {
+    Openvmm,
+    Finished,
+    Memory,
+    Staging,
+}
+
+impl CaptureEntry {
+    pub(in crate::host::cli) fn named(name: &str) -> Option<Self> {
+        match name {
+            WORKLOAD_CAPTURE_DIR => Some(Self::Openvmm),
+            WORKLOAD_OUTPUT_DIR => Some(Self::Finished),
+            _ if name
+                .strip_prefix(".openvmm-microvm-memory-")
+                .is_some_and(|suffix| {
+                    suffix.len() == RANDOM_STAGING_CHARS
+                        && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                }) =>
+            {
+                Some(Self::Memory)
+            }
+            _ if name
+                .strip_prefix(".openvmm-capture.staging-")
+                .is_some_and(|suffix| {
+                    let fields: Vec<_> = suffix.split('-').collect();
+                    fields.len() == 3
+                        && fields.iter().all(|field| {
+                            field
+                                .parse::<u64>()
+                                .is_ok_and(|value| value.to_string() == *field)
+                        })
+                        && fields[0] != "0"
+                }) =>
+            {
+                Some(Self::Staging)
+            }
+            _ => None,
         }
     }
 }

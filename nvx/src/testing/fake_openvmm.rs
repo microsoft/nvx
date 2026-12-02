@@ -1447,10 +1447,11 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         "--guest-shutdown-action",
     ];
     // The options that only the VMs of templates' captures take.
-    const CAPTURE_VALUED: [&str; 3] = [
+    const CAPTURE_VALUED: [&str; 4] = [
         "--snapshot-destination",
         "--snapshot-tier",
         "--snapshot-generation-id",
+        "--snapshot-scratch-restore-mode",
     ];
     // `nvx run` boots or restores its microVM without a lifecycle, and is no sandbox; a
     // capture boots its VM without a lifecycle, with sandbox block devices.
@@ -1493,6 +1494,9 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         }
     }
     let single = |name: &str| exactly_once(&values, name);
+    let live_capture = capture
+        && values.get("--snapshot-tier").map(Vec::as_slice) == Some(&["workload-start"][..]);
+    let cold_sandbox = cold_sandbox || live_capture;
     let expect = |name: &str, expected: &str| -> Result<(), String> {
         let value = single(name)?;
         if value == expected {
@@ -1516,7 +1520,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
     } else {
         None
     };
-    let lifecycle = if capture {
+    let lifecycle = if capture && !live_capture {
         if values.contains_key("--microvm-lifecycle") {
             return Err("a capture takes no --microvm-lifecycle".to_owned());
         }
@@ -1635,7 +1639,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         if !sandbox {
             return Err("a capture takes sandbox block devices".to_owned());
         }
-        Some(check_capture(&values, &anchor)?)
+        Some(check_capture(&values, &anchor, live_capture)?)
     } else {
         None
     };
@@ -1683,7 +1687,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
             values.get("--microvm-sandbox-block").into_iter().flatten(),
             ram_overlay_requested(&tokens)?,
         )?;
-        if capture {
+        if capture && !live_capture {
             // A template's VM boots the invariant configuration alone, without a tenant, with at
             // most the limit of its processors online at boot, which OpenVMM records in the
             // canonical form alone, and then the kernel tuning parameters that OpenVMM admits.
@@ -2133,6 +2137,7 @@ fn check_run_boot(
 fn check_capture(
     values: &BTreeMap<&str, Vec<&str>>,
     kernel: &Path,
+    live: bool,
 ) -> Result<CaptureOptions, String> {
     let bytes = |name: &str| {
         let value = exactly_once(values, name)?;
@@ -2151,8 +2156,9 @@ fn check_capture(
         );
     }
     let tier = exactly_once(values, "--snapshot-tier")?;
-    if tier != "platform" {
-        return Err(format!("--snapshot-tier must be platform, not {tier}"));
+    let expected = if live { "workload-start" } else { "platform" };
+    if tier != expected {
+        return Err(format!("--snapshot-tier must be {expected}, not {tier}"));
     }
     let generation = exactly_once(values, "--snapshot-generation-id")?;
     if generation.len() != 32

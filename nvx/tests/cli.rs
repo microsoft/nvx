@@ -2947,7 +2947,7 @@ fn usage_errors_print_the_one_line_usage_of_their_parser() {
     for (arguments, expected) in [
         (
             &["sandbox", "--workload-user", "0:0"][..],
-            "usage: nvx sandbox [{run,provision,start,exec,stop,deprovision}] [OPTIONS]\n\
+            "usage: nvx sandbox [{run,provision,start,exec,checkpoint,stop,deprovision}] [OPTIONS] [NAME]\n\
              nvx sandbox: error[argument-invalid]: argument --workload-user: --workload-user \
              UID must be between 1 and 4294967294\n",
         ),

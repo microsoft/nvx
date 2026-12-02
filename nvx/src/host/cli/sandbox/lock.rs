@@ -61,6 +61,11 @@ impl LifecycleLock {
                             )
                         })?;
                     }
+                    if lock.locked.runtime().map_err(error_with_cause)?.is_none()
+                        && lock.locked.journal().map_err(error_with_cause)?.is_none()
+                    {
+                        super::capture::cleanup(&lock.locked)?;
+                    }
                     return Ok(lock);
                 }
                 Err(error) => error,
@@ -102,6 +107,7 @@ impl LifecycleLock {
 
     /// Called only after exit proof, retaining the previous launch's log and outcome.
     pub(super) fn clear_runtime(&self) -> Result {
+        super::capture::cleanup(&self.locked)?;
         self.remove_files(&[
             StateFile::Capability,
             StateFile::Socket,
@@ -182,6 +188,7 @@ impl LifecycleLock {
                     "sandbox must be stopped before deprovision",
                 ));
             }
+            super::capture::cleanup(&self.locked)?;
         }
         let state_dir = self.state_dir.clone();
         let identity = platform::file_id(&state_dir).map_err(Exit::from_os_error)?;

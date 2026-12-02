@@ -30,9 +30,15 @@
 //!
 //! The configuration of a restored sandbox also records its [`Source`]: the name of its snapshot
 //! under `source_snapshot`, the absolute path of the snapshot's store under `source_store`, and
-//! the program and arguments of the workload that each restore runs under `workload`, which
+//! the program and arguments of the workload that each platform restore runs under
+//! `source_workload`, which
 //! [`Config::source`] reads back for `start` to restore the sandbox and for `deprovision` to
 //! remove its view of the snapshot. That of a sandbox that boots cold records none of them.
+//!
+//! The optional `workload` object records a workload-snapshot opt-in: tier, initial storage
+//! generation and the authoritative workload projection, including the hook and lower binding.
+//! All its fields are required. Launch-specific capture ownership belongs to `capture-plan.json`,
+//! never to configuration.
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -51,8 +57,8 @@ use crate::host::cli::output;
 use crate::host::cli::snapshots::Name as SnapshotName;
 use crate::host::cli::{Exit, Result, io_error, io_message, temporary_path};
 use crate::host::config::{
-    Boot, ConsoleAttachment, LayeredRoot, NetworkConfig, PROCESSOR_COUNTS, RootConfig, UpperConfig,
-    VmConfig, reject_container_path, reject_disk_path,
+    Boot, Capacity, CaptureConfig, ConsoleAttachment, DiskCapture, LayeredRoot, NetworkConfig,
+    PROCESSOR_COUNTS, RootConfig, UpperConfig, VmConfig, reject_container_path, reject_disk_path,
 };
 use crate::host::filesystem::{ExportPlan, Pins, PlannedExport, ReservedTargets};
 use crate::host::paths;
@@ -63,8 +69,8 @@ use crate::host::sandbox::mount::{HostQueries, check_distinct_export_roots, os_e
 use crate::host::sandbox::scratch::ScratchBinding;
 use crate::host::sandbox::{DEFAULT_ENTRYPOINT, has_kernel_separator, require_file};
 use crate::host::snapshot::{
-    CapturedNetworkPolicy, ScratchRestoreMode, SnapshotTier, StorageGenerationId,
-    WorkloadProjection, WorkloadRoot, WorkloadUpper,
+    CapturedNetworkPolicy, Invariants, ScratchRestoreMode, SnapshotTier, StorageGenerationId,
+    WorkloadArtifactId, WorkloadProjection, WorkloadRoot, WorkloadUpper,
 };
 use crate::net::is_valid_hostname;
 use crate::protocol::root::{Journal, OverlayMode, RAM_UPPER_CAPS, RootImage};
@@ -853,6 +859,52 @@ impl Config {
             .as_ref()
             .map(NetworkRecord::config)
             .transpose()?;
+        let capture = self
+            .workload
+            .as_ref()
+            .map(|workload| -> Result<_> {
+                let lower = workload
+                    .projection
+                    .lower
+                    .check()
+                    .map_err(super::error_with_cause)?;
+                let image = crate::host::sandbox::block_geometry(
+                    &lower,
+                    Path::new(&self.image.path),
+                    "bound lower",
+                )
+                .map_err(super::error_with_cause)?;
+                let scratch = self
+                    .scratch()
+                    .map(|path| {
+                        let file = crate::host::seal::open_read(&path)
+                            .map_err(|error| io_error(ErrorCode::Io, &error, &path))?;
+                        crate::host::sandbox::block_geometry(&file, &path, "live scratch")
+                            .map_err(super::error_with_cause)
+                    })
+                    .transpose()?;
+                let processors = u64::from(self.processors.unwrap_or(1));
+                Ok(CaptureConfig {
+                    disks: DiskCapture::Live {
+                        image,
+                        scratch,
+                        generation_id: workload.generation_id,
+                        artifact_id: WorkloadArtifactId::random()
+                            .map_err(super::error_with_cause)?,
+                        workload: Box::new(workload.projection.clone()),
+                    },
+                    processors: Capacity {
+                        boot: processors,
+                        capacity: processors,
+                    },
+                    memory: Capacity {
+                        boot: self.memory_mib,
+                        capacity: self.memory_mib,
+                    },
+                    invariants: Invariants::new(),
+                })
+            })
+            .transpose()?;
         Ok(VmConfig {
             processors: self.processors.unwrap_or(1),
             memory_mib: self.memory_mib,
@@ -875,7 +927,7 @@ impl Config {
             boot: Some(Boot {
                 command_line,
                 memory_capacity_mib: None,
-                capture: None,
+                capture,
             }),
         })
     }

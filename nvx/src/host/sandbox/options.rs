@@ -40,6 +40,8 @@ pub(crate) enum SandboxOperation {
     Start,
     /// `exec`: run a workload in a started sandbox.
     Exec,
+    /// `checkpoint`: publish a workload-start snapshot and end its source VM.
+    Checkpoint,
     /// `stop`: stop a started sandbox.
     Stop,
     /// `deprovision`: remove a sandbox's state directory.
@@ -54,6 +56,7 @@ impl SandboxOperation {
             Self::Provision => "provision",
             Self::Start => "start",
             Self::Exec => "exec",
+            Self::Checkpoint => "checkpoint",
             Self::Stop => "stop",
             Self::Deprovision => "deprovision",
         }

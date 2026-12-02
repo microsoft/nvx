@@ -8,6 +8,7 @@ use crate::host::cli::args::{Parser, Receiver, Spec, Syntax, choice, integer, in
 use crate::host::cli::cpu_profile;
 use crate::host::cli::network::{NativeRules, NetworkOptions};
 use crate::host::cli::run::processors;
+use crate::host::cli::snapshots::Name;
 use crate::host::cli::{Exit, Result};
 use crate::host::config::NetworkConfig;
 use crate::host::network::{
@@ -30,10 +31,11 @@ use crate::protocol::root::RootUpper;
 /// The usage and help of the parser.
 pub(in crate::host::cli) const SYNTAX: Syntax = Syntax {
     command: "sandbox",
-    arguments: "[{run,provision,start,exec,stop,deprovision}] [OPTIONS]",
+    arguments: "[{run,provision,start,exec,checkpoint,stop,deprovision}] [OPTIONS] [NAME]",
     help: "\
 positional arguments:
-  {run,provision,start,exec,stop,deprovision}
+  {run,provision,start,exec,checkpoint,stop,deprovision}
+  NAME                  the destination name for checkpoint
 
 options:
   -h, --help            show this help message and exit
@@ -52,6 +54,8 @@ options:
                         percent of guest memory (default: 50); requires
                         --upper ram
   --state-dir STATE_DIR
+  --store-dir STORE_DIR  checkpoint's named snapshot store; must share the
+                        state's filesystem; successful capture ends the VM
   --entrypoint ENTRYPOINT
   --arg SANDBOX_ARG
   --hostname HOSTNAME
@@ -143,7 +147,15 @@ options:
 };
 
 /// The operations, in the order in which usage messages list them.
-const OPERATIONS: [&str; 6] = ["run", "provision", "start", "exec", "stop", "deprovision"];
+const OPERATIONS: [&str; 7] = [
+    "run",
+    "provision",
+    "start",
+    "exec",
+    "checkpoint",
+    "stop",
+    "deprovision",
+];
 /// The choices of `--upper`, the names of the uppers.
 const UPPERS: [&str; 2] = [RootUpper::Scratch.as_str(), RootUpper::Ram.as_str()];
 /// The image formats that run and provision accept.
@@ -237,6 +249,10 @@ pub(crate) struct Options {
     pub(crate) ram_upper_percent: Option<u8>,
     /// `--state-dir`, as given.
     pub(crate) state_dir: Option<String>,
+    /// The named store of a checkpoint, not an inherited provisioning option.
+    pub(crate) store_dir: Option<String>,
+    /// A checkpoint's destination name.
+    pub(crate) snapshot_name: Option<Name>,
     /// `--entrypoint`.
     pub(crate) entrypoint: String,
     /// The `--arg` options.
@@ -300,6 +316,8 @@ impl Default for Options {
             upper: None,
             ram_upper_percent: None,
             state_dir: None,
+            store_dir: None,
+            snapshot_name: None,
             entrypoint: DEFAULT_ENTRYPOINT.to_owned(),
             args: Vec::new(),
             hostname: DEFAULT_HOSTNAME.to_owned(),
@@ -338,6 +356,7 @@ impl Receiver for Options {
                     "provision" => SandboxOperation::Provision,
                     "start" => SandboxOperation::Start,
                     "exec" => SandboxOperation::Exec,
+                    "checkpoint" => SandboxOperation::Checkpoint,
                     "stop" => SandboxOperation::Stop,
                     "deprovision" => SandboxOperation::Deprovision,
                     _ => SandboxOperation::Run,
@@ -364,6 +383,11 @@ impl Receiver for Options {
                     Some(integer(&text(), crate::protocol::root::RAM_UPPER_CAPS)?);
             }
             "--state-dir" => self.state_dir = Some(text()),
+            "--store-dir" => self.store_dir = Some(text()),
+            "NAME" => {
+                self.snapshot_name =
+                    Some(Name::try_from(text()).map_err(|error| error.to_string())?)
+            }
             "--entrypoint" => self.entrypoint = text(),
             "--arg" => self.args.push(text()),
             "--hostname" => self.hostname = text(),
@@ -416,11 +440,43 @@ impl Receiver for Options {
 /// Parses the arguments of `sandbox`, and returns the options and the arguments that the parser
 /// does not recognize.
 pub(in crate::host::cli) fn parse(arguments: &[String]) -> Result<(Options, Vec<String>)> {
+    let specs = parser_options();
     let mut options = Options::default();
-    let unrecognized = Parser::new(&OPTIONS, &[Spec::optional("sandbox_operation")])
+    let mut unrecognized = Parser::new(&specs, &[Spec::optional("sandbox_operation")])
         .parse(arguments, &mut options)
         .map_err(|stop| Exit::from_stop(stop, &SYNTAX))?;
+    if options.operation == SandboxOperation::Checkpoint {
+        options = Options::default();
+        unrecognized = Parser::new(&specs, &[Spec::one("sandbox_operation"), Spec::one("NAME")])
+            .parse(arguments, &mut options)
+            .map_err(|stop| Exit::from_stop(stop, &SYNTAX))?;
+        for (missing, name) in [
+            (
+                options.store_dir.as_ref().is_none_or(String::is_empty),
+                "--store-dir",
+            ),
+            (
+                options.state_dir.as_ref().is_none_or(String::is_empty),
+                "--state-dir",
+            ),
+        ] {
+            if missing {
+                return Err(Exit::usage(
+                    &SYNTAX,
+                    ErrorCode::ArgumentMissing,
+                    format!("{name} is required"),
+                ));
+            }
+        }
+    }
     Ok((options, unrecognized))
+}
+
+pub(in crate::host::cli) fn parser_options() -> Vec<Spec> {
+    OPTIONS
+        .into_iter()
+        .chain([Spec::one("--store-dir")])
+        .collect()
 }
 
 /// Returns `_hypervisor(selected)`: `auto` selects `whp` on Windows and `kvm` elsewhere.
