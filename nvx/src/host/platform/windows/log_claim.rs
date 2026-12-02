@@ -18,9 +18,11 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE,
     ERROR_SUCCESS, HANDLE, SetLastError,
 };
-#[cfg(feature = "cli")]
-use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+#[cfg(feature = "cli")]
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_MODE,
+};
 use windows_sys::Win32::System::JobObjects::{CreateJobObjectW, OpenJobObjectW};
 #[cfg(feature = "cli")]
 use windows_sys::Win32::System::JobObjects::{
@@ -373,29 +375,26 @@ pub(crate) fn log_claim_held(path: &Path, identity: (u64, u64)) -> io::Result<bo
         return Ok(processes > 0);
     }
     drop(log);
-    match open_unshared(path)? {
+    match probe_log(path, 0)? {
         Some(file) if opened_file_identity(&file)? == identity => Ok(false),
         Some(_) => Err(replaced()),
         None => Ok(true),
     }
 }
 
-/// Returns whether no process holds the log at `path` open any longer: whether an open of the
-/// log that shares nothing succeeds, rather than failing with a sharing violation, as it does
-/// while a VMM, which holds its log as its standard output and error until it exits, or the
-/// caller of its launch, if it keeps a handle of the log, still runs. The open follows no link.
+/// Returns whether neither the run nor its VMM holds the log at `path` for reading or writing.
+/// The probe shares deletion so it cannot block the run from unlinking its own log after exit.
 #[cfg(feature = "cli")]
 pub(crate) fn log_released(path: &Path) -> io::Result<bool> {
-    Ok(open_unshared(path)?.is_some())
+    Ok(probe_log(path, FILE_SHARE_DELETE)?.is_some())
 }
 
-/// Opens the log at `path` for reading, sharing nothing and following no link: returns `None`
-/// when the open fails with a sharing violation, as it does while any process holds the log open.
+/// Opens the log for reading without following links. Returns `None` on a sharing violation.
 #[cfg(feature = "cli")]
-fn open_unshared(path: &Path) -> io::Result<Option<fs::File>> {
+fn probe_log(path: &Path, share: FILE_SHARE_MODE) -> io::Result<Option<fs::File>> {
     match OpenOptions::new()
         .read(true)
-        .share_mode(0)
+        .share_mode(share)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
     {
