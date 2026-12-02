@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::args::{Parser, Receiver, Spec, Syntax, choice};
+use super::args::{Parser, Receiver, Spec, Syntax};
 use super::deadline::Deadline;
 use super::sandbox::{self, Source};
 use super::session::{ExecRequest, Session};
@@ -54,6 +54,8 @@ options:
 
 /// The name by which usage errors refer to the operation of the snapshot command.
 const OPERATION: &str = "snapshot_operation";
+/// The operations, in the order in which usage messages list them.
+const OPERATIONS: [&str; 2] = ["capture", "restore"];
 
 /// The parser of the restore command.
 const RESTORE_SYNTAX: Syntax = Syntax {
@@ -159,13 +161,15 @@ pub(super) fn parse(arguments: &[String]) -> Result<(Command, Vec<String>)> {
     let (index, mut extras) = Parser::new(&[], &[Spec::one(OPERATION)])
         .split_command(arguments, &mut |_: &'static str, _: Option<&str>| Ok(()))
         .map_err(|stop| Exit::from_stop(stop, &SYNTAX))?;
-    let operation = choice(&arguments[index], &["capture", "restore"]).map_err(|message| {
-        Exit::usage(
+    let operation = arguments[index].as_str();
+    if !OPERATIONS.contains(&operation) {
+        return Err(Exit::invalid_choice(
             &SYNTAX,
-            ErrorCode::ArgumentInvalid,
-            format!("argument {OPERATION}: {message}"),
-        )
-    })?;
+            OPERATION,
+            operation,
+            &OPERATIONS,
+        ));
+    }
     let arguments = &arguments[index + 1..];
     if operation == "capture" {
         let (options, unrecognized) = capture::parse(arguments)?;

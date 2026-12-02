@@ -206,6 +206,17 @@ impl Exit {
         }
     }
 
+    /// Returns the usage error of the parser of `syntax` for `value` of its positional `name`,
+    /// which is not one of `choices`: `argument NAME: invalid choice: ...`, as
+    /// [`args::invalid_choice`] words the choice, with the code [`ErrorCode::ArgumentInvalid`].
+    fn invalid_choice(syntax: &Syntax, name: &str, value: &str, choices: &[&str]) -> Self {
+        Self::usage(
+            syntax,
+            ErrorCode::ArgumentInvalid,
+            format!("argument {name}: {}", args::invalid_choice(value, choices)),
+        )
+    }
+
     /// Returns the end of a parse that `stop` ended, for the parser of `syntax`.
     fn from_stop(stop: Stop, syntax: &Syntax) -> Self {
         match stop {
@@ -448,15 +459,7 @@ fn run(arguments: &[OsString]) -> Result {
             let (command, unrecognized) = snapshots::parse(rest)?;
             (Command::Snapshot(command), unrecognized)
         }
-        other => {
-            return Err(usage(
-                ErrorCode::ArgumentInvalid,
-                format!(
-                    "argument command: {}",
-                    args::invalid_choice(other, &COMMANDS)
-                ),
-            ));
-        }
+        other => return Err(Exit::invalid_choice(&SYNTAX, "command", other, &COMMANDS)),
     };
     extras.extend(unrecognized);
     if !extras.is_empty() {
