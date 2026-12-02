@@ -13,10 +13,10 @@ use crate::host::config::{DiskCapture, NicConfig};
 use crate::host::process::{BootId, Opened, Process, ProcessRef};
 use crate::host::runtime::Hypervisor;
 use crate::host::snapshot::MANIFEST_NAME;
-use crate::host::snapshot::Snapshot;
 use crate::host::snapshot::tests::{
     ManifestSpec, PLATFORM_ARTIFACTS as SNAPSHOT_ARTIFACTS, SnapshotFixture, context,
 };
+use crate::host::snapshot::{Snapshot, SnapshotTier, WORKLOAD_CAPTURE_DIR};
 use crate::host::vm::create_private_dir;
 
 /// A producer kept alive through its stdin until its parent records its real identity.
@@ -94,6 +94,27 @@ impl Fixture {
         fixture
     }
 
+    /// Models the live launch's distinct direct-child OpenVMM output.
+    fn live(ram: bool) -> Self {
+        let (snapshot, context) = SnapshotFixture::workload(ram);
+        for name in [KEY_FILE, DESCRIPTION_FILE] {
+            fs::remove_file(snapshot.dir.join(name)).unwrap();
+        }
+        fs::rename(
+            snapshot.dir.join(OPENVMM_DIR),
+            snapshot.dir.join(WORKLOAD_CAPTURE_DIR),
+        )
+        .unwrap();
+        let dir = VmDir::open(&snapshot.dir).unwrap();
+        let fixture = Self {
+            _snapshot: snapshot,
+            dir,
+            context,
+        };
+        fixture.outcome("capture", "success", 0);
+        fixture
+    }
+
     /// Writes OpenVMM's capture outcome without any launch state.
     fn outcome(&self, operation: &str, category: &str, status: i64) {
         write_private(
@@ -125,6 +146,137 @@ impl Fixture {
         assert!(!self.dir.path().join(KEY_FILE).exists());
         assert!(!self.dir.path().join(DESCRIPTION_FILE).exists());
     }
+}
+
+#[test]
+fn finish_live_capture_checks_its_own_output_and_original_vm_outcome() {
+    let proof = exited();
+    for ram in [true, false] {
+        let fixture = Fixture::live(ram);
+        let source = fixture.dir.path().join(WORKLOAD_CAPTURE_DIR);
+        let output = fixture.dir.path().join(WORKLOAD_OUTPUT_DIR);
+        let restore_view = fixture.dir.path().join(OPENVMM_DIR);
+        create_private_dir(&restore_view).unwrap();
+        write_private(&restore_view.join("source-only"), b"keep source view").unwrap();
+        write_private(&fixture.dir.path().join("openvmm.log"), b"keep log").unwrap();
+        let fake_outcome = source.join(OUTCOME);
+        write_private(
+            &fake_outcome,
+            br#"{"outcome":{"operation":"capture","category":"success","status_code":0}}"#,
+        )
+        .unwrap();
+        for (operation, category, status) in [
+            ("restore", "success", 0),
+            ("capture", "failed", 0),
+            ("capture", "success", 1),
+        ] {
+            fixture.outcome(operation, category, status);
+            let error =
+                finish_workload_capture(&fixture.dir, &fixture.context, &proof).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Exited);
+            assert!(source.is_dir());
+            assert!(!output.exists());
+        }
+        fs::remove_file(fake_outcome).unwrap();
+        fixture.outcome("capture", "success", 0);
+        let captured = finish_workload_capture(&fixture.dir, &fixture.context, &proof).unwrap();
+        let opened = Snapshot::open(&output).unwrap();
+        assert_eq!(opened.key(), &captured.key);
+        assert_eq!(opened.key().tier(), SnapshotTier::WorkloadStart);
+        assert_eq!(output.join(OPENVMM_DIR).join("scratch.img").exists(), !ram);
+        assert!(!source.exists());
+        assert_eq!(
+            fs::read(restore_view.join("source-only")).unwrap(),
+            b"keep source view"
+        );
+        assert_eq!(
+            fs::read(fixture.dir.path().join("openvmm.log")).unwrap(),
+            b"keep log"
+        );
+        assert!(fixture.dir.path().join(OUTCOME).is_file());
+        assert!(!output.join(OUTCOME).exists());
+        let retried = finish_workload_capture(&fixture.dir, &fixture.context, &proof).unwrap();
+        assert_eq!(retried.key, captured.key);
+    }
+}
+
+#[test]
+fn finish_live_capture_refuses_artifact_context_binding_and_output_failures_without_moving() {
+    let proof = exited();
+    for change in 0..4 {
+        let mut fixture = Fixture::live(false);
+        let source = fixture.dir.path().join(WORKLOAD_CAPTURE_DIR);
+        let output = fixture.dir.path().join(WORKLOAD_OUTPUT_DIR);
+        match change {
+            0 => fs::remove_file(source.join("scratch.img")).unwrap(),
+            1 => {
+                let DiskCapture::Live { generation_id, .. } = &mut fixture.context.capture.disks
+                else {
+                    unreachable!()
+                };
+                *generation_id = super::super::StorageGenerationId::from_bytes([9; 16]).unwrap();
+            }
+            2 => {
+                let DiskCapture::Live { workload, .. } = &fixture.context.capture.disks else {
+                    unreachable!()
+                };
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&workload.lower.path)
+                    .unwrap()
+                    .set_len(512)
+                    .unwrap();
+            }
+            _ => {
+                create_private_dir(&output).unwrap();
+                write_private(&output.join("foreign"), b"keep").unwrap();
+            }
+        }
+        assert!(finish_workload_capture(&fixture.dir, &fixture.context, &proof).is_err());
+        assert!(source.exists());
+        if change == 3 {
+            assert_eq!(fs::read(output.join("foreign")).unwrap(), b"keep");
+        } else {
+            assert!(!output.exists());
+        }
+    }
+    let platform = Fixture::new();
+    assert_eq!(
+        finish_workload_capture(&platform.dir, &platform.context, &proof)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    let live = Fixture::live(true);
+    assert_eq!(
+        live.finish(&proof).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn finish_live_capture_refuses_shared_scratch_and_linked_output_directories() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let proof = exited();
+    let fixture = Fixture::live(false);
+    let source = fixture.dir.path().join(WORKLOAD_CAPTURE_DIR);
+    fs::set_permissions(
+        source.join("scratch.img"),
+        fs::Permissions::from_mode(0o640),
+    )
+    .unwrap();
+    assert!(finish_workload_capture(&fixture.dir, &fixture.context, &proof).is_err());
+    assert!(source.exists());
+    assert!(!fixture.dir.path().join(WORKLOAD_OUTPUT_DIR).exists());
+    let fixture = Fixture::live(true);
+    let source = fixture.dir.path().join(WORKLOAD_CAPTURE_DIR);
+    let saved = fixture.dir.path().join("saved-output");
+    fs::rename(&source, &saved).unwrap();
+    symlink(&saved, &source).unwrap();
+    assert!(finish_workload_capture(&fixture.dir, &fixture.context, &proof).is_err());
+    assert!(saved.join(MANIFEST_NAME).is_file());
+    assert!(!fixture.dir.path().join(WORKLOAD_OUTPUT_DIR).exists());
 }
 
 #[test]

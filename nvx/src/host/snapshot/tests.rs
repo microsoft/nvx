@@ -1315,23 +1315,28 @@ fn ram_inventory_refuses_scratch_and_claims() {
 
 #[test]
 fn workload_open_refuses_instance_claim_views() {
-    let (fixture, _) = SnapshotFixture::workload(true);
-    let mut spec = fixture.spec.clone();
-    spec.tier = "instance-checkpoint".to_owned();
-    spec.restore_policy = "resume".to_owned();
-    spec.contract().command_line = spec
-        .contract()
-        .command_line
-        .replace("workload-start", "instance-checkpoint");
-    crate::host::platform::write_private(
-        &fixture.dir.join(OPENVMM_DIR).join(MANIFEST_NAME),
-        &spec.encode(),
-    )
-    .unwrap();
-    let error = Snapshot::open(&fixture.dir).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::Unsupported);
-    assert!(error.message().contains("store-level claim transfer"));
-    assert!(!fixture.dir.join(OPENVMM_DIR).join("resume.claim").exists());
+    for ram in [true, false] {
+        let (fixture, _) = SnapshotFixture::workload(ram);
+        let mut spec = fixture.spec.clone();
+        spec.tier = "instance-checkpoint".to_owned();
+        spec.restore_policy = "resume".to_owned();
+        spec.contract().command_line = spec
+            .contract()
+            .command_line
+            .replace("workload-start", "instance-checkpoint");
+        if !ram {
+            spec.contract().blocks[1].restore_mode = "direct-claimed".to_owned();
+        }
+        crate::host::platform::write_private(
+            &fixture.dir.join(OPENVMM_DIR).join(MANIFEST_NAME),
+            &spec.encode(),
+        )
+        .unwrap();
+        let error = Snapshot::open(&fixture.dir).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert!(error.message().contains("store-level claim transfer"));
+        assert!(!fixture.dir.join(OPENVMM_DIR).join("resume.claim").exists());
+    }
 }
 
 #[test]

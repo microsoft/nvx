@@ -1,4 +1,4 @@
-//! The manifest of a snapshot: a template's capture, which [`SnapshotManifest::read`] reads.
+//! The strict tiered manifest of a snapshot, which [`SnapshotManifest::read`] reads.
 //!
 //! OpenVMM writes `manifest.bin` into the directory of a snapshot that it publishes: one message
 //! of the protobuf wire format, as its `mesh` encodes `openvmm.snapshot.SnapshotManifest`, of at
@@ -324,7 +324,7 @@ pub(super) struct Memory {
     pub(super) boot: u64,
     /// The RAM capacity, in bytes.
     pub(super) capacity: u64,
-    /// The size of the blocks in which a restore expands RAM, in bytes.
+    /// The expansion block size, or 1 for a non-expanding workload contract.
     pub(super) block_size: u64,
     /// The ranges of the RAM at boot, in the order in which the memory file holds them.
     pub(super) ranges: Vec<MemoryRange>,
@@ -732,22 +732,33 @@ impl SnapshotManifest {
     /// [`parse`](Self::parse) does.
     pub fn read(snapshot: &Path) -> Result<Self> {
         let (bytes, description) = read_manifest(snapshot)?;
-        Self::parse_described(&bytes, &description)
+        Self::parse_described(&bytes, &description, false)
     }
 
-    /// Parses and checks the bytes of a template's manifest.
+    /// Reads a clone input, refusing a resume tier before interpreting its materialization.
+    pub(in crate::host) fn read_clone(snapshot: &Path) -> Result<Self> {
+        let (bytes, description) = read_manifest(snapshot)?;
+        Self::parse_described(&bytes, &description, true)
+    }
+
+    /// Parses and checks the bytes of a supported tiered manifest.
     ///
     /// Fails with [`ErrorKind::Io`](crate::ErrorKind::Io) for a manifest of another version of the
     /// snapshot format, machine ABI, boot layout, or time ABI than this build reads, for more than
     /// [`MAX_MANIFEST_LEN`] bytes, bytes that are not such a manifest, and a manifest that is not a
     /// template's, as [`SnapshotManifest`] describes.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        Self::parse_described(bytes, "the snapshot manifest")
+        Self::parse_described(bytes, "the snapshot manifest", false)
     }
 
     /// Implements [`parse`](Self::parse), with messages that call the manifest `description`.
-    fn parse_described(bytes: &[u8], description: &str) -> Result<Self> {
+    fn parse_described(bytes: &[u8], description: &str, clone_only: bool) -> Result<Self> {
         let raw = decode_described(bytes, description, CAPTURE_TEMPLATE)?;
+        if clone_only && raw.tier == SnapshotTier::InstanceCheckpoint.as_str() {
+            return Err(Error::unsupported(
+                "instance-checkpoint snapshots require store-level claim transfer and are not supported",
+            ));
+        }
         Self::from_raw(raw).map_err(|problem| problem.into_error(description, CAPTURE_TEMPLATE))
     }
 
@@ -882,9 +893,9 @@ impl SnapshotManifest {
         };
         let attachments = std::mem::take(&mut contract.attachments);
         if tier != SnapshotTier::Platform
-            && attachments
-                .iter()
-                .any(|attachment| attachment.stable_id.starts_with("fs:"))
+            && attachments.iter().any(|attachment| {
+                attachment.is_filesystem || attachment.stable_id.starts_with("fs:")
+            })
         {
             return Err(invalid("workload snapshots do not support host shares"));
         }
@@ -914,6 +925,8 @@ pub(crate) struct Attachment {
     pub(crate) stable_id: String,
     /// How a restore reconnects it, such as `require-inherited-attachment`.
     pub(crate) reconnect_policy: String,
+    /// Whether this is an attached host filesystem rather than the dormant device slot.
+    pub(crate) is_filesystem: bool,
 }
 
 /// What a template's capture mends of a manifest of a format that this build does not read.
@@ -1710,6 +1723,16 @@ fn check_blocks(
             ["nvx_overlay_upper=ramfs"] => true,
             _ => return Err(invalid("requires exactly one canonical RAM upper token")),
         };
+        if ram
+            && command_line.split_ascii_whitespace().any(|token| {
+                token
+                    .split('=')
+                    .next()
+                    .is_some_and(|name| name.replace('-', "_") == "nvx_scratch")
+            })
+        {
+            return Err(invalid("a RAM upper must have no scratch token"));
+        }
         let generation = |block: &RawBlock| -> Result<StorageGenerationId, Problem> {
             if block.identity_kind != "generation" {
                 return Err(invalid(

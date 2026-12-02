@@ -6,6 +6,7 @@
 //!
 //! [`finish_capture`] validates an exited capture and writes its key and informational
 //! description without publishing or removing any VM-directory entry.
+//! [`finish_workload_capture`] checks and relocates an exited live capture's distinct output.
 //!
 //! [`SnapshotKey`] derives a compatibility key from a capture's context and manifest.
 //! [`SnapshotManifest::read`] reads the manifest that OpenVMM wrote, and
@@ -15,8 +16,9 @@
 //! # Canonical encoding
 //!
 //! A key has one canonical encoding, which [`SnapshotKey::to_bytes`] writes. Its [`KeyIdentity`]
-//! digests its compatibility prefix, excluding the appended capture-time anchors and identities,
-//! with SHA-256 after a domain of its own. The encoding starts with its version, and each value in
+//! digests its compatibility projection, excluding capture-time anchors and identities, and the
+//! workload section beyond tier and policy, with SHA-256 after a domain of its own.
+//! The encoding starts with its version, and each value in
 //! it has exactly one encoding:
 //!
 //! - An integer is its fixed number of little-endian bytes: one for a `u8`, two for a `u16`, four
@@ -60,7 +62,9 @@ use crate::net::Ipv4Cidr;
 use crate::{Error, Result};
 
 pub(super) use self::capture::check_snapshot;
-pub use self::capture::{CapturedSnapshot, finish_capture};
+pub use self::capture::{
+    CapturedSnapshot, WORKLOAD_OUTPUT_DIR, finish_capture, finish_workload_capture,
+};
 pub use self::eligibility::{Downtime, DowntimeSource, Eligibility, HostTime, MAX_DOWNTIME_NS};
 pub use self::key::{Invariants, KeyIdentity, SnapshotKey};
 pub use self::manifest::{
@@ -89,7 +93,7 @@ pub const OPENVMM_DIR: &str = "openvmm";
 /// A live capture's OpenVMM output, directly beneath its VM directory.
 pub const WORKLOAD_CAPTURE_DIR: &str = "openvmm-capture";
 
-/// The checked configuration and effective devices of a blockless platform capture.
+/// The checked configuration, effective devices and bindings of a capture.
 ///
 /// [`crate::host::vm::Prepared::capture_context`] returns it after verifying the actual sparse
 /// disk geometries. Callers choose whether and how to persist it; creation writes no context,
@@ -134,7 +138,8 @@ impl Snapshot {
     ///
     /// `dir` must be a private directory containing exactly [`KEY_FILE`], [`DESCRIPTION_FILE`]
     /// and [`OPENVMM_DIR`]. The latter must be a private directory containing exactly
-    /// [`MANIFEST_NAME`], `memory.bin` and `state.bin`. Every file must be regular, not a link or
+    /// [`MANIFEST_NAME`], `memory.bin` and `state.bin`, plus `scratch.img` only for paired workload
+    /// scratch. Every file must be regular, not a symbolic link or
     /// reparse point, and private to its owner. The manifest is read by
     /// [`SnapshotManifest::read`], its artifact lengths must match, and the bounded canonical
     /// key must be consistent with it. The description is required but its contents are never
@@ -228,7 +233,7 @@ impl Snapshot {
 
     /// Checks whether this snapshot can restore `config` under `runtime` at `now`.
     ///
-    /// Requires a layered root, processors from the effective boot count to capacity in
+    /// A platform restore requires a layered root, processors from the effective boot count to capacity in
     /// counts of 1, 2, 4 or 8, and memory from boot to capacity in multiples of 128 MiB.
     /// An encoded boot processor count of zero means the entire capacity is already online.
     /// The image must fit the placeholder with the same logical and physical block sizes;
@@ -243,6 +248,12 @@ impl Snapshot {
     /// The runtime must use the captured backend and CPU profile, and have the same runtime
     /// identity. An omitted profile or `auto` names the captured profile; `host` also names it
     /// when that profile is host-derived.
+    ///
+    /// A workload restore instead requires exact captured resources, the same metadata-bound
+    /// lower and geometry, root, upper, hostname, generated machine ID and original resolved
+    /// egress policy. It takes no Boot, host shares, activation or policy overrides.
+    /// [`UpperConfig::PairedSnapshot`] names no external scratch and is valid only for a paired
+    /// workload contract; a RAM upper has no scratch. Instance checkpoints are refused on open.
     ///
     /// Reads only the requested image and scratch metadata, never the snapshot entries again.
     /// The caller keeps the snapshot private and immutable, as [`open`](Self::open) requires.
@@ -348,10 +359,12 @@ impl Snapshot {
         }
         if let UpperConfig::Scratch { path, .. } = &root.upper {
             let scratch = restore_geometry(path, "scratch")?;
-            if Some(scratch) != self.key.scratch() {
+            let captured = self.key.scratch().ok_or_else(|| {
+                Error::io("a platform snapshot requires dormant scratch geometry")
+            })?;
+            if scratch != captured {
                 return Err(Error::unsupported(format!(
-                    "snapshot scratch geometry {scratch:?} differs from the dormant scratch's {:?}",
-                    self.key.scratch()
+                    "snapshot scratch geometry {scratch:?} differs from the dormant scratch's {captured:?}",
                 )));
             }
         }

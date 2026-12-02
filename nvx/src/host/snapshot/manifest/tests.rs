@@ -662,6 +662,11 @@ fn workload_ram_upper_requires_one_bound_distro_and_one_ram_token() {
                 .push_str(" nvx-overlay-upper=ramfs")
         },
         |spec| {
+            spec.contract()
+                .command_line
+                .push_str(" nvx_scratch=0xd0006000,ext4")
+        },
+        |spec| {
             spec.contract().command_line = spec
                 .contract()
                 .command_line
@@ -746,6 +751,7 @@ fn workload_tier_policy_sections_and_artifact_mismatches_are_refused() {
         },
         |spec| spec.contract().filesystem = Some(Vec::new()),
         |spec| spec.contract().attachments[0].stable_id = "fs:microvm0".to_owned(),
+        |spec| spec.contract().attachments[0].kind = "virtio-fs".to_owned(),
     ];
     for change in changes {
         let mut changed = spec.clone();
@@ -1073,6 +1079,7 @@ fn attachment(stable_id: &str, policy: &str) -> Attachment {
     Attachment {
         stable_id: stable_id.to_owned(),
         reconnect_policy: policy.to_owned(),
+        is_filesystem: false,
     }
 }
 

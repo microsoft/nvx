@@ -141,7 +141,8 @@ pub(super) fn decode_attachment(data: &[u8], index: usize) -> Result<Attachment,
         match field.number {
             1 => attachment.stable_id = field.text().map_err(&wire)?.to_owned(),
             4 => attachment.reconnect_policy = field.text().map_err(&wire)?.to_owned(),
-            2 | 5 => {
+            2 => attachment.is_filesystem = field.text().map_err(&wire)? == "virtio-fs",
+            5 => {
                 field.text().map_err(&wire)?;
             }
             3 => {

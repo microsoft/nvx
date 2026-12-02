@@ -9,9 +9,10 @@ use serde_json::json;
 
 use super::{
     CaptureContext, DESCRIPTION_FILE, KEY_FILE, OPENVMM_DIR, SnapshotKey, SnapshotManifest,
-    SnapshotTier, check_openvmm,
+    check_openvmm,
 };
 use crate::hex::hex;
+use crate::host::config::DiskCapture;
 use crate::host::platform::{self, open_regular, read_at_most, sync_dir, write_private};
 use crate::host::process::Exited;
 use crate::host::vm_directory::{OUTCOME, VmDir};
@@ -19,6 +20,8 @@ use crate::{Error, ErrorKind, Result};
 
 /// Longest outcome report of a capture's VM that the capture reads, in bytes.
 const MAX_REPORT_LEN: u64 = 1024 * 1024;
+/// The finished workload artifact directory beneath its exited VM's directory.
+pub const WORKLOAD_OUTPUT_DIR: &str = "capture";
 
 /// The metadata of a finished capture, whose files the caller may now publish.
 #[derive(Debug)]
@@ -58,10 +61,25 @@ pub fn finish_capture(
     context: &CaptureContext,
     _exited: &Exited,
 ) -> Result<CapturedSnapshot> {
+    if !matches!(context.capture.disks, DiskCapture::Fresh { .. }) {
+        return Err(Error::unsupported(
+            "finish a live capture with finish_workload_capture",
+        ));
+    }
     VmDir::open(dir.path())?;
     check_exit(&dir.path().join(OUTCOME))?;
     let manifest = check_openvmm(&dir.path().join(OPENVMM_DIR))?;
     let key = SnapshotKey::from_capture(context, &manifest)?;
+    write_metadata(dir.path(), context, manifest, key)
+}
+
+/// Writes metadata only after the outcome, manifest, artifacts and context have been checked.
+fn write_metadata(
+    dir: &Path,
+    context: &CaptureContext,
+    manifest: SnapshotManifest,
+    key: SnapshotKey,
+) -> Result<CapturedSnapshot> {
     let time = manifest.time();
     let description = json!({
         "key": key.identity().to_string(),
@@ -92,10 +110,113 @@ pub fn finish_capture(
     let description = serde_json::to_vec_pretty(&description).map_err(|error| {
         Error::other("cannot encode the snapshot description").with_source(error)
     })?;
-    write_private(&dir.path().join(KEY_FILE), &key.to_bytes())?;
-    write_private(&dir.path().join(DESCRIPTION_FILE), &description)?;
-    sync_dir(dir.path())?;
+    write_private(&dir.join(KEY_FILE), &key.to_bytes())?;
+    write_private(&dir.join(DESCRIPTION_FILE), &description)?;
+    sync_dir(dir)?;
     Ok(CapturedSnapshot { key })
+}
+
+/// Finishes a live workload capture after proof that its producing VM has exited.
+///
+/// The caller associates `exited`, `dir` and the checked launch `context`, as for
+/// [`finish_capture`]. The original VM's `outcome.json` must report operation `capture`,
+/// category `success` and status 0. Neither a disconnect nor a successful exit alone suffices.
+///
+/// Validates the real lower binding from metadata and OpenVMM's private, manifest-derived
+/// inventory at `VM/openvmm-capture`, then moves it to `VM/capture/openvmm` and writes the key and
+/// informational description in `VM/capture`. The restore view `VM/openvmm` and every log,
+/// endpoint and outcome remain untouched. Publishes nothing to a store.
+///
+/// A pre-existing output is refused while the original source exists. After a successful move,
+/// a failed metadata write may be retried against the same owned output, proof and context.
+/// The caller keeps all directories private and immutable throughout finishing.
+///
+/// Fails with [`ErrorKind::Exited`] for an absent or unsuccessful original outcome, with
+/// [`ErrorKind::Unsupported`] for a non-live context, and otherwise as the strict snapshot,
+/// binding, context and filesystem checks do.
+pub fn finish_workload_capture(
+    dir: &VmDir,
+    context: &CaptureContext,
+    _exited: &Exited,
+) -> Result<CapturedSnapshot> {
+    let DiskCapture::Live { workload, .. } = &context.capture.disks else {
+        return Err(Error::unsupported(
+            "a workload capture requires a live capture context",
+        ));
+    };
+    context.capture.check()?;
+    VmDir::open(dir.path())?;
+    check_exit(&dir.path().join(OUTCOME))?;
+    let _lower = workload.lower.check()?;
+    let source = dir.path().join(super::WORKLOAD_CAPTURE_DIR);
+    let output = dir.path().join(WORKLOAD_OUTPUT_DIR);
+    let target = output.join(OPENVMM_DIR);
+    let source_exists = match fs::symlink_metadata(&source) {
+        Ok(_) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(super::entry_error(&source, error)),
+    };
+    let path = if source_exists {
+        match fs::symlink_metadata(&output) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(super::entry_error(&output, error)),
+            Ok(_) => {
+                return Err(Error::io(
+                    "the owned workload capture output already exists",
+                ));
+            }
+        }
+        &source
+    } else {
+        check_owned_output(&output)?;
+        &target
+    };
+    let manifest = check_openvmm(path)?;
+    let key = SnapshotKey::from_capture(context, &manifest)?;
+    if source_exists {
+        crate::host::vm_directory::create_private_dir(&output)?;
+        if let Err(error) = fs::rename(&source, &target) {
+            let cleanup = fs::remove_dir(&output).err();
+            return Err(Error::io(format!(
+                "cannot move workload capture {} to {}; empty-output cleanup: {cleanup:?}",
+                source.display(),
+                target.display()
+            ))
+            .with_source(error));
+        }
+        sync_dir(&output)?;
+        sync_dir(dir.path())?;
+    }
+    check_owned_output(&output)?;
+    write_metadata(&output, context, manifest, key)
+}
+
+/// Checks only fixed owned output names, never treating a mutable manifest as path authority.
+fn check_owned_output(path: &Path) -> Result<()> {
+    if let Some(problem) =
+        platform::check_snapshot_dir(path).map_err(|error| super::entry_error(path, error))?
+    {
+        return Err(Error::io(format!(
+            "the workload capture output {} {problem}",
+            path.display()
+        )));
+    }
+    for entry in fs::read_dir(path).map_err(|error| super::entry_error(path, error))? {
+        let entry = entry.map_err(|error| super::entry_error(path, error))?;
+        let name = entry.file_name();
+        match name.to_str() {
+            Some(OPENVMM_DIR) => {}
+            Some(KEY_FILE | DESCRIPTION_FILE) => {
+                super::check_file(&entry.path())?;
+            }
+            _ => {
+                return Err(Error::io(format!(
+                    "the workload capture output holds foreign entry {name:?}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The outcome report of a VM, as OpenVMM writes it, of which a capture reads the outcome.
@@ -160,7 +281,7 @@ pub(in crate::host) fn check_snapshot(snapshot: &Path) -> Result<SnapshotManifes
             snapshot.display()
         )));
     }
-    let manifest = SnapshotManifest::read(snapshot).map_err(|error| {
+    let manifest = SnapshotManifest::read_clone(snapshot).map_err(|error| {
         if error.kind() != ErrorKind::NotFound {
             return error;
         }
@@ -171,11 +292,6 @@ pub(in crate::host) fn check_snapshot(snapshot: &Path) -> Result<SnapshotManifes
             None => error,
         }
     })?;
-    if manifest.tier() == SnapshotTier::InstanceCheckpoint {
-        return Err(Error::unsupported(
-            "instance-checkpoint snapshots require store-level claim transfer and are not supported",
-        ));
-    }
     let mut names = fs::read_dir(snapshot)
         .and_then(|entries| {
             entries
