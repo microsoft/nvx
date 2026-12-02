@@ -6023,6 +6023,119 @@ class WorkloadSnapshotScenarioTests(unittest.TestCase):
             ):
                 self._run_upper(upper, fault=fault)
 
+    def test_runtime_hook_refuses_membership_in_the_workload_cgroup(self):
+        shell = _posix_shell()
+        if shell is None:
+            self.skipTest("POSIX shell is unavailable")
+        source = microvm_tests._read_script("workload-upper-snapshot.sh.in")
+        hook = source.split("<<'NVX_HOOK'\n", 1)[1].split("\nNVX_HOOK\n", 1)[0]
+        for original, replacement in (
+            ("state=/run/nvx/upper-fixture", 'state="$root/state"'),
+            ("cg=/sys/fs/cgroup/container", 'cg="$root/cgroup"'),
+            ("/run/nvx/container.pid", '"$root/container.pid"'),
+            ("/proc/self/cgroup", '"$root/self.cgroup"'),
+        ):
+            hook = hook.replace(original, replacement)
+        for inside in (False, True):
+            with (
+                self.subTest(inside=inside),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary)
+                (root / "state" / "io").mkdir(parents=True)
+                (root / "cgroup").mkdir()
+                (root / "container.pid").write_text("101\n", encoding="ascii")
+                (root / "state" / "io" / "parent.pid").write_text(
+                    "102\n", encoding="ascii"
+                )
+                (root / "state" / "io" / "detached.pid").write_text(
+                    "103\n", encoding="ascii"
+                )
+                (root / "cgroup" / "cgroup.procs").write_text(
+                    "101\n102\n103\n", encoding="ascii"
+                )
+                (root / "cgroup" / "cgroup.events").write_text(
+                    "populated 1\nfrozen 1\n", encoding="ascii"
+                )
+                (root / "self.cgroup").write_text(
+                    "0::/container\n" if inside else "0::/\n", encoding="ascii"
+                )
+                result = subprocess.run(
+                    [shell, "-s", "--", str(root)],
+                    input="root=$1\n" + hook,
+                    text=True,
+                    capture_output=True,
+                    timeout=5,
+                )
+                self.assertEqual(
+                    result.returncode, 1 if inside else 0, result.stdout + result.stderr
+                )
+                self.assertEqual("NVX-UPPER-HOOK-FROZEN" in result.stdout, not inside)
+                if inside:
+                    self.assertIn(
+                        "hook is in the frozen workload cgroup", result.stderr
+                    )
+
+    def test_guest_reports_the_observed_private_state_before_mutation(self):
+        shell = _posix_shell()
+        if shell is None:
+            self.skipTest("POSIX shell is unavailable")
+        source = microvm_tests._read_script("workload-upper-snapshot.sh.in")
+        workload = source.split("<<'NVX_WORKLOAD'\n", 1)[1].split(
+            "\nNVX_WORKLOAD\n", 1
+        )[0]
+        observation = (
+            "captured="
+            + workload.split("\ncaptured=", 1)[1].split("\nmachine=", 1)[0]
+            + "\n"
+        )
+        report_start = workload.index("printf 'NVX-UPPER-STATE")
+        report = workload[report_start : workload.index("\nkill ", report_start)] + "\n"
+        script = (
+            'set -eu\nbusybox() { "$@"; }\n'
+            "LIVE_MARK=live-shell-state\nPWD=/nvx-work\nclone=clone-7\n"
+            "machine=112233445566778899aabbccddeeff00\n"
+            "parent_before=1\nparent_after=2\ndetached_before=1\ndetached_after=2\n"
+            + observation.replace("/bin/busybox", "busybox")
+            + "printf 'clone-7\\n' >private-file\n"
+            + report
+        )
+        for present in (False, True):
+            with (
+                self.subTest(present=present),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary)
+                (root / "upper-file").write_text("captured-upper\n", encoding="ascii")
+                if present:
+                    (root / "private-file").write_text(
+                        "another clone\n", encoding="ascii"
+                    )
+                result = subprocess.run(
+                    [shell, "-s"],
+                    input=script,
+                    cwd=root,
+                    text=True,
+                    capture_output=True,
+                    timeout=5,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if present:
+                    self.assertIn("private=present", result.stdout)
+                    with self.assertRaisesRegex(
+                        RuntimeError, "lost isolated private state"
+                    ):
+                        microvm_tests._workload_upper_identity(
+                            result.stdout.encode(), "clone-7"
+                        )
+                else:
+                    self.assertEqual(
+                        microvm_tests._workload_upper_identity(
+                            result.stdout.encode(), "clone-7"
+                        ),
+                        "112233445566778899aabbccddeeff00",
+                    )
+
     @unittest.skipIf(os.name == "nt", "requires POSIX executable script fixtures")
     def test_workload_shell_keeps_console_input_while_the_controller_waits(self):
         shell = _posix_shell()

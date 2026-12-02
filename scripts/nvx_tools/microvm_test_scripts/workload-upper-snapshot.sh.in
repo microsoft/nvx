@@ -81,7 +81,7 @@ read -r resumed <"$io/done"
 [ "$PWD" = /nvx-work ]
 captured=$(/bin/busybox cat upper-file)
 [ "$captured" = captured-upper ]
-[ ! -e private-file ]
+private_before=$([ -e private-file ] && echo present || echo absent)
 machine=$(/bin/busybox cat /etc/machine-id)
 [ "${#machine}" -eq 32 ] && [ "$machine" != "$saved_machine" ]
 echo NVX-UPPER-RESUMED
@@ -104,8 +104,8 @@ printf '%s\n' "$clone" >private-file
 printf 'private-%s\n' "$clone" >upper-file
 [ "$(/bin/busybox cat private-file)" = "$clone" ]
 /bin/busybox sync
-printf 'NVX-UPPER-STATE clone=%s live=%s cwd=%s upper=%s private=absent machine=%s parent=%s:%s detached=%s:%s\n' \
-    "$clone" "$LIVE_MARK" "$PWD" "$captured" "$machine" \
+printf 'NVX-UPPER-STATE clone=%s live=%s cwd=%s upper=%s private=%s machine=%s parent=%s:%s detached=%s:%s\n' \
+    "$clone" "$LIVE_MARK" "$PWD" "$captured" "$private_before" "$machine" \
     "$parent_before" "$parent_after" "$detached_before" "$detached_after"
 kill "$(/bin/busybox cat "$io/parent.pid")" "$(/bin/busybox cat "$io/detached.pid")"
 echo NVX-UPPER-VERIFIED
@@ -121,7 +121,10 @@ for file in /run/nvx/container.pid "$state/io/parent.pid" "$state/io/detached.pi
     read -r pid <"$file"
     grep -qx "$pid" "$cg/cgroup.procs"
 done
-! grep -q '/container$' /proc/self/cgroup
+if grep -q '/container$' /proc/self/cgroup; then
+    echo "NVX-UPPER-HOOK-FAIL: hook is in the frozen workload cgroup" >&2
+    exit 1
+fi
 echo NVX-UPPER-HOOK-FROZEN
 NVX_HOOK
 chmod +x /run/nvx/runtime-post-restore
@@ -155,7 +158,9 @@ for file in /run/nvx/container.pid "$state/io/parent.pid" "$state/io/detached.pi
     read -r pid <"$file"
     grep -qx "$pid" "$cg/cgroup.procs" || fail missing-cgroup-member
 done
-! grep -qx "$$" "$cg/cgroup.procs" || fail frozen-controller
+if grep -qx "$$" "$cg/cgroup.procs"; then
+    fail frozen-controller
+fi
 detached=$(cat "$state/io/detached.pid")
 [ "$(awk '{print $6}' "/proc/$detached/stat")" = "$detached" ] || fail not-detached
 parent_before=$(cat "$state/io/parent.count")

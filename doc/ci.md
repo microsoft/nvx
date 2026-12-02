@@ -1033,9 +1033,10 @@ OpenVMM's tests, every run is of the first two kinds.
 
 `nvx.py test-microvm --shard INDEX/COUNT` runs one of COUNT shards of the
 default Alpine suite on the default kernel, which holds the scenarios that
-`test-microvm` runs without `--scenario` but the public sandbox scenarios,
-which the guest and sandbox jobs run beside the Ubuntu artifacts that they
-read. The partition is
+`test-microvm` runs without `--scenario` except the public sandbox and raw
+OCI upper scenarios, which need the Ubuntu artifacts. The guest and sandbox
+jobs run the public CLI scenarios, not the raw OCI upper scenarios.
+The partition is
 [`microvm_shards.json`](../scripts/nvx_tools/microvm_shards.json): for each
 backend, the median duration of every default scenario, the scenarios of each
 shard, and how long each shard takes. The backends differ too much for one
