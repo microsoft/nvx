@@ -35,8 +35,9 @@
 //!   also are, the status of `nvx::protocol::status` of the failure's class, such as 54,
 //!   `GUEST_RESTORE_ROOT`, for a root that does not assemble over its upper, or 52,
 //!   `GUEST_RESTORE_RECORD`, for a restore packet that carried no record, which an
-//!   `NVX-INIT-ACTIVATION:` line on the console names first; or 125 after another failure, which
-//!   an `NVX-INIT-ERROR:` line on the console names first.
+//!   `NVX-INIT-ACTIVATION:` line on the console names first; or, after an `NVX-INIT-ERROR:` line
+//!   on the console, 60, `WORKLOAD_FREEZER_UNAVAILABLE`, when an opted-in boot cannot establish
+//!   its private cgroup v2 freezer, or 125 after another failure.
 //!
 //! Outside PID 1, `nvx-init` changes nothing: it fails with status 2 and a message.
 

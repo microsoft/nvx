@@ -4,6 +4,12 @@
 //! `nvx_workload_snapshots=1` and `nvx_workload_snapshot_hook=HEX`, where `HEX` is the
 //! lowercase hexadecimal encoding of a UTF-8 shell command. An explicitly empty hook starts no
 //! process; an absent hook is an error. Quotes and unencoded command text are not accepted.
+//!
+//! The codec's [`MAX_WORKLOAD_HOOK_LEN`] is an upper bound of 512 decoded UTF-8 bytes, not a
+//! reachable CLI hook limit. The hex-encoded hook must fit together with all other NVX-rendered
+//! tokens and the terminating NUL in the rendered command line's 1,024-byte budget,
+//! `COMMAND_LINE_BUDGET`. Workload-snapshot provisioning will check this by rendering the full
+//! command line; the codec bound alone does not establish that a hook fits.
 
 use super::{ProtocolError, cmdline, violation};
 use crate::hex::{hex, parse_hex};
@@ -14,7 +20,8 @@ pub const ENABLED_PARAMETER: &str = "nvx_workload_snapshots";
 pub const HOOK_PARAMETER: &str = "nvx_workload_snapshot_hook";
 /// The two parameter names, for boot routes that must refuse either token.
 pub const PARAMETERS: [&str; 2] = [ENABLED_PARAMETER, HOOK_PARAMETER];
-/// Longest hook in UTF-8 bytes before hex encoding. The final command-line limit may be lower.
+/// Codec upper bound in UTF-8 bytes before hex encoding, also subject to the module's rendered
+/// command-line budget.
 pub const MAX_WORKLOAD_HOOK_LEN: usize = 512;
 
 /// An explicit workload-snapshot opt-in and its required runtime repair command.

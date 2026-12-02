@@ -302,10 +302,16 @@ their view through the guest-restore record instead.
 Disabled boots carry neither token. Enabled boots carry exactly
 `nvx_workload_snapshots=1` and `nvx_workload_snapshot_hook=HEX`.
 The hook is UTF-8 encoded as lowercase hexadecimal, at most
-`MAX_WORKLOAD_HOOK_LEN`, 512, bytes before encoding, without a NUL. The final
-command-line limit can lower this bound. An empty value explicitly starts no
-hook process; a missing hook is refused. Bare names, duplicate tokens,
-partial pairs, quoting, other flag values and noncanonical hex are refused.
+`MAX_WORKLOAD_HOOK_LEN`, 512, bytes before encoding, without a NUL. This is
+only the codec's upper bound, not a reachable CLI hook limit: the hex-encoded
+hook must fit together with all other NVX-rendered tokens and the terminating
+NUL in the rendered command line's 1,024-byte budget,
+`COMMAND_LINE_BUDGET`. Workload-snapshot provisioning will check this by
+rendering the full command line. The available hook length depends on the
+other tokens, including the hostname, upper and exports, and is necessarily
+below 512 decoded bytes. An empty value explicitly starts no hook process;
+a missing hook is refused. Bare names, duplicate tokens, partial pairs,
+quoting, other flag values and noncanonical hex are refused.
 
 nvx-init checks these tokens and requires `nvx_machine_id=generated` before
 switching roots. The `workload-start` tier reaches rooted cold boot only
@@ -2278,7 +2284,7 @@ as `nvx-snapshot` does.
 | `nvx-ingress [inherit\|start] GATEWAY_IPV4` | Announces reachable TCP listeners and settled UDP sockets to the portable-network gateway, from a privileged source port that it binds, or, with `inherit`, from its standard input, a socket that the caller bound to one after the clone's process-free application; `start` binds such a socket and starts `inherit` on it in a session of its own, then exits once its program runs, or with status 1 if it does not start, for a guest agent that cannot hold the announcer; `test DIRECTORY` runs synthetic procfs snapshots |
 | `nvx-time [--report-only] COMMAND` | Enforces NVX time ABI v1: runs its conformance checks, repairs the wall clock after a restore, publishes the time state, and runs the discipline and violation-watcher daemon; `test NAME ...` runs its decoder and process test hooks (x86_64) |
 | `nvx-time-probe latency\|warp\|clock ...` | Diagnoses clock-read latency, cross-CPU TSC warp and offset, the clocks, CPUID, clock events, kernel messages, and optionally MSRs (x86_64) |
-| `nvx-init TIME_DAEMON [ANNOUNCER]` | Takes PID 1 over from a layered root's early boot, with its time daemon and optional announcer: gives itself and them an out-of-memory score adjustment of -1000 and a nice value of -10, collects every child's status, and, after `sync`, ends the VM with status 125 when a helper ends, 0 on `SIGTERM`, or the status of a failed guest restore's class; elsewhere it exits with 2 (x86_64) |
+| `nvx-init TIME_DAEMON [ANNOUNCER]` | Takes PID 1 over from a layered root's early boot, with its time daemon and optional announcer: gives itself and them an out-of-memory score adjustment of -1000 and a nice value of -10, collects every child's status, and, after `sync`, ends the VM with status 125 when a helper ends, 0 on `SIGTERM`, 60 (`WORKLOAD_FREEZER_UNAVAILABLE`) after an `NVX-INIT-ERROR:` line when an opted-in boot cannot establish its private cgroup v2 freezer, or the status of a failed guest restore's class; elsewhere it exits with 2 (x86_64) |
 
 Each binary's command line, exit statuses, and byte output are compatibility
 contracts; the [`nvx::guest`](src/guest/mod.rs) documentation describes each
