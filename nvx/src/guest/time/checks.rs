@@ -1206,35 +1206,42 @@ fn check_amd_topology(cpu: usize, value: CpuidResult) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks Table 3.7, including that a faulting write leaves the AMD value unchanged.
+/// Checks Table 3.7, including that a faulting write leaves the AMD value unchanged. A mismatch
+/// names the access on one line, as the other exhaustive checks name theirs: by the value read and
+/// the access's negative `errno`.
 fn check_amd_config_msrs(
     amd: bool,
     read: impl Fn(u32) -> Result<u64, Errno>,
     write: impl Fn(u32, u64) -> Result<(), Errno>,
 ) -> Result<(), String> {
     for (register, fixed) in [(msr::AMD_HWCR, 1 << 24), (msr::AMD_DE_CFG, 2)] {
-        let expected = if amd { Ok(fixed) } else { Err(Errno::EIO) };
         let check_read = || {
             let actual = read(register);
-            if actual == expected {
-                Ok(())
-            } else {
-                Err(format!(
-                    "MSR {register:#x} read {actual:#x?}, expected {expected:#x?}"
-                ))
+            let (value, error) = value_and_error(&actual);
+            if amd && actual != Ok(fixed) {
+                return Err(format!(
+                    "MSR {register:#x} is {value:#x} (error {error}), expected {fixed:#x}"
+                ));
             }
+            if !amd && actual != Err(Errno::EIO) {
+                return Err(format!(
+                    "read of MSR {register:#x} did not fail with EIO (error {error})"
+                ));
+            }
+            Ok(())
         };
         check_read()?;
         for value in [fixed, 0] {
-            let expected = if amd && value == fixed {
-                Ok(())
-            } else {
-                Err(Errno::EIO)
-            };
-            let actual = write(register, value);
-            if actual != expected {
+            let accepted = amd && value == fixed;
+            let error = msr_error(&write(register, value));
+            if accepted && error != 0 {
                 return Err(format!(
-                    "MSR {register:#x} write {value:#x} returned {actual:?}, expected {expected:?}"
+                    "write of {value:#x} to MSR {register:#x} failed (error {error})"
+                ));
+            }
+            if !accepted && error != -(Errno::EIO as i32) {
+                return Err(format!(
+                    "write of {value:#x} to MSR {register:#x} did not fail with EIO (error {error})"
                 ));
             }
         }

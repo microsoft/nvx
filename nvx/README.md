@@ -386,7 +386,11 @@ boot tokens and the protocol that they read, which NVX compares and never
 interprets: a caller changes it whenever it can no longer drive the guests that
 it started under the earlier one. `differences` names the `IdentityPart`s in
 which two identities differ. A caller saves it with each VM, in a `SavedVm`,
-which `vm::verify` checks against the current one.
+which `vm::verify` checks against the current one. The messages that list the
+parts that differ, such as the refusals of `vm::verify` and
+`Snapshot::accepts`, name them as `IdentityPart` displays them, `OpenVMM`,
+`kernel`, `initramfs`, and `compatibility`, in the order of the identity's
+fields, joined with commas.
 
 `Hypervisor` names the hypervisor that OpenVMM runs a VM on: KVM or MSHV on
 Linux, or WHP on Windows. It displays, parses, and serializes as its OpenVMM
@@ -566,14 +570,15 @@ NIC's presence, and its address, which an unnamed address inherits; the boot
 console's attachment, a listener for a console captured as one, and a listener
 or none for one captured disconnected; and the same backend, CPU profile, and
 runtime identity. Its refusals are `Unsupported`, and a time contract that is
-not eligible at `now` is `Unavailable`. `Snapshot::accepts_configuration`,
-internal to `nvx::host`, makes those of these checks that the configuration
-and the snapshot decide alone, all but the backend, CPU profile, runtime
-identity, and time, and `Snapshot::accepts_hypervisor`, also internal, the
-backend's check alone, so that `snapshot restore` can refuse them before it
-provisions anything. `Snapshot::nic` returns the captured
-NIC's presence and address, never a network policy: each restore supplies its
-own.
+not eligible at `now` is `Unavailable`. The refusal of another runtime identity
+names the parts that differ, as `vm::verify` does.
+`Snapshot::accepts_configuration`, internal to `nvx::host`, makes those of
+these checks that the configuration and the snapshot decide alone, all but the
+backend, CPU profile, runtime identity, and time, and
+`Snapshot::accepts_hypervisor`, also internal, the backend's check alone, so
+that `snapshot restore` can refuse them before it provisions anything.
+`Snapshot::nic` returns the captured NIC's presence and address, never a
+network policy: each restore supplies its own.
 
 `SnapshotManifest::read` reads the `manifest.bin` that OpenVMM wrote for a
 capture, strictly: of the snapshot ID that OpenVMM's SaveVM records, which a
@@ -1389,9 +1394,9 @@ U+FFFD, as on Python's console streams. An error that `sandbox exec` reports
 after the workload's output still starts a line of its own, even when the
 workload left its standard error without a line end. Each error is one line: a
 line break in a value that its message names, such as a path, prints as `\n` or
-`\r`. A warning names a failure that does not end the command, such as that of
-a guest shutdown that a stop requests, by its message, in which a line break
-prints as `\n` or `\r` too, as in
+`\r`. So is each warning, `warning: MESSAGE`, as when it names a failure that
+does not end the command, such as that of a guest shutdown that a stop
+requests, by its message, as in
 `warning: managed guest shutdown failed: managed control endpoint closed`.
 
 Usage errors and help start with the usage of the parser, on one line, such as
@@ -1455,7 +1460,11 @@ extracted release, with them in `guest/` and `bin/`.
 
 - `--root PATH` names the root, as `nvx.py`, which knows its repository root,
   passes it. A directory that holds `bin/openvmm[.exe]`, `guest/vmlinux`, or
-  `guest/initramfs.cpio.gz` is a release, and any other is a checkout.
+  `guest/initramfs.cpio.gz` is a release, and any other is a checkout. A root
+  that cannot be made absolute, such as an empty `--root` or, on Linux, a
+  relative one in a working directory that was removed, fails with the code
+  `unavailable`, naming the path as given and why, as in
+  `cannot resolve "": cannot make an empty path absolute`.
 - Without `--root`, the root is the release whose `bin/` holds the executable,
   as for a release's `bin/nvx[.exe]`, or the checkout whose `nvx/target/`
   holds it at any depth, as after `cargo build`. On Windows, whose paths ignore
@@ -1467,8 +1476,9 @@ extracted release, with them in `guest/` and `bin/`.
   the command fails and asks for `--root`.
 - The `NVX_OPENVMM` environment variable names an OpenVMM executable to run
   instead of the root's, such as `nvx-fake-openvmm` in tests. A relative path is
-  relative to the working directory. A managed `start` refuses it, since the
-  root's install metadata identifies the root's own OpenVMM alone; see
+  relative to the working directory, and one that cannot be made absolute fails
+  as such a root does. A managed `start` refuses it, since the root's install
+  metadata identifies the root's own OpenVMM alone; see
   [Runtime identity](#runtime-identity). On Windows, it cannot name a batch
   file, which Windows would run through `cmd.exe`, reading OpenVMM's arguments
   as shell syntax: `run` refuses it.
@@ -1656,6 +1666,12 @@ next cold boot removes the VM directory that one that was terminated left.
   OpenVMM attributes to the share that holds them, and which must be absolute
   with several shares, or a shared file, unlike those of `sandbox`, which apply
   to the `--mount` before them.
+- A cold boot refuses an `nvx_sandbox` token of `--cmdline`, with or without a
+  value and in any dash spelling, before it launches anything and with
+  `--dry-run` too. `nvx_sandbox=1` hands the guest to `nvx-init`, the init of
+  the layered root that only [`sandbox`](#sandbox) boots, which needs the
+  root's boot tokens, and a cold boot renders none, so that every launch with
+  it would fail in the guest.
 - After OpenVMM exits with a status other than 0 from a cold boot, on a host
   whose CPU no built-in CPU profile serves, it prints guidance to standard
   error: what `--cpu-profile auto` does on that CPU, and, on an Intel or AMD

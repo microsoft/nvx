@@ -82,8 +82,8 @@ use crate::protocol::export::EXPORT_DIRECTORY;
 use self::guest_path::depth;
 pub use self::guest_path::guest_path;
 use self::guest_path::guest_source;
-pub(crate) use self::guest_path::within;
-pub(crate) use self::host_path::canonicalize;
+pub(in crate::host) use self::guest_path::within;
+pub(in crate::host) use self::host_path::canonicalize;
 pub(in crate::host) use self::host_path::is_reparse_point;
 #[cfg(feature = "cli")]
 use self::host_path::{identity, relative_text};
@@ -189,7 +189,7 @@ pub struct ExportChild {
 #[cfg(feature = "cli")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct FileIdentity {
+pub(in crate::host) struct FileIdentity {
     /// Device, or the volume serial number on Windows.
     device: u64,
     /// Inode, or the file index on Windows.
@@ -201,11 +201,11 @@ pub(crate) struct FileIdentity {
 /// records beside the description and checks before each start.
 #[cfg(feature = "cli")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PlannedExport {
+pub(in crate::host) struct PlannedExport {
     /// The paths of the export.
-    pub(crate) description: ExportPlan,
+    pub(in crate::host) description: ExportPlan,
     /// The identities of the objects in it that a workload could move.
-    pub(crate) pins: Pins,
+    pub(in crate::host) pins: Pins,
 }
 
 /// The identities, when the CLI planned an export, of the denied and mapped objects that a
@@ -213,13 +213,13 @@ pub(crate) struct PlannedExport {
 #[cfg(feature = "cli")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Pins {
+pub(in crate::host) struct Pins {
     /// For each child of the export, in order, the identity of each of its denied paths, in order,
     /// that a workload could move, and `None` for each other.
-    pub(crate) denied: Vec<Vec<Option<FileIdentity>>>,
+    pub(in crate::host) denied: Vec<Vec<Option<FileIdentity>>>,
     /// For each bind of the export, in order, the identity of the object that it maps, if a
     /// workload could move it.
-    pub(crate) binds: Vec<Option<FileIdentity>>,
+    pub(in crate::host) binds: Vec<Option<FileIdentity>>,
 }
 
 /// One mapped host path.
@@ -246,7 +246,7 @@ impl Bind {
 /// Where the guest sees a mapped host path.
 #[cfg(feature = "cli")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Target<'a> {
+pub(in crate::host) enum Target<'a> {
     /// At this absolute guest path: a path other than the root, of at most 4,095 bytes, without
     /// NUL characters or empty, `.`, or `..` components.
     Guest(&'a str),
@@ -255,27 +255,27 @@ pub(crate) enum Target<'a> {
 /// A host directory or regular file that the guest reads, or reads and writes, at a target.
 #[cfg(feature = "cli")]
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Mapping<'a> {
+pub(in crate::host) struct Mapping<'a> {
     /// How messages name the list or option that requested the mapping, such as
     /// `filesystem.readonlyPaths`.
-    pub(crate) name: &'a str,
+    pub(in crate::host) name: &'a str,
     /// The host path.
-    pub(crate) path: &'a Path,
+    pub(in crate::host) path: &'a Path,
     /// Where the guest sees it.
-    pub(crate) target: Target<'a>,
+    pub(in crate::host) target: Target<'a>,
     /// Whether the guest may only read it.
-    pub(crate) read_only: bool,
+    pub(in crate::host) read_only: bool,
 }
 
 /// A list of host paths, and the name by which messages refer to its entries, such as
 /// `readOnly`.
 #[cfg(feature = "cli")]
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct PathList<'a> {
+pub(in crate::host) struct PathList<'a> {
     /// The name of the list in messages.
-    pub(crate) name: &'a str,
+    pub(in crate::host) name: &'a str,
     /// The host paths.
-    pub(crate) paths: &'a [PathBuf],
+    pub(in crate::host) paths: &'a [PathBuf],
 }
 
 /// The host paths that a sandbox maps, those that it hides inside them and shows again inside
@@ -283,23 +283,23 @@ pub(crate) struct PathList<'a> {
 /// guest targets that the guest's root keeps for itself.
 #[cfg(feature = "cli")]
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ExportRequest<'a> {
+pub(in crate::host) struct ExportRequest<'a> {
     /// The mapped host paths, each at its target with its access.
-    pub(crate) mappings: &'a [Mapping<'a>],
+    pub(in crate::host) mappings: &'a [Mapping<'a>],
     /// Host paths hidden inside the mapped paths. A mapped directory may be denied itself when
     /// allowed paths inside it stay visible.
-    pub(crate) denied: PathList<'a>,
+    pub(in crate::host) denied: PathList<'a>,
     /// Host paths inside denied paths that stay visible, with the directories on the way to
     /// them listing only them.
-    pub(crate) allowed: PathList<'a>,
+    pub(in crate::host) allowed: PathList<'a>,
     /// Host paths to which the guest's writes are narrowed inside the read-write directory that
     /// they lie in, which must be mapped whole: the guest may then write only them and the
     /// read-write mappings inside that directory.
-    pub(crate) write: PathList<'a>,
+    pub(in crate::host) write: PathList<'a>,
     /// The host identity of the file operations.
-    pub(crate) owner: Owner,
+    pub(in crate::host) owner: Owner,
     /// The guest targets that the guest's root keeps for itself.
-    pub(crate) reserved: ReservedTargets<'a>,
+    pub(in crate::host) reserved: ReservedTargets<'a>,
 }
 
 /// Plans the export of `request`, with the pins of the objects in it that a workload could move,
@@ -339,7 +339,7 @@ pub(crate) struct ExportRequest<'a> {
 /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when the request breaks
 /// these rules or exceeds a limit of OpenVMM or the guest agent.
 #[cfg(feature = "cli")]
-pub(crate) fn plan(request: &ExportRequest<'_>) -> Result<Option<PlannedExport>> {
+pub(in crate::host) fn plan(request: &ExportRequest<'_>) -> Result<Option<PlannedExport>> {
     let unsupported = |message: String| Err(Error::unsupported(message));
     if request.owner == Owner::Caller && cfg!(windows) {
         return unsupported(CALLER_OWNER_ON_WINDOWS.to_owned());

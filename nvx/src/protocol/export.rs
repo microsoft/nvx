@@ -46,7 +46,7 @@ const AGGREGATE: &str = "virtfs_aggregate";
 const AGGREGATE_VALUE: &str = "1";
 /// The name of the kernel parameter with which NVX's one-shot lifecycle binds a child of an
 /// aggregate as a live share.
-const SHARE: &str = "nvx_share";
+pub(crate) const SHARE: &str = "nvx_share";
 /// The names of the export's kernel parameters, in the order in which OpenVMM appends them.
 const PARAMETERS: [&str; 4] = [DIRECTORY, TAG, MODE, AGGREGATE];
 

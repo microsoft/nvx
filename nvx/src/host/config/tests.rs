@@ -2163,3 +2163,24 @@ fn unreserved_command_line_checks_refuse_only_what_no_launch_takes() {
     );
     assert!(!message.contains("held in reserve"), "{message}");
 }
+
+#[test]
+fn required_paths_refuse_the_first_empty_or_nul_holding_path_by_name() {
+    let named = Path::new("/runtime/openvmm");
+    assert!(!is_invalid_required_path(named));
+    assert!(is_invalid_required_path(Path::new("")));
+    assert!(is_invalid_required_path(Path::new("/runtime/open\0vmm")));
+    check_required_paths([("Runtime.openvmm", named), ("report", Path::new("/report"))]).unwrap();
+    check_required_paths([]).unwrap();
+    let error = check_required_paths([
+        ("Runtime.openvmm", named),
+        ("Runtime.kernel", Path::new("")),
+        ("report", Path::new("/re\0port")),
+    ])
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert_eq!(
+        error.to_string(),
+        "Runtime.kernel must name a path without a NUL"
+    );
+}

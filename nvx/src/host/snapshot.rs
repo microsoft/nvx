@@ -52,7 +52,7 @@ use crate::host::config::{
     UpperConfig, VmConfig,
 };
 use crate::host::paths::{absolute, normalized};
-use crate::host::runtime::{Hypervisor, Runtime, RuntimeIdentity};
+use crate::host::runtime::{Hypervisor, Runtime, RuntimeIdentity, differing_parts};
 use crate::host::{filesystem, platform, sandbox, seal};
 use crate::net::Ipv4Cidr;
 use crate::{Error, Result};
@@ -248,8 +248,8 @@ impl Snapshot {
         }
         if &runtime.identity != self.key.runtime() {
             return Err(Error::unsupported(format!(
-                "snapshot runtime identity differs in {:?}",
-                self.key.runtime().differences(&runtime.identity)
+                "snapshot runtime identity differs in {}",
+                differing_parts(&self.key.runtime().differences(&runtime.identity))
             )));
         }
         let eligibility = self.manifest.time().eligibility(now);

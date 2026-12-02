@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use super::artifacts::{Located, OPENVMM_VARIABLE, locate};
 use super::download::{self, Hold};
 use super::session::ExecRequest;
-use super::{Exit, Result, io_error, output};
+use super::{Exit, Result, io_error, output, warn};
 use crate::ErrorCode;
 use crate::host::artifacts::{Guest, KERNEL_NAME, require_artifact};
 use crate::host::filesystem::{ExportPlan, PlannedExport, ReservedTargets};
@@ -201,7 +201,7 @@ pub(super) fn restore_once(root: Option<&str>, options: Options, source: Source)
     match (restored, removed) {
         (Err(error), Err(removal)) => {
             if let Some(message) = removal.message() {
-                output::print_stderr(&format!("warning: {message}"));
+                warn(message);
             }
             Err(error)
         }

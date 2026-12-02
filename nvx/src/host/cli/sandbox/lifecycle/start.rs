@@ -39,7 +39,7 @@ use crate::host::cli::session::{ExecRequest, ExecResult, Session, closes};
 use crate::host::cli::shell::format_command;
 use crate::host::cli::snapshots::Store;
 use crate::host::cli::store::{self, StateFile};
-use crate::host::cli::{Exit, Result, io_error, output, random_bytes};
+use crate::host::cli::{Exit, Result, io_error, output, random_bytes, warn};
 use crate::host::config::{COMMAND_LINE_BUDGET, RootConfig, UpperConfig, VmConfig};
 use crate::host::platform;
 use crate::host::process::{KILL_TIMEOUT, Process};
@@ -60,9 +60,10 @@ use crate::protocol::{self, HostMap, WorkloadEnvironment};
 use crate::{ErrorCode, ErrorKind};
 
 /// Starts a provisioned sandbox, as `start` does. A workload of a restored sandbox that does not
-/// exit with status 0 fails the start with an error that names how it ended, or, if
-/// `forward_status`, as `run --restore-snapshot` asks, ends it with [`Exit::Status`] of its
-/// status, as `sandbox run` ends: 128 plus the signal's number for a workload that a signal ends.
+/// exit with status 0 fails the start with an error that names how it ended, as its guest's `EXIT`
+/// names it, such as `signal`, and its status, or, if `forward_status`, as `run --restore-snapshot`
+/// asks, ends it with [`Exit::Status`] of its status, as `sandbox run` ends: 128 plus the signal's
+/// number for a workload that a signal ends.
 pub(crate) fn start(
     state_path: &str,
     artifacts: &Artifacts<'_>,
@@ -324,9 +325,7 @@ fn launch_locked(
                     if !matches!(error, Exit::Interrupted) {
                         match session.stop(timeout) {
                             Ok(()) => stopping = true,
-                            Err(error) => output::print_stderr(&format!(
-                                "warning: startup guest shutdown failed: {error}"
-                            )),
+                            Err(error) => warn(&format!("startup guest shutdown failed: {error}")),
                         }
                     }
                 })
@@ -595,9 +594,7 @@ fn restore_guest(
                     Ok(ExecEvent::Exit { category, status }) => {
                         break Ok(Err(Exit::error(
                             ErrorCode::Other,
-                            format!(
-                                "the restored workload ended with {category:?} status {status}"
-                            ),
+                            format!("the restored workload ended with {category} status {status}"),
                         )));
                     }
                     Ok(ExecEvent::Rejected { status, category }) => {
@@ -787,7 +784,10 @@ pub(crate) fn run(
         };
         Some((distro, scratch))
     };
-    if path.try_exists().map_err(Exit::from_os_error)? {
+    if path
+        .try_exists()
+        .map_err(|error| io_error(ErrorCode::Io, &error, &path))?
+    {
         return Err(Exit::error(
             ErrorCode::Io,
             "the temporary VM directory already exists",
@@ -937,7 +937,7 @@ pub(crate) fn run(
             && !matches!(error, Exit::Interrupted)
         {
             end_line();
-            output::print_stderr(&format!("warning: managed guest shutdown failed: {error}"));
+            warn(&format!("managed guest shutdown failed: {error}"));
         }
         if !started {
             let report = stopped.report.map_err(error_with_cause)?;
@@ -946,14 +946,14 @@ pub(crate) fn run(
             }
         } else if executed.is_ok() && !self_exited {
             end_line();
-            output::print_stderr("warning: OpenVMM was forcibly terminated after the run");
+            warn("OpenVMM was forcibly terminated after the run");
         }
         executed.map(Some)
     })();
     if cleanup && let Err(error) = remove_vm_directory(&dir) {
         end_line();
-        output::print_stderr(&format!(
-            "warning: cannot remove the temporary VM directory {}: {error}",
+        warn(&format!(
+            "cannot remove the temporary VM directory {}: {error}",
             dir.path().display()
         ));
     }

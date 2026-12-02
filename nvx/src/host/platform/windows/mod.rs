@@ -155,6 +155,12 @@ fn last_error() -> u32 {
     io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32
 }
 
+/// Turns a Win32 error `code` into the [`io::Error`] that carries it, reversing the cast of
+/// [`last_error`].
+fn os_error(code: u32) -> io::Error {
+    io::Error::from_raw_os_error(code as i32)
+}
+
 /// Takes ownership of a newly returned valid Win32 `handle`.
 fn owned(handle: HANDLE) -> Option<OwnedHandle> {
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {

@@ -552,7 +552,7 @@ fn a_failed_restore_ends_its_vm_and_its_launch_before_its_snapshot_goes_free() {
         (
             "failing",
             ErrorCode::Other,
-            "the restored workload ended with Exit status 3",
+            "the restored workload ended with exit status 3",
         ),
         // A guest that hangs up proves no exit: as for a cold start, its VM has the grace to exit
         // by itself before the start ends it.
@@ -575,6 +575,32 @@ fn a_failed_restore_ends_its_vm_and_its_launch_before_its_snapshot_goes_free() {
         assert!(locked.journal().unwrap().is_none(), "{behavior}");
         assert!(locked.runtime().unwrap().is_none(), "{behavior}");
         assert!(fixture.snapshot_free(), "{behavior}");
+    }
+}
+
+/// A restored workload that does not exit with status 0 fails the start with an error that names
+/// its end as the guest reports it, and its status, as `doc/usage.md` says: `exit` and its exit
+/// status for a workload that exits, and `signal` and 128 plus the signal's number for one that a
+/// signal ends, as an `EXIT` frame names them.
+#[test]
+fn a_failed_restored_workload_is_named_as_its_guest_reports_its_end() {
+    for (behavior, end) in [
+        ("failing", "exit status 3"),
+        ("signaled", "signal status 143"),
+    ] {
+        let fixture = Fixture::new(false);
+        let error = fixture
+            .start("state", fixture.restore.config.clone(), behavior, 30.0)
+            .unwrap_err();
+        assert_eq!(
+            error.code(),
+            Some(ErrorCode::Other),
+            "{behavior}: {error:?}"
+        );
+        assert!(
+            error.message().is_some_and(|text| text.contains(end)),
+            "{behavior}: {error:?}"
+        );
     }
 }
 

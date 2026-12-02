@@ -140,6 +140,45 @@ fn run_downloads_nothing_over_some_artifacts() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn run_warns_on_one_line_of_a_checkout_whose_name_holds_a_line_break() {
+    // The warning names the checkout's paths with their line breaks printed as `\n`, as the error
+    // after it does, so that no line of the warning reads as an error of its own.
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("checkout\nerror[sandbox-busy]: forged");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::write(root.join("SOURCE-MANIFEST.json"), "{}\n").unwrap();
+    fs::create_dir(root.join("build")).unwrap();
+    fs::write(root.join("build/vmlinux"), "").unwrap();
+    let output = Command::new(NVX)
+        .arg("--root")
+        .arg(&root)
+        .args(["run", "--dry-run"])
+        .current_dir(parent.path())
+        .env_remove("NVX_OPENVMM")
+        .env_remove("NVX_AUTO_DOWNLOAD")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let escaped = |path: &Path| path.display().to_string().replace('\n', "\\n");
+    let openvmm = escaped(&root.join("openvmm/target/release/openvmm"));
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "{stderr}");
+    assert!(
+        lines[0].starts_with(&format!(
+            "warning: {openvmm} does not exist, but {} holds other NVX artifacts, such as ",
+            escaped(&root)
+        )) && lines[0].ends_with("`nvx download`"),
+        "{stderr}"
+    );
+    assert!(
+        lines[1].starts_with("error[artifact-missing]: ") && lines[1].ends_with(&openvmm),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn commands_download_nothing_for_options_that_they_refuse() {
     // A command with options that it refuses reports the missing artifact first, as in any other

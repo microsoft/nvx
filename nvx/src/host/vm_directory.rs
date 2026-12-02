@@ -161,12 +161,10 @@ pub struct VmOutputs {
 
 /// Retains the host's I/O failure, or classifies an unsupported host as unavailable.
 pub(super) fn io_error(action: &str, path: &Path, error: io::Error) -> Error {
-    let message = format!("cannot {action} the VM directory {}", path.display());
-    if error.kind() == io::ErrorKind::Unsupported {
-        Error::unavailable(message).with_source(error)
-    } else {
-        Error::io(message).with_source(error)
-    }
+    Error::host_io(
+        format!("cannot {action} the VM directory {}", path.display()),
+        error,
+    )
 }
 
 /// Reports why an existing VM directory is not private without changing its permissions.
