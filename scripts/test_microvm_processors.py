@@ -104,6 +104,92 @@ class ProcessorTests(unittest.TestCase):
                         ["1", "101", "1"],
                     )
 
+    def test_interrupt_readers_take_linux_7_3_rows_by_their_labels(self):
+        # Linux 7.3 right-aligns each row's label in a column of at least four
+        # characters, counts each row per processor, and prints the rows of
+        # SPU and ERR only once they count an interrupt (kernel/irq/proc.c,
+        # arch/x86/kernel/irq.c).
+        def row(label: str, counts: tuple[int, ...], text: str) -> str:
+            return (
+                f"{label:>4}:"
+                + "".join(f" {count:>10}" for count in counts)
+                + f"  {text}\n"
+            )
+
+        header = " " * 12 + "CPU0       CPU1       \n"
+        irqs = header + row("16", (120, 37), "IO-APIC    16-edge      virtio0")
+        timers = row("NMI", (0, 0), "Non-maskable interrupts") + row(
+            "LOC", (1520, 1388), "Local timer interrupts"
+        )
+        ipis = row("RES", (17, 25), "Rescheduling interrupts") + row(
+            "CAL", (301, 288), "Function call interrupts"
+        )
+        quiet = irqs + timers + ipis
+        noisy = (
+            irqs
+            + timers
+            + row("SPU", (0, 3), "Spurious interrupts")
+            + ipis
+            + row("ERR", (1, 0), "PIC/APIC error interrupts")
+        )
+        shell = _posix_shell()
+        if shell is None:
+            self.skipTest("POSIX shell is unavailable")
+
+        def reader(script: str, variable: str) -> str:
+            (line,) = (
+                line.strip()
+                for line in script.splitlines()
+                if line.strip().startswith(f"{variable}=")
+                and "/proc/interrupts" in line
+            )
+            return line
+
+        probe = benchmark.smp_probe_script(2)
+        interrupt_map = microvm_tests._interrupt_map_script(
+            len(microvm_tests.MICROVM_VIRTIO_DEVICES), capture=""
+        )
+        total = interrupt_map[interrupt_map.index("interrupt_total() {") :]
+        total = total[: total.index("\n}\n") + 2]
+        report = interrupt_map[interrupt_map.index('echo "NVX-INTERRUPT-MAP-ERRORS"') :]
+        report = report[: report.index("\n# The whole map")]
+        program = "\n".join(
+            (
+                "expected=2",
+                "cpu=1",
+                reader(probe, "loc_before"),
+                reader(probe, "ipi"),
+                reader(microvm_tests._read_script("lifecycle.sh"), "local_timer"),
+                'echo "loc=$loc_before ipi=$ipi timer=$local_timer"',
+                total,
+                report,
+            )
+        ).replace("/proc/interrupts", "interrupts")
+        for name, interrupts, errors in (
+            ("quiet", quiet, {"err": 0, "mis": 0, "spu": 0}),
+            ("noisy", noisy, {"err": 1, "mis": 0, "spu": 3}),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
+                (Path(temporary) / "interrupts").write_text(
+                    interrupts, encoding="ascii"
+                )
+                result = subprocess.run(
+                    [shell, "-s"],
+                    cwd=temporary,
+                    input=program + "\n",
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                # The probe's CPU 1 had 25 rescheduling and 288 function-call IPIs.
+                self.assertIn("loc=1520 1388 ipi=313 timer=1520\n", result.stdout)
+                self.assertEqual(
+                    microvm_tests.parse_interrupt_map(result.stdout)[1], errors
+                )
+
     def test_smp_uses_requested_processor_count(self):
         text = (
             b"NVX-SMP-PROBE-OK\r\n" + _warp_probe_output(4) + b"nvx-exit 0\r\n"

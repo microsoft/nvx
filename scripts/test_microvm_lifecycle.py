@@ -774,7 +774,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(run_guest_script.call_args.args[0], ["openvmm", "boot"])
         script = run_guest_script.call_args.args[1]
         self.assertIn("NVX-LIFECYCLE-OK", script)
-        self.assertIn("/^LOC:/", script)
+        self.assertIn('$1 == "LOC:"', script)
         self.assertEqual(
             run_guest_script.call_args.args[2],
             microvm_tests.LIFECYCLE_COMPLETION_MARKER,

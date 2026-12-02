@@ -54,6 +54,17 @@ irq_count() {
     echo "$total"
 }
 
+# Prints the total, on every processor, of the row of /proc/interrupts that
+# the label $1, such as ERR, names: the counts that follow the label, up to
+# the row's description, or 0 for a row that the file leaves out, as Linux
+# leaves out ERR, MIS, and SPU until they count an interrupt.
+interrupt_total() {
+    awk -v label="$1:" '$1 == label {
+        for (field = 2; field <= NF && $field ~ /^[0-9]+$/; field++)
+            total += $field
+    } END { print total + 0 }' /proc/interrupts
+}
+
 # Waits up to $3 hundredths of a second, or a second, for the interrupt $1
 # to have fired more than $2 times. A console's driver polls the used ring
 # for its output, so a write can return before the interrupt that its
@@ -201,9 +212,9 @@ report traffic
 # interrupts that the IOAPIC misrouted (MIS), and the spurious APIC
 # interrupts (SPU).
 echo "NVX-INTERRUPT-MAP-ERRORS" \
-    "err=$(awk '$1 == "ERR:" { print $2 }' /proc/interrupts)" \
-    "mis=$(awk '$1 == "MIS:" { print $2 }' /proc/interrupts)" \
-    "spu=$(awk '$1 == "SPU:" { print $2 }' /proc/interrupts)"
+    "err=$(interrupt_total ERR)" \
+    "mis=$(interrupt_total MIS)" \
+    "spu=$(interrupt_total SPU)"
 # The whole map, for the log.
 cat /proc/interrupts
 echo NVX-INTERRUPT-MAP-OK
