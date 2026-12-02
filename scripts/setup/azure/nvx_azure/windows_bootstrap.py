@@ -2,9 +2,10 @@
 
 The SYSTEM task that staging registers runs this controller at every startup
 until registration succeeds. It blocks instance metadata for jobs before it
-reads any, prepares the data disk and the WHP and Hyper-V features across the
-reboots that they need, and registers the Network Service runner with a token
-that it passes to the generic setup on standard input only.
+reads any, prepares the data disk, names the runner after the data
+partition's GPT GUID, prepares the WHP and Hyper-V features across the reboots
+that they need, and registers the Network Service runner with a token that it
+passes to the generic setup on standard input only.
 """
 
 import os
@@ -211,7 +212,7 @@ def bootstrap(config_path: Path, log: Log, root: Path = ROOT) -> None:
     # Jobs must never reach instance metadata, so block it before reading it.
     windows_firewall.ensure_metadata_block()
     metadata = common.compute_metadata()
-    name = common.runner_name(config, metadata)
+    common.verify_identity(config, metadata)
     write_host_snapshot(common.safe_compute_metadata(metadata), HOST_METADATA_ROOT)
     disk = common.json_object(config.get("dataDisk"), "The dataDisk configuration")
     letter = common.text(disk, "driveLetter", "dataDisk configuration")
@@ -236,6 +237,9 @@ def bootstrap(config_path: Path, log: Log, root: Path = ROOT) -> None:
     )
     if volume is None or volume.get("fileSystem") != "NTFS":
         raise BootstrapError("Managed NTFS data volume is unavailable.")
+    disk_uuid = windows_disk.data_partition_uuid(letter)
+    name = common.runner_name(config, disk_uuid)
+    log(f"Runner {name} is assigned to managed data disk partition {disk_uuid}.")
     boot = windows_system.boot_time()
     if not enable_features(boot, root, log):
         return

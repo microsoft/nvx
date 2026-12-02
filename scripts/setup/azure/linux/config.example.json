@@ -7,8 +7,10 @@
   "adminUsername": "ciadmin",
   "keyVaultName": "nvx-ci-example-vault",
   "bootstrapSecretName": "github-runner-bootstrap-token",
-  "runnerNamePrefix": "nvx-linux",
-  "runnerNumberOffset": 1,
+  "runnerNames": {
+    "00000000-0000-4000-8000-000000000001": "nvx-linux-1",
+    "00000000-0000-4000-8000-000000000002": "nvx-linux-2"
+  },
   "runnerLabels": ["linux", "kvm", "virtual-machine"],
   "backend": "kvm",
   "kernelMode": "preinstalled",

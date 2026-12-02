@@ -16,8 +16,11 @@ virtual machine scale sets with `nvx_azure`, a Python package that needs only
 the standard library: each instance runs it from the scale set's custom data
 when it is provisioned, and it checks the instance's identity, prepares its
 data disk and backend, runs `setup-linux.sh` or `setup-windows-whp.ps1` in
-runner-only mode, and registers the runner with a registration token that it
-requests with a GitHub credential from Key Vault. `azure/build_package.py`
+runner-only mode, and registers the runner, under the name that its
+configuration assigns to the data disk's UUID, with a registration token that
+it requests with a GitHub credential from Key Vault. Since OS image upgrades
+keep the data disk, each one registers the same runner again.
+`azure/build_package.py`
 packages it, with these scripts and the tool manifest, into that custom data.
 The scripts in this directory remain usable on supported hosts outside Azure.
 

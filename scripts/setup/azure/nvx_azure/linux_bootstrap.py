@@ -1,8 +1,9 @@
 """Provision an Azure Linux scale-set instance as an NVX CI runner.
 
-The controller verifies the instance identity, prepares the data disk and the
-backend, installs the runner's metadata block, and only then requests a
-registration token, which it passes to the generic setup on standard input.
+The controller verifies the instance identity, prepares the data disk, names
+the runner after the disk's filesystem UUID, prepares the backend, installs
+the runner's metadata block, and only then requests a registration token,
+which it passes to the generic setup on standard input.
 """
 
 import os
@@ -112,21 +113,26 @@ def write_metadata_snapshot(
 
 def refresh_metadata(
     config: JsonObject,
-    settings: Settings,
     directory: Path = METADATA_DIRECTORY,
     owner: tuple[int, int] | None = (0, 0),
-) -> tuple[str, str, bool]:
-    """Verify the instance identity and refresh the compute snapshot.
-
-    Returns the runner name, its extra labels, and whether it is the
-    benchmark runner.
-    """
+) -> None:
+    """Verify the instance identity and refresh the compute snapshot."""
     metadata = common.compute_metadata()
-    name = common.runner_name(config, metadata)
+    common.verify_identity(config, metadata)
+    write_metadata_snapshot(common.safe_compute_metadata(metadata), directory, owner)
+
+
+def runner_identity(
+    config: JsonObject, settings: Settings, target: Path
+) -> tuple[str, str, bool]:
+    """Return the runner name that the data disk's filesystem UUID selects, its
+    extra labels, and whether it is the benchmark runner."""
+    disk = linux_disk.filesystem_uuid(target)
+    name = common.runner_name(config, disk)
+    print(f"Runner {name} is assigned to managed data disk {disk}", flush=True)
     extra_labels, benchmark = common.split_labels(
         common.instance_labels(config, name), settings.required_labels
     )
-    write_metadata_snapshot(common.safe_compute_metadata(metadata), directory, owner)
     return name, extra_labels, benchmark
 
 
@@ -258,10 +264,11 @@ def bootstrap(config_path: Path) -> None:
     config = common.load_json(config_path, "The configuration")
     settings = read_settings(config)
     admin_uid(settings.admin_username)
-    name, extra_labels, benchmark = refresh_metadata(config, settings)
-    linux_disk.setup(settings.lun, settings.mount_point)
+    refresh_metadata(config)
+    target = linux_disk.setup(settings.lun, settings.mount_point)
     if not linux_disk.is_mounted(settings.mount_point):
         raise BootstrapError("managed data disk is not mounted")
+    name, extra_labels, benchmark = runner_identity(config, settings, target)
     if not prepare_backend(settings):
         return
     arguments = setup_arguments(settings, extra_labels)
@@ -311,5 +318,5 @@ def refresh_main(config_path: Path) -> int:
     config = common.load_json(Path(os.path.abspath(config_path)), "The configuration")
     settings = read_settings(config)
     admin_uid(settings.admin_username)
-    refresh_metadata(config, settings)
+    refresh_metadata(config)
     return 0

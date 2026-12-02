@@ -12,12 +12,12 @@ Do not maintain a second copy of the runner setup or its tool versions here.
 | Component | Responsibility |
 | --- | --- |
 | `nvx_azure/` | Standard-library Python package that guests run as `python -I -B <bootstrap directory> <command>`. `cli.py` dispatches the commands; `common.py` holds the shared identity, label, metadata-snapshot, HTTP/token, and checked-subprocess helpers. |
-| `nvx_azure/linux_bootstrap.py` | Validate Azure instance identity, refresh the compute snapshot, prepare the attached disk and backend, derive a runner name, and register using managed identity and Key Vault. |
+| `nvx_azure/linux_bootstrap.py` | Validate Azure instance identity, refresh the compute snapshot, prepare the attached disk, name the runner after its filesystem UUID, prepare the backend, and register using managed identity and Key Vault. |
 | `nvx_azure/linux_firewall.py` | Block the dedicated runner account from Azure instance metadata with a verified, reboot-persistent IPv4 owner rule. |
 | `nvx_azure/linux_disk.py` | Find an Azure managed disk by LUN, preserve recognized ext4 data, and initialize only a blank or owned incomplete disk. |
 | `nvx_azure/linux_mshv.py` | Optional Azure Linux 3 Dom0 boot preparation and post-boot verification. This differs from `../setup-linux.sh`, which requires an MSHV kernel that is already running. |
 | `nvx_azure/windows_stage.py` | Run from Custom Script: verify and unpack the package, configure OpenSSH, and hand bootstrap to an independent SYSTEM task. |
-| `nvx_azure/windows_bootstrap.py` | Validate instance identity; set up the disk, WHP/Hyper-V features, reboot continuation, and the Network Service runner. |
+| `nvx_azure/windows_bootstrap.py` | Validate instance identity; set up the disk, name the runner after the data partition's GPT GUID, and set up the WHP/Hyper-V features, reboot continuation, and the Network Service runner. |
 | `nvx_azure/windows_firewall.py` | Block Network Service from Azure instance metadata with a verified rule that the effective firewall policy enforces. |
 | `nvx_azure/windows_disk.py` | Safely prepare an Azure managed NTFS data disk and handle temporary-drive/pagefile conflicts. |
 | `nvx_azure/windows_system.py` | Run the PowerShell adapters and share registry, reboot, file, and locking helpers. |
@@ -29,12 +29,12 @@ Do not maintain a second copy of the runner setup or its tool versions here.
 
 | Command | Run by | Step |
 | --- | --- | --- |
-| `linux-bootstrap` | `setup-nvx-github-runner.service`, which cloud-init enables and starts after `cloud-final.service`, as root | Verify the instance identity and refresh the compute snapshot, prepare the data disk and the backend, run `setup-linux.sh --runner-only`, enable the metadata block, register the runner, and disable the unit once it has registered |
+| `linux-bootstrap` | `setup-nvx-github-runner.service`, which cloud-init enables and starts after `cloud-final.service`, as root | Verify the instance identity and refresh the compute snapshot, prepare the data disk, name the runner after it, prepare the backend, run `setup-linux.sh --runner-only`, enable the metadata block, register the runner, and disable the unit once it has registered |
 | `linux-block-metadata` | `nvx-runner-metadata-block.service`, and the runner service before each start | Block the runner account from Azure instance metadata |
 | `linux-refresh-metadata` | The runner service before each start, as root | Refresh the compute snapshot alone |
 | `linux-verify-mshv` | An administrator; `linux-bootstrap` runs the same check when `backend` is `mshv` and `kernelMode` is `azurelinux-mshv` | Report whether the VM booted as the MSHV root partition |
 | `windows-stage` | `windows/vmss-bootstrap.ps1`, which the Custom Script extension runs | Verify and unpack the package, configure OpenSSH, and start the `Nvx-Setup-GitHub-Runner` task |
-| `windows-bootstrap` | The `Nvx-Setup-GitHub-Runner` task, as SYSTEM, at every startup until registration succeeds | Block Network Service from instance metadata, verify the instance identity, prepare the data disk and the WHP and Hyper-V features, and register the runner |
+| `windows-bootstrap` | The `Nvx-Setup-GitHub-Runner` task, as SYSTEM, at every startup until registration succeeds | Block Network Service from instance metadata, verify the instance identity, prepare the data disk, name the runner after it, prepare the WHP and Hyper-V features, and register the runner |
 
 Linux guests run every step as
 `/usr/bin/python3 -I -B /opt/nvx-bootstrap <command>`. Cloud-init installs the
@@ -88,14 +88,27 @@ not their values.
 
 Both examples define `subscriptionId`, `resourceGroup`, `vmssName`, the
 pre-existing `adminUsername`, a GitHub `repository` (`owner/name`),
-`keyVaultName`, `bootstrapSecretName`, `runnerNamePrefix`,
-`runnerNumberOffset`, `runnerDirectory`, `runnerLabels`, and `dataDisk`.
-The default offset is 1; use 0 only if your pool deliberately numbers the
-first instance zero. Azure instance metadata must match the subscription,
-resource group, and VMSS in the configuration. The runner name is
-`<runnerNamePrefix>-<numeric VMSS instance ID + runnerNumberOffset>`. It is
-not inferred from an inventory position or supplied to the generic setup
-scripts until the instance identity is verified.
+`keyVaultName`, `bootstrapSecretName`, `runnerNames`, `runnerDirectory`,
+`runnerLabels`, and `dataDisk`. Azure instance metadata must match the
+subscription, resource group, and VMSS in the configuration.
+
+`runnerNames` maps the UUID of each instance's managed data disk to that
+instance's runner name: on Linux, the UUID of the ext4 filesystem on the disk
+at `dataDisk.lun`, and on Windows, the GPT GUID of its NTFS data partition.
+An OS image upgrade or a reimage replaces only the OS disk, and provisioning
+never reformats a data disk that holds a filesystem, so the same UUID names
+the same runner every time the instance is provisioned; the VMSS instance
+number names nothing. Keys are case-insensitive, and Windows braces are
+optional; packaging writes them in lowercase without braces. Each UUID and
+each name appears once. Read a disk's UUID with
+`sudo blkid -p -s UUID -o value <partition>` for the partition of
+`/dev/disk/azure/data/by-lun/<lun>` on Linux, or with
+`(Get-Partition -DriveLetter <letter>).Guid` on Windows. A disk without an
+entry, such as the blank disk of a new instance, which provisioning formats
+first, stops provisioning before it requests a credential, and the error names
+the disk's UUID: add the entry, package the configuration again, stage it, and
+provision the instance again. Bootstrap never derives a name, which could
+replace another runner's registration.
 
 `runnerLabels` must start with the generic CI labels. For Linux, use
 `["linux", "<kvm|mshv>", "virtual-machine"]`; for Windows, use
@@ -107,10 +120,9 @@ mutually exclusive. The adapter removes the role from the optional labels and
 selects the generic setup's benchmark switch when needed; the setup script then
 registers exactly one role along with the required platform labels. On either
 platform, a configuration with an explicit `general` label can set
-`benchmarkRunnerName` to one full runner name; only that instance receives
-`benchmark` instead of `general`. The name uses the same prefix and numeric
-offset as every other runner in the pool. A dedicated benchmark scale set can
-continue to use the global `benchmark` label. Changing
+`benchmarkRunnerName` to one of the names in `runnerNames`; only that
+instance receives `benchmark` instead of `general`. A dedicated benchmark scale
+set can continue to use the global `benchmark` label. Changing
 the name, backend, or labels of a registered runner requires a fresh
 registration token. Add `general` to existing non-benchmark runners before
 merging workflows that require it, in the order documented in the
@@ -294,7 +306,7 @@ python -m unittest scripts.test_setup_azure scripts.test_setup_azure_linux scrip
 ```
 
 The tests exercise configuration, exact package contents and size limits,
-identity-to-name mapping, secret retrieval with mocked endpoints, and each
+data-disk-to-name mapping, secret retrieval with mocked endpoints, and each
 guest controller's decisions against fake commands and adapters, without
 touching a VMSS or the host's disks, firewall, boot configuration, or services.
 On Windows they also run each adapter and the entry shim in Windows PowerShell
