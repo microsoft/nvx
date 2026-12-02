@@ -134,6 +134,7 @@ from .time_abi import (
     warp_probe_script,
     warp_rounds,
 )
+from .workload_snapshot_tests import run_workload_snapshot
 
 MICROVM_TEST_SCENARIOS = (
     "command-line-limit",
@@ -191,6 +192,8 @@ MICROVM_TEST_SCENARIOS = (
     "vm-lifecycle",
     "workload-identity",
     "workload-rooted-snapshot",
+    "workload-snapshot-lifecycle",
+    "workload-snapshot-egress",
 )
 UBUNTU_UNSUPPORTED_SCENARIOS = frozenset(("console-snapshot",))
 SANDBOX_CONTROL_SCENARIOS = frozenset(
@@ -216,6 +219,8 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "virtio-features",
         "vm-lifecycle",
         "workload-rooted-snapshot",
+        "workload-snapshot-lifecycle",
+        "workload-snapshot-egress",
     )
 )
 # The public scenarios and raw OCI upper snapshots read the Ubuntu distro
@@ -236,6 +241,8 @@ PUBLIC_SANDBOX_SCENARIOS = frozenset(
         "untiered-network-policy",
         "vm-lifecycle",
         "workload-rooted-snapshot",
+        "workload-snapshot-lifecycle",
+        "workload-snapshot-egress",
     )
 )
 # The same-host restore cases also run on the CI debug kernel (doc/ci.md),
@@ -13750,6 +13757,18 @@ def _run_scenarios(
             output_dir=output_dir,
             **launch_options,
         )
+    for name in ("workload-snapshot-lifecycle", "workload-snapshot-egress"):
+        if name in scenarios:
+            report.start(
+                name, f"Running public workload snapshots on OpenVMM/{args.backend}"
+            )
+            run_workload_snapshot(
+                args.backend,
+                egress=name.endswith("-egress"),
+                timeout=args.timeout,
+                output_dir=output_dir,
+                **launch_options,
+            )
     if "managed-lifecycle" in scenarios:
         report.start(
             "managed-lifecycle",

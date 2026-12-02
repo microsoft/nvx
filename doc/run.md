@@ -1970,10 +1970,64 @@ unpublished output and the recorded staging entry under its name lock;
 it never rolls forward or deletes a published named snapshot. Recovery treats
 a deleted store root or staging directory as already gone.
 Successful publication clears staging ownership before releasing the name lock.
-Workload restore and recapture through the CLI are separate follow-on work. New
-outbound connections after a workload restore use the captured egress
-policy; connections open at capture must reconnect, and ingress and shares
-remain unsupported.
+#### Workload restore
+
+```bash
+nvx/target/release/nvx snapshot restore ready-workload \
+  --store-dir /var/lib/nvx/snapshots \
+  --state-dir /var/lib/nvx/states/clone
+nvx/target/release/nvx sandbox exec \
+  --state-dir /var/lib/nvx/states/clone --entrypoint /bin/hostname
+nvx/target/release/nvx sandbox stop --state-dir /var/lib/nvx/states/clone
+nvx/target/release/nvx sandbox deprovision --state-dir /var/lib/nvx/states/clone
+```
+
+For `workload-start`, `snapshot restore` provisions the key's captured root,
+hostname, identity, hook, CPU and memory, and original resolved egress policy.
+It imports the lower's authoritative binding and checks metadata alone, with
+no image hash, verification fallback, or mutable policy-file read. A stale
+binding fails before provisioning. An optional `--layer` may name that same
+bound lower, never a replacement. Apart from the store, state and snapshot
+name, only that layer, `--timeout` and `--hypervisor` may be supplied. Explicit
+scratch, upper, hook, identity, hostname, share, network, CPU and memory
+options are refused, even when they repeat a default or captured value.
+Platform-template restores keep their existing independent settings and
+inbound HTTP examples.
+
+The launch uses neither a cold boot command line nor an activation record,
+mapping request or new exec. It waits for the VM's peer-verified restore-ready
+event, authenticates the reconnected control session, and requires the
+guest's **resumed** Ready after repair and thaw; cold or platform readiness
+does not suffice. The command then returns while the captured process tree
+continues. `sandbox exec` admits new requests afterwards.
+`run --restore-snapshot` refuses workload artifacts: it cannot reattach a
+captured execution's host streams.
+
+Each later `start` restores the immutable snapshot again, not a stopped
+clone's changes. A RAM upper maps copy-on-write RAM without scratch. A paired
+upper makes OpenVMM copy the allocated portion of `scratch.img` privately
+before its VM starts, so restore cost grows with upper data. It never uses
+or modifies the source sandbox's external scratch. After confirmed normal,
+forced, natural or failed-start exit, NVX removes only validated private
+scratch directories and their fixed `scratch.img`, after the inherited log
+claim is released. Unexpected children and links to external files are
+refused, not recursively removed. The store's artifacts stay immutable.
+On Unix, the child must be plain and owned by the caller; the private VM
+parent protects it even when OpenVMM's temporary-directory mode follows a
+less restrictive caller umask.
+A restored sandbox has no capture plan yet: `sandbox checkpoint` refuses it;
+recapture and chains are separate follow-on work.
+
+New outbound connections use the captured policy unchanged. Connections open
+at capture fail after restore and must reconnect. Ingress, bidirectional
+host-loopback access and forwards remain out of scope; no inbound HTTP support is implied.
+The public `workload-snapshot-lifecycle` and `workload-snapshot-egress`
+scenarios currently run on Linux/KVM with `--cpu-profile host`. They cover
+both uppers, detached descendants, rollback, private cleanup and ten restores
+per upper with CLI-to-resumed-Ready p50 evidence. The egress scenario uses a
+bounded test-owned service at the host's routed address with host-loopback
+denied, checks two clones' new outbound connections and reconnects, and
+refuses a policy override before creating state.
 
 #### Lifecycle transitions
 
@@ -2100,9 +2154,10 @@ entries it has no effect. Inline values are visible in host process arguments
 and should not be used for secrets. These options apply to `sandbox exec`,
 and to `sandbox run`, which executes its one workload as `exec` does. nvx-init,
 the VM's init, runs each managed exec as a plain process in a process group of
-its own, in the VM's root and in nvx-init's mount, PID, and UTS namespaces and
-cgroup: the VM is the
-boundary of its workloads. Every mount of the root but `/dev` and its devpts
+its own, in the VM's root and in nvx-init's mount, PID, and UTS namespaces.
+Opted-in executions and their descendants join the private workload cgroup;
+otherwise they share nvx-init's cgroup. The VM is the boundary of its
+workloads. Every mount of the root but `/dev` and its devpts
 instance is `nodev`. The workload sees one machine ID for the life of the VM.
 On `stop`, nvx-init syncs the file systems and powers the VM off with them
 mounted, and the next `start` replays the journal of the scratch file system.

@@ -807,6 +807,10 @@ any mappings or workload. A failure is a `RestoreError`, with the
 `RestorePhase` that failed, its `RestoreEvidence`, the `Attribution` that the
 evidence supports, whether the guest may have run, and the original cause: it
 stops no process and writes no record, and the VM stays the caller's.
+`RestoreMachine::workload()` instead requires `GuestRestoreReady::Resumed`
+after the same verified event and connection sequence, with no activation
+record. A replacement session requests Ready again; cold and platform Ready
+are refused. This mode ends after repair and thaw, without mappings or Start.
 `RestoreEvidence::IncompatibleGuest` attributes to the snapshot a guest that
 refuses the request for Ready because it awaits its record on its session, as
 one captured before the restore packet carried the record does.
@@ -1526,6 +1530,7 @@ store ends an interrupted attempt through ordinary launch recovery, never
 resuming it. See [`snapshot capture`](../doc/usage.md#snapshot-capture) for its
 resource options and recovery behavior.
 
+For a platform snapshot,
 `snapshot restore NAME --store-dir PATH --state-dir PATH` provisions a managed
 sandbox, with the options of `sandbox provision` that a restore takes, whose
 configuration also records the snapshot, its store, and the sandbox's workload,
@@ -1835,6 +1840,39 @@ before them.
   current directory of each process, it first moves its own to the state
   directory's parent.
 
+`sandbox provision --workload-snapshots --workload-snapshot-hook=COMMAND`
+opts a cold start into workload capture; an explicit empty command is valid.
+The first start checks the private cgroup v2 freezer. `sandbox checkpoint
+--state-dir STATE --store-dir STORE NAME` freezes detached workloads and a
+scratch upper, publishes an immutable workload-start artifact and ends the
+source. It refuses host-streaming executions, shares and inbound connectivity.
+The state and store staging must share a rename domain; after acknowledgement
+checkpoint waits for a guest report or exit rather than cancel a possible
+commit. Recovery cleans owned unpublished outputs, never rolls them forward.
+
+For these workload artifacts, `snapshot restore` takes settings only from the
+key, including identity, root shape, captured hostname and hook, and resolved
+egress policy. It imports the recorded lower binding with metadata-only
+checks and no verification fallback. Only the name, state, store, timeout,
+hypervisor and optional same bound `--layer` are accepted; explicit root,
+scratch, network, identity and resource overrides are refused before state
+creation. The guest resumes its captured tree after repair and thaw: there is
+no activation, mapping request or new exec. New `sandbox exec` requests work
+after resumed Ready. `run --restore-snapshot` refuses workload artifacts.
+A restored sandbox has no capture plan yet, so checkpoint refuses recapture.
+
+A RAM-upper restore copies nothing. Every paired restore and restart gets a
+fresh private scratch copy, whose allocated-data cost is on the restore
+path. It never uses the source's external scratch. The CLI removes validated
+`.openvmm-private-scratch-*` directories and their fixed `scratch.img` only
+after confirmed exit and release of the VM's inherited log claim, including
+forced stop, natural exit and failed-start recovery; links and unknown
+children fail closed. Store artifacts remain immutable.
+Workload networking is egress-only, with captured flows dropped and new
+outbound connections using the original policy. Inbound HTTP stays on
+platform templates. The public KVM scenarios `workload-snapshot-lifecycle`
+and `workload-snapshot-egress` exercise these paths, with no timing gate.
+
 The state directory is the CLI's own [store](src/host/cli/store/mod.rs) of the
 sandbox, which keeps the runtime records of its VM, and `config.json` is the
 CLI's record of the sandbox beside them. It also
@@ -1849,7 +1887,7 @@ provision it again:
 
 | File | Contents |
 | --- | --- |
-| `config.json` | The provisioned sandbox, in format 10 only: `image` holds its format, path and identity; `upper` is tagged as scratch with its path or RAM with `max_memory_percent`. `distro_binding` binds the image, and `scratch_binding` binds scratch or is `null` for RAM. The export is typed, `null` when absent, and holds paths only; `export_pins`, `null` without an export, holds the identities of the export's denied and mapped objects that a workload could move, which each start checks before it launches the export, and a configuration without it is refused with the advice to deprovision the sandbox and provision it again. `network`, `null` without `--net`, holds `--net`, `--network-egress`, `--network-ingress`, `--host-loopback`, `--network-proxy`, each `null` when not given, and the `--host-loopback-forward` options, as given, with the egress rules in OpenVMM's form, from a policy file's compile if one was given. A sandbox provisioned with `--cpu-profile` records that CPU profile under `cpu_profile`, which each start requests of OpenVMM; one provisioned without it records none, and its cold starts take OpenVMM's default, `auto`, while the starts of a restored sandbox take its snapshot's profile. A sandbox provisioned with `--processors` records that processor count under `processors`, with which each start boots it; one provisioned without it records none, and its cold starts boot 1 processor, while the starts of a restored sandbox boot the processors that its snapshot had online. A sandbox that `snapshot restore` provisioned also records its snapshot's name under `source_snapshot`, the absolute path of the snapshot's store under `source_store`, and the program and arguments of the workload that each restore runs under `workload`; one that boots cold records none of them. An atomic pretty-JSON write uses mode 0600, and start reads the same strict typed fields without a legacy reader. |
+| `config.json` | Format 10 only: the typed image, upper, distro/scratch bindings, hostname, identity, resources, export and pins, and resolved network rules. `upper` is scratch with a path, RAM with its cap, or restore-only `pairedsnapshot` with its journal policy; paired and RAM have no external scratch binding. Optional `workload` holds the tier, generation and authoritative projection. Restores record `source_snapshot`, absolute `source_store`, and typed `source_mode`: a platform workload argv or a workload artifact ID, never an empty-argv sentinel. An atomic pretty-JSON write uses mode 0600; start reads the same strict fields without a legacy reader. |
 | `sandbox.lock` | The store's lock, which serializes the lifecycle transitions |
 | `exec.lock` | The exec lock, which an `exec` holds from before it finds the running VM until its workload ends, so that one `exec` at a time runs in the sandbox; it stays from the first `exec` until `deprovision` |
 | `launch.json` | The store's journal of a start in progress, or of one that was interrupted |
@@ -1861,6 +1899,8 @@ provision it again:
 | `openvmm/` | A restored sandbox's view of its snapshot, hard links to the files of the snapshot's `openvmm/`, which a start creates and `deprovision` removes, each under the snapshot's lock |
 | `restore-ready.sock` | On Linux, the endpoint of a restore's restore-ready event, which the next start of a restored sandbox, or its `deprovision`, removes under the snapshot's lock |
 | `activation-record.bin` | The activation record that the last start of a restored sandbox handed its guest in its restore packet, with mode 0600: the workload's identity and the guest-restore record of the start's own settings, which the next start replaces and `deprovision` removes |
+| `capture-plan.json` | Durable output and staging ownership for a capture-capable cold launch, absent for workload restores until recapture is supported |
+| `.openvmm-private-scratch-*` | OpenVMM's per-launch paired scratch, validated and removed only after proved exit and claim release |
 
 `provision`, `start`, `stop`, and `deprovision` hold the store's lock for their
 whole transition, and `exec` only while it finds the running VM, so that a long

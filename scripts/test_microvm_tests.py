@@ -48,6 +48,7 @@ from nvx_tools import (  # noqa: E402
     sandbox_proxy_tests,
     sandbox_ram_upper_tests,
     time_abi,
+    workload_snapshot_tests,
 )
 from nvx_tools.build_constants import (  # noqa: E402
     BuildConstants,
@@ -6335,6 +6336,112 @@ class WorkloadRootedSnapshotTests(unittest.TestCase):
             )
         self.assertEqual(run.call_args.kwargs["cpu_profile"], "host")
         self.assertEqual(run.call_count, 1)
+
+
+class WorkloadSnapshotAcceptanceTests(unittest.TestCase):
+    def test_registered_scenarios_use_ubuntu_preflight_and_never_raw_shards(self):
+        args = nvx.parse_args(
+            ["test-microvm", "--backend", "kvm", "--cpu-profile", "host"]
+        )
+        for name in ("workload-snapshot-lifecycle", "workload-snapshot-egress"):
+            self.assertIn(name, microvm_tests.MICROVM_TEST_SCENARIOS)
+            self.assertIn(name, microvm_tests.PUBLIC_SANDBOX_SCENARIOS)
+            self.assertIn(name, microvm_tests.SANDBOX_CONTROL_SCENARIOS)
+            self.assertNotIn(name, microvm_tests.default_suite())
+            with patch.object(microvm_tests, "run_workload_snapshot") as run:
+                microvm_tests._run_scenarios(
+                    MagicMock(),
+                    args,
+                    (name,),
+                    descriptor=microvm_tests.guest_descriptor("alpine"),
+                    executable=Path("openvmm"),
+                    kernel=Path("kernel"),
+                    initrd=Path("initrd"),
+                    output_dir=Path("results"),
+                )
+            run.assert_called_once_with(
+                "kvm",
+                egress=name.endswith("-egress"),
+                timeout=args.timeout,
+                output_dir=Path("results"),
+                cpu_profile="host",
+            )
+
+    def test_provision_is_opted_in_but_restore_uses_only_the_named_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            artifacts = managed_exec_tests.WorkloadArtifacts(
+                root / "distro.erofs",
+                "11111111-1111-1111-1111-111111111111",
+                root / "scratch.ext4",
+            )
+            acceptance = workload_snapshot_tests.WorkloadSnapshotAcceptance(
+                "kvm",
+                timeout=10,
+                output_dir=root,
+                artifacts=artifacts,
+                root=root,
+                cpu_profile="host",
+            )
+            ram = acceptance.provision_options("ram", "")
+            scratch = acceptance.provision_options(
+                "scratch", workload_snapshot_tests.HOOK
+            )
+            self.assertIn("--workload-snapshots", ram)
+            self.assertIn("--workload-snapshot-hook=", ram)
+            self.assertIn("--upper", ram)
+            self.assertNotIn("--scratch", ram)
+            self.assertIn("--scratch", scratch)
+            self.assertNotIn("--upper", scratch)
+            with (
+                patch.object(nvx_cli, "require_binary", return_value=_FAKE_NVX),
+                patch.object(workload_snapshot_tests.subprocess, "run") as run,
+            ):
+                run.return_value = subprocess.CompletedProcess([], 0, b"", b"")
+                acceptance.snapshot_restore("ready")
+            command = run.call_args.args[0]
+            self.assertEqual(command[3:5], ["snapshot", "restore"])
+            for forbidden in (
+                "--layer",
+                "--upper",
+                "--scratch",
+                "--memory-mib",
+                "--cpu-profile",
+                "--network-profile",
+                "--workload-snapshots",
+                "--entrypoint",
+            ):
+                self.assertNotIn(forbidden, command)
+
+    def test_egress_fixture_reconnects_a_captured_descriptor_through_real_egress(self):
+        options = workload_snapshot_tests.NETWORK
+        self.assertEqual(options[options.index("--network-egress") + 1], "allow")
+        self.assertEqual(options[options.index("--network-ingress") + 1], "deny")
+        self.assertEqual(options[options.index("--host-loopback") + 1], "deny")
+        self.assertNotIn("--host-loopback-forward", options)
+        script = (
+            workload_snapshot_tests.SCRIPTS / "workload-egress-tree.sh.in"
+        ).read_text(encoding="utf-8")
+        self.assertIn("setsid /bin/bash", script)
+        self.assertIn("exec 3<>/dev/tcp/@HOST@/@PORT@", script)
+        self.assertLess(script.index("'open\\n'"), script.index('"$d/probe"'))
+        self.assertLess(script.index("'old\\n'"), script.index("exec 4<>"))
+        self.assertIn("exec 5<>", script)
+        self.assertIn('2>"$d/stderr"', script)
+
+    @unittest.skipUnless(sys.platform == "linux", "the fixture is a Linux x86-64 ELF")
+    def test_getrandom_fixture_returns_independent_sixteen_byte_samples(self):
+        encoded = workload_snapshot_tests.random_program()
+        binary = bytes(int(byte, 8) for byte in encoded.split("\\")[1:])
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
+            path = Path(temporary) / "nvx-getrandom-probe"
+            path.write_bytes(binary)
+            path.chmod(0o700)
+            first = subprocess.run([str(path)], capture_output=True, check=True).stdout
+            second = subprocess.run([str(path)], capture_output=True, check=True).stdout
+        self.assertEqual(len(first), 16)
+        self.assertEqual(len(second), 16)
+        self.assertNotEqual(first, second)
 
 
 class MicrovmTests(unittest.TestCase):

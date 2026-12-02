@@ -1,0 +1,40 @@
+set -eu
+d=/dev/shm/nvx-egress
+mkdir -p "$d"
+cat >"$d/client" <<'CLIENT'
+set -eu
+trap '' PIPE
+d=/dev/shm/nvx-egress
+exec 3<>/dev/tcp/@HOST@/@PORT@
+printf 'open\n' >&3
+IFS= read -rt 5 -u 3 reply
+test "$reply" = ack:open
+printf 'open\n' >"$d/open"
+while test ! -e "$d/probe"; do sleep .01; done
+if { printf 'old\n' >&3; IFS= read -rt 2 -u 3 reply; } 2>/dev/null &&
+    test "$reply" = ack:old; then
+    printf 'unexpected-live-flow\n' >"$d/old"
+else
+    printf 'failed\n' >"$d/old"
+fi
+exec 3<&- 3>&-
+exec 4<>/dev/tcp/@HOST@/@PORT@
+printf 'reconnect\n' >&4
+IFS= read -rt 5 -u 4 reply
+test "$reply" = ack:reconnect
+printf 'reconnected\n' >"$d/reconnected"
+exec 4<&- 4>&-
+exec 5<>/dev/tcp/@HOST@/@PORT@
+printf 'new\n' >&5
+IFS= read -rt 5 -u 5 reply
+test "$reply" = ack:new
+printf 'new\n' >"$d/new"
+exec 5<&- 5>&-
+CLIENT
+setsid /bin/bash "$d/client" </dev/null >"$d/stdout" 2>"$d/stderr" &
+n=0
+until test -s "$d/open"; do
+    n=$((n + 1))
+    if test "$n" -ge 500; then cat "$d/stderr" >&2; exit 1; fi
+    sleep .01
+done
