@@ -182,6 +182,11 @@ pub enum UpperConfig {
         /// Whether the scratch's filesystem may have a journal.
         journal: Journal,
     },
+    /// Restore-only paired scratch, privately materialized by OpenVMM from the artifact.
+    PairedSnapshot {
+        /// Whether the captured filesystem may have a journal.
+        journal: Journal,
+    },
     /// RAM, up to a cap.
     Ram {
         /// The most that the upper may hold, in percent of the VM's memory: 1 to 90.
@@ -403,6 +408,11 @@ impl VmConfig {
         if let RootConfig::Layered(root) = &self.root {
             let (upper, journal, max_memory_percent) = match &root.upper {
                 UpperConfig::Scratch { journal, .. } => (RootUpper::Scratch, Some(*journal), None),
+                UpperConfig::PairedSnapshot { .. } => {
+                    return Err(Error::unsupported(
+                        "a paired snapshot upper is restore-only",
+                    ));
+                }
                 UpperConfig::Ram { max_memory_percent } => {
                     (RootUpper::Ram, None, Some(*max_memory_percent))
                 }
@@ -598,6 +608,24 @@ impl VmConfig {
         capacity: u32,
         nic: Option<NicConfig>,
     ) -> Result<Vec<OsString>> {
+        self.restore_devices(capacity, nic, false)
+    }
+
+    /// Renders a workload's original devices and policy, without platform activation options.
+    pub(in crate::host) fn workload_restore_device_arguments(
+        &self,
+        nic: Option<NicConfig>,
+    ) -> Result<Vec<OsString>> {
+        self.restore_devices(self.processors, nic, true)
+    }
+
+    /// Shares device validation while keeping tier-specific restore options separate.
+    fn restore_devices(
+        &self,
+        capacity: u32,
+        nic: Option<NicConfig>,
+        workload: bool,
+    ) -> Result<Vec<OsString>> {
         self.check()?;
         if self.boot.is_some() {
             return Err(Error::unsupported("a snapshot restore does not take Boot"));
@@ -615,15 +643,21 @@ impl VmConfig {
         }
         let mut arguments = config.device_arguments(true)?;
         if let Some(at) = arguments.iter().position(|argument| argument == "--net") {
-            arguments.splice(at..at + 2, ["--restore-network-policy".into()]);
+            if workload {
+                arguments.drain(at..at + 2);
+            } else {
+                arguments.splice(at..at + 2, ["--restore-network-policy".into()]);
+            }
         }
-        if matches!(
-            self.root,
-            RootConfig::Layered(LayeredRoot {
-                upper: UpperConfig::Ram { .. },
-                ..
-            })
-        ) {
+        if !workload
+            && matches!(
+                self.root,
+                RootConfig::Layered(LayeredRoot {
+                    upper: UpperConfig::Ram { .. },
+                    ..
+                })
+            )
+        {
             arguments.push("--restore-absent-scratch".into());
         }
         Ok(arguments)
@@ -729,7 +763,7 @@ impl VmConfig {
         };
         let scratch = match &root.upper {
             UpperConfig::Scratch { path, .. } => Some(path),
-            UpperConfig::Ram { .. } => None,
+            UpperConfig::Ram { .. } | UpperConfig::PairedSnapshot { .. } => None,
         };
         for (path, writable) in [(Some(&root.image), false), (scratch, true)]
             .into_iter()
@@ -842,6 +876,11 @@ impl VmConfig {
             RootConfig::Blockless => ReservedTargets::BLOCKLESS_ROOT,
             RootConfig::Layered(root) => {
                 root.check()?;
+                if self.boot.is_some() && matches!(root.upper, UpperConfig::PairedSnapshot { .. }) {
+                    return Err(Error::unsupported(
+                        "a paired snapshot upper is restore-only",
+                    ));
+                }
                 ReservedTargets::CONTAINER_ROOT
             }
         };

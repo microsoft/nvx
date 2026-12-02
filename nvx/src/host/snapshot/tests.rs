@@ -27,6 +27,8 @@ use crate::net::Ipv4Cidr;
 use crate::protocol::root::{Journal, OverlayMode, RootImage};
 use crate::protocol::view::{MachineIdMode, View};
 
+mod workload;
+
 /// Bytes in a MiB.
 pub(in crate::host) const MIB: u64 = 1024 * 1024;
 /// The independently specified platform inventory, unchanged by workload support.
@@ -1131,6 +1133,34 @@ pub(in crate::host) fn workload_context(ram: bool) -> (CaptureContext, ManifestS
     (context, spec)
 }
 
+/// Adds a captured NIC and resolved original egress policy to a workload fixture.
+fn workload_network(context: &mut CaptureContext, spec: &mut ManifestSpec, policy: &NetworkPolicy) {
+    let source = ManifestSpec::with_network().contract.unwrap();
+    let device = source
+        .devices
+        .into_iter()
+        .find(|device| device.stable_id == "net:microvm0")
+        .unwrap();
+    let attachment = source
+        .attachments
+        .into_iter()
+        .find(|attachment| attachment.stable_id == "net:microvm0")
+        .unwrap();
+    let contract = spec.contract();
+    contract.devices.insert(11, device);
+    contract.renumber();
+    contract.network = source.network;
+    contract.attachments.insert(0, attachment);
+    contract.command_line.push_str(" virtnet_ip=10.0.0.2 virtnet_mask=255.255.255.0 virtnet_gw=10.0.0.1 virtnet_ip6=fd00::a00:2/120 virtnet_gw6=fd00::a00:1");
+    context.nic = Some(NicConfig {
+        guest_network: Ipv4Cidr::parse("10.0.0.2/24").unwrap(),
+    });
+    let DiskCapture::Live { workload, .. } = &mut context.capture.disks else {
+        unreachable!()
+    };
+    workload.network = Some(super::CapturedNetworkPolicy::from_policy(policy).unwrap());
+}
+
 /// Returns the checked inputs of the capture of [`ManifestSpec::with_network`].
 pub(in crate::host) fn network_context() -> CaptureContext {
     CaptureContext {
@@ -1716,6 +1746,64 @@ pub(in crate::host) struct RestoreFixture {
 }
 
 impl RestoreFixture {
+    /// Returns an exact workload restore using the captured lower, not an external scratch.
+    pub(in crate::host) fn workload(ram: bool, networked: bool) -> Self {
+        let mut fixture = Self::new(false);
+        let (mut snapshot, mut context) = SnapshotFixture::workload(ram);
+        let policy = NetworkPolicy::new(Access::Allow);
+        if networked {
+            workload_network(&mut context, &mut snapshot.spec, &policy);
+            let manifest = SnapshotManifest::parse(&snapshot.spec.encode()).unwrap();
+            snapshot.key = SnapshotKey::from_capture(&context, &manifest).unwrap();
+            crate::host::platform::write_private(
+                &snapshot.dir.join(KEY_FILE),
+                &snapshot.key.to_bytes(),
+            )
+            .unwrap();
+            crate::host::platform::write_private(
+                &snapshot.dir.join(OPENVMM_DIR).join(MANIFEST_NAME),
+                &snapshot.spec.encode(),
+            )
+            .unwrap();
+        }
+        let DiskCapture::Live { workload, .. } = &context.capture.disks else {
+            unreachable!()
+        };
+        fixture.config = VmConfig {
+            processors: 2,
+            memory_mib: 512,
+            root: RootConfig::Layered(LayeredRoot {
+                image: workload.lower.path.clone(),
+                format: workload.lower.root_image().unwrap(),
+                gpt_first_partition_bound: None,
+                upper: if ram {
+                    UpperConfig::Ram {
+                        max_memory_percent: 50,
+                    }
+                } else {
+                    UpperConfig::PairedSnapshot {
+                        journal: Journal::Allowed,
+                    }
+                },
+                overlay: OverlayMode::TrustedLowers,
+            }),
+            view: View {
+                hostname: workload.hostname.clone(),
+                machine_id: MachineIdMode::Generated,
+            },
+            network: networked.then_some(NetworkConfig {
+                guest_network: None,
+                policy,
+            }),
+            filesystem: None,
+            console: ConsoleAttachment::Disconnected,
+            boot: None,
+        };
+        fixture.runtime.identity = context.runtime;
+        fixture.snapshot = snapshot;
+        fixture
+    }
+
     #[cfg(any(target_os = "linux", windows))]
     pub(in crate::host) fn current(nic: bool) -> Self {
         let mut fixture = Self::new(nic);
@@ -1856,9 +1944,31 @@ impl RestoreFixture {
             }),
             capacity: u64::from(processors),
         };
-        context.capture.disks = DiskCapture::Fresh {
-            image: manifest.machine.distro,
-            scratch: manifest.machine.scratch.unwrap(),
+        context.capture.disks = if let Some(workload) = self.snapshot.key.workload() {
+            context.capture.memory = Capacity {
+                boot: manifest.memory_len() / MIB,
+                capacity: manifest.machine.memory.capacity / MIB,
+            };
+            DiskCapture::Live {
+                image: manifest.machine.distro,
+                scratch: manifest.machine.scratch,
+                generation_id: workload.generation_id,
+                artifact_id: workload.artifact_id,
+                workload: Box::new(workload.projection.clone()),
+            }
+        } else {
+            DiskCapture::Fresh {
+                image: manifest.machine.distro,
+                scratch: manifest.machine.scratch.unwrap(),
+            }
+        };
+        context.console = if manifest.attachments.iter().any(|attachment| {
+            attachment.stable_id == "console:microvm-virtio0"
+                && attachment.reconnect_policy == "recreate-listener"
+        }) {
+            ConsoleAttachment::Listener
+        } else {
+            ConsoleAttachment::Disconnected
         };
         context.nic = self
             .snapshot

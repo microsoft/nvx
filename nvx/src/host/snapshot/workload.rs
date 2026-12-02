@@ -381,6 +381,12 @@ impl WorkloadRoot {
                     journal: expected, ..
                 },
             ) => (*journal == Journal::Allowed) == expected,
+            (
+                UpperConfig::PairedSnapshot { journal },
+                WorkloadUpper::Scratch {
+                    journal: expected, ..
+                },
+            ) => (*journal == Journal::Allowed) == expected,
             _ => false,
         };
         Ok(upper

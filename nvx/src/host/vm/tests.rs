@@ -341,6 +341,57 @@ fn live_capture_refuses_stale_bindings_geometry_and_existing_destinations_before
     }
 }
 
+#[test]
+fn paired_restore_never_opens_a_caller_scratch() {
+    for ram in [true, false] {
+        let mut fixture = crate::host::snapshot::tests::RestoreFixture::workload(ram, true);
+        fixture.retime(HostTime::now().unwrap());
+        let snapshot = fixture.opened();
+        let (_directory, vm) = vm_dir();
+        let mut prepared = create(&fixture.runtime, &fixture.config, Some(&snapshot), &vm).unwrap();
+        let arguments = prepared.arguments();
+        for forbidden in [
+            "--net",
+            "--restore-memory",
+            "--restore-processors",
+            "--restore-network-policy",
+            "--restore-absent-scratch",
+            "--restore-activation-record",
+            "--snapshot-destination",
+        ] {
+            assert!(
+                !arguments.iter().any(|argument| argument == forbidden),
+                "{forbidden}"
+            );
+        }
+        assert_eq!(
+            argument_values(arguments, "--microvm-sandbox-block").len(),
+            1
+        );
+        assert_eq!(
+            argument_values(arguments, "--network-egress"),
+            [OsStr::new("allow")]
+        );
+        assert_eq!(
+            argument_values(arguments, "--restore-generation-id"),
+            [OsStr::new(&"03".repeat(16))]
+        );
+        assert_eq!(vm.path().join(OPENVMM).join("scratch.img").exists(), !ram);
+        assert!(prepared.capture_context().is_none());
+        assert!(
+            prepared
+                .guest_restore_record(TransactionId::from_bytes([1; 16]))
+                .is_err()
+        );
+        assert!(
+            prepared
+                .supply_activation_record(b"not an activation")
+                .is_err()
+        );
+        assert!(!vm.path().join(ACTIVATION_RECORD).exists());
+    }
+}
+
 fn argument_values<'a>(arguments: &'a [OsString], option: &str) -> Vec<&'a OsStr> {
     arguments
         .windows(2)

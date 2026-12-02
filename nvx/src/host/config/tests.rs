@@ -733,6 +733,9 @@ fn cold_command_lines_carry_the_root_the_view_and_the_mapping_count() {
                             assert_eq!(root.journal, Some(journal));
                             assert_eq!(root.max_memory_percent, None);
                         }
+                        UpperConfig::PairedSnapshot { .. } => {
+                            panic!("a cold fixture has no paired snapshot")
+                        }
                         UpperConfig::Ram { max_memory_percent } => {
                             assert_eq!(root.upper, RootUpper::Ram);
                             assert_eq!(root.journal, None);

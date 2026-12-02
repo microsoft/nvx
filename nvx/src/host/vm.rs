@@ -39,7 +39,9 @@ use crate::host::platform;
 use crate::host::report::{self, Report};
 use crate::host::restore::ReadyListener;
 use crate::host::runtime::{Hypervisor, Runtime, RuntimeIdentity};
-use crate::host::snapshot::{CaptureContext, HostTime, Snapshot, WORKLOAD_CAPTURE_DIR, mib_bytes};
+use crate::host::snapshot::{
+    CaptureContext, HostTime, Snapshot, SnapshotTier, WORKLOAD_CAPTURE_DIR, mib_bytes,
+};
 use crate::host::spawn;
 #[cfg(feature = "cli")]
 use crate::host::transport::{self, HostConnection};
@@ -286,6 +288,8 @@ pub struct Prepared {
     capture_context: Option<CaptureContext>,
     /// The restore's listener, retained outside the child's inheritance allowlist.
     ready: Option<ReadyListener>,
+    /// The restored tier, absent for cold boots.
+    restored_tier: Option<SnapshotTier>,
 }
 
 impl Prepared {
@@ -308,6 +312,14 @@ impl Prepared {
     /// root, which guest-restore records do not represent, memory that cannot fit in the record's
     /// byte count, or settings that [`Configuration::check`] refuses.
     pub fn guest_restore_record(&self, tx: TransactionId) -> Result<GuestRestoreRecord> {
+        if self
+            .restored_tier
+            .is_some_and(|tier| tier != SnapshotTier::Platform)
+        {
+            return Err(Error::unsupported(
+                "workload restores do not take activation records",
+            ));
+        }
         let RootConfig::Layered(root) = &self.configuration.root else {
             return Err(Error::unsupported(
                 "an activation record needs a layered root",
@@ -325,6 +337,11 @@ impl Prepared {
         let upper = match root.upper {
             UpperConfig::Ram { max_memory_percent } => Upper::Tmpfs { max_memory_percent },
             UpperConfig::Scratch { journal, .. } => Upper::Scratch { journal },
+            UpperConfig::PairedSnapshot { .. } => {
+                return Err(Error::unsupported(
+                    "a paired snapshot upper takes no activation record",
+                ));
+            }
         };
         let network = match self.nic {
             None => None,
@@ -409,6 +426,14 @@ impl Prepared {
         if self.ready.is_none() {
             return Err(Error::unsupported(
                 "only a restore takes an activation record",
+            ));
+        }
+        if self
+            .restored_tier
+            .is_some_and(|tier| tier != SnapshotTier::Platform)
+        {
+            return Err(Error::unsupported(
+                "workload restores do not take activation records",
             ));
         }
         if self
@@ -776,6 +801,7 @@ pub fn create(
             inherit: Vec::new(),
             capture_context,
             ready,
+            restored_tier: from.map(|snapshot| snapshot.key().tier()),
         }),
         Err(mut error) => {
             drop(log);
@@ -899,7 +925,12 @@ fn restore_arguments(
     }
     let console = config.console_backend(runtime, &outputs.endpoint, outputs.console.as_deref())?;
     let key = snapshot.key();
-    let mut arguments = config.restore_device_arguments(key.processors(), snapshot.nic())?;
+    let workload = key.workload();
+    let mut arguments = if workload.is_some() {
+        config.workload_restore_device_arguments(snapshot.nic())?
+    } else {
+        config.restore_device_arguments(key.processors(), snapshot.nic())?
+    };
     arguments.extend([
         "--single-process".into(),
         "--hypervisor".into(),
@@ -907,18 +938,24 @@ fn restore_arguments(
         "--restore-snapshot".into(),
         dir.path().join(OPENVMM).into_os_string(),
     ]);
-    if key.boot_processors() != 0 {
+    if workload.is_none() && key.boot_processors() != 0 {
         arguments.extend([
             "--restore-processors".into(),
             config.processors.to_string().into(),
         ]);
     }
-    arguments.extend([
-        "--restore-memory".into(),
-        format!("{}M", config.memory_mib).into(),
-        "--restore-ready-path".into(),
-        ready.into(),
-    ]);
+    if let Some(workload) = workload {
+        arguments.extend([
+            "--restore-generation-id".into(),
+            workload.generation_id.to_string().into(),
+        ]);
+    } else {
+        arguments.extend([
+            "--restore-memory".into(),
+            format!("{}M", config.memory_mib).into(),
+        ]);
+    }
+    arguments.extend(["--restore-ready-path".into(), ready.into()]);
     arguments.extend(console_arguments(
         &console,
         &outputs.endpoint,

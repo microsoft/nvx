@@ -50,8 +50,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::host::config::{
-    CaptureConfig, ConsoleAttachment, MEMORY_BLOCK_MIB, NicConfig, PROCESSOR_COUNTS, RootConfig,
-    UpperConfig, VmConfig,
+    CaptureConfig, ConsoleAttachment, LayeredRoot, MEMORY_BLOCK_MIB, NicConfig, PROCESSOR_COUNTS,
+    RootConfig, UpperConfig, VmConfig,
 };
 use crate::host::paths::{absolute, normalized};
 use crate::host::runtime::{Hypervisor, Runtime, RuntimeIdentity};
@@ -291,6 +291,15 @@ impl Snapshot {
                 "a snapshot restore requires a layered root",
             ));
         };
+        if self.manifest.tier() == SnapshotTier::WorkloadStart {
+            self.accepts_workload(config, root)?;
+            return self.accepts_console(config);
+        }
+        if matches!(root.upper, UpperConfig::PairedSnapshot { .. }) {
+            return Err(Error::unsupported(
+                "a paired snapshot upper requires a paired workload snapshot",
+            ));
+        }
         let capacity = self.key.processors();
         let boot = match self.key.boot_processors() {
             0 => capacity,
@@ -365,6 +374,89 @@ impl Snapshot {
             }
             (None, None) => {}
         }
+        self.accepts_console(config)
+    }
+
+    /// Checks exact workload settings without opening any caller-provided scratch.
+    fn accepts_workload(&self, config: &VmConfig, root: &LayeredRoot) -> Result<()> {
+        let workload = self.key.workload().ok_or_else(|| {
+            Error::io("a workload snapshot requires its authoritative key section")
+        })?;
+        let projection = &workload.projection;
+        if config.boot.is_some() || config.filesystem.is_some() {
+            return Err(Error::unsupported(
+                "workload restores take neither Boot nor host shares",
+            ));
+        }
+        if config.processors != self.key.processors()
+            || mib_bytes(config.memory_mib) != Some(self.key.memory())
+        {
+            return Err(Error::unsupported(
+                "workload restore processors and memory must exactly match the capture",
+            ));
+        }
+        let upper = matches!(
+            (&root.upper, projection.root.upper),
+            (UpperConfig::Ram { .. }, WorkloadUpper::Ram { .. })
+                | (
+                    UpperConfig::PairedSnapshot { .. },
+                    WorkloadUpper::Scratch { .. }
+                )
+        );
+        if !upper || !projection.root.matches(&projection.lower, root)? {
+            return Err(Error::unsupported(
+                "workload restore must keep the captured bound root and upper",
+            ));
+        }
+        if config.view.hostname != projection.hostname
+            || config.view.machine_id != crate::protocol::view::MachineIdMode::Generated
+        {
+            return Err(Error::unsupported(
+                "workload restores refuse captured identity overrides",
+            ));
+        }
+        let policy = config
+            .network
+            .as_ref()
+            .map(|network| CapturedNetworkPolicy::from_policy(&network.policy))
+            .transpose()?;
+        if policy != projection.network {
+            return Err(Error::unsupported(
+                "workload restore must keep the original captured egress policy",
+            ));
+        }
+        match (&config.network, self.nic) {
+            (Some(network), Some(nic))
+                if network
+                    .guest_network
+                    .is_none_or(|address| address == nic.guest_network) => {}
+            (None, None) => {}
+            _ => {
+                return Err(Error::unsupported(
+                    "workload restore NIC address must match the capture",
+                ));
+            }
+        }
+        let image = absolute(&normalized(&root.image)).map_err(|error| {
+            Error::io("cannot resolve the workload restore lower").with_source(error)
+        })?;
+        if image != normalized(&projection.lower.path) {
+            return Err(Error::unsupported(
+                "workload restore must keep the captured lower binding",
+            ));
+        }
+        let lower = projection.lower.check()?;
+        let geometry = sandbox::block_geometry(&lower, &image, "bound workload lower")?;
+        if geometry != self.key.distro() {
+            return Err(Error::unsupported(
+                "workload restore lower geometry must exactly match the capture",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks the boot-console attachment policy shared by all supported tiers.
+    fn accepts_console(&self, config: &VmConfig) -> Result<()> {
         let console = self
             .manifest
             .attachments
