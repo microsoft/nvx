@@ -15,6 +15,7 @@ import selectors
 import shlex
 import shutil
 import socket
+import statistics
 import struct
 import subprocess
 import sys
@@ -165,6 +166,7 @@ MICROVM_TEST_SCENARIOS = (
     "platform-restore-processors",
     "platform-zero-fill",
     "private-network-ingress",
+    "ram-upper-snapshot",
     "restore-downtime",
     "restore-memory",
     "restore-processors",
@@ -174,6 +176,7 @@ MICROVM_TEST_SCENARIOS = (
     "sandbox-proxy-only",
     "sandbox-ram-upper",
     "scratch-snapshot",
+    "scratch-upper-snapshot",
     "smp",
     "smp-snapshot",
     "snapshot-core",
@@ -198,12 +201,14 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "platform-network-policy",
         "platform-restore-processors",
         "platform-zero-fill",
+        "ram-upper-snapshot",
         "sandbox-blocks",
         "sandbox-gpt-layer",
         "sandbox-lifecycle",
         "sandbox-proxy-only",
         "sandbox-ram-upper",
         "scratch-snapshot",
+        "scratch-upper-snapshot",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -211,18 +216,19 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "vm-lifecycle",
     )
 )
-# The public scenarios, of `nvx sandbox`, of its named snapshots, and of
-# the public API's VM lifecycle, which also read the Ubuntu distro layer and
-# the sandbox scratch template that `nvx download` installs. A default run
-# runs them, but CI runs them in its guest and sandbox jobs, which take those
-# Ubuntu artifacts, rather than in the shards of the default suite.
+# The public scenarios and raw OCI upper snapshots read the Ubuntu distro
+# layer and use the same artifact preflight. An unsharded default run runs
+# them; the default shards lack those Ubuntu artifacts. CI runs the public
+# CLI scenarios in its guest and sandbox jobs.
 PUBLIC_SANDBOX_SCENARIOS = frozenset(
     (
         "managed-exec-config",
+        "ram-upper-snapshot",
         "sandbox-gpt-layer",
         "sandbox-lifecycle",
         "sandbox-proxy-only",
         "sandbox-ram-upper",
+        "scratch-upper-snapshot",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -514,6 +520,15 @@ SCRATCH_PAIRED_GENERATION_REJECTIONS = (
     ("missing", None, b"pass it with --restore-generation-id"),
 )
 SCRATCH_PAIRED_WRONG_LAYER_REJECTION = b"doesn't match the requested machine"
+WORKLOAD_UPPER_GENERATION = "00112233445566778899aabbccddee20"
+WORKLOAD_UPPER_OTHER_GENERATION = "00112233445566778899aabbccddee21"
+WORKLOAD_UPPER_WARMUPS = 2
+WORKLOAD_UPPER_RESTORES = 10
+WORKLOAD_UPPER_FREEZER_MARKER = b"NVX-UPPER-FREEZER-OK"
+WORKLOAD_UPPER_RESTORED_MARKER = b"NVX-UPPER-RESUMED"
+WORKLOAD_UPPER_VERIFIED_MARKER = b"NVX-UPPER-VERIFIED"
+WORKLOAD_UPPER_HOOK_MARKER = b"NVX-UPPER-HOOK-FROZEN"
+WORKLOAD_UPPER_SOURCE_MARKER = b"NVX-UPPER-SOURCE-CROSSED"
 # A NIC template is a platform snapshot whose NIC was captured with a complete
 # deny-all policy. Each clone restores it with a policy of its own, and must
 # keep the template's NIC identity, which the portable profile derives from the
@@ -828,8 +843,7 @@ OUTCOME_TEARDOWN_FIELDS = frozenset(
 def default_suite() -> tuple[str, ...]:
     """Return the default suite of the Alpine guest on the default kernel,
     which CI runs in the shards of microvm_shards.json: the scenarios of a
-    default run but the public sandbox scenarios, which CI runs in its guest
-    and sandbox jobs."""
+    default run except those that need the Ubuntu workload artifacts."""
     return tuple(
         scenario
         for scenario in MICROVM_TEST_SCENARIOS
@@ -880,7 +894,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         metavar="INDEX/COUNT",
         help=(
             "run shard INDEX of the COUNT shards of the default Alpine suite on "
-            "the default kernel, without the public sandbox scenarios, as "
+            "the default kernel, without scenarios that need Ubuntu artifacts, as "
             "scripts/nvx_tools/microvm_shards.json splits it for the backend, "
             "such as 1/2; COUNT must be its number of shards"
         ),
@@ -12966,6 +12980,261 @@ def run_scratch_snapshot(
         )
 
 
+def _workload_upper_identity(output: bytes, clone: str) -> str:
+    prefix = b"NVX-UPPER-STATE "
+    states = [
+        line[len(prefix) :] for line in _output_lines(output) if line.startswith(prefix)
+    ]
+    if len(states) != 1:
+        raise RuntimeError("the restored workload must report its state exactly once")
+    try:
+        entries = [field.split(b"=", 1) for field in states[0].split()]
+        fields = {key: value for key, value in entries}
+    except ValueError as error:
+        raise RuntimeError("the restored workload reported malformed state") from error
+    expected = {
+        b"clone": clone.encode(),
+        b"live": b"live-shell-state",
+        b"cwd": b"/nvx-work",
+        b"upper": b"captured-upper",
+        b"private": b"absent",
+    }
+    if len(entries) != len(fields) or set(fields) != {
+        *expected,
+        b"machine",
+        b"parent",
+        b"detached",
+    }:
+        raise RuntimeError("the restored workload reported unexpected state fields")
+    for key, value in expected.items():
+        if fields[key] != value:
+            raise RuntimeError(
+                f"the restored workload lost isolated {key.decode()} state"
+            )
+    for name in (b"parent", b"detached"):
+        try:
+            before, after = (int(value) for value in fields[name].split(b":"))
+        except ValueError as error:
+            raise RuntimeError(
+                "the restored workload reported an invalid counter"
+            ) from error
+        if before <= 0 or after <= before:
+            raise RuntimeError(f"the restored {name.decode()} counter did not advance")
+    if re.fullmatch(rb"[0-9a-f]{32}", fields[b"machine"]) is None:
+        raise RuntimeError("the restored workload reported an invalid machine identity")
+    return fields[b"machine"].decode("ascii")
+
+
+def run_workload_upper_snapshot(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    upper: str,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
+) -> None:
+    """Capture a live OCI shell over a real upper and restore isolated clones."""
+    if upper not in ("ram", "scratch"):
+        raise ValueError(f"unsupported workload snapshot upper: {upper}")
+    distro = require_file(load_workload_artifacts().distro, "Ubuntu workload layer")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    name = f"{upper}-upper-snapshot"
+    script = _read_script("workload-upper-snapshot.sh.in").replace("@UPPER@", upper)
+    samples: list[float] = []
+    identities: set[str] = set()
+    with tempfile.TemporaryDirectory(prefix=f"{name}-", dir=output_dir) as temporary:
+        root = Path(temporary).resolve()
+        snapshot = root / "snapshot"
+        cmdline = "quiet loglevel=0"
+        if upper == "ram":
+            cmdline += " nvx_overlay_upper=ramfs"
+        capture = [
+            *workload_boot_command(
+                executable,
+                backend,
+                kernel,
+                initrd,
+                memory_mib,
+                cmdline,
+                cpu_profile=cpu_profile,
+            ),
+            "--snapshot-destination",
+            str(snapshot),
+            "--snapshot-tier",
+            "workload-start",
+            "--snapshot-generation-id",
+            WORKLOAD_UPPER_GENERATION,
+            "--microvm-sandbox-block",
+            _block_arg("distro", distro, read_only=True),
+        ]
+        if upper == "scratch":
+            scratch = root / "source-scratch.raw"
+            with scratch.open("xb") as stream:
+                stream.truncate(16 << 20)
+            capture.extend(
+                (
+                    "--microvm-sandbox-block",
+                    _block_arg("scratch", scratch, read_only=False),
+                    "--snapshot-scratch-restore-mode",
+                    "private-copy",
+                )
+            )
+        with OpenvmmProcess(capture, output_dir / f"{name}-capture.log") as process:
+            process.wait_for(BOOT_MARKER, timeout)
+            _stage_script(
+                process,
+                "/run/nvx/workload-upper-snapshot.sh",
+                "NVX_WORKLOAD_UPPER",
+                script,
+            )
+            source = process.wait(timeout)
+        if source.returncode != 0 or not contains_output_line(
+            source.output, WORKLOAD_UPPER_FREEZER_MARKER
+        ):
+            raise RuntimeError(f"{name} did not freeze the live workload tree")
+        forbidden = (
+            WORKLOAD_UPPER_SOURCE_MARKER,
+            WORKLOAD_UPPER_RESTORED_MARKER,
+            WORKLOAD_UPPER_VERIFIED_MARKER,
+        )
+        if any(contains_output_line(source.output, marker) for marker in forbidden):
+            raise RuntimeError(f"{name} source crossed its successful capture boundary")
+
+        def artifact_state() -> tuple[str, str, str, str | None]:
+            expected = {"manifest.bin", "state.bin", "memory.bin"}
+            if upper == "scratch":
+                expected.add("scratch.img")
+            if {path.name for path in snapshot.iterdir()} != expected:
+                raise RuntimeError(f"{name} published the wrong upper artifacts")
+            if upper == "ram" and any(root.glob(".openvmm-private-scratch-*")):
+                raise RuntimeError("RAM-upper restore materialized private scratch")
+            return _scratch_snapshot_fingerprint(snapshot)
+
+        fingerprint = artifact_state()
+
+        def restore_command(
+            layer: Path = distro,
+            generation: str | None = WORKLOAD_UPPER_GENERATION,
+        ) -> list[str]:
+            command = [
+                *snapshot_restore_command(executable, backend, snapshot),
+                "--microvm-sandbox-block",
+                _block_arg("distro", layer, read_only=True),
+            ]
+            if generation is not None:
+                command.extend(("--restore-generation-id", generation))
+            return command
+
+        for index in range(WORKLOAD_UPPER_WARMUPS + WORKLOAD_UPPER_RESTORES):
+            clone = f"clone-{index}"
+            started = time.perf_counter()
+            with OpenvmmProcess(
+                restore_command(), output_dir / f"{name}-restore-{index:02}.log"
+            ) as process:
+                process.wait_for_line(WORKLOAD_UPPER_RESTORED_MARKER, timeout)
+                samples.append((time.perf_counter() - started) * 1000)
+                artifact_state()
+                process.send_line(clone)
+                process.wait_for_line(WORKLOAD_UPPER_VERIFIED_MARKER, timeout)
+                restored = process.wait(timeout)
+            if restored.returncode != 0 or not contains_output_line(
+                restored.output, WORKLOAD_UPPER_HOOK_MARKER
+            ):
+                raise RuntimeError(f"{name} clone {index} did not repair while frozen")
+            identity = _workload_upper_identity(restored.output, clone)
+            if identity in identities:
+                raise RuntimeError(f"{name} reused a clone's machine identity")
+            identities.add(identity)
+            if artifact_state() != fingerprint:
+                raise RuntimeError(f"{name} clone {index} modified snapshot artifacts")
+
+        for label, generation, rejection in (
+            (
+                "wrong-generation",
+                WORKLOAD_UPPER_OTHER_GENERATION,
+                b", not " + WORKLOAD_UPPER_OTHER_GENERATION.encode(),
+            ),
+            ("missing-generation", None, b"pass it with --restore-generation-id"),
+        ):
+            _expect_process_failure(
+                restore_command(generation=generation),
+                output_dir / f"{name}-{label}.log",
+                timeout,
+                rejection,
+                forbidden_markers=forbidden,
+            )
+        wrong_layer = root / "wrong-length.erofs"
+        with wrong_layer.open("xb") as stream:
+            stream.truncate(distro.stat().st_size + 512)
+        _expect_process_failure(
+            restore_command(layer=wrong_layer),
+            output_dir / f"{name}-wrong-length.log",
+            timeout,
+            SCRATCH_PAIRED_WRONG_LAYER_REJECTION,
+            forbidden_markers=forbidden,
+        )
+        _expect_process_failure(
+            [*restore_command(), "--restore-absent-scratch"],
+            output_dir / f"{name}-absent-scratch.log",
+            timeout,
+            PAIRED_ABSENT_SCRATCH_REJECTION,
+            forbidden_markers=forbidden,
+        )
+        if upper == "ram":
+            forbidden_scratch = root / "forbidden-scratch.raw"
+            with forbidden_scratch.open("xb") as stream:
+                stream.truncate(16 << 20)
+            for label, arguments, rejection in (
+                (
+                    "scratch-block",
+                    (
+                        "--microvm-sandbox-block",
+                        _block_arg("scratch", forbidden_scratch, read_only=False),
+                    ),
+                    b"RAM-upper snapshot restore has no scratch",
+                ),
+                (
+                    "scratch-mode",
+                    ("--snapshot-scratch-restore-mode", "private-copy"),
+                    b"--snapshot-scratch-restore-mode does not apply to a RAM-upper snapshot",
+                ),
+            ):
+                _expect_process_failure(
+                    [*restore_command(), *arguments],
+                    output_dir / f"{name}-{label}.log",
+                    timeout,
+                    rejection,
+                    forbidden_markers=forbidden,
+                )
+        if artifact_state() != fingerprint:
+            raise RuntimeError(f"{name} rejected restores modified snapshot artifacts")
+    timed = samples[WORKLOAD_UPPER_WARMUPS:]
+    p50 = statistics.median(timed)
+    summary = {
+        "upper": upper,
+        "warmup_ms": samples[:WORKLOAD_UPPER_WARMUPS],
+        "restore_ms": timed,
+        "restore_p50_ms": p50,
+        "restores": len(samples),
+        "isolation_checks": len(identities),
+        "freezer_members": ["shell", "busy parent", "setsid descendant"],
+        "probe_reference_ms": 53.7,
+    }
+    (output_dir / f"{name}-summary.json").write_text(
+        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+    )
+    print(
+        f"{name}: restore p50 {p50:.1f} ms "
+        f"({len(timed)} timed, {WORKLOAD_UPPER_WARMUPS} warmups); "
+        f"{len(identities)} isolated clones; probe reference 53.7 ms, not a gate",
+        flush=True,
+    )
+
+
 def require_debug_kernel(config: Path) -> None:
     """Fail unless a kernel config enables the debug kernel's detectors.
 
@@ -13581,6 +13850,25 @@ def _run_scenarios(
             kernel,
             initrd,
             args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+            **launch_options,
+        )
+    for upper in ("ram", "scratch"):
+        scenario = f"{upper}-upper-snapshot"
+        if scenario not in scenarios:
+            continue
+        report.start(
+            scenario,
+            f"Running live OCI {upper}-upper snapshots on OpenVMM/{args.backend}",
+        )
+        run_workload_upper_snapshot(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            upper=upper,
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,

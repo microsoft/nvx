@@ -1372,10 +1372,13 @@ public API of `nvx`; they also read the Ubuntu distro layer, its
 manifest, and the sandbox scratch template, which
 [`download`](#download) installs and the guest-artifact build makes; a run
 that selects one of them fails before its first scenario when one of those
-files is missing. Alpine remains the
-default. Ubuntu and Azure Linux cannot act as sandbox control, so they reject
+files is missing. The raw `ram-upper-snapshot` and `scratch-upper-snapshot`
+scenarios use the same preflight; see
+[Raw workload-upper snapshots](run.md#raw-workload-upper-snapshots).
+Alpine remains the default. Ubuntu and Azure Linux cannot act as sandbox
+control, so they reject
 the Alpine-control-only `interrupt-map`, `sandbox-blocks`, `scratch-snapshot`,
-and `virtio-features` scenarios and
+`ram-upper-snapshot`, `scratch-upper-snapshot`, and `virtio-features` scenarios and
 the sandbox-control-dependent `snapshot-core`, `snapshot-tiers`,
 `platform-restore-processors`, `platform-zero-fill`, `platform-filesystem`,
 `platform-aggregate-export`, `platform-network-policy`, `managed-exec-config`,
@@ -1389,8 +1392,8 @@ only the same-host restore scenarios `smp`, `smp-snapshot`,
 `restore-processors`, and `restore-downtime`.
 `--shard INDEX/COUNT`, such as `1/2`, runs shard INDEX of the COUNT shards of
 the default Alpine suite on the default kernel, the scenarios of a run without
-`--scenario` but the public sandbox scenarios, which CI runs in its guest and
-sandbox jobs, as
+`--scenario` but the public sandbox and raw OCI upper scenarios, which need
+the Ubuntu artifacts, as
 [`microvm_shards.json`](../scripts/nvx_tools/microvm_shards.json) splits it for
 the backend; CI runs each shard in a job of its own (see
 [MicroVM test shards](ci.md#microvm-test-shards)). It takes no `--scenario`,

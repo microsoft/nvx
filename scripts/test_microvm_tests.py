@@ -5819,6 +5819,285 @@ def _lifecycle_run(
     return run
 
 
+class WorkloadSnapshotScenarioTests(unittest.TestCase):
+    def _run_upper(
+        self, upper: str, *, fault: str | None = None
+    ) -> tuple[list[list[str]], list[bytes], list[list[str]], dict[str, Any]]:
+        commands: list[list[str]] = []
+        staged: list[bytes] = []
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            distro = root / "ubuntu-distro.erofs"
+            distro.write_bytes(b"fixture lower" * 512)
+            artifacts = managed_exec_tests.WorkloadArtifacts(
+                distro, "layer-id", root / "scratch-template"
+            )
+            output_dir = root / "logs"
+            capture_path = root
+            restore_index = 0
+
+            class Process:
+                def __init__(self, command: list[str], log_path: Path) -> None:
+                    nonlocal capture_path, restore_index
+                    commands.append(command)
+                    self.restore = "--restore-snapshot" in command
+                    self.index = restore_index
+                    if self.restore:
+                        restore_index += 1
+                        self.output = (
+                            microvm_tests.WORKLOAD_UPPER_HOOK_MARKER
+                            + b"\n"
+                            + microvm_tests.WORKLOAD_UPPER_RESTORED_MARKER
+                            + b"\n"
+                        )
+                        if fault == "private-scratch":
+                            (
+                                capture_path.parent / ".openvmm-private-scratch-leak"
+                            ).touch()
+                    else:
+                        capture_path = Path(
+                            command[command.index("--snapshot-destination") + 1]
+                        )
+                        capture_path.mkdir()
+                        files = ["manifest.bin", "state.bin", "memory.bin"]
+                        if upper == "scratch":
+                            files.append("scratch.img")
+                        for name in files:
+                            (capture_path / name).write_bytes(name.encode() * 32)
+                        self.output = (
+                            microvm_tests.BOOT_MARKER
+                            + b" alpine\n"
+                            + microvm_tests.WORKLOAD_UPPER_FREEZER_MARKER
+                            + b"\n"
+                        )
+                        if fault == "source-boundary":
+                            self.output += (
+                                microvm_tests.WORKLOAD_UPPER_SOURCE_MARKER + b"\n"
+                            )
+                    log_path.write_bytes(self.output)
+
+                def wait_for(self, marker: bytes, _timeout: float) -> None:
+                    if marker not in self.output:
+                        raise RuntimeError(f"missing fake guest marker: {marker!r}")
+
+                def wait_for_line(self, marker: bytes, timeout: float) -> None:
+                    self.wait_for(marker, timeout)
+
+                def send_bytes(self, data: bytes) -> None:
+                    staged.append(data)
+
+                def send_line(self, clone: str) -> None:
+                    machine = f"{self.index + 1:032x}"
+                    private = "present" if fault == "private-state" else "absent"
+                    after = 1 if fault == "stalled-descendant" else 2
+                    self.output += (
+                        f"NVX-UPPER-STATE clone={clone} live=live-shell-state "
+                        f"cwd=/nvx-work upper=captured-upper private={private} "
+                        f"machine={machine} parent=1:2 detached=1:{after}\n"
+                    ).encode()
+                    self.output += microvm_tests.WORKLOAD_UPPER_VERIFIED_MARKER + b"\n"
+
+                def wait(self, _timeout: float) -> openvmm_process.OpenvmmProcessResult:
+                    if self.restore and fault == "artifact-mutation":
+                        (capture_path / "memory.bin").write_bytes(b"private dirty page")
+                    return openvmm_process.OpenvmmProcessResult(0, self.output)
+
+                def __enter__(self) -> "Process":
+                    return self
+
+                def __exit__(self, *_args: object) -> None:
+                    pass
+
+            with (
+                patch.object(
+                    microvm_tests, "load_workload_artifacts", return_value=artifacts
+                ),
+                patch.object(microvm_tests, "OpenvmmProcess", Process),
+                patch.object(microvm_tests, "_expect_process_failure") as rejected,
+            ):
+                microvm_tests.run_workload_upper_snapshot(
+                    Path("openvmm"),
+                    Path("kernel"),
+                    Path("initrd"),
+                    "kvm",
+                    upper=upper,
+                    memory_mib=128,
+                    timeout=30,
+                    output_dir=output_dir,
+                    cpu_profile="host",
+                )
+            summary = json.loads(
+                (output_dir / f"{upper}-upper-snapshot-summary.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            negatives = [entry.args[0] for entry in rejected.call_args_list]
+        return commands, staged, negatives, summary
+
+    def test_upper_commands_and_restore_artifact_isolation(self):
+        for upper in ("ram", "scratch"):
+            with self.subTest(upper=upper):
+                commands, staged, negatives, summary = self._run_upper(upper)
+                capture, *restores = commands
+                self.assertEqual(len(restores), 12)
+                self.assertEqual(capture[capture.index("--cpu-profile") + 1], "host")
+                self.assertEqual(
+                    capture[capture.index("--snapshot-tier") + 1], "workload-start"
+                )
+                self.assertEqual(
+                    capture.count("--microvm-sandbox-block"), 1 if upper == "ram" else 2
+                )
+                cmdline = capture[capture.index("--cmdline") + 1].split()
+                self.assertEqual("nvx_overlay_upper=ramfs" in cmdline, upper == "ram")
+                self.assertEqual(
+                    "--snapshot-scratch-restore-mode" in capture, upper == "scratch"
+                )
+                for command in (*restores, *negatives):
+                    self.assertIn("--restore-snapshot", command)
+                    self.assertNotIn("--cpu-profile", command)
+                    self.assertNotIn("--cmdline", command)
+                for command in restores:
+                    self.assertEqual(command.count("--microvm-sandbox-block"), 1)
+                    block = command[command.index("--microvm-sandbox-block") + 1]
+                    self.assertTrue(
+                        block.startswith("distro:file:") and block.endswith(",ro")
+                    )
+                    self.assertEqual(
+                        command[command.index("--restore-generation-id") + 1],
+                        microvm_tests.WORKLOAD_UPPER_GENERATION,
+                    )
+                self.assertTrue(
+                    any(
+                        "--restore-generation-id" not in command
+                        for command in negatives
+                    )
+                )
+                self.assertTrue(
+                    any(
+                        microvm_tests.WORKLOAD_UPPER_OTHER_GENERATION in command
+                        for command in negatives
+                    )
+                )
+                self.assertTrue(
+                    any("--restore-absent-scratch" in command for command in negatives)
+                )
+                self.assertTrue(
+                    any(
+                        "wrong-length.erofs" in " ".join(command)
+                        for command in negatives
+                    )
+                )
+                if upper == "ram":
+                    self.assertTrue(
+                        any(
+                            command.count("--microvm-sandbox-block") == 2
+                            for command in negatives
+                        )
+                    )
+                    self.assertTrue(
+                        any(
+                            "--snapshot-scratch-restore-mode" in command
+                            for command in negatives
+                        )
+                    )
+                self.assertEqual(len(staged), 1)
+                self.assertIn(f"selected_upper={upper}".encode(), staged[0])
+                self.assertNotIn(b"@UPPER@", staged[0])
+                self.assertEqual(summary["restores"], 12)
+                self.assertEqual(summary["isolation_checks"], 12)
+                self.assertEqual(len(summary["restore_ms"]), 10)
+                self.assertEqual(len(summary["warmup_ms"]), 2)
+
+    def test_scenarios_refuse_state_leaks_and_incoherent_restores(self):
+        for upper, fault, message in (
+            ("ram", "private-scratch", "materialized private scratch"),
+            ("ram", "source-boundary", "source crossed"),
+            ("ram", "artifact-mutation", "modified snapshot artifacts"),
+            ("scratch", "artifact-mutation", "modified snapshot artifacts"),
+            ("scratch", "private-state", "lost isolated private state"),
+            ("ram", "stalled-descendant", "detached counter did not advance"),
+        ):
+            with (
+                self.subTest(upper=upper, fault=fault),
+                self.assertRaisesRegex(RuntimeError, message),
+            ):
+                self._run_upper(upper, fault=fault)
+
+    @unittest.skipIf(os.name == "nt", "requires POSIX executable script fixtures")
+    def test_workload_shell_keeps_console_input_while_the_controller_waits(self):
+        shell = _posix_shell()
+        if shell is None:
+            self.skipTest("POSIX shell is unavailable")
+        source = microvm_tests._read_script("workload-upper-snapshot.sh.in")
+        launch = source[source.index("exec 3<&0\n") : source.index("read -r ready <")]
+        launch = launch.replace(
+            "/run/nvx/container.pid", '"$root/runtime/container.pid"'
+        ).replace("/sys/fs/cgroup/container/cgroup.procs", '"$root/cgroup.procs"')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "runtime").mkdir()
+            (root / "bin").mkdir()
+            chroot = root / "bin" / "chroot"
+            chroot.write_text(
+                "#!/bin/sh\nset -eu\n"
+                '[ "$(cat "$root/runtime/container.pid")" = "$$" ]\n'
+                '[ "$(cat "$root/cgroup.procs")" = "$$" ]\n'
+                "IFS= read -r clone\n"
+                'printf "%s\\n" "$clone" >"$root/received"\n',
+                encoding="ascii",
+            )
+            chroot.chmod(0o755)
+            script = root / "controller.sh"
+            script.write_text(
+                "set -eu\nroot=$1\nexport root\nstate=$root\n"
+                f'{launch}\nwait "$workload"\n',
+                encoding="ascii",
+            )
+            result = subprocess.run(
+                [shell, str(script), str(root)],
+                input="clone-7\n",
+                text=True,
+                capture_output=True,
+                timeout=5,
+                env={
+                    **os.environ,
+                    "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                },
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                (root / "received").read_text(encoding="ascii"), "clone-7\n"
+            )
+
+    def test_scenarios_use_ubuntu_preflight_and_dispatch_outside_default_shards(self):
+        scenarios = ("ram-upper-snapshot", "scratch-upper-snapshot")
+        for name in scenarios:
+            self.assertIn(name, microvm_tests.MICROVM_TEST_SCENARIOS)
+            self.assertIn(name, microvm_tests.PUBLIC_SANDBOX_SCENARIOS)
+            self.assertIn(name, microvm_tests.SANDBOX_CONTROL_SCENARIOS)
+            self.assertNotIn(name, microvm_tests.default_suite())
+        args = nvx.parse_args(
+            ["test-microvm", "--backend", "kvm", "--cpu-profile", "host"]
+        )
+        with patch.object(microvm_tests, "run_workload_upper_snapshot") as run:
+            microvm_tests._run_scenarios(
+                MagicMock(),
+                args,
+                scenarios,
+                descriptor=microvm_tests.guest_descriptor("alpine"),
+                executable=Path("openvmm"),
+                kernel=Path("kernel"),
+                initrd=Path("initrd"),
+                output_dir=Path("results"),
+            )
+        self.assertEqual(
+            [call.kwargs["upper"] for call in run.call_args_list], ["ram", "scratch"]
+        )
+        self.assertTrue(
+            all(call.kwargs["cpu_profile"] == "host" for call in run.call_args_list)
+        )
+
+
 class MicrovmTests(unittest.TestCase):
     @staticmethod
     def _managed_report(backend: str = "kvm") -> dict[str, object]:

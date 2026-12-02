@@ -321,7 +321,8 @@ def command_line(
     """Return the command line `nvx --root ROOT ARGUMENTS`, which runs the
     nvx that nvx.py runs, built first if needed, on the artifacts of `root`,
     this checkout by default, as the microVM scenarios run their sandboxes and
-    microVMs."""
+    microVMs. A CPU profile applies only to cold run, provision, or capture
+    operations without an explicit profile, never to restores."""
     root = ROOT if root is None else root
     command = [os.fspath(require_binary()), "--root", os.fspath(root), *arguments]
     cold = tuple(arguments[:2]) in (

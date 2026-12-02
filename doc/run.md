@@ -1195,8 +1195,9 @@ for `sandbox run` and `sandbox provision`:
   default, and the guest mounts a tmpfs for the upper, `nosuid` and `nodev`, of
   that size, beyond which a write fails with `ENOSPC`. The
   kernel cannot reclaim its pages while the files exist, since the guest has no
-  swap. Nothing that the workload writes outlives its VM: each `start` of a
-  managed sandbox begins with an empty upper.
+  swap. Without a workload snapshot, nothing that the workload writes
+  outlives its VM: each cold `start` of a managed sandbox begins with an
+  empty upper.
 
 ```bash
 nvx/target/release/nvx sandbox \
@@ -1208,16 +1209,20 @@ nvx/target/release/nvx sandbox \
 
 `--upper ram` refuses `--scratch`, and only `run` and `provision` take
 `--upper`: a provisioned sandbox keeps the upper that its configuration
-records. A restore, of [`snapshot restore`](usage.md#snapshot-restore) or
-`run --restore-snapshot`, takes `--upper` and `--ram-upper-percent` as
+records. A platform restore, of
+[`snapshot restore`](usage.md#snapshot-restore) or `run --restore-snapshot`,
+takes `--upper` and `--ram-upper-percent` as
 `provision` does, and hands its guest the RAM upper's cap in its activation,
 since the snapshot keeps the kernel command line of its capture. OpenVMM
-admits the RAM upper of a cold boot, `nvx_overlay_upper=ramfs`, only with
-exactly one read-only `distro` block device, and refuses it for a snapshot
-capture or restore: a restore over a RAM upper attaches the snapshot's dormant
-scratch without a file instead, with OpenVMM's `--restore-absent-scratch`. The
-guest of a cold boot refuses a RAM upper beside a scratch block device. With
-either upper, the overlay keeps `metacopy=on` and `xino=on`, which
+admits `nvx_overlay_upper=ramfs` only with exactly one read-only `distro`
+block device. A raw workload capture also needs a workload `--snapshot-tier`
+(`workload-start` or `instance-checkpoint`) and `--snapshot-generation-id`.
+Its restore keeps that exact bound distro and the captured RAM upper, with
+no scratch device, scratch artifact, or scratch restore mode. This differs
+from a platform restore over a RAM upper, which attaches the snapshot's
+dormant scratch without a file, with OpenVMM's `--restore-absent-scratch`.
+The guest of a cold boot still refuses a RAM upper beside a scratch block
+device. With either upper, the overlay keeps `metacopy=on` and `xino=on`, which
 `/sbin/nvx-sandbox-smoke` checks.
 
 The `sandbox-ram-upper` scenario of `test-microvm --backend BACKEND` is the
@@ -1269,6 +1274,42 @@ reports of each run and stop. With `sandbox-lifecycle` and
 `managed-exec-config`, which boot the EROFS layer over a scratch upper, and
 `sandbox-ram-upper`, CI runs it on KVM, MSHV, and WHP: the CLI's twelve cold
 cells, which the [case matrix](acceptance-case-matrix.md#cold-boots) lists.
+
+### Raw workload-upper snapshots
+
+The `ram-upper-snapshot` and `scratch-upper-snapshot` scenarios test the raw
+OpenVMM workload shapes, not a managed `nvx` workload-checkpoint command.
+Both use the Alpine control initramfs and `build/ubuntu-distro.erofs` as a
+real read-only OCI-derived lower. RAM attaches that distro alone; scratch
+adds a real, no-journal ext4 overlay upper, not a dormant dummy disk.
+Their Ubuntu artifact preflight is the public sandbox preflight. They run
+when named, or in an unsharded default run, but have no default shard entry.
+
+```bash
+python3 scripts/nvx.py test-microvm --backend kvm --cpu-profile host \
+  --scenario ram-upper-snapshot --scenario scratch-upper-snapshot \
+  --scenario scratch-snapshot --processors 1 --memory-mib 128 \
+  --timeout 60 --output-dir build/test-results/workload-uppers
+```
+
+Each source freezes a busy parent and a `setsid` descendant, checking
+membership, `cgroup.events`, and stationary counters. The requester,
+controller files, repair hook and logs remain in tmpfs outside the frozen
+workload and any frozen scratch. A successful capture must terminate its
+source. On every restore, the hook verifies the tree is still frozen during
+repair; after thaw, the OCI shell checks its variable, cwd and upper file,
+both counters' progress, fresh machine identity, and absence of an earlier
+clone's private file, then writes and syncs its own private mutations.
+
+Each scenario restores serially twice to warm up and ten times to measure.
+It fingerprints the immutable artifacts between clones and checks storage
+generation and geometry refusals. RAM also refuses scratch attachments,
+absent scratch and a scratch restore mode, and must create neither
+`scratch.img` nor a private scratch file. Per-upper capture, restore and
+negative logs and `*-upper-snapshot-summary.json` retain the evidence and
+restore p50. The earlier dormant-scratch probe's 53.7 ms is a reference,
+not a performance gate; scratch uppers include a private copy on restore.
+The shell helper's existing machine-ID hash remains in this raw timing.
 
 ### Named snapshots
 

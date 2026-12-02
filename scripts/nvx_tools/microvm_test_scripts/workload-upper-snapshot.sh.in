@@ -1,0 +1,181 @@
+set -eu
+fail() {
+    echo "NVX-UPPER-FAIL: $*"
+    /sbin/nvx-exit 42
+    exit 42
+}
+
+selected_upper=@UPPER@
+tries=0
+while [ ! -b /dev/vda ] || { [ "$selected_upper" = scratch ] && [ ! -b /dev/vdb ]; }; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 600 ] || fail block-device-timeout
+    sleep 0.01
+done
+state=/run/nvx/upper-fixture
+mkdir -p "$state" /run/nvx/scratch /sys/fs/cgroup
+mount -t tmpfs -o size=16m,mode=0700 tmpfs "$state"
+mkdir -p "$state/lower" "$state/root" "$state/ram" "$state/io"
+mount -t erofs -o ro /dev/vda "$state/lower"
+[ "$(cat /sys/block/vda/ro)" = 1 ] || fail distro-writable
+case "$selected_upper" in
+    ram)
+        [ ! -e /sys/block/vdb ] || fail unexpected-scratch
+        mount -t tmpfs -o size=50%,mode=0755,nosuid,nodev tmpfs "$state/ram"
+        upper=$state/ram
+        ;;
+    scratch)
+        [ "$(cat /sys/block/vdb/ro)" = 0 ] || fail scratch-readonly
+        mkfs.ext4 -q -F -O ^has_journal /dev/vdb
+        mount -t ext4 -o nosuid,nodev /dev/vdb /run/nvx/scratch
+        upper=/run/nvx/scratch
+        ;;
+esac
+mkdir -p "$upper/upper" "$upper/work"
+mount -t overlay -o "lowerdir=$state/lower,upperdir=$upper/upper,workdir=$upper/work,metacopy=on,xino=on" overlay "$state/root"
+mkdir -p "$state/root/proc" "$state/root/dev" "$state/root/run/nvx-fixture"
+mount -t proc proc "$state/root/proc"
+mount -o bind /dev "$state/root/dev"
+mount -o bind "$state/io" "$state/root/run/nvx-fixture"
+printf '0123456789abcdef0123456789abcdef\n' >/run/nvx/workload-machine-id
+rm -f "$state/root/etc/machine-id"
+touch "$state/root/etc/machine-id"
+mount -o bind /run/nvx/workload-machine-id "$state/root/etc/machine-id"
+mountpoint -q /sys/fs/cgroup || mount -t cgroup2 none /sys/fs/cgroup
+mkdir -p /sys/fs/cgroup/container
+mkfifo "$state/io/ready" "$state/io/done"
+
+cat >"$state/io/counter.sh" <<'NVX_COUNTER'
+set -eu
+io=/run/nvx-fixture
+name=$1
+echo $$ >"$io/$name.pid"
+if [ "$name" = parent ]; then
+    /bin/busybox setsid /bin/busybox sh "$io/counter.sh" detached </dev/null &
+fi
+n=0
+while :; do
+    n=$((n + 1))
+    printf '%s\n' "$n" >"$io/$name.next"
+    /bin/busybox mv "$io/$name.next" "$io/$name.count"
+    /bin/busybox sleep 0.01
+done
+NVX_COUNTER
+
+cat >"$state/io/workload.sh" <<'NVX_WORKLOAD'
+set -eu
+stage=setup
+trap 'status=$?; if [ "$status" -ne 0 ]; then echo "NVX-UPPER-WORKLOAD-FAIL: stage=$stage status=$status"; fi' EXIT
+io=/run/nvx-fixture
+/bin/busybox mkdir -p /nvx-work
+cd /nvx-work
+LIVE_MARK=live-shell-state
+printf 'captured-upper\n' >upper-file
+saved_machine=$(/bin/busybox cat /etc/machine-id)
+/bin/busybox sh "$io/counter.sh" parent </dev/null &
+echo ready >"$io/ready"
+stage=resume
+read -r resumed <"$io/done"
+[ "$resumed" = resumed ]
+[ "$LIVE_MARK" = live-shell-state ]
+[ "$PWD" = /nvx-work ]
+captured=$(/bin/busybox cat upper-file)
+[ "$captured" = captured-upper ]
+[ ! -e private-file ]
+machine=$(/bin/busybox cat /etc/machine-id)
+[ "${#machine}" -eq 32 ] && [ "$machine" != "$saved_machine" ]
+echo NVX-UPPER-RESUMED
+stage=clone-input
+IFS= read -r clone
+case "$clone" in
+    clone-[0-9]*) ;;
+    *) exit 43 ;;
+esac
+stage=counter-progress
+parent_before=$(/bin/busybox cat "$io/parent.count")
+detached_before=$(/bin/busybox cat "$io/detached.count")
+/bin/busybox sleep 0.05
+parent_after=$(/bin/busybox cat "$io/parent.count")
+detached_after=$(/bin/busybox cat "$io/detached.count")
+[ "$parent_after" -gt "$parent_before" ]
+[ "$detached_after" -gt "$detached_before" ]
+stage=private-mutation
+printf '%s\n' "$clone" >private-file
+printf 'private-%s\n' "$clone" >upper-file
+[ "$(/bin/busybox cat private-file)" = "$clone" ]
+/bin/busybox sync
+printf 'NVX-UPPER-STATE clone=%s live=%s cwd=%s upper=%s private=absent machine=%s parent=%s:%s detached=%s:%s\n' \
+    "$clone" "$LIVE_MARK" "$PWD" "$captured" "$machine" \
+    "$parent_before" "$parent_after" "$detached_before" "$detached_after"
+kill "$(/bin/busybox cat "$io/parent.pid")" "$(/bin/busybox cat "$io/detached.pid")"
+echo NVX-UPPER-VERIFIED
+NVX_WORKLOAD
+
+cat >/run/nvx/runtime-post-restore <<'NVX_HOOK'
+#!/bin/sh
+set -eu
+state=/run/nvx/upper-fixture
+cg=/sys/fs/cgroup/container
+grep -qx 'frozen 1' "$cg/cgroup.events"
+for file in /run/nvx/container.pid "$state/io/parent.pid" "$state/io/detached.pid"; do
+    read -r pid <"$file"
+    grep -qx "$pid" "$cg/cgroup.procs"
+done
+! grep -q '/container$' /proc/self/cgroup
+echo NVX-UPPER-HOOK-FROZEN
+NVX_HOOK
+chmod +x /run/nvx/runtime-post-restore
+
+exec 3<&0
+sh -c '
+    echo $$ >/run/nvx/container.pid
+    echo $$ >/sys/fs/cgroup/container/cgroup.procs
+    exec chroot "$1" /bin/sh /run/nvx-fixture/workload.sh
+' nvx-workload "$state/root" <&3 3<&- &
+workload=$!
+exec 3<&-
+read -r ready <"$state/io/ready"
+[ "$ready" = ready ] || fail workload-not-ready
+tries=0
+while [ ! -s "$state/io/parent.count" ] || [ ! -s "$state/io/detached.count" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 500 ] || fail counters-not-ready
+    sleep 0.01
+done
+
+cg=/sys/fs/cgroup/container
+echo 1 >"$cg/cgroup.freeze"
+tries=0
+while ! grep -qx 'frozen 1' "$cg/cgroup.events"; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 500 ] || fail freezer-timeout
+    sleep 0.01
+done
+for file in /run/nvx/container.pid "$state/io/parent.pid" "$state/io/detached.pid"; do
+    read -r pid <"$file"
+    grep -qx "$pid" "$cg/cgroup.procs" || fail missing-cgroup-member
+done
+! grep -qx "$$" "$cg/cgroup.procs" || fail frozen-controller
+detached=$(cat "$state/io/detached.pid")
+[ "$(awk '{print $6}' "/proc/$detached/stat")" = "$detached" ] || fail not-detached
+parent_before=$(cat "$state/io/parent.count")
+detached_before=$(cat "$state/io/detached.count")
+sleep 0.05
+[ "$(cat "$state/io/parent.count")" = "$parent_before" ] || fail unfrozen-parent
+[ "$(cat "$state/io/detached.count")" = "$detached_before" ] || fail unfrozen-descendant
+echo NVX-UPPER-FREEZER-OK
+echo 0 >"$cg/cgroup.freeze"
+
+generation=$(/sbin/nvx-time generation-id)
+if ! /sbin/nvx-snapshot --tier workload-start >"$state/capture.log" 2>&1; then
+    cat "$state/capture.log"
+    fail snapshot-helper
+fi
+if [ "$(/sbin/nvx-time generation-id)" = "$generation" ]; then
+    echo NVX-UPPER-SOURCE-CROSSED
+    fail source-crossed-capture
+fi
+cat "$state/capture.log"
+echo resumed >"$state/io/done"
+wait "$workload" || fail restored-workload
+/sbin/nvx-exit 0
