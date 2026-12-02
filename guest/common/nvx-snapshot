@@ -642,7 +642,15 @@ fi
 /sbin/nvx-time pre-capture || exit 1
 stall_detectors_suppressed=true
 
+freeze_workload=false
+case "$snapshot_tier" in
+    workload-start | instance-checkpoint) freeze_workload=true ;;
+esac
 if [ "$has_scratch" = true ] && [ "$scratch_policy" = paired ]; then
+    freeze_workload=true
+fi
+
+if [ "$freeze_workload" = true ]; then
     if [ ! -w "$container_cgroup/cgroup.freeze" ] ||
         [ ! -r "$container_cgroup/cgroup.events" ]; then
         echo "nvx-snapshot: workload cgroup freezer is unavailable" >&2
@@ -663,6 +671,10 @@ if [ "$has_scratch" = true ] && [ "$scratch_policy" = paired ]; then
         attempts=$((attempts + 1))
         sleep 0.01
     done
+fi
+
+if [ "$has_scratch" = true ] && [ "$scratch_policy" = paired ] &&
+    [ "$scratch_mounted" = true ]; then
     sync
     scratch_frozen=true
     if ! fsfreeze -f "$scratch_mount"; then

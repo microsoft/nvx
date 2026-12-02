@@ -7999,6 +7999,240 @@ class MicrovmTests(unittest.TestCase):
             self.assertFalse(log_path.exists())
         interaction.assert_not_called()
 
+    def _run_workload_snapshot(
+        self,
+        tier: str,
+        *,
+        scratch: bool = False,
+        mounted: bool = True,
+        freezer: bool = True,
+        timeout: bool = False,
+        hook: bool = True,
+        restored: bool = False,
+        thaw_failure: bool = False,
+    ) -> tuple[int, str, list[str], str | None]:
+        shell = _posix_shell()
+        if shell is None:
+            self.skipTest("POSIX shell is unavailable")
+        source = (
+            Path(__file__).parents[1] / "guest" / "common" / "nvx-snapshot"
+        ).read_text(encoding="utf-8")
+        for original, replacement in (
+            ("/run/nvx", "$root/runtime"),
+            ("/sys/fs/cgroup/container", "$root/cgroup"),
+            ("/proc/cmdline", '"$root/cmdline"'),
+            ("/etc/machine-id", '"$root/machine-id"'),
+            ("/sbin/nvx-time", "nvx_time"),
+            ("/sbin/nvx-reseed", "nvx_reseed"),
+            ("/sbin/nvx-exit", "nvx_exit"),
+            (">/dev/console", '>>"$root/console"'),
+        ):
+            source = source.replace(original, replacement)
+        source = source.replace(
+            "configured_snapshot_tier=",
+            "write_back_host_shares() { record shares; }\nconfigured_snapshot_tier=",
+            1,
+        )
+        prelude = r"""
+root=$NVX_SNAPSHOT_FIXTURE_ROOT
+export root
+record() {
+    value=$(cat "$root/cgroup/cgroup.freeze" 2>/dev/null || echo missing)
+    printf '%s freeze=%s\n' "$*" "$value" >>"$root/calls"
+}
+mountpoint() { [ "$NVX_FIXTURE_MOUNTED" = true ]; }
+sync() { record sync; }
+sleep() { :; }
+grep() {
+    case "$*" in
+        *cgroup.events*)
+            record frozen
+            [ "$NVX_FIXTURE_TIMEOUT" = false ] || return 1
+            ;;
+    esac
+    command grep "$@"
+}
+fsfreeze() {
+    record "fsfreeze $1"
+    [ "$1:$NVX_FIXTURE_THAW_FAILURE" != -u:true ]
+}
+nvx_exit() { record terminate; }
+nvx_reseed() { printf '112233445566778899aabbccddeeff00\n'; }
+hostname() { :; }
+nsenter() { record identity; }
+nvx_time() {
+    case "$1" in
+        generation-id) printf '00112233445566778899aabbccddeeff\n' ;;
+        pre-capture) record pre-capture ;;
+        cancel-capture) record cancel ;;
+        restore-finish) record acknowledge ;;
+        capture)
+            record capture
+            printf 'entropy\n' >"$root/runtime/restore-entropy"
+            echo $$ >"$root/runtime/container.pid"
+            printf '%s\n' "$NVX_FIXTURE_METADATA"
+            ;;
+    esac
+}
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "runtime").mkdir()
+            (root / "cgroup").mkdir()
+            freeze = root / "cgroup" / "cgroup.freeze"
+            if freezer:
+                freeze.write_text("0\n", encoding="ascii")
+            (root / "cgroup" / "cgroup.events").write_text(
+                "populated 1\nfrozen 1\n", encoding="ascii"
+            )
+            (root / "runtime" / "workload-machine-id").write_text(
+                "captured\n", encoding="ascii"
+            )
+            if hook:
+                runtime_hook = root / "runtime" / "runtime-post-restore"
+                runtime_hook.write_text(
+                    '#!/bin/sh\nprintf "hook\\n" >>"$root/calls"\n',
+                    encoding="ascii",
+                )
+                runtime_hook.chmod(0o755)
+            tokens = [] if tier == "legacy" else [f"nvx_snapshot_tier={tier}"]
+            if scratch:
+                tokens.append("virtio_mmio.device=0x1000@0xd0006000:22")
+            (root / "cmdline").write_text(" ".join(tokens) + "\n", encoding="ascii")
+            result = subprocess.run(
+                [shell, "-s", "--", *([] if tier == "legacy" else ["--tier", tier])],
+                input=prelude + source,
+                text=True,
+                capture_output=True,
+                timeout=10,
+                env={
+                    **os.environ,
+                    "NVX_SNAPSHOT_FIXTURE_ROOT": str(root),
+                    "NVX_FIXTURE_MOUNTED": str(scratch and mounted).lower(),
+                    "NVX_FIXTURE_TIMEOUT": str(timeout).lower(),
+                    "NVX_FIXTURE_THAW_FAILURE": str(thaw_failure).lower(),
+                    "NVX_FIXTURE_METADATA": (
+                        "1 4 0 0 112233445566778899aabbccddeeff00 - 0"
+                        if restored
+                        else "0"
+                    ),
+                },
+            )
+            return (
+                result.returncode,
+                result.stderr,
+                (root / "calls").read_text(encoding="ascii").splitlines()
+                if (root / "calls").exists()
+                else [],
+                freeze.read_text(encoding="ascii").strip() if freeze.exists() else None,
+            )
+
+    def test_ram_workload_snapshot_freezes_without_scratch(self):
+        for tier in ("workload-start", "instance-checkpoint"):
+            with self.subTest(tier=tier):
+                status, stderr, calls, freeze = self._run_workload_snapshot(tier)
+                self.assertEqual((status, stderr, freeze), (0, "", "0"))
+                self.assertEqual(
+                    calls,
+                    [
+                        "pre-capture freeze=0",
+                        "frozen freeze=1",
+                        "shares freeze=1",
+                        "capture freeze=1",
+                        "cancel freeze=0",
+                    ],
+                )
+                status, stderr, calls, _ = self._run_workload_snapshot(
+                    tier, freezer=False
+                )
+                self.assertEqual(status, 1)
+                self.assertIn("workload cgroup freezer is unavailable", stderr)
+                self.assertEqual(
+                    calls, ["pre-capture freeze=missing", "cancel freeze=missing"]
+                )
+        status, stderr, calls, freeze = self._run_workload_snapshot(
+            "workload-start", timeout=True
+        )
+        self.assertEqual((status, freeze), (1, "0"))
+        self.assertIn("timed out freezing the workload cgroup", stderr)
+        self.assertNotIn("capture freeze=1", calls)
+        self.assertLess(len(calls), 600)
+        self.assertEqual(calls[-1], "cancel freeze=0")
+
+    def test_scratch_workload_snapshot_freezes_in_order_and_unwinds(self):
+        for restored in (False, True):
+            with self.subTest(restored=restored):
+                status, stderr, calls, freeze = self._run_workload_snapshot(
+                    "workload-start", scratch=True, restored=restored
+                )
+                self.assertEqual((status, stderr, freeze), (0, "", "0"))
+                preparation = [
+                    "pre-capture freeze=0",
+                    "frozen freeze=1",
+                    "sync freeze=1",
+                    "fsfreeze -f freeze=1",
+                    "shares freeze=1",
+                    "capture freeze=1",
+                ]
+                self.assertEqual(calls[: len(preparation)], preparation)
+                self.assertIn("fsfreeze -u freeze=1", calls)
+                if restored:
+                    self.assertLess(
+                        calls.index("hook"), calls.index("acknowledge freeze=1")
+                    )
+                    self.assertLess(
+                        calls.index("acknowledge freeze=1"),
+                        calls.index("fsfreeze -u freeze=1"),
+                    )
+                    self.assertNotIn("cancel freeze=0", calls)
+                else:
+                    self.assertEqual(
+                        calls[-2:], ["fsfreeze -u freeze=1", "cancel freeze=0"]
+                    )
+        status, stderr, calls, freeze = self._run_workload_snapshot(
+            "workload-start", scratch=True, thaw_failure=True
+        )
+        self.assertEqual((status, freeze), (1, "1"))
+        self.assertIn(
+            "failed to thaw the scratch filesystem; terminating the VM", stderr
+        )
+        self.assertEqual(calls[-1], "terminate freeze=1")
+        self.assertNotIn("cancel freeze=0", calls)
+
+    def test_workload_snapshot_requires_runtime_hook_with_either_upper(self):
+        for scratch in (False, True):
+            with self.subTest(scratch=scratch):
+                status, stderr, calls, freeze = self._run_workload_snapshot(
+                    "workload-start", scratch=scratch, hook=False
+                )
+                self.assertEqual((status, calls, freeze), (1, [], "0"))
+                self.assertIn("workload-start capture requires a runtime hook", stderr)
+                self.assertEqual(
+                    self._run_workload_snapshot("workload-start", scratch=scratch)[0], 0
+                )
+        status, stderr, calls, _ = self._run_workload_snapshot(
+            "workload-start", scratch=True, mounted=False
+        )
+        self.assertEqual((status, calls), (1, []))
+        self.assertIn("paired capture requires mounted scratch", stderr)
+        status, stderr, calls, _ = self._run_workload_snapshot("platform", scratch=True)
+        self.assertEqual((status, calls), (1, []))
+        self.assertIn("fresh-scratch capture requires unmounted scratch", stderr)
+
+    def test_workload_freeze_preserves_legacy_and_platform_preparation(self):
+        for tier, scratch, expected in (
+            ("legacy", False, False),
+            ("legacy", True, True),
+            ("platform", True, False),
+        ):
+            with self.subTest(tier=tier, scratch=scratch):
+                status, stderr, calls, freeze = self._run_workload_snapshot(
+                    tier, scratch=scratch, mounted=tier != "platform"
+                )
+                self.assertEqual((status, stderr, freeze), (0, "", "0"))
+                self.assertEqual("frozen freeze=1" in calls, expected)
+                self.assertEqual("fsfreeze -f freeze=1" in calls, expected)
+
     def test_snapshot_restore_runs_the_time_abi_steps_through_nvx_time(self):
         snapshot = (
             Path(__file__).parents[1] / "guest" / "common" / "nvx-snapshot"
