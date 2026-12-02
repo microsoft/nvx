@@ -11,6 +11,7 @@ from typing import Any
 from nvx_tools import microvm_tests, nvx_cli, time_abi
 
 FAKE_NVX = Path("nvx")
+CliResult = tuple[int, bytes, bytes]
 
 
 def posix_shell() -> str | None:
