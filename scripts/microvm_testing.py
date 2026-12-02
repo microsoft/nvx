@@ -130,3 +130,35 @@ FALLBACK_WARNING = (
     "and attach fingerprint.json to a CPU profile request:\n"
     f"  {time_abi.CPU_PROFILE_REQUEST_URL}&signature=GenuineIntel%206%2F106%2F6\n"
 ).encode()
+
+
+class ExitingProcess:
+    """An OpenVMM process that exits with status 0 once its console ends."""
+
+    pid = 123
+
+    def __init__(self) -> None:
+        self.exited = False
+
+    def poll(self) -> int | None:
+        return 0 if self.exited else None
+
+    def wait(self, timeout: float | None = None) -> int:
+        del timeout
+        self.exited = True
+        return 0
+
+
+def scenario_runners() -> list[str]:
+    """Return the names of the microVM test module's run_* functions, among
+    them every scenario function that its runner calls."""
+    return [
+        name
+        for name, value in vars(microvm_tests).items()
+        if name.startswith("run_") and callable(value)
+    ]
+
+
+def read_report(path: Path) -> list[dict[str, Any]]:
+    """Return the records of a scenario duration report, in order."""
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]

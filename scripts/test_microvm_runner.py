@@ -1,0 +1,990 @@
+#!/usr/bin/env python3
+# pyright: reportPrivateUsage=false
+
+import argparse
+import io
+import itertools
+import sys
+import tempfile
+import unittest
+from contextlib import ExitStack, redirect_stdout
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+import nvx  # noqa: E402
+from microvm_testing import (
+    read_report as _read_report,
+)
+from microvm_testing import (
+    scenario_runners as _scenario_runners,
+)
+from nvx_tools import (  # noqa: E402
+    common,
+    microvm_durations,
+    microvm_tests,
+)
+from nvx_tools.build_constants import (  # noqa: E402
+    BuildConstants,
+)
+
+
+class MicrovmTestParserTests(unittest.TestCase):
+    def test_parser_defaults_to_all_correctness_scenarios(self):
+        args = nvx.parse_args(["test-microvm", "--backend", "mshv"])
+
+        self.assertIsNone(args.scenario)
+        self.assertEqual(args.processors, [1, 2, 4, 8])
+        self.assertEqual(args.guest, "alpine")
+        self.assertIsNone(args.memory_mib)
+        self.assertEqual(args.timeout, 60.0)
+        self.assertIs(args.handler, microvm_tests.run)
+
+    def test_parser_accepts_selected_scenarios_and_processors(self):
+        args = nvx.parse_args(
+            [
+                "test-microvm",
+                "--backend",
+                "whp",
+                "--scenario",
+                "smp",
+                "--processors",
+                "2",
+                "8",
+                "--output-dir",
+                "results",
+            ]
+        )
+
+        self.assertEqual(args.scenario, ["smp"])
+        self.assertEqual(args.processors, [2, 8])
+        self.assertEqual(args.output_dir, Path("results"))
+
+    def test_parser_accepts_ubuntu_guest_profile(self):
+        args = nvx.parse_args(
+            [
+                "test-microvm",
+                "--backend",
+                "whp",
+                "--guest",
+                "ubuntu",
+                "--scenario",
+                "guest-boot",
+            ]
+        )
+
+        self.assertEqual(args.guest, "ubuntu")
+        self.assertIsNone(args.memory_mib)
+
+
+class RunnerTests(unittest.TestCase):
+    def test_runner_dispatches_selected_scenarios_once(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary) / "logs"
+            args = argparse.Namespace(
+                backend="whp",
+                guest="alpine",
+                scenario=["smp", "smp", "smp-lapic", "smp-lapic"],
+                processors=[2, 2, 8],
+                memory_mib=128,
+                timeout=60.0,
+                output_dir=output_dir,
+            )
+
+            def require(path: Path, _description: str) -> Path:
+                return path
+
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(
+                    microvm_tests,
+                    "require_file",
+                    side_effect=require,
+                ),
+                patch.object(microvm_tests, "run_lifecycle") as run_lifecycle,
+                patch.object(microvm_tests, "run_smp") as run_smp,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+
+        run_lifecycle.assert_not_called()
+        self.assertEqual(
+            [entry.args[4] for entry in run_smp.call_args_list],
+            [2, 8, 2, 8],
+        )
+        self.assertEqual(
+            [entry.kwargs["log_path"].name for entry in run_smp.call_args_list],
+            ["smp-2.log", "smp-8.log", "smp-lapic-2.log", "smp-lapic-8.log"],
+        )
+        self.assertEqual(
+            [entry.kwargs["counting_lapic"] for entry in run_smp.call_args_list],
+            [False, False, True, True],
+        )
+
+    def test_runner_dispatches_public_managed_exec_configuration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "whp",
+                    "--scenario",
+                    "managed-exec-config",
+                    "--output-dir",
+                    str(output_dir),
+                ]
+            )
+
+            def require(path: Path, _description: str) -> Path:
+                return path
+
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_managed_exec_configuration") as run,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+            run.assert_called_once_with(
+                "whp", timeout=args.timeout, output_dir=output_dir
+            )
+
+    def test_runner_dispatches_public_sandbox_lifecycle(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "mshv",
+                    "--scenario",
+                    "sandbox-lifecycle",
+                    "--output-dir",
+                    str(output_dir),
+                ]
+            )
+
+            def require(path: Path, _description: str) -> Path:
+                return path
+
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_sandbox_lifecycle") as run,
+                patch.object(
+                    microvm_tests, "run_managed_exec_configuration"
+                ) as managed_exec,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+            run.assert_called_once_with(
+                "mshv", timeout=args.timeout, output_dir=output_dir
+            )
+            managed_exec.assert_not_called()
+
+    def test_runner_dispatches_public_sandbox_proxy_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "kvm",
+                    "--scenario",
+                    "sandbox-proxy-only",
+                    "--output-dir",
+                    str(output_dir),
+                ]
+            )
+
+            def require(path: Path, _description: str) -> Path:
+                return path
+
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_sandbox_proxy_only") as run,
+                patch.object(microvm_tests, "run_sandbox_lifecycle") as lifecycle,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+            run.assert_called_once_with(
+                "kvm", timeout=args.timeout, output_dir=output_dir
+            )
+            lifecycle.assert_not_called()
+
+    def test_runner_dispatches_public_sandbox_ram_upper(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "whp",
+                    "--scenario",
+                    "sandbox-ram-upper",
+                    "--output-dir",
+                    str(output_dir),
+                ]
+            )
+
+            def require(path: Path, _description: str) -> Path:
+                return path
+
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_sandbox_ram_upper") as run,
+                patch.object(microvm_tests, "run_sandbox_lifecycle") as lifecycle,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+            run.assert_called_once_with(
+                "whp", timeout=args.timeout, output_dir=output_dir
+            )
+            lifecycle.assert_not_called()
+
+    def test_runner_dispatches_public_sandbox_gpt_layer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "kvm",
+                    "--scenario",
+                    "sandbox-gpt-layer",
+                    "--output-dir",
+                    str(output_dir),
+                ]
+            )
+
+            def require(path: Path, _description: str) -> Path:
+                return path
+
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_sandbox_gpt_layer") as run,
+                patch.object(microvm_tests, "run_sandbox_ram_upper") as ram_upper,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+            # The guest that writes the GPT disk boots the run's artifacts.
+            run.assert_called_once_with(
+                microvm_tests.openvmm_binary_path(),
+                microvm_tests.artifact_path("vmlinux"),
+                microvm_tests.artifact_path("initramfs.cpio.gz"),
+                "kvm",
+                timeout=args.timeout,
+                output_dir=output_dir,
+            )
+            ram_upper.assert_not_called()
+
+    def test_runner_dispatches_public_vm_lifecycle(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "mshv",
+                    "--scenario",
+                    "vm-lifecycle",
+                    "--output-dir",
+                    str(output_dir),
+                ]
+            )
+
+            def require(path: Path, _description: str) -> Path:
+                return path
+
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_vm_lifecycle") as run,
+                patch.object(microvm_tests, "run_sandbox_gpt_layer") as gpt_layer,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+            # The VM of the nvx test boots the run's artifacts.
+            run.assert_called_once_with(
+                microvm_tests.openvmm_binary_path(),
+                microvm_tests.artifact_path("vmlinux"),
+                microvm_tests.artifact_path("initramfs.cpio.gz"),
+                "mshv",
+                timeout=args.timeout,
+                output_dir=output_dir,
+            )
+            gpt_layer.assert_not_called()
+
+    def test_runner_dispatches_public_snapshot_scenarios(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "whp",
+                    "--scenario",
+                    "snapshot-core",
+                    "--scenario",
+                    "snapshot-tiers",
+                    "--output-dir",
+                    str(output_dir),
+                ]
+            )
+
+            def require(path: Path, _description: str) -> Path:
+                return path
+
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_snapshot_core") as core,
+                patch.object(microvm_tests, "run_snapshot_tiers") as tiers,
+                patch.object(microvm_tests, "run_vm_lifecycle") as vm_lifecycle,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+            core.assert_called_once_with(
+                "whp", timeout=args.timeout, output_dir=output_dir
+            )
+            # The guest that writes the GPT disk boots the run's artifacts.
+            tiers.assert_called_once_with(
+                microvm_tests.openvmm_binary_path(),
+                microvm_tests.artifact_path("vmlinux"),
+                microvm_tests.artifact_path("initramfs.cpio.gz"),
+                "whp",
+                timeout=args.timeout,
+                output_dir=output_dir,
+            )
+            vm_lifecycle.assert_not_called()
+        # CI runs them in its guest and sandbox jobs, which take the Ubuntu
+        # artifacts, and not on the debug kernel, which the CLI never boots.
+        for scenario in ("snapshot-core", "snapshot-tiers"):
+            self.assertIn(scenario, microvm_tests.PUBLIC_SANDBOX_SCENARIOS)
+            self.assertIn(scenario, microvm_tests.SANDBOX_CONTROL_SCENARIOS)
+            self.assertNotIn(scenario, microvm_tests.default_suite())
+            self.assertNotIn(scenario, microvm_tests.DEBUG_KERNEL_SCENARIOS)
+
+    def test_a_default_run_runs_the_public_sandbox_scenarios(self):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        with tempfile.TemporaryDirectory() as temporary:
+            args = nvx.parse_args(
+                ["test-microvm", "--backend", "kvm", "--output-dir", temporary]
+            )
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(
+                    microvm_tests,
+                    "MICROVM_TEST_SCENARIOS",
+                    (
+                        "managed-exec-config",
+                        "sandbox-lifecycle",
+                        "sandbox-proxy-only",
+                        "sandbox-ram-upper",
+                        "guest-boot",
+                    ),
+                ),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_guest_boot") as guest_boot,
+                patch.object(microvm_tests, "run_sandbox_lifecycle") as lifecycle,
+                patch.object(microvm_tests, "run_sandbox_proxy_only") as proxy_only,
+                patch.object(microvm_tests, "run_sandbox_ram_upper") as ram_upper,
+                patch.object(
+                    microvm_tests, "run_managed_exec_configuration"
+                ) as managed_exec,
+                redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+
+        guest_boot.assert_called_once()
+        lifecycle.assert_called_once()
+        proxy_only.assert_called_once()
+        ram_upper.assert_called_once()
+        managed_exec.assert_called_once()
+        self.assertIn("sandbox-lifecycle", microvm_tests.SANDBOX_CONTROL_SCENARIOS)
+        self.assertIn("sandbox-proxy-only", microvm_tests.SANDBOX_CONTROL_SCENARIOS)
+        self.assertIn("sandbox-ram-upper", microvm_tests.SANDBOX_CONTROL_SCENARIOS)
+        self.assertIn("sandbox-ram-upper", microvm_tests.PUBLIC_SANDBOX_SCENARIOS)
+
+    def test_public_sandbox_scenarios_need_their_artifacts_before_any_runs(self):
+        # Without the scratch template, a default run fails before its first
+        # scenario, and says where the template comes from.
+        template = microvm_tests.workload_artifact_paths()[-1][0]
+        self.assertEqual(template.name, "ubuntu-smoke-scratch.ext4")
+
+        def require(path: Path, description: str) -> Path:
+            if path == template:
+                raise common.ScriptError(f"{description} not found: {path}")
+            return path
+
+        with tempfile.TemporaryDirectory() as temporary:
+            args = nvx.parse_args(
+                ["test-microvm", "--backend", "kvm", "--output-dir", temporary]
+            )
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(
+                    microvm_tests,
+                    "MICROVM_TEST_SCENARIOS",
+                    ("guest-boot", "sandbox-lifecycle"),
+                ),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_guest_boot") as guest_boot,
+                patch.object(microvm_tests, "run_sandbox_lifecycle") as lifecycle,
+                self.assertRaisesRegex(
+                    common.ScriptError,
+                    r"^sandbox scratch template not found: .*; sandbox-lifecycle "
+                    r"reads .*: install them with `nvx download` .*"
+                    r"`build-scratch-template`",
+                ),
+            ):
+                microvm_tests.run(args)
+            self.assertFalse((Path(temporary) / microvm_durations.REPORT_NAME).exists())
+
+        guest_boot.assert_not_called()
+        lifecycle.assert_not_called()
+
+    def test_runner_uses_ubuntu_artifact_and_default_memory(self):
+        requested: list[Path] = []
+
+        def require(path: Path, _description: str) -> Path:
+            requested.append(path)
+            return path
+
+        with tempfile.TemporaryDirectory() as temporary:
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "whp",
+                    "--guest",
+                    "ubuntu",
+                    "--scenario",
+                    "guest-boot",
+                    "--output-dir",
+                    temporary,
+                ]
+            )
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_guest_boot") as run_guest_boot,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+
+        self.assertIn(
+            BuildConstants.BUILD_DIR / "initramfs-ubuntu.cpio.gz",
+            requested,
+        )
+        self.assertEqual(run_guest_boot.call_args.kwargs["memory_mib"], 512)
+
+    def test_runner_runs_time_host_correction_on_both_guest_images(self):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        for guest in ("alpine", "ubuntu"):
+            descriptor = microvm_tests.guest_descriptor(guest)
+            with self.subTest(guest=guest), tempfile.TemporaryDirectory() as temporary:
+                args = nvx.parse_args(
+                    [
+                        "test-microvm",
+                        "--backend",
+                        "whp",
+                        "--guest",
+                        guest,
+                        "--scenario",
+                        "time-host-correction",
+                        "--output-dir",
+                        temporary,
+                    ]
+                )
+                with (
+                    patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                    patch.object(microvm_tests, "require_file", side_effect=require),
+                    patch.object(
+                        microvm_tests, "run_time_host_correction"
+                    ) as run_time_host_correction,
+                ):
+                    self.assertEqual(microvm_tests.run(args), 0)
+
+                run_time_host_correction.assert_called_once()
+                self.assertEqual(
+                    run_time_host_correction.call_args.args[2],
+                    BuildConstants.BUILD_DIR / descriptor.initramfs_name,
+                )
+                self.assertEqual(
+                    run_time_host_correction.call_args.kwargs["memory_mib"],
+                    descriptor.default_memory_mib,
+                )
+
+    def test_runner_omits_console_snapshot_from_ubuntu_defaults(self):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        with tempfile.TemporaryDirectory() as temporary:
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "whp",
+                    "--guest",
+                    "ubuntu",
+                    "--output-dir",
+                    temporary,
+                ]
+            )
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(
+                    microvm_tests,
+                    "MICROVM_TEST_SCENARIOS",
+                    ("console-snapshot", "guest-boot"),
+                ),
+                patch.object(
+                    microvm_tests,
+                    "require_file",
+                    side_effect=require,
+                ),
+                patch.object(microvm_tests, "run_guest_boot") as guest_boot,
+                patch.object(
+                    microvm_tests,
+                    "run_console_snapshot",
+                ) as console_snapshot,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+
+        guest_boot.assert_called_once()
+        console_snapshot.assert_not_called()
+
+    def test_runner_rejects_ubuntu_unsupported_scenarios(self):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        for scenario in (
+            "console-snapshot",
+            "sandbox-blocks",
+            "scratch-snapshot",
+            "snapshot-tiers",
+            "virtio-features",
+        ):
+            with self.subTest(scenario=scenario):
+                args = nvx.parse_args(
+                    [
+                        "test-microvm",
+                        "--backend",
+                        "whp",
+                        "--guest",
+                        "ubuntu",
+                        "--scenario",
+                        scenario,
+                    ]
+                )
+                with (
+                    patch.object(
+                        microvm_tests,
+                        "validate_openvmm_test_backend",
+                    ),
+                    patch.object(
+                        microvm_tests,
+                        "require_file",
+                        side_effect=require,
+                    ),
+                    self.assertRaisesRegex(
+                        common.ScriptError,
+                        "Ubuntu guest does not support",
+                    ),
+                ):
+                    microvm_tests.run(args)
+
+    def test_runner_excludes_sandbox_scenarios_without_sandbox_control(self):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        with tempfile.TemporaryDirectory() as temporary:
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "kvm",
+                    "--guest",
+                    "azurelinux",
+                    "--output-dir",
+                    temporary,
+                ]
+            )
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(
+                    microvm_tests,
+                    "MICROVM_TEST_SCENARIOS",
+                    ("sandbox-blocks", "guest-boot"),
+                ),
+                patch.object(
+                    microvm_tests,
+                    "require_file",
+                    side_effect=require,
+                ),
+                patch.object(microvm_tests, "run_guest_boot") as guest_boot,
+                patch.object(microvm_tests, "run_sandbox_blocks") as sandbox_blocks,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+
+        guest_boot.assert_called_once()
+        sandbox_blocks.assert_not_called()
+
+    def test_runner_rejects_sandbox_scenarios_without_sandbox_control(self):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        args = nvx.parse_args(
+            [
+                "test-microvm",
+                "--backend",
+                "kvm",
+                "--guest",
+                "azurelinux",
+                "--scenario",
+                "sandbox-blocks",
+            ]
+        )
+        with (
+            patch.object(microvm_tests, "validate_openvmm_test_backend"),
+            patch.object(microvm_tests, "require_file", side_effect=require),
+            self.assertRaisesRegex(
+                common.ScriptError,
+                "Azure Linux guest does not support",
+            ),
+        ):
+            microvm_tests.run(args)
+
+    def test_debug_kernel_runs_the_same_host_restore_scenarios_on_vmlinux_debug(
+        self,
+    ):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        dispatch = {
+            "smp": "run_smp",
+            "smp-snapshot": "run_smp_snapshot",
+            "restore-processors": "run_restore_processors",
+            "restore-downtime": "run_restore_downtime",
+        }
+        self.assertEqual(tuple(dispatch), microvm_tests.DEBUG_KERNEL_SCENARIOS)
+        with tempfile.TemporaryDirectory() as temporary:
+            build = Path(temporary)
+            config = build / "vmlinux-debug.config"
+            config.write_text(
+                "CONFIG_SOFTLOCKUP_DETECTOR=y\nCONFIG_DETECT_HUNG_TASK=y\n",
+                encoding="utf-8",
+            )
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "kvm",
+                    "--debug-kernel",
+                    "--processors",
+                    "2",
+                    "--output-dir",
+                    str(build / "logs"),
+                ]
+            )
+            with ExitStack() as stack:
+                stack.enter_context(
+                    patch.object(microvm_tests, "validate_openvmm_test_backend")
+                )
+                stack.enter_context(
+                    patch.object(microvm_tests, "require_file", side_effect=require)
+                )
+                stack.enter_context(
+                    patch.object(
+                        microvm_tests,
+                        "artifact_path",
+                        side_effect=build.joinpath,
+                    )
+                )
+                runs = {
+                    scenario: stack.enter_context(patch.object(microvm_tests, runner))
+                    for scenario, runner in dispatch.items()
+                }
+                self.assertEqual(microvm_tests.run(args), 0)
+                for scenario, run in runs.items():
+                    with self.subTest(scenario=scenario):
+                        run.assert_called()
+                        self.assertEqual(run.call_args.args[1], build / "vmlinux-debug")
+                header = _read_report(build / "logs" / microvm_durations.REPORT_NAME)[0]
+                self.assertEqual(
+                    (header["kernel"], header["scenarios"]),
+                    ("debug", list(microvm_tests.DEBUG_KERNEL_SCENARIOS)),
+                )
+                config.write_text("CONFIG_DETECT_HUNG_TASK=y\n", encoding="utf-8")
+                with self.assertRaisesRegex(
+                    common.ScriptError, "lacks CONFIG_SOFTLOCKUP_DETECTOR=y"
+                ):
+                    microvm_tests.run(args)
+
+    def test_runner_passes_processor_counts_to_the_restore_scenarios(self):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "whp",
+                    "--scenario",
+                    "smp-snapshot",
+                    "--scenario",
+                    "restore-processors",
+                    "--scenario",
+                    "platform-restore-processors",
+                    "--scenario",
+                    "time-abi-conformance",
+                    "--processors",
+                    "2",
+                    "4",
+                    "--output-dir",
+                    str(output_dir),
+                ]
+            )
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_smp_snapshot") as smp_snapshot,
+                patch.object(microvm_tests, "run_restore_processors") as processors,
+                patch.object(
+                    microvm_tests, "run_platform_restore_processors"
+                ) as platform_processors,
+                patch.object(microvm_tests, "run_time_abi_conformance") as conformance,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+        for run in (smp_snapshot, processors, platform_processors):
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[4], [2, 4])
+            self.assertEqual(run.call_args.kwargs["output_dir"], output_dir)
+        # The exhaustive check runs once, on the most CPUs requested.
+        conformance.assert_called_once()
+        self.assertEqual(conformance.call_args.args[4], 4)
+        with self.assertRaises(SystemExit), patch("sys.stderr"):
+            nvx.parse_args(
+                ["test-microvm", "--backend", "kvm", "--scenario", "restore-tsc-sync"]
+            )
+
+    def test_runner_dispatches_console_exit_for_each_requested_cpu_count(self):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        with tempfile.TemporaryDirectory() as temporary:
+            args = argparse.Namespace(
+                backend="kvm",
+                guest="alpine",
+                scenario=["console-exit", "console-exit"],
+                processors=[1, 2, 2, 4, 8],
+                memory_mib=128,
+                timeout=40.0,
+                output_dir=Path(temporary),
+            )
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_console_exit") as run,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+        self.assertEqual([call.args[4] for call in run.call_args_list], [1, 2, 4, 8])
+
+    def test_runner_flushes_each_progress_line_before_its_scenario(self):
+        # CI timestamps each log line when it leaves the process, so every
+        # scenario's progress line must leave stdout's buffer before the
+        # scenario starts (#694).
+        class FlushRecorder(io.StringIO):
+            flushed = ""
+
+            def flush(self) -> None:
+                super().flush()
+                self.flushed = self.getvalue()
+
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        stdout = FlushRecorder()
+        progress: list[str] = []
+
+        def scenario(*_args: object, **_kwargs: object) -> None:
+            self.assertEqual(stdout.flushed, stdout.getvalue())
+            progress.append(stdout.flushed.splitlines()[-1])
+
+        scenarios = (
+            *microvm_tests.MICROVM_TEST_SCENARIOS,
+            *microvm_tests.MICROVM_EXPLICIT_SCENARIOS,
+        )
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "kvm",
+                    *(f"--scenario={scenario}" for scenario in scenarios),
+                    "--processors",
+                    "1",
+                    "2",
+                    "--output-dir",
+                    temporary,
+                ]
+            )
+            stack.enter_context(
+                patch.object(microvm_tests, "validate_openvmm_test_backend")
+            )
+            stack.enter_context(
+                patch.object(microvm_tests, "require_file", side_effect=require)
+            )
+            for name in _scenario_runners():
+                stack.enter_context(
+                    patch.object(microvm_tests, name, side_effect=scenario)
+                )
+            stack.enter_context(redirect_stdout(stdout))
+            self.assertEqual(microvm_tests.run(args), 0)
+
+        # console-exit, smp, and smp-lapic run once per processor count.
+        self.assertEqual(len(progress), len(scenarios) + 3)
+        for line in progress:
+            self.assertRegex(line, r"^Running .+ on OpenVMM/kvm$")
+
+    def test_runner_reports_every_scenario_execution(self):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        scenarios = (
+            *microvm_tests.MICROVM_TEST_SCENARIOS,
+            *microvm_tests.MICROVM_EXPLICIT_SCENARIOS,
+        )
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "whp",
+                    *(f"--scenario={scenario}" for scenario in scenarios),
+                    "--processors",
+                    "2",
+                    "1",
+                    "2",
+                    "--output-dir",
+                    temporary,
+                ]
+            )
+            stack.enter_context(
+                patch.object(microvm_tests, "validate_openvmm_test_backend")
+            )
+            stack.enter_context(
+                patch.object(microvm_tests, "require_file", side_effect=require)
+            )
+            for name in _scenario_runners():
+                stack.enter_context(patch.object(microvm_tests, name))
+            stack.enter_context(redirect_stdout(io.StringIO()))
+            self.assertEqual(microvm_tests.run(args), 0)
+            records = _read_report(Path(temporary) / microvm_durations.REPORT_NAME)
+
+        header, setup, *executions, teardown = records
+        self.assertEqual(header["record"], "run")
+        self.assertEqual(
+            (header["guest"], header["backend"], header["kernel"]),
+            ("alpine", "whp", "default"),
+        )
+        self.assertEqual(header["processors"], [2, 1])
+        self.assertEqual(header["scenarios"], list(scenarios))
+        self.assertEqual((setup["record"], setup["outcome"]), ("setup", "passed"))
+        self.assertEqual(
+            (teardown["record"], teardown["outcome"]), ("teardown", "passed")
+        )
+        # Each execution names the processor counts that it covers, if any.
+        expected: list[tuple[str, list[int] | None]] = []
+        for scenario in scenarios:
+            if scenario in ("console-exit", "smp", "smp-lapic"):
+                expected.extend((scenario, [processors]) for processors in (2, 1))
+            elif scenario in (
+                "smp-snapshot",
+                "restore-processors",
+                "platform-restore-processors",
+            ):
+                expected.append((scenario, [2, 1]))
+            elif scenario == "time-abi-conformance":
+                expected.append((scenario, [2]))
+            else:
+                expected.append((scenario, None))
+        self.assertCountEqual(
+            [(record["scenario"], record["processors"]) for record in executions],
+            expected,
+        )
+        for record in executions:
+            self.assertEqual(
+                (record["record"], record["guest"], record["backend"]),
+                ("scenario", "alpine", "whp"),
+            )
+            self.assertEqual(
+                (record["kernel"], record["outcome"], record["error"]),
+                ("default", "passed", None),
+            )
+        # The spans follow one another, so they add up to the run's time.
+        for record, following in itertools.pairwise(records[1:]):
+            started = datetime.fromisoformat(record["started_at"][:-1])
+            ended = datetime.fromisoformat(following["started_at"][:-1])
+            self.assertAlmostEqual(
+                (ended - started).total_seconds(), record["seconds"], delta=0.002
+            )
+
+    def test_runner_report_keeps_the_executions_before_a_failure(self):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        with tempfile.TemporaryDirectory() as temporary:
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "mshv",
+                    "--scenario",
+                    "virtio-net",
+                    "--scenario",
+                    "lifecycle",
+                    "--output-dir",
+                    temporary,
+                ]
+            )
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_lifecycle"),
+                patch.object(
+                    microvm_tests,
+                    "run_virtio_net",
+                    side_effect=RuntimeError("no virtio-net marker"),
+                ),
+                redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(RuntimeError, "no virtio-net marker"),
+            ):
+                microvm_tests.run(args)
+            records = _read_report(Path(temporary) / microvm_durations.REPORT_NAME)
+
+        error = "RuntimeError: no virtio-net marker"
+        self.assertEqual(
+            [
+                (record["record"], record.get("scenario"), record.get("outcome"))
+                for record in records
+            ],
+            [
+                ("run", None, None),
+                ("setup", None, "passed"),
+                ("scenario", "lifecycle", "passed"),
+                ("scenario", "virtio-net", "failed"),
+                ("teardown", None, "failed"),
+            ],
+        )
+        self.assertEqual(
+            [record.get("error") for record in records],
+            [None, None, None, error, error],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
