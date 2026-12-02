@@ -1711,8 +1711,9 @@ before them.
   runs in a job object that only the run holds, which ends OpenVMM once it
   closes, so that the VM never outlives the run, whatever ends the run, and in
   the jobs of `nvx` that keep their processes' children; the next run removes
-  the VM directory that a run that was terminated left, once no process holds
-  its log, which a run holds until it returns and its OpenVMM until it exits.
+  the VM directory that a terminated run left once no process has its log
+  open for reading or writing. Checking the log does not block a concurrent
+  run from deleting it.
 - `provision` records the sandbox in its state directory. On Linux, it first
   refuses a state directory in which OpenVMM could not take the sockets of the
   sandbox's starts, which each `start` would refuse: one whose resolved path
