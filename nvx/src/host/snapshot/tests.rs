@@ -29,6 +29,9 @@ use crate::protocol::view::{MachineIdMode, View};
 
 /// Bytes in a MiB.
 pub(in crate::host) const MIB: u64 = 1024 * 1024;
+/// The independently specified platform inventory, unchanged by workload support.
+pub(in crate::host) const PLATFORM_ARTIFACTS: [&str; 3] =
+    [MANIFEST_NAME, "memory.bin", "state.bin"];
 
 /// A protobuf message under construction, whose fields are written in the order of the calls.
 ///
@@ -1177,6 +1180,36 @@ impl SnapshotFixture {
         }
     }
 
+    /// Creates either workload inventory and an actual metadata-bound sparse lower.
+    pub(in crate::host) fn workload(ram: bool) -> (Self, CaptureContext) {
+        use crate::host::platform::{self, create_new, write_private};
+        let mut fixture = Self::new();
+        let (mut context, spec) = workload_context(ram);
+        let lower_path = fixture.root.path().join("distro.erofs");
+        let file = create_new(&lower_path).unwrap();
+        platform::make_sparse(&file).unwrap();
+        file.set_len(1024 * MIB).unwrap();
+        let DiskCapture::Live { workload, .. } = &mut context.capture.disks else {
+            unreachable!()
+        };
+        workload.lower.path = lower_path;
+        workload.lower.image = super::BindingSeal::of(&file).unwrap();
+        let manifest = SnapshotManifest::parse(&spec.encode()).unwrap();
+        let key = SnapshotKey::from_capture(&context, &manifest).unwrap();
+        let openvmm = fixture.dir.join(OPENVMM_DIR);
+        if !ram {
+            let file = create_new(&openvmm.join("scratch.img")).unwrap();
+            platform::make_sparse(&file).unwrap();
+            file.set_len(manifest.disks().scratch().unwrap().length)
+                .unwrap();
+        }
+        write_private(&openvmm.join(MANIFEST_NAME), &spec.encode()).unwrap();
+        write_private(&fixture.dir.join(KEY_FILE), &key.to_bytes()).unwrap();
+        fixture.spec = spec;
+        fixture.key = key;
+        (fixture, context)
+    }
+
     fn files(&self) -> [PathBuf; 5] {
         let openvmm = self.dir.join(OPENVMM_DIR);
         [
@@ -1192,6 +1225,117 @@ impl SnapshotFixture {
 fn refused(path: &Path) {
     let error = Snapshot::open(path).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Io, "{error}");
+}
+
+#[test]
+fn paired_inventory_requires_private_exact_length_scratch() {
+    for difference in [-1, 1] {
+        let (fixture, _) = SnapshotFixture::workload(false);
+        let snapshot = Snapshot::open(&fixture.dir).unwrap();
+        assert_eq!(
+            snapshot
+                .manifest()
+                .artifacts()
+                .iter()
+                .map(|artifact| artifact.name)
+                .collect::<Vec<_>>(),
+            ["manifest.bin", "memory.bin", "scratch.img", "state.bin"],
+        );
+        let path = fixture.dir.join(OPENVMM_DIR).join("scratch.img");
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_len(
+            file.metadata()
+                .unwrap()
+                .len()
+                .checked_add_signed(difference)
+                .unwrap(),
+        )
+        .unwrap();
+        refused(&fixture.dir);
+    }
+    let (fixture, _) = SnapshotFixture::workload(false);
+    fs::remove_file(fixture.dir.join(OPENVMM_DIR).join("scratch.img")).unwrap();
+    refused(&fixture.dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn paired_scratch_refuses_shared_permissions_and_symbolic_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let (fixture, _) = SnapshotFixture::workload(false);
+    let path = fixture.dir.join(OPENVMM_DIR).join("scratch.img");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    refused(&fixture.dir);
+    fs::remove_file(&path).unwrap();
+    symlink(fixture.dir.join(OPENVMM_DIR).join("memory.bin"), &path).unwrap();
+    refused(&fixture.dir);
+}
+
+#[test]
+fn ram_inventory_refuses_scratch_and_claims() {
+    for name in ["scratch.img", "resume.claim"] {
+        let (fixture, _) = SnapshotFixture::workload(true);
+        let snapshot = Snapshot::open(&fixture.dir).unwrap();
+        assert_eq!(snapshot.manifest().artifacts().len(), 3);
+        crate::host::platform::write_private(&fixture.dir.join(OPENVMM_DIR).join(name), b"foreign")
+            .unwrap();
+        refused(&fixture.dir);
+    }
+}
+
+#[test]
+fn workload_open_refuses_instance_claim_views() {
+    let (fixture, _) = SnapshotFixture::workload(true);
+    let mut spec = fixture.spec.clone();
+    spec.tier = "instance-checkpoint".to_owned();
+    spec.restore_policy = "resume".to_owned();
+    spec.contract().command_line = spec
+        .contract()
+        .command_line
+        .replace("workload-start", "instance-checkpoint");
+    crate::host::platform::write_private(
+        &fixture.dir.join(OPENVMM_DIR).join(MANIFEST_NAME),
+        &spec.encode(),
+    )
+    .unwrap();
+    let error = Snapshot::open(&fixture.dir).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert!(error.message().contains("store-level claim transfer"));
+    assert!(!fixture.dir.join(OPENVMM_DIR).join("resume.claim").exists());
+}
+
+#[test]
+fn paired_restore_views_link_only_manifest_authorized_immutable_inputs() {
+    let (fixture, _) = SnapshotFixture::workload(false);
+    let snapshot = Snapshot::open(&fixture.dir).unwrap();
+    let view = fixture.root.path().join("view");
+    crate::host::vm::create_private_dir(&view).unwrap();
+    let mut created = Vec::new();
+    snapshot.link_restore_view(&view, &mut created).unwrap();
+    assert_eq!(created.len(), 4);
+    assert_eq!(
+        fs::metadata(view.join("scratch.img")).unwrap().len(),
+        64 * MIB
+    );
+    fs::remove_file(view.join(MANIFEST_NAME)).unwrap();
+    assert!(
+        snapshot.manifest().artifacts().iter().all(|artifact| {
+            artifact.name == MANIFEST_NAME || view.join(artifact.name).is_file()
+        })
+    );
+    let partial = fixture.root.path().join("partial");
+    crate::host::vm::create_private_dir(&partial).unwrap();
+    crate::host::platform::write_private(&partial.join("state.bin"), b"keep").unwrap();
+    let mut created = Vec::new();
+    let error = snapshot
+        .link_restore_view(&partial, &mut created)
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Io);
+    assert_eq!(
+        created,
+        ["manifest.bin", "memory.bin", "scratch.img"].map(|name| partial.join(name))
+    );
+    assert_eq!(fs::read(partial.join("state.bin")).unwrap(), b"keep");
 }
 
 #[test]
@@ -1769,7 +1913,7 @@ fn a_restore_view_hard_links_only_the_fixed_openvmm_inventory() {
     snapshot
         .link_restore_view(&destination, &mut created)
         .unwrap();
-    assert_eq!(created.len(), super::SNAPSHOT_ARTIFACTS.len());
+    assert_eq!(created.len(), PLATFORM_ARTIFACTS.len());
     assert_eq!(fs::read_dir(&destination).unwrap().count(), created.len());
     for path in &created {
         let source = fixture

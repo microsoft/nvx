@@ -12,8 +12,11 @@ use super::*;
 use crate::host::config::{DiskCapture, NicConfig};
 use crate::host::process::{BootId, Opened, Process, ProcessRef};
 use crate::host::runtime::Hypervisor;
+use crate::host::snapshot::MANIFEST_NAME;
 use crate::host::snapshot::Snapshot;
-use crate::host::snapshot::tests::{ManifestSpec, SnapshotFixture, context};
+use crate::host::snapshot::tests::{
+    ManifestSpec, PLATFORM_ARTIFACTS as SNAPSHOT_ARTIFACTS, SnapshotFixture, context,
+};
 use crate::host::vm::create_private_dir;
 
 /// A producer kept alive through its stdin until its parent records its real identity.

@@ -33,7 +33,7 @@ use super::{Exit, Result, io_error, temporary_path};
 use crate::hex::hex;
 use crate::host::config::NicConfig;
 use crate::host::sandbox::options::SandboxOperation;
-use crate::host::snapshot::{OPENVMM_DIR, SNAPSHOT_ARTIFACTS, Snapshot};
+use crate::host::snapshot::{OPENVMM_DIR, Snapshot, SnapshotArtifact, SnapshotManifest};
 use crate::host::vm::VmDir;
 use crate::host::{filesystem, paths, platform};
 use crate::{Error, ErrorCode};
@@ -439,7 +439,17 @@ impl LockedSnapshot<'_> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(io_error(ErrorCode::Io, &error, &view)),
         }
-        for name in SNAPSHOT_ARTIFACTS {
+        let inventory = SnapshotManifest::read(&view)
+            .or_else(|_| SnapshotManifest::read(&self.dir.join(OPENVMM_DIR)))
+            .map(|manifest| {
+                manifest
+                    .artifacts()
+                    .into_iter()
+                    .map(|artifact| artifact.name)
+                    .collect()
+            })
+            .unwrap_or_else(|_| SnapshotArtifact::NAMES.to_vec());
+        for name in inventory {
             let path = view.join(name);
             match fs::remove_file(&path) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => {

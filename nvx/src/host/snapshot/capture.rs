@@ -8,8 +8,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{
-    CaptureContext, DESCRIPTION_FILE, KEY_FILE, MANIFEST_NAME, OPENVMM_DIR, SNAPSHOT_ARTIFACTS,
-    SnapshotKey, SnapshotManifest, check_openvmm,
+    CaptureContext, DESCRIPTION_FILE, KEY_FILE, OPENVMM_DIR, SnapshotKey, SnapshotManifest,
+    SnapshotTier, check_openvmm,
 };
 use crate::hex::hex;
 use crate::host::platform::{self, open_regular, read_at_most, sync_dir, write_private};
@@ -171,6 +171,11 @@ pub(in crate::host) fn check_snapshot(snapshot: &Path) -> Result<SnapshotManifes
             None => error,
         }
     })?;
+    if manifest.tier() == SnapshotTier::InstanceCheckpoint {
+        return Err(Error::unsupported(
+            "instance-checkpoint snapshots require store-level claim transfer and are not supported",
+        ));
+    }
     let mut names = fs::read_dir(snapshot)
         .and_then(|entries| {
             entries
@@ -183,20 +188,17 @@ pub(in crate::host) fn check_snapshot(snapshot: &Path) -> Result<SnapshotManifes
         })
         .map_err(|error| super::entry_error(snapshot, error))?;
     names.sort();
-    if names != SNAPSHOT_ARTIFACTS {
+    let artifacts = manifest.artifacts();
+    let expected: Vec<_> = artifacts.iter().map(|artifact| artifact.name).collect();
+    if names != expected {
         return Err(Error::io(format!(
-            "{what} {} holds {}, not exactly the manifest, RAM, and saved state of a platform-tier \
-             snapshot",
+            "{what} {} holds {}, not exactly its manifest-derived artifacts {expected:?}",
             snapshot.display(),
             names.join(", ")
         )));
     }
-    for (name, length) in [
-        (MANIFEST_NAME, None),
-        ("memory.bin", Some(manifest.memory_len())),
-        ("state.bin", Some(manifest.state_len())),
-    ] {
-        let path = snapshot.join(name);
+    for artifact in artifacts {
+        let path = snapshot.join(artifact.name);
         let refused = |problem: String| {
             Error::io(format!(
                 "the artifact {} of {what} {problem}",
@@ -214,7 +216,7 @@ pub(in crate::host) fn check_snapshot(snapshot: &Path) -> Result<SnapshotManifes
             .metadata()
             .map_err(|error| refused(format!("cannot be examined: {error}")))?
             .len();
-        if let Some(length) = length
+        if let Some(length) = artifact.length
             && found != length
         {
             return Err(refused(format!(

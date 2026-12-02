@@ -502,6 +502,53 @@ fn a_restore_takes_its_network_at_the_nic_of_its_snapshot_before_it_provisions()
     assert!(message.contains("requires --layer"), "{message}");
 }
 
+#[test]
+fn paired_view_recovery_handles_partial_or_missing_manifests_without_arbitrary_names() {
+    for (missing_view_manifest, missing_source_manifest) in
+        [(false, false), (true, false), (true, true)]
+    {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::create(&root.path().join("store")).unwrap();
+        let held = store.lock(&name("paired"), Deadline::after(0.0)).unwrap();
+        let (fixture, _) = SnapshotFixture::workload(false);
+        let staged = held.stage().unwrap();
+        for entry in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
+            fs::rename(fixture.dir.join(entry), staged.dir().join(entry)).unwrap();
+        }
+        let source = held.publish(staged).unwrap();
+        let path = root.path().join("vm");
+        crate::host::vm::create_private_dir(&path).unwrap();
+        let vm = VmDir::open(&path).unwrap();
+        let view = path.join(OPENVMM_DIR);
+        crate::host::vm::create_private_dir(&view).unwrap();
+        source.link_restore_view(&view, &mut Vec::new()).unwrap();
+        if missing_view_manifest {
+            fs::remove_file(view.join(MANIFEST_NAME)).unwrap();
+        }
+        if missing_source_manifest {
+            fs::remove_file(held.dir.join(OPENVMM_DIR).join(MANIFEST_NAME)).unwrap();
+        }
+        let foreign = view.join("scratch.img.foreign");
+        fs::write(&foreign, b"preserve").unwrap();
+        let error = held.remove_view(&vm).unwrap_err();
+        assert_eq!(error.code(), Some(ErrorCode::ForeignFiles));
+        assert_eq!(fs::read(&foreign).unwrap(), b"preserve");
+        assert!(!view.join("scratch.img").exists());
+        assert_eq!(
+            fs::metadata(held.dir.join(OPENVMM_DIR).join("scratch.img"))
+                .unwrap()
+                .len(),
+            64 * 1024 * 1024
+        );
+        fs::remove_file(foreign).unwrap();
+        held.remove_view(&vm).unwrap();
+        assert!(!view.exists());
+        if !missing_source_manifest {
+            held.open().unwrap();
+        }
+    }
+}
+
 /// Returns a store with the published snapshot `first`, and a VM directory with a view of it.
 fn restored_view(root: &Path) -> (Store, VmDir) {
     fs::create_dir_all(root).unwrap();
@@ -513,7 +560,7 @@ fn restored_view(root: &Path) -> (Store, VmDir) {
     let vm = VmDir::open(&path).unwrap();
     let view = path.join(OPENVMM_DIR);
     crate::host::vm::create_private_dir(&view).unwrap();
-    for name in SNAPSHOT_ARTIFACTS {
+    for name in crate::host::snapshot::tests::PLATFORM_ARTIFACTS {
         fs::hard_link(held.dir.join(OPENVMM_DIR).join(name), view.join(name)).unwrap();
     }
     drop(held);

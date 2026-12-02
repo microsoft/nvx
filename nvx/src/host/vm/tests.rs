@@ -1029,7 +1029,7 @@ fn snapshot_creation_owns_the_fixed_view_and_uses_captured_nic_with_requested_po
             .unwrap();
         assert_eq!(record.configuration().network, Some(expected));
         assert!(prepared.inherit.is_empty());
-        for name in crate::host::snapshot::SNAPSHOT_ARTIFACTS {
+        for name in crate::host::snapshot::tests::PLATFORM_ARTIFACTS {
             assert_eq!(
                 platform::file_identity(&snapshot.dir.join(OPENVMM).join(name)).unwrap(),
                 platform::file_identity(&vm.path().join(OPENVMM).join(name)).unwrap()

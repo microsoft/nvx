@@ -702,6 +702,21 @@ pub struct SnapshotManifest {
     pub(super) attachments: Vec<Attachment>,
 }
 
+/// One fixed-name artifact authorized by the strict manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotArtifact {
+    /// Its fixed basename within OpenVMM's snapshot directory.
+    pub name: &'static str,
+    /// Its exact length, or `None` for the separately bounded manifest itself.
+    pub length: Option<u64>,
+}
+
+impl SnapshotArtifact {
+    /// The safe basename union for recovery of an incomplete restore view.
+    pub(in crate::host) const NAMES: [&str; 4] =
+        [MANIFEST_NAME, "memory.bin", "scratch.img", "state.bin"];
+}
+
 impl SnapshotManifest {
     /// Reads the manifest of the snapshot in the directory `snapshot`: its [`MANIFEST_NAME`].
     ///
@@ -784,6 +799,29 @@ impl SnapshotManifest {
     /// Returns OpenVMM's snapshot ID, independent of NVX's artifact ID.
     pub fn snapshot_id(&self) -> &[u8; 16] {
         &self.snapshot_id
+    }
+
+    /// Returns the exact artifact inventory, in name order, with declared lengths.
+    ///
+    /// Only a paired workload contract authorizes `scratch.img`. No manifest field can name an
+    /// arbitrary artifact path.
+    pub fn artifacts(&self) -> Vec<SnapshotArtifact> {
+        SnapshotArtifact::NAMES
+            .into_iter()
+            .filter_map(|name| {
+                let length = match name {
+                    MANIFEST_NAME => None,
+                    "memory.bin" => Some(self.memory_len()),
+                    "state.bin" => Some(self.state_len()),
+                    "scratch.img" => match self.disks {
+                        SnapshotDisks::Paired { scratch, .. } => Some(scratch.length),
+                        _ => return None,
+                    },
+                    _ => unreachable!("the artifact basenames are fixed"),
+                };
+                Some(SnapshotArtifact { name, length })
+            })
+            .collect()
     }
 
     /// Checks the decoded manifest `raw`, and returns the manifest.

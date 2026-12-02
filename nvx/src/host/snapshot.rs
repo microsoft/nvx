@@ -64,7 +64,8 @@ pub use self::capture::{CapturedSnapshot, finish_capture};
 pub use self::eligibility::{Downtime, DowntimeSource, Eligibility, HostTime, MAX_DOWNTIME_NS};
 pub use self::key::{Invariants, KeyIdentity, SnapshotKey};
 pub use self::manifest::{
-    BlockGeometry, HostClock, MANIFEST_NAME, MAX_MANIFEST_LEN, SnapshotManifest, TimeContract,
+    BlockGeometry, HostClock, MANIFEST_NAME, MAX_MANIFEST_LEN, SnapshotArtifact, SnapshotManifest,
+    TimeContract,
 };
 pub use self::types::{
     RestorePolicy, ScratchRestoreMode, SnapshotDisks, SnapshotTier, StorageGenerationId,
@@ -85,9 +86,6 @@ pub const KEY_FILE: &str = "key.bin";
 pub const DESCRIPTION_FILE: &str = "snapshot.json";
 /// The directory of OpenVMM's manifest, RAM and saved state.
 pub const OPENVMM_DIR: &str = "openvmm";
-
-/// OpenVMM's exact platform-snapshot inventory, in name order.
-pub(super) const SNAPSHOT_ARTIFACTS: [&str; 3] = [MANIFEST_NAME, "memory.bin", "state.bin"];
 
 /// The checked configuration and effective devices of a blockless platform capture.
 ///
@@ -209,7 +207,8 @@ impl Snapshot {
         destination: &Path,
         created: &mut Vec<PathBuf>,
     ) -> Result<()> {
-        for name in SNAPSHOT_ARTIFACTS {
+        for artifact in self.manifest.artifacts() {
+            let name = artifact.name;
             let source = self.dir.join(OPENVMM_DIR).join(name);
             let path = destination.join(name);
             fs::hard_link(&source, &path).map_err(|error| {
@@ -438,8 +437,8 @@ fn restore_geometry(path: &Path, description: &str) -> Result<BlockGeometry> {
 /// Adds the snapshot format's per-file owner-only checks to the legacy capture checks.
 fn check_openvmm(path: &Path) -> Result<SnapshotManifest> {
     let manifest = check_snapshot(path)?;
-    for name in SNAPSHOT_ARTIFACTS {
-        check_file(&path.join(name))?;
+    for artifact in manifest.artifacts() {
+        check_file(&path.join(artifact.name))?;
     }
     Ok(manifest)
 }
