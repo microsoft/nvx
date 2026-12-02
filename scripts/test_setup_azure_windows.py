@@ -1562,6 +1562,8 @@ def instance_metadata() -> JsonObject:
 
 
 TOKEN = "mock-registration-token"
+# The data partition's GPT GUID, which runnerNames maps to the runner name.
+DATA_PARTITION = "5e7e5c55-0d3b-4f0e-9d0b-7c1f3c2a9e11"
 APPX = r"C:\Program Files\WindowsApps\Microsoft.VCLibs.140.00_14.0.33519.0_x64__8wekyb3d8bbwe"
 # Holds a named mutex until it is killed.
 MUTEX_HOLDER = """
@@ -1584,6 +1586,9 @@ class Instance:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.config = as_json(windows_config())
+        self.config["runnerNames"] = {DATA_PARTITION: "nvx-windows-3"}
+        # Windows reports partition GUIDs in braces, in uppercase.
+        self.partition_guid = "{" + DATA_PARTITION.upper() + "}"
         self.task = True
         self.boot = "boot-1"
         self.features = {
@@ -1646,6 +1651,15 @@ class Instance:
                     "fileSystem": "NTFS",
                     "fileSystemType": "NTFS",
                     "fileSystemLabel": "",
+                },
+                ("storage.ps1", "PartitionAtLetter"): lambda request: {
+                    "diskNumber": 2,
+                    "partitionNumber": 2,
+                    "type": "Basic",
+                    "gptType": windows_disk.BASIC_DATA_TYPE,
+                    "guid": self.partition_guid,
+                    "offset": 17825792,
+                    "driveLetter": request["letter"],
                 },
                 ("system.ps1", "BootTime"): lambda request: self.boot,
                 ("system.ps1", "Features"): lambda request: [
@@ -1845,6 +1859,15 @@ class WindowsBootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(BootstrapError, windows_firewall.FAILURE):
             self.instance.run()
         self.assertEqual(self.instance.events, ["firewall"])
+
+    def test_unassigned_data_partition_stops_before_setup(self):
+        self.instance.partition_guid = "{6B0E2D1F-3C4A-4E5B-8F6A-7B8C9D0E1F2A}"
+        with self.assertRaisesRegex(
+            BootstrapError, "no runner name to managed data disk 6b0e2d1f-"
+        ):
+            self.instance.run()
+        self.assertEqual(self.instance.events[-1], "disk 0 F T")
+        self.assertEqual(self.instance.commands.calls, [])
 
     def test_metadata_failures_stop_bootstrap_after_the_block(self):
         self.instance.metadata_error = OSError("Mock metadata failure")
@@ -2476,7 +2499,7 @@ $global:disks = @(
 )
 $global:partitions = @(
     [pscustomobject]@{
-        DiskNumber = 1; PartitionNumber = 1; Type = 'Basic'; GptType = $null
+        DiskNumber = 1; PartitionNumber = 1; Type = 'Basic'; GptType = $null; Guid = $null
         Offset = [uint64]1048576; DriveLetter = [char]'d'
     }
 )
@@ -2540,7 +2563,7 @@ function New-Partition {
     $global:calls.Add("New-Partition $DiskNumber $extent $GptType")
     [pscustomobject]@{
         DiskNumber = $DiskNumber; PartitionNumber = 2; Type = 'Basic'; GptType = $GptType
-        Offset = [uint64]17825792; DriveLetter = [char]0
+        Guid = '{5E7E5C55-0D3B-4F0E-9D0B-7C1F3C2A9E11}'; Offset = [uint64]17825792; DriveLetter = [char]0
     }
 }
 function Format-Volume {
@@ -2575,9 +2598,10 @@ $report.data = Invoke-Adapter storage.ps1 NewPartition @{
 }
 $global:partitions += [pscustomobject]@{
     DiskNumber = 2; PartitionNumber = 2; Type = 'Basic'; GptType = '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'
-    Offset = [uint64]17825792; DriveLetter = [char]'F'
+    Guid = '{5E7E5C55-0D3B-4F0E-9D0B-7C1F3C2A9E11}'; Offset = [uint64]17825792; DriveLetter = [char]'F'
 }
 $global:volumes += [pscustomobject]@{ DiskNumber = 2; DriveLetter = [char]'F'; FileSystem = 'NTFS'; FileSystemType = 'NTFS'; FileSystemLabel = 'data' }
+$report.dataAtLetter = Invoke-Adapter storage.ps1 PartitionAtLetter @{ letter = 'F' }
 $report.format = Invoke-Adapter storage.ps1 FormatNtfs @{ diskNumber = 2; partitionNumber = 2 }
 $report.remove = Invoke-Adapter storage.ps1 RemovePartition @{ diskNumber = 2; partitionNumber = 1 }
 $report.unsupported = Get-Failure { Invoke-Adapter storage.ps1 ClearDisk @{ number = 2 } }
@@ -2611,6 +2635,7 @@ class WindowsStorageAdapterTests(unittest.TestCase):
                     "partitionNumber": 1,
                     "type": "Basic",
                     "gptType": "",
+                    "guid": "",
                     "offset": 1048576,
                     "driveLetter": "D",
                 }
@@ -2619,6 +2644,11 @@ class WindowsStorageAdapterTests(unittest.TestCase):
         self.assertEqual(
             decoded(report, "atLetter"),
             cast(list[object], decoded(report, "partitions"))[0],
+        )
+        data = common.json_object(decoded(report, "dataAtLetter"), "partition")
+        self.assertEqual(
+            (data["driveLetter"], data["guid"]),
+            ("F", "{5E7E5C55-0D3B-4F0E-9D0B-7C1F3C2A9E11}"),
         )
         self.assertIsNone(decoded(report, "freeLetter"))
         self.assertEqual(

@@ -60,6 +60,7 @@ function ConvertTo-PartitionResult {
         partitionNumber = [int]$Partition.PartitionNumber
         type = [string]$Partition.Type
         gptType = [string]$Partition.GptType
+        guid = [string]$Partition.Guid
         offset = $Partition.Offset
         driveLetter = Get-Letter $Partition.DriveLetter
     }

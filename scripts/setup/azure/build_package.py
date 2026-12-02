@@ -83,11 +83,10 @@ class CommonConfig(CommonOptionalConfig):
     vmssName: str
     adminUsername: str
     keyVaultName: str
-    runnerNamePrefix: str
+    runnerNames: dict[str, str]
     runnerLabels: list[str]
     repository: str
     bootstrapSecretName: str
-    runnerNumberOffset: int
 
 
 class LinuxConfig(CommonConfig):
@@ -126,17 +125,21 @@ COMMON_REQUIRED = {
     "vmssName",
     "adminUsername",
     "keyVaultName",
-    "runnerNamePrefix",
+    "runnerNames",
     "runnerLabels",
     "dataDisk",
 }
 COMMON_OPTIONAL = {
     "repository",
     "bootstrapSecretName",
-    "runnerNumberOffset",
     "runnerDirectory",
     "benchmarkRunnerName",
 }
+# Names derived from the VMSS instance number drifted from the registered
+# runners, so the data disk's UUID selects each runner's name instead.
+RETIRED_FIELDS = {"runnerNamePrefix", "runnerNumberOffset"}
+DISK_UUID = r"\{?([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})\}?"
+RUNNER_NAME = r"(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_.-]{0,63}"
 PLATFORM_FIELDS = {
     "linux": {"backend", "kernelMode"},
     "windows": {
@@ -217,6 +220,35 @@ def windows_path(value: object, name: str) -> str:
     return ntpath.normpath(value)
 
 
+def normalize_runner_names(value: object) -> dict[str, str]:
+    """Validate the map from data disk UUIDs to runner names.
+
+    Keys take the canonical lowercase form without braces, as the guests read
+    them: the ext4 filesystem UUID on Linux, the data partition's GPT GUID on
+    Windows. Each disk and each name must appear once.
+    """
+    if not isinstance(value, dict) or not value:
+        raise ValueError(
+            "runnerNames must be a nonempty object that maps data disk UUIDs to "
+            "runner names"
+        )
+    names: dict[str, str] = {}
+    assigned: set[str] = set()
+    for key, name in cast(dict[str, object], value).items():
+        match = re.fullmatch(DISK_UUID, key)
+        if match is None or key.startswith("{") != key.endswith("}"):
+            raise ValueError(f"runnerNames key {key!r} is not a data disk UUID")
+        disk = match.group(1).lower()
+        if disk in names:
+            raise ValueError(f"runnerNames lists data disk {disk} more than once")
+        runner = text(name, f"runnerNames entry of {disk}", RUNNER_NAME)
+        if runner.lower() in assigned:
+            raise ValueError(f"runnerNames assigns {runner} to more than one data disk")
+        assigned.add(runner.lower())
+        names[disk] = runner
+    return dict(sorted(names.items()))
+
+
 def normalize_config(config: object) -> LinuxConfig | WindowsConfig:
     if not isinstance(config, dict):
         raise ValueError("Configuration must be a JSON object")
@@ -228,6 +260,12 @@ def normalize_config(config: object) -> LinuxConfig | WindowsConfig:
     if not isinstance(os_type, str) or os_type not in ("linux", "windows"):
         raise ValueError("os must be linux or windows")
     allowed = COMMON_REQUIRED | COMMON_OPTIONAL | PLATFORM_FIELDS[os_type]
+    retired = values.keys() & RETIRED_FIELDS
+    if retired:
+        raise ValueError(
+            f"{', '.join(sorted(retired))} no longer name runners; map each data "
+            "disk UUID to its runner name in runnerNames"
+        )
     missing = COMMON_REQUIRED - values.keys()
     unknown = values.keys() - allowed
     if missing:
@@ -262,13 +300,7 @@ def normalize_config(config: object) -> LinuxConfig | WindowsConfig:
     )
     if "--" in key_vault:
         raise ValueError("keyVaultName must not contain consecutive hyphens")
-    name_prefix = text(
-        values["runnerNamePrefix"],
-        "runnerNamePrefix",
-        r"[A-Za-z0-9][A-Za-z0-9_.-]{0,49}",
-    )
-    if ".." in name_prefix:
-        raise ValueError("runnerNamePrefix must not contain consecutive periods")
+    runner_names = normalize_runner_names(values["runnerNames"])
     repository = text(
         values.get("repository", "microsoft/nvx"),
         "repository",
@@ -279,7 +311,6 @@ def normalize_config(config: object) -> LinuxConfig | WindowsConfig:
         "bootstrapSecretName",
         r"[A-Za-z0-9-]{1,127}",
     )
-    offset = integer(values.get("runnerNumberOffset", 1), "runnerNumberOffset", 0, 1)
     labels_value = values["runnerLabels"]
     if not isinstance(labels_value, list) or not labels_value:
         raise ValueError("runnerLabels must be a nonempty array")
@@ -297,13 +328,11 @@ def normalize_config(config: object) -> LinuxConfig | WindowsConfig:
     benchmark_name: str | None = None
     if "benchmarkRunnerName" in values:
         benchmark_name = text(
-            values["benchmarkRunnerName"],
-            "benchmarkRunnerName",
-            rf"{re.escape(name_prefix)}-(?:0|[1-9][0-9]{{0,15}})",
+            values["benchmarkRunnerName"], "benchmarkRunnerName", RUNNER_NAME
         )
-        if "general" not in roles or int(benchmark_name.rsplit("-", 1)[1]) < offset:
+        if "general" not in roles or benchmark_name not in runner_names.values():
             raise ValueError(
-                "benchmarkRunnerName requires general labels and a valid VMSS instance number"
+                "benchmarkRunnerName requires general labels and a name in runnerNames"
             )
     disk_value = values["dataDisk"]
     if not isinstance(disk_value, dict):
@@ -319,11 +348,10 @@ def normalize_config(config: object) -> LinuxConfig | WindowsConfig:
         "vmssName": vmss_name,
         "adminUsername": admin_username,
         "keyVaultName": key_vault,
-        "runnerNamePrefix": name_prefix,
+        "runnerNames": runner_names,
         "runnerLabels": labels,
         "repository": repository,
         "bootstrapSecretName": secret_name,
-        "runnerNumberOffset": offset,
     }
     if benchmark_name is not None:
         common["benchmarkRunnerName"] = benchmark_name

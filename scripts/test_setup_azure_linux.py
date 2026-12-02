@@ -15,10 +15,11 @@ import threading
 import unittest
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, cast
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from scripts.setup.azure import build_package as builder
 from scripts.setup.azure.nvx_azure import (
@@ -32,6 +33,9 @@ from scripts.setup.azure.nvx_azure import (
 from scripts.setup.azure.nvx_azure.common import BootstrapError, Completed, JsonObject
 
 Handler = Callable[[list[str], bytes | None], Completed]
+# The data disk UUIDs that the example configuration maps to runner names.
+DISK_A = "00000000-0000-4000-8000-000000000001"
+DISK_B = "00000000-0000-4000-8000-000000000002"
 
 
 def ok(stdout: str = "") -> Completed:
@@ -353,12 +357,10 @@ class LinuxSettingsTests(unittest.TestCase):
 
 
 class LinuxIdentityTests(unittest.TestCase):
-    def test_metadata_identity_names_the_runner(self):
+    def test_metadata_identity_is_verified(self):
         config = linux_config()
         metadata = compute_metadata(config)
-        self.assertEqual(common.runner_name(as_json(config), metadata), "nvx-linux-8")
-        config["runnerNumberOffset"] = 0
-        self.assertEqual(common.runner_name(as_json(config), metadata), "nvx-linux-7")
+        self.assertEqual(common.verify_identity(as_json(config), metadata), "7")
         for field, value in (
             ("vmScaleSetName", "another-vmss"),
             ("resourceGroupName", "another-group"),
@@ -367,7 +369,7 @@ class LinuxIdentityTests(unittest.TestCase):
         ):
             with self.subTest(field=field):
                 with self.assertRaisesRegex(BootstrapError, "does not identify"):
-                    common.runner_name(as_json(config), {**metadata, field: value})
+                    common.verify_identity(as_json(config), {**metadata, field: value})
         # str.isdecimal() would accept the Arabic-Indic digit seven.
         for name in (
             "nvx-linux-ci-vmss_",
@@ -376,25 +378,48 @@ class LinuxIdentityTests(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 with self.assertRaisesRegex(BootstrapError, "numeric VMSS instance"):
-                    common.runner_name(as_json(config), {**metadata, "name": name})
+                    common.verify_identity(as_json(config), {**metadata, "name": name})
 
-    def refresh(self, config: builder.LinuxConfig, instance: int) -> tuple[str, bool]:
-        settings = linux_bootstrap.read_settings(as_json(config))
-        opener = Opener(lambda _: compute_metadata(config, instance))
-        with tempfile.TemporaryDirectory() as temporary, serve(opener):
-            _, extra, benchmark = linux_bootstrap.refresh_metadata(
-                as_json(config), settings, Path(temporary), owner=None
-            )
-        return extra, benchmark
+    def test_data_disk_uuid_names_the_runner(self):
+        config = as_json(linux_config())
+        for disk, name in (
+            (DISK_A, "nvx-linux-1"),
+            (DISK_B.upper(), "nvx-linux-2"),
+            ("{" + DISK_B + "}\n", "nvx-linux-2"),
+        ):
+            with self.subTest(disk=disk):
+                self.assertEqual(common.runner_name(config, disk), name)
+        unassigned = "6b0e2d1f-3c4a-4e5b-8f6a-7b8c9d0e1f2a"
+        with self.assertRaisesRegex(BootstrapError, f"no runner name .* {unassigned}"):
+            common.runner_name(config, unassigned.upper())
+        for disk in ("", "not-a-uuid", "{" + DISK_A, DISK_A + "0"):
+            with self.subTest(disk=disk):
+                with self.assertRaisesRegex(BootstrapError, "no valid UUID"):
+                    common.runner_name(config, disk)
+        config["runnerNames"] = {DISK_A: "../runner"}
+        with self.assertRaisesRegex(BootstrapError, "no valid runner name"):
+            common.runner_name(config, DISK_A)
 
-    def test_benchmark_runner_name_selects_one_instance(self):
+    def test_benchmark_runner_name_selects_one_disk(self):
         config = linux_config()
         config["runnerLabels"].extend(("general", "isolated"))
-        config["benchmarkRunnerName"] = "nvx-linux-8"
-        for instance, offset, expected in ((7, 1, True), (8, 1, False), (8, 0, True)):
-            with self.subTest(instance=instance, offset=offset):
-                config["runnerNumberOffset"] = offset
-                self.assertEqual(self.refresh(config, instance), ("isolated", expected))
+        config["benchmarkRunnerName"] = "nvx-linux-2"
+        settings = linux_bootstrap.read_settings(as_json(config))
+        for disk, expected in (
+            (DISK_A, ("nvx-linux-1", False)),
+            (DISK_B, ("nvx-linux-2", True)),
+        ):
+            with (
+                self.subTest(disk=disk),
+                patch.object(linux_disk, "filesystem_uuid", return_value=disk) as read,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                name, extra, benchmark = linux_bootstrap.runner_identity(
+                    as_json(config), settings, Path("/dev/sdb1")
+                )
+                read.assert_called_once_with(Path("/dev/sdb1"))
+                self.assertEqual((name, benchmark), expected)
+                self.assertEqual(extra, "isolated")
 
     def test_snapshot_projects_only_safe_host_metadata(self):
         config = linux_config()
@@ -436,7 +461,6 @@ class LinuxIdentityTests(unittest.TestCase):
 
     def check_refresh(self, scenario: str) -> None:
         config = linux_config()
-        settings = linux_bootstrap.read_settings(as_json(config))
         fresh = compute_metadata(config)
         profile = cast(JsonObject, fresh["storageProfile"])
         profile["osDisk"] = {
@@ -459,15 +483,12 @@ class LinuxIdentityTests(unittest.TestCase):
             snapshot = directory / "compute.json"
             snapshot.write_text('{"original":true}', encoding="utf-8")
             if scenario == "success":
-                name, _, _ = linux_bootstrap.refresh_metadata(
-                    as_json(config), settings, directory, owner=None
-                )
-                self.assertEqual(name, "nvx-linux-8")
+                linux_bootstrap.refresh_metadata(as_json(config), directory, owner=None)
                 expected: object = common.safe_compute_metadata(fresh)
             else:
                 with self.assertRaisesRegex(OSError, "metadata endpoint"):
                     linux_bootstrap.refresh_metadata(
-                        as_json(config), settings, directory, owner=None
+                        as_json(config), directory, owner=None
                     )
                 expected = {"original": True}
             self.assertEqual(json.loads(snapshot.read_text()), expected)
@@ -577,17 +598,15 @@ class LinuxRegistrationTests(unittest.TestCase):
             with self.subTest(missing=missing):
                 self.check_missing_credential(missing, expected, count)
 
-    def check_bootstrap(self, role: str | None, instance: int) -> None:
-        config = linux_config()
-        if role is not None:
-            config["runnerLabels"].append(role)
-        if role == "general":
-            config["benchmarkRunnerName"] = "nvx-linux-10"
+    @contextlib.contextmanager
+    def bootstrap_run(
+        self, config: builder.LinuxConfig, disk_uuid: str
+    ) -> Generator["BootstrapRun", None, None]:
         events: list[str] = []
 
         def respond(request: urllib.request.Request) -> object:
             if request.full_url == common.COMPUTE_METADATA_URL:
-                return compute_metadata(config, instance)
+                return compute_metadata(config)
             if "restart" not in events:
                 raise AssertionError("credential requested before the block")
             events.append("credential")
@@ -611,22 +630,38 @@ class LinuxRegistrationTests(unittest.TestCase):
             patch.object(common, "run_command", commands),
             patch.object(linux_bootstrap, "admin_uid", return_value=1000),
             patch.object(linux_bootstrap, "write_metadata_snapshot"),
-            patch.object(linux_disk, "setup") as disk,
+            patch.object(linux_disk, "setup", return_value=Path("/dev/sdb1")) as disk,
             patch.object(linux_disk, "is_mounted", return_value=True),
-            patch.object(linux_bootstrap, "prepare_backend", return_value=True),
+            patch.object(linux_disk, "filesystem_uuid", return_value=disk_uuid) as uuid,
+            patch.object(
+                linux_bootstrap, "prepare_backend", return_value=True
+            ) as backend,
             patch.object(linux_bootstrap, "finalize_runner") as finalize,
+            contextlib.redirect_stdout(io.StringIO()),
         ):
             config_path = Path(temporary) / "config.json"
             config_path.write_bytes(builder.configuration_bytes(config))
-            linux_bootstrap.bootstrap(config_path)
-        disk.assert_called_once_with(0, "/mnt/data")
-        finalize.assert_called_once_with(Path("/opt/nvx-runner"), config_path)
+            yield BootstrapRun(
+                events, commands, disk, uuid, backend, finalize, config_path
+            )
+
+    def check_bootstrap(self, role: str | None, disk_uuid: str, name: str) -> None:
+        config = linux_config()
+        if role is not None:
+            config["runnerLabels"].append(role)
+        if role == "general":
+            config["benchmarkRunnerName"] = "nvx-linux-2"
+        with self.bootstrap_run(config, disk_uuid) as run:
+            linux_bootstrap.bootstrap(run.config_path)
+        run.disk.assert_called_once_with(0, "/mnt/data")
+        run.uuid.assert_called_once_with(Path("/dev/sdb1"))
+        run.finalize.assert_called_once_with(Path("/opt/nvx-runner"), run.config_path)
         self.assertEqual(
-            events,
+            run.events,
             ["setup", "restart", "credential", "credential", "credential", "register"],
         )
         self.assertEqual(
-            [call for call in commands.calls if call[0] == "systemctl"],
+            [call for call in run.commands.calls if call[0] == "systemctl"],
             [
                 ["systemctl", "enable", linux_bootstrap.METADATA_SERVICE],
                 ["systemctl", "restart", linux_bootstrap.METADATA_SERVICE],
@@ -635,7 +670,7 @@ class LinuxRegistrationTests(unittest.TestCase):
         )
         setups = [
             (call, stdin)
-            for call, stdin in zip(commands.calls, commands.inputs, strict=True)
+            for call, stdin in zip(run.commands.calls, run.commands.inputs, strict=True)
             if call[0] == "sudo"
         ]
         prefix = ["sudo", "-u", "ciadmin", "-H", "sh"]
@@ -649,14 +684,40 @@ class LinuxRegistrationTests(unittest.TestCase):
         self.assertEqual(stdin, b"registration\n")
         self.assertNotIn("registration", " ".join(registration))
         self.assertEqual(registration[-1], "--runner-token-stdin")
-        name = "nvx-linux-8" if instance == 7 else "nvx-linux-10"
         self.assertEqual(registration[registration.index("--runner-name") + 1], name)
         self.assertEqual("--benchmark-runner" in registration, role is not None)
 
     def test_bootstrap_blocks_metadata_before_requesting_credentials(self):
-        for role, instance in ((None, 7), ("benchmark", 7), ("general", 9)):
+        for role, disk, name in (
+            (None, DISK_A, "nvx-linux-1"),
+            ("benchmark", DISK_A.upper(), "nvx-linux-1"),
+            ("general", DISK_B, "nvx-linux-2"),
+        ):
             with self.subTest(role=role):
-                self.check_bootstrap(role, instance)
+                self.check_bootstrap(role, disk, name)
+
+    def test_unassigned_data_disk_stops_before_setup_and_credentials(self):
+        unassigned = "6b0e2d1f-3c4a-4e5b-8f6a-7b8c9d0e1f2a"
+        with self.bootstrap_run(linux_config(), unassigned) as run:
+            with self.assertRaisesRegex(BootstrapError, unassigned):
+                linux_bootstrap.bootstrap(run.config_path)
+        run.disk.assert_called_once_with(0, "/mnt/data")
+        run.backend.assert_not_called()
+        self.assertEqual(run.events, [])
+        self.assertEqual(run.commands.calls, [])
+
+
+@dataclass
+class BootstrapRun:
+    """The fakes of one Linux bootstrap run."""
+
+    events: list[str]
+    commands: Commands
+    disk: MagicMock
+    uuid: MagicMock
+    backend: MagicMock
+    finalize: MagicMock
+    config_path: Path
 
 
 class LinuxBackendTests(unittest.TestCase):
@@ -1444,6 +1505,31 @@ class LinuxDiskTests(unittest.TestCase):
                         self.assertEqual(
                             linux_disk.filesystem_type(Path("/dev/mock")), expected
                         )
+
+    def test_filesystem_uuid_comes_from_the_superblock(self):
+        uuid = "3F2A6C1D-9B4E-4C7A-8D15-2E6F0A9B7C3D"
+        commands = Commands(lambda command, stdin: ok(uuid + "\n"))
+        with patch.object(common, "run_command", commands):
+            self.assertEqual(
+                linux_disk.filesystem_uuid(Path("/dev/sdb1")), uuid.lower()
+            )
+        self.assertEqual(
+            commands.calls,
+            [["blkid", "-p", "-s", "UUID", "-o", "value", "/dev/sdb1"]],
+        )
+        for result, expected in (
+            (status(2), "could not read the filesystem UUID"),
+            (ok("\n"), "no valid UUID"),
+            (ok("not-a-uuid\n"), "no valid UUID"),
+        ):
+            with (
+                self.subTest(result=result),
+                patch.object(
+                    common, "run_command", Commands(lambda c, s, result=result: result)
+                ),
+                self.assertRaisesRegex(BootstrapError, expected),
+            ):
+                linux_disk.filesystem_uuid(Path("/dev/sdb1"))
 
 
 class MshvTests(unittest.TestCase):

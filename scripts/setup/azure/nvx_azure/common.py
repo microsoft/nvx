@@ -25,6 +25,10 @@ VAULT_TOKEN_URL = (
 )
 HTTP_TIMEOUT_SECONDS = 30
 ROLE_LABELS = ("general", "benchmark")
+UUID_PATTERN = re.compile(
+    r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+)
+RUNNER_NAME_PATTERN = re.compile(r"(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 # Bounded buffer of the full-device zero scans: they never hold more than
 # one chunk of a disk in memory.
 ZERO_SCAN_CHUNK_BYTES = 1024 * 1024
@@ -308,8 +312,9 @@ def registration_token(config: JsonObject) -> str:
     return token
 
 
-def runner_name(config: JsonObject, metadata: JsonObject) -> str:
-    """Derive the runner name from the verified scale-set instance identity."""
+def verify_identity(config: JsonObject, metadata: JsonObject) -> str:
+    """Return the scale-set instance ID after checking that the instance
+    metadata identifies the configured subscription, resource group, and VMSS."""
     vmss = text(config, "vmssName")
     prefix = vmss + "_"
     name = metadata.get("name")
@@ -332,8 +337,42 @@ def runner_name(config: JsonObject, metadata: JsonObject) -> str:
     instance = name[len(prefix) :]
     if not re.fullmatch(r"[0-9]+", instance):
         raise BootstrapError("Azure instance metadata has no numeric VMSS instance ID")
-    offset = integer(config, "runnerNumberOffset")
-    return f"{text(config, 'runnerNamePrefix')}-{int(instance) + offset}"
+    return instance
+
+
+def data_disk_uuid(value: object, what: str = "The managed data disk") -> str:
+    """Return a data disk UUID in canonical form: lowercase, hyphenated, and
+    without the braces that Windows writes around partition GUIDs."""
+    if not isinstance(value, str):
+        raise BootstrapError(f"{what} has no UUID")
+    candidate = value.strip()
+    if candidate.startswith("{") and candidate.endswith("}"):
+        candidate = candidate[1:-1]
+    if not UUID_PATTERN.fullmatch(candidate):
+        raise BootstrapError(f"{what} has no valid UUID")
+    return candidate.lower()
+
+
+def runner_name(config: JsonObject, disk_uuid: str) -> str:
+    """Return the runner name that the configuration assigns to the data disk.
+
+    The managed data disk outlives OS image upgrades and reimages, and
+    provisioning never reformats its filesystem, so its UUID names the same
+    runner every time an instance is provisioned. A disk without an entry
+    stops provisioning: deriving a name could replace another runner.
+    """
+    names = json_object(config.get("runnerNames"), "The runnerNames configuration")
+    disk = data_disk_uuid(disk_uuid)
+    for key, name in names.items():
+        if data_disk_uuid(key, "A runnerNames key") != disk:
+            continue
+        if not isinstance(name, str) or not RUNNER_NAME_PATTERN.fullmatch(name):
+            raise BootstrapError(f"runnerNames has no valid runner name for {disk}")
+        return name
+    raise BootstrapError(
+        f"runnerNames assigns no runner name to managed data disk {disk}; add it "
+        "to the configuration and provision the instance again"
+    )
 
 
 def instance_labels(config: JsonObject, name: str) -> list[str]:

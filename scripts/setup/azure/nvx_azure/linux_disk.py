@@ -371,6 +371,22 @@ def fstab_spec(target: Path) -> str:
     raise BootstrapError(f"could not read PARTUUID or UUID for {target}")
 
 
+def filesystem_uuid(target: Path) -> str:
+    """Return the UUID of the data disk's ext4 filesystem, which names the runner.
+
+    Low-level probing reads the superblock itself rather than a cache or the
+    udev database, which can lack filesystem properties.
+    """
+    result = common.run_command(
+        ["blkid", "-p", "-s", "UUID", "-o", "value", target.as_posix()], check=False
+    )
+    if result.returncode != 0:
+        raise BootstrapError(
+            f"could not read the filesystem UUID of {target} (rc={result.returncode})"
+        )
+    return common.data_disk_uuid(result.text(), f"The filesystem on {target}")
+
+
 def update_fstab(spec: str, mount_point: str, paths: DiskPaths, log: Log) -> None:
     """Make the mount point's only fstab entry the expected one."""
     expected = f"{spec} {mount_point} ext4 {MOUNT_OPTIONS} 1 2"
@@ -447,7 +463,8 @@ def setup(
     mount_point: str,
     paths: DiskPaths | None = None,
     prepare: Callable[[], None] = ensure_partitioning_tool,
-) -> None:
+) -> Path:
+    """Prepare and mount the data disk, and return its ext4 device."""
     paths = paths or DiskPaths()
     validate(lun, mount_point)
     log = Log(paths.log)
@@ -462,3 +479,4 @@ def setup(
         log(f"ERROR: {error}")
         raise
     log("=== setup-datadisk finished OK ===")
+    return target

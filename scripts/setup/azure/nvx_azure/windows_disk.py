@@ -431,6 +431,20 @@ def prepare_volume(
     return partition, volume, markers
 
 
+def data_partition_uuid(letter: str) -> str:
+    """Return the GPT partition GUID of the data volume, which names the runner.
+
+    Setup never repartitions a disk that holds a data partition, so the GUID
+    survives OS image upgrades and reimages with the managed disk.
+    """
+    partition = optional_result(storage("PartitionAtLetter", {"letter": letter}))
+    if partition is None:
+        raise BootstrapError(f"no partition holds {letter}:")
+    return common.data_disk_uuid(
+        partition.get("guid"), f"The data partition at {letter}:"
+    )
+
+
 def setup(lun: int, letter: str, fallback: str, log: Log) -> bool:
     """Prepare and mount the data disk; False means that a reboot is pending."""
     letter = letter.rstrip(":").upper()

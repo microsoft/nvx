@@ -18,6 +18,10 @@ import yaml
 from scripts.setup.azure import build_package as builder
 from scripts.setup.azure.nvx_azure import windows_stage
 
+# The data disk UUIDs that the example configurations map to runner names.
+DISK_A = "00000000-0000-4000-8000-000000000001"
+DISK_B = "00000000-0000-4000-8000-000000000002"
+
 
 class CloudFiles(TypedDict):
     write_files: list[dict[str, str]]
@@ -530,9 +534,15 @@ class PackageTests(unittest.TestCase):
             ("adminUsername", "admin;command"),
             ("keyVaultName", "bad.vault"),
             ("bootstrapSecretName", "secret?query"),
-            ("runnerNamePrefix", "../runner"),
-            ("runnerNumberOffset", True),
-            ("runnerNumberOffset", 2),
+            ("runnerNames", {}),
+            ("runnerNames", ["nvx-linux-1"]),
+            ("runnerNames", {"not-a-uuid": "nvx-linux-1"}),
+            ("runnerNames", {"{" + DISK_A: "nvx-linux-1"}),
+            ("runnerNames", {DISK_A: "../runner"}),
+            ("runnerNames", {DISK_A: "nvx..linux"}),
+            ("runnerNames", {DISK_A: 1}),
+            ("runnerNames", {DISK_A: "nvx-linux-1", DISK_B: "NVX-LINUX-1"}),
+            ("runnerNames", {DISK_A: "nvx-linux-1", "{" + DISK_A.upper() + "}": "b"}),
             ("runnerLabels", []),
             ("runnerLabels", ["kvm", "KVM"]),
             ("runnerLabels", ["label with spaces"]),
@@ -550,9 +560,40 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown"):
             builder.normalize_config(config)
         config = dict(self.configuration("linux"))
-        config["runnerNamePrefix"] = "ghp_" + "A" * 30
+        config["runnerNames"] = {DISK_A: "ghp_" + "A" * 30}
         with self.assertRaisesRegex(ValueError, "credential-like"):
             builder.normalize_config(config)
+
+    def test_instance_numbers_no_longer_name_runners(self):
+        for field, value in (
+            ("runnerNamePrefix", "nvx-linux"),
+            ("runnerNumberOffset", 1),
+        ):
+            with self.subTest(field=field):
+                config: dict[str, object] = dict(self.configuration("linux"))
+                config[field] = value
+                with self.assertRaisesRegex(ValueError, f"{field} .*runnerNames"):
+                    builder.normalize_config(config)
+
+    def test_runner_names_use_canonical_disk_uuids(self):
+        config = self.configuration("windows")
+        config["runnerNames"] = {
+            "{" + DISK_B.upper() + "}": "nvx-windows-2",
+            DISK_A.upper(): "nvx-windows-1",
+        }
+        normalized = builder.normalize_config(config)
+        self.assertEqual(
+            list(normalized["runnerNames"].items()),
+            [(DISK_A, "nvx-windows-1"), (DISK_B, "nvx-windows-2")],
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            builder.build_package(config, Path(temporary) / "package")
+            package = (Path(temporary) / "package" / "sources.tar.xz").read_bytes()
+        with tarfile.open(fileobj=io.BytesIO(lzma.decompress(package))) as archive:
+            member = archive.extractfile("config.json")
+            assert member is not None
+            packaged = json.loads(member.read())
+        self.assertEqual(packaged["runnerNames"], normalized["runnerNames"])
 
     def test_required_and_duplicate_fields(self):
         config: dict[str, object] = dict(self.configuration("linux"))
@@ -626,23 +667,16 @@ class PackageTests(unittest.TestCase):
     def test_benchmark_name_selects_one_general_runner(self):
         for platform in ("linux", "windows"):
             config = self.configuration(platform)
-            prefix = config["runnerNamePrefix"]
+            name = config["runnerNames"][DISK_B]
             config["runnerLabels"].extend(("general", "isolated"))
-            config["benchmarkRunnerName"] = prefix + "-5"
+            config["benchmarkRunnerName"] = name
             self.assertEqual(
-                builder.normalize_config(config).get("benchmarkRunnerName"),
-                prefix + "-5",
+                builder.normalize_config(config).get("benchmarkRunnerName"), name
             )
-            for name in (
-                prefix + "-0",
-                prefix + "-05",
-                prefix + "-other",
-                "other-5",
-                None,
-            ):
-                with self.subTest(platform=platform, name=name):
+            for invalid_name in (name.upper(), f"{platform}-9", "", None):
+                with self.subTest(platform=platform, name=invalid_name):
                     invalid = dict(config)
-                    invalid["benchmarkRunnerName"] = name
+                    invalid["benchmarkRunnerName"] = invalid_name
                     with self.assertRaisesRegex(ValueError, "benchmarkRunnerName"):
                         builder.normalize_config(invalid)
             for role in (None, "benchmark"):
@@ -831,7 +865,6 @@ class PackageTests(unittest.TestCase):
                     for name in builder.PLATFORM_FIELDS[platform]:
                         config.pop(name, None)
                 normalized = builder.normalize_config(config)
-                self.assertEqual(normalized["runnerNumberOffset"], 1)
                 self.assertEqual(normalized["repository"], "microsoft/nvx")
                 self.assertTrue(normalized["runnerDirectory"])
 
