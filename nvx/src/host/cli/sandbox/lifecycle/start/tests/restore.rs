@@ -545,6 +545,40 @@ fn run_restore_snapshot_refuses_a_workload_snapshot_before_provision() {
     assert!(!state.exists());
 }
 
+#[test]
+fn run_workload_refusal_precedes_bound_layer_checks() {
+    let fixture = Fixture::workload(true, false);
+    let state = fixture.state("one-off");
+    let store = fixture.root.path().join("store");
+    let layer = format!(
+        "distro,{},22222222-2222-2222-2222-222222222222",
+        fixture.state("non-bound.erofs").display()
+    );
+    let error = run::run(
+        None,
+        run_options(&[
+            "--restore-snapshot",
+            "source",
+            "--store-dir",
+            store.to_str().unwrap(),
+            "--state-dir",
+            state.to_str().unwrap(),
+            "--layer",
+            &layer,
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::Unsupported));
+    assert_eq!(
+        error.message(),
+        Some(
+            "workload snapshots restore with nvx snapshot restore; run cannot reattach a captured execution"
+        )
+    );
+    assert!(!state.exists());
+    assert!(fixture.spawned().is_empty());
+}
+
 /// Returns the configuration of a restore of `fixture`, of a GPT image if `gpt`, with an upper in
 /// RAM if `ram`, one read-only share, and a policy that allows egress and publishes the guest's
 /// listeners.

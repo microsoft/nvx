@@ -270,6 +270,31 @@ fn restore(root: Option<&str>, options: RestoreOptions) -> Result {
                 ));
             }
         }
+        if !options.layers.is_empty() {
+            let store = Store::open(&source.store)?;
+            let held = store.lock(&source.snapshot, Deadline::after(options.timeout))?;
+            let opened = held.open()?;
+            source.check_snapshot(&opened)?;
+            let bound = &opened
+                .key()
+                .workload()
+                .expect("the checked source is a workload snapshot")
+                .projection
+                .lower;
+            for layer in &options.layers {
+                let given = paths::resolve(layer.path())
+                    .map_err(|error| io_error(ErrorCode::Io, &error, layer.path()))?;
+                if options.layers.len() != 1
+                    || given != bound.path
+                    || layer.uuid() != bound.identity
+                {
+                    return Err(Exit::error(
+                        ErrorCode::Unsupported,
+                        "--layer must name the workload snapshot's same bound lower",
+                    ));
+                }
+            }
+        }
     } else {
         options.network = super::run::restored_network(options.network, nic)?;
     }
@@ -287,6 +312,8 @@ fn restore(root: Option<&str>, options: RestoreOptions) -> Result {
 /// that one that the store does not hold fails with `not-found`, as [`LockedSnapshot::open`]
 /// says, and provisions nothing. A store or state directory that cannot be resolved fails with its
 /// I/O error, which names it.
+/// Resolution identifies the tier before optional workload layer checks, which only the
+/// persistent restore performs; a one-off run can refuse workload snapshots first.
 pub(super) fn restore_source(
     snapshot: Name,
     store_dir: &str,
@@ -314,17 +341,6 @@ pub(super) fn restore_source(
     let opened = held.open()?;
     let nic = opened.nic();
     let mode = if let Some(workload) = opened.key().workload() {
-        for layer in &options.layers {
-            let bound = &workload.projection.lower;
-            let given = paths::resolve(layer.path())
-                .map_err(|error| io_error(ErrorCode::Io, &error, layer.path()))?;
-            if options.layers.len() != 1 || given != bound.path || layer.uuid() != bound.identity {
-                return Err(Exit::error(
-                    ErrorCode::Unsupported,
-                    "--layer must name the workload snapshot's same bound lower",
-                ));
-            }
-        }
         SourceMode::Workload {
             snapshot_id: workload.artifact_id,
         }
