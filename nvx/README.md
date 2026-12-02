@@ -423,7 +423,9 @@ with `.openvmm`, which OpenVMM gives its temporary files, such as
 | `console.sock` | The guest's boot console, on Linux, for a launch that listens on it |
 | `restore-ready.sock` | The endpoint at which a restore awaits OpenVMM's restore-ready event, on Linux |
 | `activation-record.bin` | The activation record that a restore hands its guest in its restore packet, which `Prepared::supply_activation_record` writes |
-| `openvmm/` | OpenVMM's snapshot files: a capture's destination, and a restore's view of its snapshot |
+| `openvmm/` | A platform capture's destination, or a restore's immutable input view |
+| `openvmm-capture/` | A live workload capture's OpenVMM output, directly beneath the VM directory |
+| `capture/` | A finished workload artifact: `key.bin`, `snapshot.json`, and `openvmm/` |
 | `key.bin`, `snapshot.json` | A finished capture's key and description, which form its snapshot with `openvmm/` |
 | `capture-image.raw`, `capture-scratch.raw` | The sparse placeholder image and the dormant scratch that a capture VM attaches |
 
@@ -442,9 +444,14 @@ the configuration's `Boot`. A restore, `from` a `Snapshot`, refuses it, checks
 `Snapshot::accepts` at the host's current time, hard-links the snapshot's
 OpenVMM files into a new `openvmm/` in the directory, on the same filesystem,
 and binds the restore-ready listener before any spawn. A capture's `Boot`
-holds a `CaptureConfig`: its root must be blockless and export nothing, and
-creation makes the sparse placeholder image and the dormant scratch that its
-VM attaches. Existing output entries are refused rather than replaced, and a
+holds a `CaptureConfig`. `DiskCapture::Fresh` requires a blockless root and no
+export, and creates the sparse placeholder image and dormant scratch.
+`DiskCapture::Live` checks and attaches the real bound lower and optional real
+scratch, keeps the layered-root and managed tokens and original egress
+policy, and creates no placeholder disks. Its capture destination is
+`openvmm-capture/`: OpenVMM requires the console and control listeners in the
+destination's parent, while `openvmm/` remains the restore view.
+Existing output entries are refused rather than replaced, and a
 failed creation removes only the files that it created.
 
 `Prepared` gives what a caller inspects or records before a spawn: its
@@ -549,7 +556,8 @@ directory whose path is too long, before it creates a process.
 
 `Snapshot::open` checks the one strict snapshot format: a private directory of
 exactly `key.bin`, `snapshot.json`, and `openvmm/`, which holds exactly
-`manifest.bin`, `memory.bin`, and `state.bin`, every file regular, not a link,
+`manifest.bin`, `memory.bin`, and `state.bin`, plus `scratch.img` only for a
+paired workload upper, every file regular, not a link,
 and private to its owner, the artifacts' lengths those of OpenVMM's strict
 manifest, and the canonical key consistent with that manifest. `KEY_FILE`,
 `DESCRIPTION_FILE`, and `OPENVMM_DIR` name the root's entries. The description
@@ -558,7 +566,8 @@ lock: the caller keeps the directory and its entries private and immutable
 while it uses the snapshot.
 
 `Snapshot::accepts(&config, &runtime, &now)` checks a restore against the
-snapshot's verified metadata: a layered root; processors and memory between
+snapshot's verified metadata. A platform restore requires a layered root;
+processors and memory between
 what the capture booted with and its capacity; an image that fits the
 placeholder, with its block sizes, and a scratch upper with the dormant
 scratch's geometry, which it reads from the requested disks' metadata; the
@@ -572,24 +581,58 @@ and the snapshot decide alone, all but the backend, CPU profile, runtime
 identity, and time, and `Snapshot::accepts_hypervisor`, also internal, the
 backend's check alone, so that `snapshot restore` can refuse them before it
 provisions anything. `Snapshot::nic` returns the captured
-NIC's presence and address, never a network policy: each restore supplies its
-own.
+NIC's presence and address, never a network policy: a platform restore supplies
+its own, while a workload restore repeats the captured original policy.
+
+A workload restore requires exact captured processors and memory, the same
+metadata-sealed lower and geometry, root, upper, hostname, machine-ID mode and
+resolved egress policy, with no shares or activation overrides.
+`UpperConfig::PairedSnapshot { journal }` names no external writable file:
+OpenVMM reads the immutable `scratch.img` input and materializes its private
+copy, or requires copy-on-write when the contract declares it. A RAM upper
+has neither scratch geometry nor scratch artifact. Neither workload shape
+renders activation records, resource targets, absent-scratch options or
+replacement network policy.
 
 `SnapshotManifest::read` reads the `manifest.bin` that OpenVMM wrote for a
-capture, strictly: of the snapshot ID that OpenVMM's SaveVM records, which a
-microVM capture leaves zero, it checks only the length. `SnapshotKey` is the
+capture, strictly, retaining its tier, policy, typed `SnapshotDisks` and
+OpenVMM snapshot ID, which may be zero. `SnapshotManifest::artifacts` derives
+the only authorized artifact names and exact lengths. `SnapshotKey` is the
 compatibility key that NVX derives from a capture's context and manifest: the
 runtime identity, and the versions of OpenVMM's snapshot format, of the schema
 of its saved device state, which only OpenVMM interprets, of its time ABI, and
 of the guest-restore record, through which it is restored, the backend, CPU
 profile and effective CPUID, topology, rates, resources, kernel command line,
 disks, and devices of its machine, with the NIC's addresses and the identity of
-the complete deny-all policy under which the capture attached it. A key has one
-canonical, versioned encoding, which ends with the capture's time anchors and
-identities, and a domain-separated SHA-256 digest of the rest, its
-compatibility prefix, is its identity, a `KeyIdentity`; the
+the captured policy (complete deny-all for a platform template). A key has one
+canonical encoding, version 1, which ends with the capture's time anchors and
+identities. Its domain-separated compatibility digest is a `KeyIdentity`; the
 [conformance vectors](tests/vectors/README.md) of version 1,
 `tests/vectors/snapshot-key-v1.txt`, pin its encoding and identity.
+
+The saved `nvx_snapshot_tier` token selects that version's layout in place;
+platform bytes stay unchanged. A workload key adds optional scratch geometry
+and a required `WorkloadSnapshot`: `SnapshotTier`, `RestorePolicy`,
+`StorageGenerationId`, independent random `WorkloadArtifactId`, and a bounded
+`WorkloadProjection`. The projection records the lower binding, root,
+hostname, UID/GID, opt-in, hook and resolved original `CapturedNetworkPolicy`,
+never a source sandbox's writable scratch path. Only the workload section's
+tier and policy contribute to key identity; its generation, artifact ID and
+projection do not. Workload publication names use the random artifact ID,
+not the compatibility digest. No version bump or legacy decoder is added.
+
+`DistroBindingRecord` and the plain `BindingSeal` fields make that lower
+authority usable without the `cli` feature. `DistroBindingRecord::check`
+checks only metadata of the image and its manifest, never reads or hashes
+their contents, and never falls back to verification or replaces a stale
+binding. Seals detect accidental changes, not malicious writers; workload
+artifacts and their RAM must stay private to their owner.
+`StorageGenerationId::random` and `WorkloadArtifactId::random` draw separate
+nonzero 16-byte values. A RAM-upper chain keeps its storage generation; each
+capture-capable scratch launch reserves a fresh generation.
+`instance-checkpoint` is refused at the library boundary: safe single-use
+restoration first needs store-level claim transfer, not independent linked
+views.
 `TimeContract::eligibility` decides whether a VM may restore a capture at a
 host's time, a `HostTime`, which `HostTime::now` samples as OpenVMM does: the
 downtime must not be negative, and the interval by which a restore advances
@@ -604,7 +647,7 @@ before the guest runs, and an earlier guest refuses one too, but beyond about
 a later OpenVMM with an earlier guest restores its snapshots within 30 days
 itself.
 
-`finish_capture(&VmDir, &CaptureContext, &Exited)` finishes a capture once its
+`finish_capture(&VmDir, &CaptureContext, &Exited)` finishes a platform capture once its
 VM provably exited: it requires a successful outcome, checks OpenVMM's snapshot
 against the context, and writes `key.bin` and the informational
 `snapshot.json` beside `openvmm/`. The caller moves only those three entries
@@ -613,6 +656,16 @@ while the VM directory and the capture context stay intact. `CaptureContext`,
 which `vm::Prepared::capture_context` returns, records a prepared capture's
 checked configuration and effective devices, which the caller keeps to finish
 the capture after a restart: NVX keeps no store of them.
+
+`finish_workload_capture` instead requires a live context, the VM's exit
+proof and its original successful `capture` outcome (category `success`,
+status 0). It checks `VM/openvmm-capture`, moves it to
+`VM/capture/openvmm`, then writes the key and description in `VM/capture`.
+It leaves the restore view, sockets, logs and original outcome alone.
+`WORKLOAD_CAPTURE_DIR` and `WORKLOAD_OUTPUT_DIR` name these two owned
+locations. Neither finalizer publishes to a store or infers success from a
+disconnect or exit status alone. Managed guest capture and CLI orchestration
+are separate from this host-library mechanism.
 
 ### `nvx::host::config`
 
@@ -636,7 +689,8 @@ A root is `Blockless`, the guest's own system from its initramfs, or `Layered`,
 a `LayeredRoot`: the path of an image and its `RootImage`, EROFS or a GPT disk,
 with the identity that the guest expects, an optional bound of a GPT disk's
 first partition, the `OverlayMode`, and the `UpperConfig` of the overlay's
-upper, a scratch image with its `Journal` policy, or RAM up to a cap of 1 to 90
+upper, a scratch image with its `Journal` policy, a restore-only paired
+snapshot upper with no caller scratch path, or RAM up to a cap of 1 to 90
 percent of the VM's memory, 50 when the caller has no other
 (`UpperConfig::DEFAULT_MAX_MEMORY_PERCENT`). A `NetworkConfig` holds the
 `NetworkPolicy` that OpenVMM enforces and the NIC's address, an
@@ -648,21 +702,24 @@ with an `nvx::Error` of kind `Unsupported` that names the first refusal, such
 as a processor count other than 1, 2, 4, or 8, which OpenVMM's microVM would
 refuse at every launch, or a caller's boot token whose name NVX reserves: the
 root's and the view's tokens, `nvx_maps`, and every name beginning `virtfs_`,
-as both Linux and the guest's init read them. Outside a capture, it also
+as both Linux and the guest's init read them. Outside a fresh platform capture,
+including on live captures, it also
 refuses a caller's token that OpenVMM's machine profile owns and supplies
 itself, as OpenVMM reads it, split at ASCII whitespace, such as `console=`,
 `earlycon=`, `nr_cpus=`, a `virtnet_*` bootstrap token, or the control
 console's `nvx_control_tty=`, which OpenVMM would refuse at every launch;
 `Boot::command_line` lists them.
-Outside a capture too, it refuses a caller's clock parameter that OpenVMM's
+Outside a fresh platform capture too, it refuses a caller's clock parameter that OpenVMM's
 time ABI refuses at every cold boot, `tsc_early_khz` or `lapic_timer_hz`, with
 or without a value, read as Linux and the time ABI read the command line, a
 dash matching an underscore.
 `VmConfig::kernel_command_line` renders a cold boot's
 command line: the root's and the view's tokens, `nvx_maps` when an export
-exists, then the caller's text unchanged; a capture's holds only the caller's
+exists, then the caller's text unchanged; a fresh capture's holds only the caller's
 text, whose tokens must be among OpenVMM's platform tokens, and `maxcpus` when
-the capture boots with fewer processors than its capacity.
+the capture boots with fewer processors than its capacity. A live capture
+retains the root, view, managed opt-in and hex-encoded hook tokens; OpenVMM
+adds its workload tier token from the snapshot-tier option.
 `VmConfig::mapping_table` returns the
 export's mapping table, which the caller sends the guest in `MAPS` payloads, or
 an empty one without an export, which it sends not at all.
@@ -682,11 +739,16 @@ A capture's `CaptureConfig` gives the processors and the memory that its VM
 boots with and that a restore may grow it to, each a `Capacity`; the
 `BlockGeometry` of the placeholder image and of the dormant scratch that a
 fresh capture of a blockless VM attaches, which each restore replaces with its
-own; and the caller's `Invariants`, at most 64 settings that NVX keeps without
+own; or, for `DiskCapture::Live`, the real bound geometries, generation,
+random artifact ID and workload projection; and the caller's `Invariants`, at
+most 64 settings that NVX keeps without
 interpreting them. `CaptureConfig::check` checks it without reading the host,
 and `CaptureConfig::identity` returns the `CaptureIdentity` that names the
 snapshots of a capture of a `VmConfig` on a `Runtime`: a SHA-256 digest of what
-tells captures apart, from the values alone. The module's private `identity`
+tells fresh captures apart, from the values alone. Live captures use their
+random artifact ID followed by 16 zero bytes instead, without hashing.
+Live boot resources equal their capacities and the configured VM's resources.
+The module's private `identity`
 submodule holds that identity and the digest that makes it, and its private
 `invariants` submodule holds `Invariants`, with the check of a setting's name
 and value that the snapshot key applies too.

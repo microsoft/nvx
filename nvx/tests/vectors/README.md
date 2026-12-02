@@ -12,7 +12,7 @@ yet breaks those peers. Only bytes that no codec produced catch such a change.
 | [`nvxc-v1.txt`](nvxc-v1.txt) | Version 1 of the control protocol, which no peer speaks any longer: `NVXC` frames, which version 2 refuses, their `EXEC` and `MAPS` payloads, which version 2 carries unchanged, their features payloads, and `NVXS` records of NVX's host and guest |
 | [`nvxl-v1.txt`](nvxl-v1.txt) | Version 1 of the `NVXL` listener announcement |
 | [`activation-v2.txt`](activation-v2.txt) | Version 2 of the guest-restore record of a layered root, and what Ready reports about a guest restore |
-| [`snapshot-key-v1.txt`](snapshot-key-v1.txt) | Version 1 of the canonical encoding of a snapshot's compatibility key, with its identity |
+| [`snapshot-key-v1.txt`](snapshot-key-v1.txt) | Version 1 of platform and workload snapshot keys, with their compatibility identities |
 | [`openvmm/`](openvmm) | OpenVMM's vectors and cases of the `NVXS` session, and the excerpts of its sources that define the kernel command-line tokens of its platform tier, unchanged |
 
 [4.4 Host-Guest Control Interface](../../../doc/design/4.4-host-guest-control-interface.md)
@@ -56,8 +56,11 @@ version 2's decoder refuses those frames, version 2 carries their `EXEC` and
 A key holds too many values for one line, so the value of each vector of
 `snapshot-key-v1.txt` is its identity, and the file's header names the
 captures whose keys the vectors encode. The tests of
-`nvx::host::snapshot` derive each key from its capture, and check that it is
-the key that the vector's bytes decode to.
+`nvx::host::snapshot` derive the platform fixture keys from their captures.
+The independently specified minimal `WORKLOAD_KEY` vectors pin both workload
+disk layouts and their bounded projections; none of their bytes comes from
+NVX's codec. Workload generation, artifact ID and projection are persisted but
+excluded from the compatibility digest, which includes their tier and policy.
 
 ## Rules
 
@@ -79,6 +82,8 @@ the key that the vector's bytes decode to.
   still digests only the preceding compatibility fields: its encoding has not
   been released, and no snapshot outlives a deployment, so no key that an
   earlier build encoded is supported, since nothing migrates it.
+  The workload extension keeps version 1 too: the key's own saved tier token
+  chooses its layout, and every existing platform vector remains byte-identical.
 - The bytes come from the protocol's definition, never from the code that they
   check, and so do the values of each vector.
 

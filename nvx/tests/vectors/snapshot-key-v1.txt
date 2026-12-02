@@ -2,7 +2,8 @@
 # nvx::host::snapshot::SnapshotKey, which the module nvx::host::snapshot describes. README.md describes the line format and the
 # rules that the vectors follow.
 #
-# WORKLOAD_KEY uses the same version with its layout selected by the saved tier token.
+# WORKLOAD_KEY|NAME|BYTES|IDENTITY
+# Uses the same version with its layout selected by the saved tier token.
 # These two minimal machines use runtime IDs o/k/i/c, contracts 2/1/1/1, amd.host.v1,
 # one processor, 128 MiB, and a 512-byte lower. The paired upper adds 1024-byte scratch.
 # Their generation is 16 bytes of 03 and independent artifact ID 16 bytes of 04.

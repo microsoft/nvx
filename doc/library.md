@@ -73,10 +73,12 @@ to end, through a launcher of its own.
 
 A restore starts a VM from a snapshot: a directory of exactly `key.bin`,
 `snapshot.json`, and `openvmm/`, which holds OpenVMM's manifest, memory, and
-saved state.
+saved state, plus `scratch.img` only for a paired workload upper. The
+manifest's typed inventory is authoritative; `snapshot.json` is not.
 
-A capture makes one. Its VM boots cold, from a `VmConfig` whose `Boot` holds a
-`CaptureConfig`, with a blockless root and no export. The program asks its
+A platform capture makes one. Its VM boots cold, from a `VmConfig` whose `Boot`
+holds a `CaptureConfig` with `DiskCapture::Fresh`, a blockless root and no
+export. The program asks its
 guest for a snapshot in its own protocol, and the guest captures the VM with
 `guest::snapshot::capture`, after which the VM exits. With the proof of that
 exit, from `Process::wait`, `snapshot::finish_capture` checks the capture and
@@ -87,7 +89,26 @@ this way, and `capture` in
 [`guest-workflows`](../nvx/examples/guest-workflows.rs) takes the guest's
 part.
 
-A restore then:
+A live workload launch instead uses `DiskCapture::Live`, with the real
+lower binding and geometries, a random storage generation and independent
+random artifact ID, and the authoritative workload projection, including the
+resolved original egress policy. It keeps root, view, identity, opt-in and
+hook tokens, refuses shares and inbound connectivity, and creates no
+placeholder or dormant disks. The RAM upper has no scratch; a scratch upper
+attaches its real writable source file. Boot resources and capacities match.
+The program retains `Prepared::capture_context()` before consuming the launch.
+
+OpenVMM writes a live capture to `VM/openvmm-capture`, directly under the VM
+directory so that its listeners are in the destination's parent.
+`finish_workload_capture(&dir, &context, &exited)` requires the VM's original
+outcome to be `capture`/`success`/0, checks the bound lower and strict output,
+moves the output to `VM/capture/openvmm`, and finishes the artifact in
+`VM/capture`. No restore input, socket, log or outcome is moved or published.
+A disconnect or exit 0 alone is never capture success. These host mechanisms
+require a guest implementing workload freeze, capture and repair; they do not
+add managed CLI checkpoint commands.
+
+A platform restore then:
 
 1. takes the program's own lock of the snapshot, on Linux, and opens the
    snapshot with `Snapshot::open`, which checks its strict format;
@@ -120,6 +141,17 @@ removes it under its lock. `restore` in
 [`host-workflows`](../nvx/examples/host-workflows.rs) drives a restore to
 Ready this way, and `activate` in
 [`guest-workflows`](../nvx/examples/guest-workflows.rs) is the guest's side.
+
+A workload restore uses the captured lower, exact resources, hostname, root
+shape, hook and original policy from the key, without an activation record,
+new mappings or a new workload start. `UpperConfig::PairedSnapshot { journal }`
+is restore-only and supplies no fictitious scratch path: the immutable
+`scratch.img` is linked into the input view and OpenVMM privately materializes
+it, without modifying the source. RAM restores have no scratch artifact or
+materialization. Lower checks use metadata seals, never verification or
+hashing. The caller waits for the guest's resumed readiness after repair and
+thaw, not a platform activation transaction. `instance-checkpoint` is refused
+until the store can transfer its single-use claim safely.
 
 A restore's `config` may attach a `ConsoleAttachment::Listener` to the boot
 console, even when the capture left the console disconnected, as NVX's
