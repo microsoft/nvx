@@ -693,6 +693,14 @@ fn restore_failure(machine: &mut RestoreMachine) -> RestoreError {
     error
 }
 
+/// Asserts that `message` names no value as Rust's `Debug` dump of an `Option` or of a
+/// transaction ID would.
+fn assert_no_debug_dump(message: &str) {
+    for dump in ["Some(", "None", "TransactionId("] {
+        assert!(!message.contains(dump), "{message}");
+    }
+}
+
 #[test]
 fn restore_machine_asks_each_session_for_ready_and_stops_at_ready() {
     let record = restore_record();
@@ -735,6 +743,12 @@ fn restore_machine_checks_the_transaction_and_refuses_a_cold_record() {
         assert_eq!(error.attribution, Attribution::Unknown);
         assert!(error.guest_may_have_run);
         assert!(error.source.is_some());
+        // Transaction IDs display as their hexadecimal digits.
+        let expected = TransactionId::from_bytes([1; 16]);
+        for id in transaction.into_iter().chain([expected]) {
+            assert!(error.message.contains(&id.to_string()), "{}", error.message);
+        }
+        assert_no_debug_dump(&error.message);
     }
     let cold = GuestRestoreRecord::new(None, restore_record().configuration().clone()).unwrap();
     let error = restore_failure(&mut RestoreMachine::new(&cold));
@@ -1015,8 +1029,12 @@ fn restore_exit_reports_keep_guest_status_classification_and_actual_details() {
                 assert_eq!(error.evidence, evidence);
                 assert_eq!(error.attribution, attribution);
                 assert!(error.guest_may_have_run);
-                assert!(error.message.contains(category));
-                assert!(error.message.contains(&format!("status Some({code})")));
+                assert!(
+                    error.message.contains(&format!("{category} status {code}")),
+                    "{}",
+                    error.message
+                );
+                assert_no_debug_dump(&error.message);
                 assert!(error.source.is_none());
             }
         }
@@ -1030,6 +1048,7 @@ fn restore_exit_reports_keep_guest_status_classification_and_actual_details() {
         (Some("guest-exit"), Some(256)),
         (Some("guest-exit"), Some(0)),
         (Some("guest-exit"), Some(137)),
+        (None, None),
     ] {
         let mut machine = restore_machine_at(RestorePhase::Ready);
         machine.input(RestoreInput::Exited(Some(Report {
@@ -1040,7 +1059,23 @@ fn restore_exit_reports_keep_guest_status_classification_and_actual_details() {
         let error = restore_failure(&mut machine);
         assert_eq!(error.evidence, RestoreEvidence::Exited);
         assert_eq!(error.attribution, Attribution::Unknown);
-        assert!(error.message.contains(&format!("status {code:?}")));
+        // The description names what the report holds of the VM's outcome, and nothing for a
+        // report that holds none of it.
+        let fragments = match (category, code) {
+            (Some(category), Some(code)) => vec![format!("{category} status {code}")],
+            (category, code) => category
+                .map(str::to_owned)
+                .into_iter()
+                .chain(code.map(|code| format!("status {code}")))
+                .collect(),
+        };
+        for fragment in &fragments {
+            assert!(error.message.contains(fragment), "{}", error.message);
+        }
+        if fragments.is_empty() {
+            assert_eq!(error.message, error.to_string());
+        }
+        assert_no_debug_dump(&error.message);
     }
 }
 

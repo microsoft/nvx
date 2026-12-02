@@ -20,7 +20,7 @@ use super::platform;
 use super::process::{Process, ProcessRef};
 use super::report::Report;
 use super::vm_directory::VmDir;
-use crate::guest_restore::{GuestRestoreReady, GuestRestoreRecord};
+use crate::guest_restore::{GuestRestoreReady, GuestRestoreRecord, TransactionId};
 use crate::protocol::restore_ready::parse_ready_event;
 use crate::protocol::status;
 use crate::{Error, Result};
@@ -198,7 +198,8 @@ pub struct RestoreError {
     /// This remains true after session loss or verified exit. It does not prove execution,
     /// imply that the VM still runs, or mean that a workload Start was sent.
     pub guest_may_have_run: bool,
-    /// The failure's description, including the messages of its original cause chain.
+    /// The failure's description, including the messages of its original cause chain, and, after
+    /// the VM's verified exit, the outcome that its report holds, as `guest-exit status 54`.
     pub message: String,
     /// The original cause, when the failed operation supplied one.
     pub source: Option<Box<dyn StdError + Send + Sync>>,
@@ -409,8 +410,9 @@ impl RestoreMachine {
                         RestorePhase::Ready,
                         RestoreEvidence::Malformed,
                         Some(Box::new(Error::protocol(format!(
-                            "Ready echoed transaction {:?}, not {:?}",
-                            reported.transaction, self.expected.transaction
+                            "Ready echoed {}, not {}",
+                            echoed(reported.transaction),
+                            echoed(self.expected.transaction)
                         )))),
                     );
                 }
@@ -440,11 +442,8 @@ impl RestoreMachine {
                     .and_then(RestoreEvidence::reported)
                     .unwrap_or(RestoreEvidence::Exited);
                 let mut error = RestoreError::new(phase, evidence, self.guest_may_have_run, None);
-                if let Some(report) = report {
-                    error.message.push_str(&format!(
-                        "; VM outcome: category {:?}, status {:?}",
-                        report.category, report.status_code
-                    ));
+                if let Some(text) = report.as_ref().and_then(outcome) {
+                    error.message.push_str(&format!("; VM outcome: {text}"));
                 }
                 self.finish(RestoreAction::Fail(error));
             }
@@ -488,6 +487,28 @@ impl RestoreMachine {
     fn finish(&mut self, action: RestoreAction) {
         self.state = MachineState::Finished;
         self.action = Some(action);
+    }
+}
+
+/// Returns how a restore's failure names the transaction that a guest's Ready reports, or that the
+/// restore expects: `transaction ID`, with the ID's hexadecimal digits, or `no transaction`, as a
+/// cold boot's Ready reports.
+fn echoed(transaction: Option<TransactionId>) -> String {
+    match transaction {
+        Some(transaction) => format!("transaction {transaction}"),
+        None => "no transaction".to_owned(),
+    }
+}
+
+/// Returns the VM's outcome that `report` holds, as a restore's failure names it: `CATEGORY status
+/// STATUS`, as the CLI names an outcome report's, or the one of them that the report holds, or
+/// `None` if it holds neither.
+fn outcome(report: &Report) -> Option<String> {
+    match (&report.category, report.status_code) {
+        (Some(category), Some(status)) => Some(format!("{category} status {status}")),
+        (Some(category), None) => Some(category.clone()),
+        (None, Some(status)) => Some(format!("status {status}")),
+        (None, None) => None,
     }
 }
 
