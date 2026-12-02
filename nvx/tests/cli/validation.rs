@@ -22,9 +22,9 @@ const MANIFEST: &str = "distro.erofs.manifest.json";
 const SYSTEMD_MANIFEST: Content = Content::Text(
     r#"{"format": 1, "artifact": "distro.erofs", "artifact_sha256": "8a475efd5fd711d481a9a19de6d12b88dff0cd81cb8135ffcd5b65b062c7bf04", "packages": [{"name": "busybox", "version": "1"}, {"name": "systemd", "version": "1"}]}"#,
 );
-/// A manifest of another layer than the distro layer of a root, whose digest it names.
+/// A manifest that names another layer than the distro layer of a root.
 const MISMATCHED_MANIFEST: Content = Content::Text(
-    r#"{"format": 1, "artifact": "distro.erofs", "artifact_sha256": "0000000000000000000000000000000000000000000000000000000000000000", "packages": []}"#,
+    r#"{"format": 1, "artifact": "other.erofs", "artifact_sha256": "8a475efd5fd711d481a9a19de6d12b88dff0cd81cb8135ffcd5b65b062c7bf04", "packages": []}"#,
 );
 /// A manifest of the distro layer of a root without its packages.
 const PACKAGELESS_MANIFEST: Content = Content::Text(

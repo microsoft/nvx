@@ -115,6 +115,20 @@ fn rate_sources_print_their_tokens() {
 }
 
 #[test]
+fn known_rates_refuse_a_rate_that_is_not_positive() {
+    let mut err = Vec::new();
+    let rate = known_tsc_rate(b"warp", Some(2.5e9), &mut err).ok();
+    assert_eq!(rate.map(|rate| rate.hz), Some(2.5e9));
+    assert!(err.is_empty());
+    let status = known_tsc_rate(b"latency", Some(0.0), &mut err).err();
+    assert_eq!(status, Some(CommandError::Setup));
+    assert_eq!(
+        err,
+        b"nvx-time-probe latency: unknown TSC rate; pass --tsc-hz\n"
+    );
+}
+
+#[test]
 fn nearest_integer_rounding_matches_the_probe() {
     assert_eq!(round_ll(1.49), 1);
     assert_eq!(round_ll(1.5), 2);

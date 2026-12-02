@@ -66,6 +66,54 @@ fn usages_are_one_line_and_helps_list_every_option() {
 }
 
 #[test]
+fn unknown_subcommands_are_invalid_choices_of_their_positional() {
+    let usage_of = |exit: Exit| match exit {
+        Exit::Usage {
+            usage,
+            prog,
+            code,
+            message,
+        } => (usage, prog, code, message),
+        other => panic!("not a usage error: {other:?}"),
+    };
+    let arguments = ["bogus".to_owned()];
+    for (exit, usage, prog, message) in [
+        (
+            run(&[OsString::from("bogus")]).unwrap_err(),
+            "usage: nvx [-h] [--root PATH] {artifacts,download,egress,run,sandbox,snapshot} ...",
+            "nvx",
+            "argument command: invalid choice: \"bogus\" (choose from \"artifacts\", \"download\", \
+             \"egress\", \"run\", \"sandbox\", \"snapshot\")",
+        ),
+        (
+            egress::parse(&arguments).unwrap_err(),
+            "usage: nvx egress [-h] {compile} ...",
+            "nvx egress",
+            "argument action: invalid choice: \"bogus\" (choose from \"compile\")",
+        ),
+        (
+            snapshots::parse(&arguments)
+                .err()
+                .expect("an unknown operation fails"),
+            "usage: nvx snapshot [-h] {capture,restore} ...",
+            "nvx snapshot",
+            "argument snapshot_operation: invalid choice: \"bogus\" (choose from \"capture\", \
+             \"restore\")",
+        ),
+    ] {
+        assert_eq!(
+            usage_of(exit),
+            (
+                usage.to_owned(),
+                prog.to_owned(),
+                ErrorCode::ArgumentInvalid,
+                message.to_owned()
+            )
+        );
+    }
+}
+
+#[test]
 fn the_run_help_states_the_memory_default_of_each_guest() {
     let help = run::SYNTAX
         .help

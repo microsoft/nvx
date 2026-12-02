@@ -1155,7 +1155,7 @@ const RUN_NAME_RANDOM_BYTES: usize = 16;
 /// each directory whose name is `prefix` and the 32 lowercase hexadecimal digits of
 /// [`RUN_NAME_RANDOM_BYTES`] random bytes, which is private to the user, as [`VmDir::open`]
 /// requires, which holds nothing but what [`remove_vm_directory`] removes, and whose log no
-/// process holds open any longer, as [`platform::log_released`] tells, neither the run, which
+/// process still reads or writes, as [`platform::log_released`] tells, neither the run, which
 /// holds its log until it returns, nor its OpenVMM, which holds it until it exits. It leaves any
 /// other directory as it is, such as one without a log, which a run creates before its log, or
 /// one that holds a file of another name.

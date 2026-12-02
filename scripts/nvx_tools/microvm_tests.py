@@ -3008,8 +3008,8 @@ class SnapshotCoreAcceptance(SnapshotAcceptance):
             text in reported.message
             for text in (
                 "snapshot scratch geometry",
-                f"length: {size // 2},",
-                f"length: {size},",
+                f" {size // 2} bytes in ",
+                f" {size} bytes in ",
             )
         ):
             raise RuntimeError(

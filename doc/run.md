@@ -1149,7 +1149,11 @@ integer `1` (not `true`, `1.0`, or an object); non-finite numbers, numbers
 beyond the range of a double, and unpaired surrogate escapes are refused even in
 unused fields, no object may repeat a field, and arrays and objects nest at most
 32 deep, whatever features of `serde_json` other crates of a build enable. The
-artifact name, SHA-256 digest, and package metadata still bind it to the layer.
+control plane must verify the layer against the trusted manifest's
+`artifact_sha256` before staging it and keep both files read-only. NVX checks
+that the digest is 64 lowercase hexadecimal digits, the artifact name matches
+the layer, and the package list satisfies the distro policy. It does not read
+the layer to recompute the digest.
 On Windows, whose file names ignore case, the artifact name matches the layer's
 in any case, of letters beyond ASCII too, as Windows compares file names, so a
 `--layer` path may spell the name in another case.
@@ -1756,14 +1760,14 @@ nvx/target/release/nvx sandbox deprovision \
   --state-dir /run/user/1000/nvx-example
 ```
 
-`provision` verifies the distro layer as `run` does, hashing it against its
-manifest when one sits beside it, and records the layer's binding in the
-configuration: its identity and metadata, its manifest's, or the manifest's
-absence, and the distro policy that accepted it. It records the layer at its
-resolved path, so for a layer given through a link to another name, it also
-verifies the manifest beside the link's target. `start` checks the binding
-from metadata alone, without reading the layer again, and refuses a layer or
-manifest that was replaced, modified, added, or removed since `provision`.
+`provision`, including when `snapshot restore` provisions a fresh sandbox,
+checks the manifest as `run` does, without hashing the layer. It records the
+layer's binding in the configuration: its identity and metadata, its manifest's,
+or the manifest's absence, and the distro policy that accepted it. It records
+the layer at its resolved path, so for a layer given through a link to another
+name, it also verifies the manifest beside the link's target. `start` checks
+the binding from metadata alone, without rereading the manifest, and refuses a
+layer or manifest that was replaced, modified, added, or removed since `provision`.
 `provision` and `start` refuse a manifest path
 that they cannot look up, as through a link loop, rather than take it for no
 manifest, unless the manifest's name is longer than the layer's file system

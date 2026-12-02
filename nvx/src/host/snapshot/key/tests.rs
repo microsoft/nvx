@@ -521,10 +521,22 @@ fn a_capture_that_does_not_match_its_class_is_refused() {
     assert_mismatched(&context, &template, "of a capacity of 4294967296");
     context = base.clone();
     disks(&mut context).0.length *= 2;
-    assert_mismatched(&context, &template, "its distro geometry is");
+    assert_mismatched(
+        &context,
+        &template,
+        "its distro geometry is 1073741824 bytes in 512-byte logical and 4096-byte physical \
+         blocks, but the class requests 2147483648 bytes in 512-byte logical and 4096-byte \
+         physical blocks",
+    );
     context = base.clone();
     disks(&mut context).1.physical_block_size = 4096;
-    assert_mismatched(&context, &template, "its scratch geometry is");
+    assert_mismatched(
+        &context,
+        &template,
+        "its scratch geometry is 67108864 bytes in 512-byte logical and 512-byte physical \
+         blocks, but the class requests 67108864 bytes in 512-byte logical and 4096-byte \
+         physical blocks",
+    );
     assert_mismatched(
         &base,
         &with_network,

@@ -1110,12 +1110,21 @@ fn what_a_link_under_the_name_of_a_logs_job_leads_to_is_not_the_logs() {
 
 #[cfg(feature = "cli")]
 #[test]
-fn a_log_is_released_once_no_process_holds_it_open() {
+fn a_log_is_released_once_no_reader_or_writer_holds_it_open() {
+    use windows_sys::Win32::Storage::FileSystem::DELETE;
+
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("vmm.log");
     let log = fs::File::create(&path).unwrap();
     assert!(!log_released(&path).unwrap());
     drop(log);
+    let reader = fs::File::open(&path).unwrap();
+    assert!(!log_released(&path).unwrap());
+    drop(reader);
+    // The run removing its log and another run checking for abandonment must share deletion.
+    let deleting = OpenOptions::new().access_mode(DELETE).open(&path).unwrap();
+    assert!(log_released(&path).unwrap());
+    drop(deleting);
     assert!(log_released(&path).unwrap());
     let missing = log_released(&directory.path().join("missing.log")).unwrap_err();
     assert_eq!(missing.kind(), io::ErrorKind::NotFound);

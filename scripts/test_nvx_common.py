@@ -174,6 +174,20 @@ class SharedCommandTests(unittest.TestCase):
 
 
 class SharedFileTests(unittest.TestCase):
+    def test_checksum_manifest_uses_lf_for_every_entry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "first").touch()
+            (root / "second").touch()
+
+            common.write_sha256_sums(root)
+
+            digest = hashlib.sha256(b"").hexdigest().encode("ascii")
+            self.assertEqual(
+                (root / "SHA256SUMS").read_bytes(),
+                digest + b"  first\n" + digest + b"  second\n",
+            )
+
     def test_checksum_manifest_detects_modified_file(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

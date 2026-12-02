@@ -178,7 +178,7 @@ fn the_cpu_profile_is_one_that_every_cold_boot_takes() {
         for value in [
             "intel.bogus.v1",
             "amd.milan.v9",
-            "intel.alderlake.v2",
+            "intel.alderlake.v3",
             "intel.host.v1",
         ] {
             let error = parse(&[

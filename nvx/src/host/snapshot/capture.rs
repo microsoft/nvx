@@ -8,8 +8,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{
-    CaptureContext, DESCRIPTION_FILE, KEY_FILE, MANIFEST_NAME, OPENVMM_DIR, SNAPSHOT_ARTIFACTS,
-    SnapshotKey, SnapshotManifest, check_openvmm,
+    CaptureContext, DESCRIPTION_FILE, KEY_FILE, MANIFEST_NAME, MEMORY_FILE_NAME, OPENVMM_DIR,
+    SNAPSHOT_ARTIFACTS, STATE_FILE_NAME, SnapshotKey, SnapshotManifest, check_openvmm,
 };
 use crate::hex::hex;
 use crate::host::platform::{self, open_regular, read_at_most, sync_dir, write_private};
@@ -193,8 +193,8 @@ pub(in crate::host) fn check_snapshot(snapshot: &Path) -> Result<SnapshotManifes
     }
     for (name, length) in [
         (MANIFEST_NAME, None),
-        ("memory.bin", Some(manifest.memory_len())),
-        ("state.bin", Some(manifest.state_len())),
+        (MEMORY_FILE_NAME, Some(manifest.memory_len())),
+        (STATE_FILE_NAME, Some(manifest.state_len())),
     ] {
         let path = snapshot.join(name);
         let refused = |problem: String| {

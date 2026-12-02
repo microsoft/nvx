@@ -212,10 +212,8 @@ pub(super) fn restore_once(root: Option<&str>, options: Options, source: Source)
 /// Runs the operation of `options`, recording `source` with the sandbox that it provisions.
 fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Result {
     let operation = options.operation;
-    if !matches!(
-        operation,
-        SandboxOperation::Run | SandboxOperation::Provision
-    ) && (options.layer_format.is_some() || options.ram_upper_percent.is_some())
+    if !operation.launches()
+        && (options.layer_format.is_some() || options.ram_upper_percent.is_some())
     {
         return Err(Exit::error(
             ErrorCode::Unsupported,
@@ -223,22 +221,14 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
         ));
     }
     // A provisioned sandbox starts on the CPU profile that its provision recorded.
-    if !matches!(
-        operation,
-        SandboxOperation::Run | SandboxOperation::Provision
-    ) && options.cpu_profile.is_some()
-    {
+    if !operation.launches() && options.cpu_profile.is_some() {
         return Err(Exit::error(
             ErrorCode::Unsupported,
             "--cpu-profile is only valid for sandbox run or provision",
         ));
     }
     // A provisioned sandbox starts with the processors that its provision recorded.
-    if !matches!(
-        operation,
-        SandboxOperation::Run | SandboxOperation::Provision
-    ) && options.processors.is_some()
-    {
+    if !operation.launches() && options.processors.is_some() {
         return Err(Exit::error(
             ErrorCode::Unsupported,
             "--processors is only valid for sandbox run or provision",
@@ -246,10 +236,7 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
     }
     // A sandbox runs on the hypervisor that its run or provision names, which every start of one
     // that this host's operating system cannot run would fail on.
-    if matches!(
-        operation,
-        SandboxOperation::Run | SandboxOperation::Provision
-    ) {
+    if operation.launches() {
         check_hypervisor(options.hypervisor)?;
     }
     if options.ram_upper_percent.is_some() && options.upper != Some(RootUpper::Ram) {
@@ -279,10 +266,10 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
     };
     let environment = checks.check()?;
     let artifacts = Artifacts { root };
-    // A run holds the lock of the downloads into a checkout from before it reads the distro
+    // A run holds the lock of the downloads into a checkout from before it checks the distro
     // layer, which may be a release's, until its VM is ready, so that no download replaces the
     // layer or the artifacts meanwhile. It reports a failure to take it where it decides to
-    // download, after its options. A provision holds it while it reads the layer and records the
+    // download, after its options. A provision holds it while it binds the layer and records the
     // sandbox, where it can take it: it runs no artifact, so it needs no artifact root. Ctrl-C
     // ends the wait for a download, and the command with it.
     let early = match operation {
@@ -293,10 +280,7 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
         },
         _ => None,
     };
-    let launch = if matches!(
-        operation,
-        SandboxOperation::Run | SandboxOperation::Provision
-    ) {
+    let launch = if operation.launches() {
         let rules = options.network.egress_rules()?;
         let mounts = sandbox_mounts(&options.mounts, &options.policy_paths, options.mount_owner)?;
         let layers = options
@@ -346,8 +330,8 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
         if let Some(export) = &export {
             export.check(ReservedTargets::CONTAINER_ROOT)?;
         }
-        // `run` and `provision` verify the distro layer explicitly, at the path given;
-        // `provision` records its binding, which `start` checks without reading the layer again.
+        // `run` and `provision` verify the distro manifest at the path given;
+        // `provision` records its binding, which `start` checks from metadata alone.
         let binding = DistroBinding::verify(&layer)?;
         // The network's policy is checked before anything launches or is recorded.
         sandbox_network(&options.network, &rules)?;

@@ -6,8 +6,7 @@
 use std::path::Path;
 
 use super::args::{Parser, Spec, Syntax};
-use super::{Exit, Result, args, json, output};
-use crate::ErrorCode;
+use super::{Exit, Result, json, output};
 use crate::host::network::policy::compile_policy_file;
 
 /// The usage and help of the parser.
@@ -50,13 +49,11 @@ pub(super) fn parse(arguments: &[String]) -> Result<(String, Vec<String>)> {
         .split_command(arguments, &mut |_: &'static str, _: Option<&str>| Ok(()))
         .map_err(|stop| Exit::from_stop(stop, &SYNTAX))?;
     if arguments[index] != "compile" {
-        return Err(Exit::usage(
+        return Err(Exit::invalid_choice(
             &SYNTAX,
-            ErrorCode::ArgumentInvalid,
-            format!(
-                "argument action: {}",
-                args::invalid_choice(&arguments[index], &ACTIONS)
-            ),
+            "action",
+            &arguments[index],
+            &ACTIONS,
         ));
     }
     let mut path = String::new();

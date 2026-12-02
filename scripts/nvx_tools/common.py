@@ -351,6 +351,7 @@ def write_sha256_sums(directory: Path) -> None:
     (directory / "SHA256SUMS").write_text(
         "\n".join(lines) + "\n",
         encoding="ascii",
+        newline="\n",
     )
 
 

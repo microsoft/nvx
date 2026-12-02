@@ -1159,8 +1159,10 @@ fn capture_disk(
     let actual = crate::host::sandbox::block_geometry(&file, path, "capture disk")?;
     if actual != expected {
         return Err(Error::unsupported(format!(
-            "capture disk {} has actual geometry {actual:?}, not requested {expected:?}",
-            path.display()
+            "capture disk {} has actual geometry {}, not the requested {}",
+            path.display(),
+            actual.describe(),
+            expected.describe()
         )));
     }
     Ok(actual)

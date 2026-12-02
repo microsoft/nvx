@@ -414,6 +414,24 @@ pub(super) fn detect_tsc_rate(override_hz: Option<f64>) -> TscRate {
         })
 }
 
+/// Detects the TSC rate as [`detect_tsc_rate`] does, and returns the setup status, after the
+/// diagnostic of `command`, when the rate is not positive, since `command` converts cycles with it.
+pub(super) fn known_tsc_rate(
+    command: &[u8],
+    override_hz: Option<f64>,
+    err: &mut dyn Write,
+) -> Result<TscRate, CommandError> {
+    let rate = detect_tsc_rate(override_hz);
+    if rate.hz <= 0.0 {
+        return Err(setup_failure(
+            command,
+            &[b"unknown TSC rate; pass --tsc-hz"],
+            err,
+        ));
+    }
+    Ok(rate)
+}
+
 /// Reads the active clocksource, or `unknown`.
 pub(super) fn current_clocksource() -> Vec<u8> {
     sys::read_line(kernel::CURRENT_CLOCKSOURCE).unwrap_or_else(|_| b"unknown".to_vec())

@@ -78,6 +78,34 @@ workload_fatal() {
         sleep 3600
     done
 }
+# Sets the kernel hostname to the view's, the bytes that nvx_hostname= encodes
+# as lowercase hexadecimal, which sethostname takes whole, as nvx-init's does
+# for sandboxes.
+set_kernel_hostname() {
+    hostname_hex=$1
+    malformed="the nvx_hostname kernel parameter must encode 1 to 64 bytes as lowercase hexadecimal"
+    case "$hostname_hex" in
+        '' | *[!0123456789abcdef]*) fatal "$malformed" ;;
+    esac
+    if [ $((${#hostname_hex} % 2)) -ne 0 ] || [ "${#hostname_hex}" -gt 128 ]; then
+        fatal "$malformed"
+    fi
+    hostname_format=
+    while [ -n "$hostname_hex" ]; do
+        hostname_byte=$((0x${hostname_hex%"${hostname_hex#??}"}))
+        hostname_hex=${hostname_hex#??}
+        [ "$hostname_byte" -ne 0 ] ||
+            fatal "the nvx_hostname kernel parameter encodes a NUL"
+        # printf takes octal escapes everywhere; dash's takes no hexadecimal.
+        hostname_format="$hostname_format\\$((hostname_byte / 64))$((hostname_byte / 8 % 8))$((hostname_byte % 8))"
+    done
+    # The x keeps the trailing newlines that command substitution drops. The
+    # format holds only octal escapes.
+    # shellcheck disable=SC2059
+    hostname_bytes=$(printf "${hostname_format}x")
+    /bin/busybox hostname -- "${hostname_bytes%x}" ||
+        fatal "cannot set the kernel hostname"
+}
 # Succeeds if $1 is a decimal ID other than root's: zero is root's however many
 # digits spell it, as setpriv and the user database read them as numbers.
 nonroot_id() {
@@ -181,6 +209,8 @@ read_workload_identity() {
 }
 nvx_exec=
 nvx_exec_seen=false
+view_hostname_hex=
+view_hostnames=0
 workload_uid=
 workload_gid=
 openvmm_uid=
@@ -205,6 +235,10 @@ for token in $cmdline; do
             nvx_exec=${token#*=}
             [ -n "$nvx_exec" ] || fatal "nvx_exec must not be empty"
             ;;
+        nvx_hostname=*)
+            view_hostname_hex=${token#*=}
+            view_hostnames=$((view_hostnames + 1))
+            ;;
         nvx_identity=*) read_workload_identity "${token#*=}" ;;
         nvx_workload_uid=*) openvmm_uid=${token#*=} ;;
         nvx_workload_gid=*) openvmm_gid=${token#*=} ;;
@@ -219,6 +253,12 @@ for token in $cmdline; do
     esac
 done
 set +f
+# A sandbox's nvx-init applies the view itself.
+if [ "$view_hostnames" -gt 0 ] && [ "$sandbox_mode" = false ]; then
+    [ "$view_hostnames" -eq 1 ] ||
+        fatal "the nvx_hostname kernel parameter is repeated"
+    set_kernel_hostname "$view_hostname_hex"
+fi
 # OpenVMM's --microvm-workload-identity appends nvx_workload_uid= and
 # nvx_workload_gid=, which no longer name the workload's identity. A boot that
 # has them fails closed unless nvx_identity= names the same one.

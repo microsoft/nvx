@@ -57,12 +57,7 @@ class CiTests(unittest.TestCase):
             self.assertEqual(
                 run_checked.call_args_list[0],
                 call(
-                    [
-                        "cargo",
-                        "xflowey",
-                        "restore-packages",
-                        "--no-compat-igvm",
-                    ],
+                    ["cargo", "xflowey", "restore-packages"],
                     cwd=openvmm,
                     env=environment,
                 ),
@@ -213,7 +208,7 @@ class CiTests(unittest.TestCase):
             restore, tests = run_checked.call_args_list
             self.assertEqual(
                 restore.args[0],
-                ["cargo", "xflowey", "restore-packages", "--no-compat-igvm"],
+                ["cargo", "xflowey", "restore-packages"],
             )
             environment = restore.kwargs["env"]
             self.assertEqual(
