@@ -10,6 +10,7 @@ fn resolved_egress_policy_round_trips_and_refuses_noncanonical_rules_or_ingress(
         .with_deny(EgressRule::to("192.0.2.0/24"));
     let record = CapturedNetworkPolicy::from_policy(&policy).unwrap();
     assert!(record.allow_egress);
+    assert_eq!(record.host_loopback, CapturedHostLoopback::Deny);
     assert_eq!(record.allow, ["198.51.100.0/24:tcp:443"]);
     assert_eq!(record.deny, ["192.0.2.0/24"]);
     assert_eq!(
@@ -29,6 +30,27 @@ fn resolved_egress_policy_round_trips_and_refuses_noncanonical_rules_or_ingress(
     let proxy = NetworkPolicy::proxy_only(NetworkProxy::new(3128).with_scheme(ProxyScheme::Https));
     let record = CapturedNetworkPolicy::from_policy(&proxy).unwrap();
     assert_eq!(record.policy().unwrap().proxy, proxy.proxy);
+}
+
+#[test]
+fn outbound_loopback_is_preserved_without_enabling_ingress() {
+    let mut policy = NetworkPolicy::new(Access::Allow);
+    policy.host_loopback = HostLoopback::Outbound;
+    let record = CapturedNetworkPolicy::from_policy(&policy).unwrap();
+    assert_eq!(record.host_loopback, CapturedHostLoopback::Outbound);
+    assert_eq!(record.policy().unwrap(), policy);
+}
+
+#[test]
+fn oversized_workload_hooks_name_the_effective_encoding_limit() {
+    let (context, _) = crate::host::snapshot::tests::workload_context(true);
+    let crate::host::config::DiskCapture::Live { mut workload, .. } = context.capture.disks else {
+        unreachable!()
+    };
+    workload.hook = "x".repeat(MAX_WORKLOAD_HOOK_LEN + 1);
+    let error = workload.check().unwrap_err();
+    assert!(error.message().contains("workload snapshot hook"));
+    assert!(error.message().contains("before hex encoding"));
 }
 
 #[cfg(any(target_os = "linux", windows))]

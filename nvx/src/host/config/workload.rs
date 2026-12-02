@@ -26,8 +26,11 @@ mod tests;
 
 /// Longest persisted resolved lower path, in UTF-8 bytes.
 pub(in crate::host) const MAX_PATH_LEN: usize = 4096;
-/// Longest runtime hook, before hexadecimal kernel-token encoding.
-pub const MAX_WORKLOAD_HOOK_LEN: usize = 1024;
+/// Longest runtime hook in UTF-8 bytes, before hexadecimal kernel-token encoding.
+///
+/// 512 bytes need 1,024 hex characters, reserving about 1 KiB of the microVM's 2 KiB command line
+/// for other tokens. OpenVMM checks the final rendered command line, which may lower this limit.
+pub const MAX_WORKLOAD_HOOK_LEN: usize = 512;
 /// Longest canonical native egress rule.
 pub(in crate::host) const MAX_RULE_LEN: usize = 128;
 
@@ -208,12 +211,23 @@ pub struct CapturedProxy {
     pub scheme: Option<String>,
 }
 
+/// The loopback modes that a captured egress-only policy permits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CapturedHostLoopback {
+    /// Deny access between the guest and host loopback.
+    Deny,
+    /// Permit guest-to-host-loopback egress without publishing guest listeners.
+    Outbound,
+}
+
 /// The resolved original egress policy; restore never consults a mutable policy file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapturedNetworkPolicy {
     /// Whether unmatched egress is allowed.
     pub allow_egress: bool,
+    /// The original loopback posture, including the default outbound-only mode.
+    pub host_loopback: CapturedHostLoopback,
     /// Canonical native allow rules, in lowering order.
     pub allow: Vec<String>,
     /// Canonical native deny rules, in lowering order.
@@ -223,10 +237,10 @@ pub struct CapturedNetworkPolicy {
 }
 
 impl CapturedNetworkPolicy {
-    /// Projects a checked egress-only policy, refusing ingress, loopback access and forwards.
+    /// Projects a checked egress-only policy, refusing ingress, bidirectional loopback and forwards.
     pub fn from_policy(policy: &NetworkPolicy) -> Result<Self> {
         if policy.ingress != Access::Deny
-            || policy.host_loopback != HostLoopback::Deny
+            || policy.host_loopback == HostLoopback::Allow
             || !policy.host_loopback_forwards.is_empty()
         {
             return Err(Error::unsupported(
@@ -236,6 +250,11 @@ impl CapturedNetworkPolicy {
         let rules = policy.native_egress_rules()?;
         let captured = Self {
             allow_egress: policy.egress == Access::Allow,
+            host_loopback: match policy.host_loopback {
+                HostLoopback::Deny => CapturedHostLoopback::Deny,
+                HostLoopback::Outbound => CapturedHostLoopback::Outbound,
+                HostLoopback::Allow => unreachable!("bidirectional loopback was refused"),
+            },
             allow: rules.allow,
             deny: rules.deny,
             proxy: policy.proxy.map(|proxy| CapturedProxy {
@@ -254,6 +273,10 @@ impl CapturedNetworkPolicy {
         } else {
             Access::Deny
         });
+        policy.host_loopback = match self.host_loopback {
+            CapturedHostLoopback::Deny => HostLoopback::Deny,
+            CapturedHostLoopback::Outbound => HostLoopback::Outbound,
+        };
         for (rules, allow) in [(&self.allow, true), (&self.deny, false)] {
             if rules.len() > MAX_RULES || rules.iter().any(|rule| rule.len() > MAX_RULE_LEN) {
                 return Err(Error::unsupported(
@@ -421,9 +444,15 @@ impl WorkloadProjection {
     /// Checks bounded fields and their typed root and policy, without opening host paths.
     pub fn check(&self) -> Result<()> {
         self.lower.validate()?;
+        if self.hook.len() > MAX_WORKLOAD_HOOK_LEN {
+            return Err(Error::unsupported(format!(
+                "the workload snapshot hook is {} UTF-8 bytes; at most {MAX_WORKLOAD_HOOK_LEN} \
+                 fit before hex encoding, and the rendered command line may lower that limit",
+                self.hook.len()
+            )));
+        }
         if !self.workload_snapshots
             || !view::is_hostname(&self.hostname)
-            || self.hook.len() > MAX_WORKLOAD_HOOK_LEN
             || self.hook.contains('\0')
         {
             return Err(Error::unsupported(

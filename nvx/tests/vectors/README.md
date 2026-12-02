@@ -61,6 +61,9 @@ The independently specified minimal `WORKLOAD_KEY` vectors pin both workload
 disk layouts and their bounded projections; none of their bytes comes from
 NVX's codec. Workload generation, artifact ID and projection are persisted but
 excluded from the compatibility digest, which includes their tier and policy.
+NIC-bearing workload vectors also pin egress rules, the optional proxy and
+the loopback-mode byte: 0 denies loopback and 1 retains outbound-only access.
+Bidirectional or unknown mode bytes are refused.
 
 ## Rules
 

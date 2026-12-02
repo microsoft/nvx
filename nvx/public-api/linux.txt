@@ -919,11 +919,15 @@ field nvx::host::snapshot::BlockGeometry::length
 field nvx::host::snapshot::BlockGeometry::logical_block_size
 field nvx::host::snapshot::BlockGeometry::physical_block_size
 struct nvx::host::snapshot::CaptureContext
+enum nvx::host::snapshot::CapturedHostLoopback
+variant nvx::host::snapshot::CapturedHostLoopback::Deny
+variant nvx::host::snapshot::CapturedHostLoopback::Outbound
 struct nvx::host::snapshot::CapturedNetworkPolicy
 field nvx::host::snapshot::CapturedNetworkPolicy::allow
 field nvx::host::snapshot::CapturedNetworkPolicy::allow_egress
 field nvx::host::snapshot::CapturedNetworkPolicy::deny
 method nvx::host::snapshot::CapturedNetworkPolicy::from_policy
+field nvx::host::snapshot::CapturedNetworkPolicy::host_loopback
 method nvx::host::snapshot::CapturedNetworkPolicy::policy
 field nvx::host::snapshot::CapturedNetworkPolicy::proxy
 struct nvx::host::snapshot::CapturedProxy

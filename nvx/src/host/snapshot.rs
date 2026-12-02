@@ -73,7 +73,7 @@ pub use crate::host::config::snapshot::{
     RestorePolicy, ScratchRestoreMode, SnapshotDisks, SnapshotTier, StorageGenerationId,
 };
 pub use crate::host::config::workload::{
-    BindingFormat, CapturedNetworkPolicy, CapturedProxy, DistroBindingRecord,
+    BindingFormat, CapturedHostLoopback, CapturedNetworkPolicy, CapturedProxy, DistroBindingRecord,
     MAX_WORKLOAD_HOOK_LEN, WorkloadArtifactId, WorkloadProjection, WorkloadRoot, WorkloadSnapshot,
     WorkloadUpper,
 };

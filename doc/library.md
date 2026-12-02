@@ -97,6 +97,9 @@ hook tokens, refuses shares and inbound connectivity, and creates no
 placeholder or dormant disks. The RAM upper has no scratch; a scratch upper
 attaches its real writable source file. Boot resources and capacities match.
 The program retains `Prepared::capture_context()` before consuming the launch.
+The network record preserves denied or outbound-only host loopback; the CLI's
+default outbound posture renders no host-loopback option on either launch.
+Only bidirectional loopback, ingress and forwards are refused.
 
 OpenVMM writes a live capture to `VM/openvmm-capture`, directly under the VM
 directory so that its listeners are in the destination's parent.

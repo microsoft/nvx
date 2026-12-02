@@ -40,7 +40,8 @@ use crate::host::report::{self, Report};
 use crate::host::restore::ReadyListener;
 use crate::host::runtime::{Hypervisor, Runtime, RuntimeIdentity};
 use crate::host::snapshot::{
-    CaptureContext, HostTime, Snapshot, SnapshotTier, WORKLOAD_CAPTURE_DIR, mib_bytes,
+    CaptureContext, HostTime, Snapshot, SnapshotTier, WORKLOAD_CAPTURE_DIR, WORKLOAD_OUTPUT_DIR,
+    mib_bytes,
 };
 use crate::host::spawn;
 #[cfg(feature = "cli")]
@@ -732,6 +733,7 @@ pub fn create(
             Some(capture) if matches!(capture.disks, DiskCapture::Live { .. }) => {
                 let destination = dir.path().join(WORKLOAD_CAPTURE_DIR);
                 unused_output(&destination)?;
+                unused_output(&dir.path().join(WORKLOAD_OUTPUT_DIR))?;
                 let context = live_capture_context(&runtime, &config, capture, nic)?;
                 arguments.extend([
                     "--snapshot-destination".into(),

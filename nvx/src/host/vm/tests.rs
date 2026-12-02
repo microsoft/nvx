@@ -342,6 +342,25 @@ fn live_capture_refuses_stale_bindings_geometry_and_existing_destinations_before
 }
 
 #[test]
+fn live_capture_refuses_existing_finished_output_before_spawn() {
+    for ram in [true, false] {
+        let (_directory, vm) = vm_dir();
+        let config = live_config(&vm, ram);
+        let output = vm.path().join(WORKLOAD_OUTPUT_DIR);
+        create_private_dir(&output).unwrap();
+        platform::write_private(&output.join("key.bin"), b"keep existing output").unwrap();
+        let error = create(&cold_runtime(), &config, None, &vm).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Io);
+        assert_eq!(
+            fs::read(output.join("key.bin")).unwrap(),
+            b"keep existing output"
+        );
+        assert!(!vm.path().join(WORKLOAD_CAPTURE_DIR).exists());
+        assert!(!vm.path().join(LOG).exists());
+    }
+}
+
+#[test]
 fn paired_restore_never_opens_a_caller_scratch() {
     for ram in [true, false] {
         let mut fixture = crate::host::snapshot::tests::RestoreFixture::workload(ram, true);

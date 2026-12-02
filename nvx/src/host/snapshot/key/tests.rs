@@ -939,13 +939,50 @@ fn platform_key_vectors_remain_identical() {
 #[test]
 fn workload_key_conformance_vectors() {
     let vectors = vectors("WORKLOAD_KEY");
-    assert_eq!(vectors.len(), 2);
+    assert_eq!(vectors.len(), 4);
     for (name, bytes, values) in vectors {
         let key = SnapshotKey::from_bytes(&bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(key.to_bytes(), bytes, "{name}");
         assert_eq!(values, [key.identity().to_string()], "{name}");
         assert_eq!(key.tier(), SnapshotTier::WorkloadStart);
-        assert_eq!(key.scratch().is_none(), name == "RAM_UPPER");
+        assert_eq!(key.scratch().is_some(), name == "PAIRED_UPPER");
+        if name.starts_with("NIC_") {
+            use crate::host::snapshot::CapturedHostLoopback;
+            assert!(key.has_network());
+            let policy = key.workload().unwrap().projection.network.as_ref().unwrap();
+            if name == "NIC_OUTBOUND_RULES" {
+                assert!(policy.allow_egress);
+                assert_eq!(policy.host_loopback, CapturedHostLoopback::Outbound);
+                assert_eq!(policy.allow, ["198.51.100.0/24:tcp:443"]);
+                assert_eq!(policy.deny, ["192.0.2.0/24"]);
+                assert!(policy.proxy.is_none());
+            } else {
+                assert_eq!(policy.host_loopback, CapturedHostLoopback::Deny);
+                let proxy = policy.proxy.as_ref().unwrap();
+                assert_eq!(proxy.port, 3128);
+                assert_eq!(proxy.scheme.as_deref(), Some("https"));
+            }
+        }
+    }
+}
+
+#[test]
+fn workload_key_refuses_bidirectional_or_unknown_loopback_encodings() {
+    let (_, bytes, _) = vectors("WORKLOAD_KEY")
+        .into_iter()
+        .find(|(name, ..)| *name == "NIC_OUTBOUND_RULES")
+        .unwrap();
+    let rule = b"198.51.100.0/24:tcp:443";
+    let start = bytes
+        .windows(rule.len())
+        .position(|value| value == rule)
+        .unwrap();
+    // The loopback byte precedes the allow count and first rule's text length.
+    for mode in [2, 255] {
+        let mut invalid = bytes.clone();
+        invalid[start - 9] = mode;
+        let error = SnapshotKey::from_bytes(&invalid).unwrap_err();
+        assert!(error.message().contains("host-loopback mode"), "{error}");
     }
 }
 

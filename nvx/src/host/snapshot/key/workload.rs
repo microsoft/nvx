@@ -6,9 +6,9 @@ use crate::host::config::snapshot::{
     RestorePolicy, ScratchRestoreMode, SnapshotTier, StorageGenerationId,
 };
 use crate::host::config::workload::{
-    BindingFormat, CapturedNetworkPolicy, CapturedProxy, DistroBindingRecord, MAX_PATH_LEN,
-    MAX_RULE_LEN, MAX_WORKLOAD_HOOK_LEN, WorkloadArtifactId, WorkloadProjection, WorkloadRoot,
-    WorkloadSnapshot, WorkloadUpper,
+    BindingFormat, CapturedHostLoopback, CapturedNetworkPolicy, CapturedProxy, DistroBindingRecord,
+    MAX_PATH_LEN, MAX_RULE_LEN, MAX_WORKLOAD_HOOK_LEN, WorkloadArtifactId, WorkloadProjection,
+    WorkloadRoot, WorkloadSnapshot, WorkloadUpper,
 };
 use crate::host::network::MAX_RULES;
 use crate::host::seal::{FileId, FileKind, FileSeal, SealScheme, SealTime};
@@ -71,6 +71,10 @@ pub(in crate::host::snapshot) fn write(writer: &mut Writer, workload: &WorkloadS
     writer.text(&projection.hook);
     writer.option(projection.network.as_ref(), |writer, network| {
         writer.bool(network.allow_egress);
+        writer.u8(match network.host_loopback {
+            CapturedHostLoopback::Deny => 0,
+            CapturedHostLoopback::Outbound => 1,
+        });
         writer.list(&network.allow, |writer, rule| writer.text(rule));
         writer.list(&network.deny, |writer, rule| writer.text(rule));
         writer.option(network.proxy.as_ref(), |writer, proxy| {
@@ -227,6 +231,15 @@ pub(in crate::host::snapshot) fn read(
     let network = reader.option("the captured network policy", |reader| {
         Ok(CapturedNetworkPolicy {
             allow_egress: reader.bool("the default egress policy")?,
+            host_loopback: match reader.u8("the captured host-loopback mode")? {
+                0 => CapturedHostLoopback::Deny,
+                1 => CapturedHostLoopback::Outbound,
+                _ => {
+                    return Err(CanonicalError::new(
+                        "the captured host-loopback mode is invalid",
+                    ));
+                }
+            },
             allow: reader.list(MAX_RULES, "the captured allow rules", |reader| {
                 Ok(reader
                     .text(MAX_RULE_LEN, "a captured allow rule")?

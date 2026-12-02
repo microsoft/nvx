@@ -621,6 +621,14 @@ tier and policy contribute to key identity; its generation, artifact ID and
 projection do not. Workload publication names use the random artifact ID,
 not the compatibility digest. No version bump or legacy decoder is added.
 
+The captured network record retains `CapturedHostLoopback::Deny` or
+`Outbound`. The latter is the CLI's default with `--net`: it permits
+guest-to-host-loopback egress without publishing guest listeners, and renders
+no `--host-loopback` option at capture or restore. Bidirectional `Allow`,
+ingress and forwards remain forbidden. The hook is bounded to 512 UTF-8 bytes
+before hex encoding, reserving about 1 KiB of the 2 KiB kernel command line
+for other tokens; OpenVMM's final rendered check may lower that limit.
+
 `DistroBindingRecord` and the plain `BindingSeal` fields make that lower
 authority usable without the `cli` feature. `DistroBindingRecord::check`
 checks only metadata of the image and its manifest, never reads or hashes
