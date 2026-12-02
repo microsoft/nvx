@@ -6211,6 +6211,127 @@ class WorkloadSnapshotScenarioTests(unittest.TestCase):
         )
 
 
+class WorkloadRootedSnapshotTests(unittest.TestCase):
+    def test_scenario_runs_only_the_rust_session_and_preserves_its_evidence(self):
+        for returncode in (0, 7):
+            with (
+                self.subTest(returncode=returncode),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary).resolve()
+                output = root / "results"
+                artifacts = managed_exec_tests.WorkloadArtifacts(
+                    root / "distro.erofs", str(uuid.UUID(int=1)), root / "scratch.ext4"
+                )
+                calls: list[tuple[list[str], dict[str, str]]] = []
+
+                def start(
+                    command: list[str],
+                    recorded: list[tuple[list[str], dict[str, str]]] = calls,
+                    status: int = returncode,
+                    **options: Any,
+                ) -> MagicMock:
+                    environment = cast(dict[str, str], options["env"])
+                    recorded.append((command, environment))
+                    inputs = json.loads(environment["NVX_WORKLOAD_ROOTED_SNAPSHOT"])
+                    vm_dir = Path(inputs["vm_dir"])
+                    vm_dir.mkdir()
+                    for name in (
+                        "openvmm.log",
+                        "outcome.json",
+                        "placement.txt",
+                        "guest.log",
+                    ):
+                        (vm_dir / name).write_bytes(name.encode())
+                    child = MagicMock()
+                    child.wait.return_value = status
+                    return child
+
+                with (
+                    patch.object(microvm_tests.shutil, "which", return_value="cargo"),
+                    patch.object(
+                        microvm_tests, "load_workload_artifacts", return_value=artifacts
+                    ),
+                    patch.object(microvm_tests.BuildConstants, "REPO_ROOT", root),
+                    patch.object(microvm_tests.subprocess, "Popen", side_effect=start),
+                    patch.object(
+                        microvm_tests, "end_openvmm_processes", return_value=()
+                    ),
+                    redirect_stdout(io.StringIO()),
+                ):
+                    if returncode:
+                        with self.assertRaisesRegex(
+                            RuntimeError, "failed with status 7"
+                        ):
+                            microvm_tests.run_workload_rooted_snapshot(
+                                root / "openvmm",
+                                root / "kernel",
+                                root / "initrd",
+                                "kvm",
+                                memory_mib=128,
+                                timeout=60,
+                                output_dir=output,
+                                cpu_profile="host",
+                            )
+                    else:
+                        microvm_tests.run_workload_rooted_snapshot(
+                            root / "openvmm",
+                            root / "kernel",
+                            root / "initrd",
+                            "kvm",
+                            memory_mib=128,
+                            timeout=60,
+                            output_dir=output,
+                            cpu_profile="host",
+                        )
+                [(command, environment)] = calls
+                self.assertEqual(
+                    command[-4:],
+                    [
+                        "--ignored",
+                        "--nocapture",
+                        "--exact",
+                        "host::session::tests::workload_rooted_snapshot::workload_rooted_snapshot",
+                    ],
+                )
+                inputs = json.loads(environment["NVX_WORKLOAD_ROOTED_SNAPSHOT"])
+                self.assertEqual(inputs["cpu_profile"], "host")
+                self.assertEqual(inputs["memory_mib"], 128)
+                self.assertTrue(Path(inputs["vm_dir"]).is_absolute())
+                self.assertFalse(Path(inputs["vm_dir"]).exists())
+                for name in (
+                    "openvmm.log",
+                    "outcome.json",
+                    "placement.txt",
+                    "guest.log",
+                ):
+                    self.assertEqual(
+                        (output / f"workload-rooted-{name}").read_bytes(), name.encode()
+                    )
+
+    def test_scenario_dispatches_with_host_profile_and_ubuntu_artifact_preflight(self):
+        name = "workload-rooted-snapshot"
+        self.assertIn(name, microvm_tests.PUBLIC_SANDBOX_SCENARIOS)
+        self.assertIn(name, microvm_tests.SANDBOX_CONTROL_SCENARIOS)
+        self.assertNotIn(name, microvm_tests.default_suite())
+        args = nvx.parse_args(
+            ["test-microvm", "--backend", "kvm", "--cpu-profile", "host"]
+        )
+        with patch.object(microvm_tests, "run_workload_rooted_snapshot") as run:
+            microvm_tests._run_scenarios(
+                MagicMock(),
+                args,
+                (name,),
+                descriptor=microvm_tests.guest_descriptor("alpine"),
+                executable=Path("openvmm"),
+                kernel=Path("kernel"),
+                initrd=Path("initrd"),
+                output_dir=Path("results"),
+            )
+        self.assertEqual(run.call_args.kwargs["cpu_profile"], "host")
+        self.assertEqual(run.call_count, 1)
+
+
 class MicrovmTests(unittest.TestCase):
     @staticmethod
     def _managed_report(backend: str = "kvm") -> dict[str, object]:

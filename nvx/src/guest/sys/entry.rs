@@ -119,6 +119,12 @@ pub(crate) const RUN: FileSystem = FileSystem {
     parameters: &[(c"source", c"tmpfs"), (c"mode", c"0755")],
     attributes: MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV,
 };
+/// The detached private workload freezer: never attached beneath the workload's root.
+pub(crate) const CGROUP2: FileSystem = FileSystem {
+    kind: c"cgroup2",
+    parameters: &[(c"source", c"nvx-workload")],
+    attributes: MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC,
+};
 
 /// The system calls that change credentials, which take 32-bit IDs on this architecture.
 #[cfg(not(any(target_arch = "x86", target_arch = "arm")))]

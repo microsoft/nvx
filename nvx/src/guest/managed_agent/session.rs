@@ -325,6 +325,13 @@ impl<'r> Session<'r> {
         self.capture.as_ref().and_then(Capture::shutdown_status)
     }
 
+    /// Prepares placement through PID 1's retained private freezer, when opted in.
+    pub(crate) fn prepare_child(&self) -> Result<Option<FileDescriptor>, Errno> {
+        self.capture
+            .as_ref()
+            .map_or(Ok(None), Capture::prepare_child)
+    }
+
     /// The status of the failed restored activation's class, which the PID-1 caller uses once
     /// the session has failed, or `None` without a restored activation that failed.
     pub(crate) fn activation_status(&mut self) -> Option<u8> {

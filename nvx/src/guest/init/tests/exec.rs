@@ -67,6 +67,7 @@ pub(super) fn request(script: &str) -> ExecRequest {
         input: true,
         search_path: None,
         physical_pwd: false,
+        cgroup: None,
     }
 }
 
@@ -187,6 +188,17 @@ fn launch_reports_are_nonblocking_until_complete_and_reject_truncation_or_entry_
             error: Errno::EACCES as i32
         })
     );
+    let (mut cgroup, writer) = report_pipe();
+    writer
+        .write_all(&[22u32.to_ne_bytes(), (Errno::EACCES as i32).to_ne_bytes()].concat())
+        .unwrap();
+    assert_eq!(
+        cgroup.read().unwrap().unwrap(),
+        Some(LaunchFailure {
+            stage: 22,
+            error: Errno::EACCES as i32,
+        })
+    );
     for bytes in [
         vec![1],
         [5u32.to_ne_bytes(), (Errno::EPERM as i32).to_ne_bytes()].concat(),
@@ -202,6 +214,35 @@ fn launch_reports_are_nonblocking_until_complete_and_reject_truncation_or_entry_
     let (mut report, writer) = report_pipe();
     drop(writer);
     assert_eq!(report.read().unwrap().unwrap(), None);
+}
+
+#[test]
+fn cgroup_stage_failure_never_execs_and_reaches_the_launch_report_reader() {
+    if isolate_process_test(
+        "NVX_INIT_CGROUP_FAILURE_TEST",
+        "guest::init::tests::exec::cgroup_stage_failure_never_execs_and_reaches_the_launch_report_reader",
+    ) {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let marker = directory.path().join("executed");
+    let control = tempfile::NamedTempFile::new().unwrap();
+    let mut values = request(&format!("touch '{}'", marker.display()));
+    values.cgroup = Some(FileDescriptor::from_owned(
+        std::fs::File::open(control.path()).unwrap().into(),
+    ));
+    let mut execution = Exec::start_simulated(values, None).unwrap();
+    let mut collected = Collected::default();
+    finish(&mut execution, &mut collected);
+    assert_eq!(
+        collected.launch,
+        Some(Some(LaunchFailure {
+            stage: 22,
+            error: Errno::EBADF as i32,
+        }))
+    );
+    assert_eq!(collected.status.unwrap().code(), Some(125));
+    assert!(!marker.exists());
 }
 
 /// This deliberately invalid pidfd makes every attempted kill fail without signaling anything.

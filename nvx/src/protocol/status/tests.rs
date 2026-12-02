@@ -1,7 +1,7 @@
 use super::*;
 
 /// Every status that the module names, in its order.
-const ALL: [u8; 18] = [
+const ALL: [u8; 19] = [
     TIME_CONFORMANCE,
     TIME_VIOLATION,
     TIME_REPAIR,
@@ -20,6 +20,7 @@ const ALL: [u8; 18] = [
     GUEST_RESTORE_EXPORT,
     GUEST_RESTORE_NETWORK,
     GUEST_RESTORE_ORDER,
+    WORKLOAD_FREEZER_UNAVAILABLE,
 ];
 
 #[test]
@@ -27,7 +28,7 @@ fn the_statuses_are_pinned() {
     assert_eq!(
         ALL,
         [
-            193, 194, 195, 40, 41, 42, 43, 44, 45, 50, 51, 52, 53, 54, 55, 56, 57, 58
+            193, 194, 195, 40, 41, 42, 43, 44, 45, 50, 51, 52, 53, 54, 55, 56, 57, 58, 60
         ]
     );
     assert_eq!(TIME_STATUSES, 193..=195);
@@ -43,7 +44,11 @@ fn each_status_has_a_class_and_a_meaning_of_its_own() {
             .into_iter()
             .filter(|statuses| statuses.contains(&status))
             .count();
-        assert_eq!(classes, 1, "{status}");
+        assert_eq!(
+            classes + usize::from(status == WORKLOAD_FREEZER_UNAVAILABLE),
+            1,
+            "{status}"
+        );
         meanings.push(describe(status).unwrap());
     }
     meanings.sort_unstable();

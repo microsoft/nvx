@@ -160,6 +160,42 @@ fn invalid_specs_are_refused_before_forking() {
     let mut spec = shell("exit 0");
     spec.physical_pwd = true;
     assert_eq!(PreparedChild::new(spec).err(), Some(Errno::EINVAL));
+
+    let mut spec = shell("exit 0");
+    spec.set_cgroup(descriptor());
+    assert_eq!(PreparedChild::new(spec).err(), Some(Errno::EINVAL));
+}
+
+#[test]
+fn workload_enters_cgroup_before_exec_and_the_control_fd_does_not_escape() {
+    let control = tempfile::NamedTempFile::new().unwrap();
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(control.path())
+        .unwrap();
+    let number = nix::fcntl::fcntl(&file, FcntlArg::F_DUPFD(200)).unwrap();
+    // SAFETY: fcntl created a new descriptor that has no other owner.
+    let cgroup = unsafe { FileDescriptor::from_raw(number) };
+    let parent = std::fs::read("/proc/self/cgroup").unwrap();
+    let mut spec = shell(&format!(
+        "test ! -e /proc/self/fd/{number} && test \"$(cat '{}')\" = 0",
+        control.path().display(),
+    ));
+    spec.set_workload(0, 0);
+    spec.simulate_credentials(None);
+    spec.set_cgroup(cgroup);
+    let prepared = PreparedChild::new(spec).unwrap();
+    assert_eq!(std::fs::read(control.path()).unwrap(), b"");
+    let Started {
+        process,
+        report: mut reader,
+    } = prepared.spawn().unwrap();
+    let mut report = Vec::new();
+    reader.read_to_end(&mut report).unwrap();
+    assert!(report.is_empty(), "{report:?}");
+    assert_eq!(sys::wait(process), Some(ChildStatus::Exited(0)));
+    assert_eq!(std::fs::read(control.path()).unwrap(), b"0\n");
+    assert_eq!(std::fs::read("/proc/self/cgroup").unwrap(), parent);
 }
 
 #[test]

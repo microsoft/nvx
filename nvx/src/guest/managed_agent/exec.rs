@@ -165,6 +165,10 @@ pub(crate) fn run(
                 super::diagnostics::error(system, "exec-launch", failure.raw_os_error());
                 return session.send_error(request_id, 125, LAUNCH_FAILED);
             }
+            LaunchKind::Cgroup => {
+                super::diagnostics::error(system, "exec-cgroup", failure.raw_os_error());
+                return session.send_error(request_id, 125, LAUNCH_FAILED);
+            }
             LaunchKind::Exec => {
                 let diagnostic = with_description(
                     b"nvx-managed-agent: cannot execute workload: ",
@@ -227,6 +231,7 @@ enum LaunchKind {
     WorkingDirectory,
     Exec,
     Credentials,
+    Cgroup,
     Other,
 }
 
@@ -239,6 +244,7 @@ impl LaunchFailure {
         match stage {
             18 => LaunchKind::WorkingDirectory,
             21 => LaunchKind::Exec,
+            22 => LaunchKind::Cgroup,
             13..=17 | 19 => LaunchKind::Credentials,
             _ => LaunchKind::Other,
         }
@@ -655,7 +661,7 @@ fn launch(
     config: &AgentConfig,
     execution: &GuestExecPayload,
 ) -> Result<Workload, LaunchError> {
-    let mut request = launch::direct_request(config, execution)?;
+    let mut request = launch::direct_request(config, execution, session.prepare_child()?)?;
     request.input = true;
     let workload = system.start_direct(request).map_err(LaunchError::Start)?;
     session.watch(workload.id());

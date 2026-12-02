@@ -63,6 +63,7 @@ use super::sys::{
 };
 
 mod boot;
+pub(crate) mod freezer;
 pub(crate) use boot::{RestoreHandoff, Restored};
 
 /// The process ID of the init process.
@@ -199,6 +200,7 @@ pub(crate) struct Capture {
     pub(crate) restored: Option<Restored>,
     /// A fatal capture disposition, whose status PID 1 must preserve.
     shutdown: Option<u8>,
+    freezer: Option<freezer::WorkloadFreezer>,
 }
 
 /// Preparation refused the request, or the acknowledged snapshot call returned.
@@ -221,14 +223,23 @@ pub(crate) enum CaptureStep {
 
 impl Capture {
     /// Retains init's helpers, without constructing any space.
-    fn new(helpers: Helpers, fresh: bool) -> Self {
+    fn new(helpers: Helpers, fresh: bool, freezer: Option<freezer::WorkloadFreezer>) -> Self {
         Self {
             helpers,
             fresh,
             pending: None,
             restored: None,
             shutdown: None,
+            freezer,
         }
+    }
+
+    /// Keeps the freezer in PID 1 and lends only a placement control to a workload child.
+    pub(crate) fn prepare_child(&self) -> Result<Option<FileDescriptor>, Errno> {
+        self.freezer
+            .as_ref()
+            .map(freezer::WorkloadFreezer::prepare_child)
+            .transpose()
     }
 
     /// Keeps one pending request and anchors its deadline before cleanup.
@@ -457,6 +468,8 @@ pub(crate) struct ExecRequest {
     pub(crate) search_path: Option<CString>,
     /// Whether the child records its physical working directory in `PWD`.
     pub(crate) physical_pwd: bool,
+    /// Pre-opened private workload placement control, or none for helpers and disabled boots.
+    pub(crate) cgroup: Option<FileDescriptor>,
 }
 
 impl ExecRequest {
@@ -494,7 +507,7 @@ impl LaunchReport {
         let code = u32::from_ne_bytes(self.bytes[..4].try_into().expect("four bytes"));
         let error = i32::from_ne_bytes(self.bytes[4..].try_into().expect("four bytes"));
         Some(
-            matches!(code, 1 | 4 | 13..=16 | 18..=21)
+            matches!(code, 1 | 4 | 13..=16 | 18..=22)
                 .then_some(Some(LaunchFailure { stage: code, error }))
                 .ok_or_else(|| Errno::EPROTO.into()),
         )
@@ -527,6 +540,9 @@ impl Exec {
         spec.set_environment(request.environment);
         spec.set_directory(request.directory);
         spec.set_workload(request.uid, request.gid);
+        if let Some(cgroup) = request.cgroup {
+            spec.set_cgroup(cgroup);
+        }
         if let Some(path) = request.search_path {
             spec.set_search_path(path);
         }
@@ -952,8 +968,12 @@ impl Runtime {
     }
 
     /// Hands the same helper registry to the shared loop's capture caller.
-    pub(crate) fn capture(&self, fresh: bool) -> Capture {
-        Capture::new(self.helpers, fresh)
+    pub(crate) fn capture(
+        &self,
+        fresh: bool,
+        freezer: Option<freezer::WorkloadFreezer>,
+    ) -> Capture {
+        Capture::new(self.helpers, fresh, freezer)
     }
 
     /// Hands terminal statuses to the active execution; a helper failure wins over shutdown.
@@ -1006,7 +1026,10 @@ fn serve_boot(runtime: &mut Runtime) -> Result<u8, String> {
             control.into_descriptor(),
         );
     }
-    let boot = boot::cold_boot(&command_line).map_err(|error| error.to_string())?;
+    let boot = match boot::cold_boot(&command_line) {
+        Ok(boot) => boot,
+        Err(error) => return cold_boot_failed(&mut runtime.system, error),
+    };
     // Keeps the switched root, with its runtime directory's lock and the descriptors of its view
     // and live shares, until the VM's service ends.
     let _root = boot.root;
@@ -1024,7 +1047,18 @@ fn serve_boot(runtime: &mut Runtime) -> Result<u8, String> {
             runtime,
             boot.control,
             (boot.table, boot.mapper, boot.export),
+            boot.freezer,
         )
+}
+
+fn cold_boot_failed(system: &mut impl System, error: crate::Error) -> Result<u8, String> {
+    match boot::cold_boot_status(&error) {
+        Some(status) => {
+            system.report(format!("NVX-INIT-ERROR: {error}\n").as_bytes());
+            Ok(status)
+        }
+        None => Err(error.to_string()),
+    }
 }
 
 /// Selects the rootless platform entry, or routes an opted-in workload tier to cold boot.

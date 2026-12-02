@@ -208,6 +208,13 @@ pub(crate) struct AppFrame<'a> {
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(all(feature = "guest", target_os = "linux", target_arch = "x86_64")),
+    allow(
+        dead_code,
+        reason = "the host constructs only a subset of the guest's capture modes"
+    )
+)]
 pub(crate) enum CaptureMode {
     /// Capture an idle, rootless platform boot without killing processes.
     PlatformIdle,

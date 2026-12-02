@@ -66,6 +66,7 @@ impl WorkloadSnapshotConfig {
         })
     }
 
+    /// Checks the paired opt-in and hook presence, and the decoded command's bounds.
     fn check(&self) -> Result<(), ProtocolError> {
         if self.enabled != self.hook.is_some() {
             return Err(violation(
@@ -85,6 +86,7 @@ impl WorkloadSnapshotConfig {
     }
 }
 
+/// Decodes the bounded canonical hex value without accepting a NUL or invalid UTF-8.
 fn decode_hook(value: &[u8]) -> Result<String, ProtocolError> {
     let malformed = || {
         violation(format!(

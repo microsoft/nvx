@@ -140,7 +140,14 @@ nvx-init's space keeps these rules:
   requires a generated machine-ID backing rather than the image's ID, and
   retains the decoded hostname and hook. A `workload-start` tier routes to
   cold boot only with root tokens and the opt-in. A Fresh platform capture
-  refuses either token; `instance-checkpoint` is unsupported.
+  refuses either token; `instance-checkpoint` is unsupported. Enabled boots
+  create a root-owned, mode-0700 subtree on a detached cgroup v2 mount:
+  no mount point or control is attached beneath the workload's root.
+  PID 1 retains its directory, freeze and events descriptors across the
+  switch. It verifies an empty subtree's freeze/thaw before admitting work;
+  failure prints `workload snapshots require a private cgroup v2 freezer`
+  and ends boot with `protocol::status::WORKLOAD_FREEZER_UNAVAILABLE`, 60.
+  Disabled boots mount and create no cgroup.
 - **The helpers.** Every helper runs, and every descriptor that later work
   needs is open, before the switch: the root holds neither the initramfs's
   programs nor the control device. nvx-init's early boot starts its helpers,
@@ -284,7 +291,13 @@ plain-process core:
 - **In the child**, which leads a process group of its own, with a pipe of
   the input that the host streams as its standard input, which nvx-init
   closes after the input's end, and pipes as its standard output and error,
-  the execution resets its priority, sets its credentials, changes to its
+  the execution first joins the opted-in workload subtree by writing `0`
+  to its pre-opened `cgroup.procs`, in the just-forked child, before closing
+  unrelated descriptors or executing anything. Placement failure reports
+  launch stage 22 and exits 125 without running the workload. The
+  placement descriptor closes before credentials change and before exec;
+  PID 1 and its helpers never join the subtree. The execution then resets
+  its priority, sets its credentials, changes to its
   working directory and execs. It resets its out-of-memory score adjustment
   and its nice value to 0, then drops its capability bounding set and takes
   the account's user and group IDs, with no supplementary groups, empty
@@ -307,9 +320,10 @@ plain-process core:
 This is priority, not limits. PID 1 and its helpers run with an out-of-memory
 score adjustment of -1000 and a nice value of -10, ahead of the executions'
 0, which each child restores before it drops its privileges, so that no
-workload keeps them. There are no cgroups, namespaces, per-execution roots or
-per-execution limits: the VM is the limit, and the one limit within it is the
-RAM upper's cap.
+workload keeps them. The optional private cgroup is a freezer scope, not a
+resource limit; descendants inherit it even if they leave the process group.
+There are no per-execution namespaces, roots or resource limits: the VM is
+the limit, and the one limit within it is the RAM upper's cap.
 
 ## Coordinate a capture
 
@@ -344,6 +358,20 @@ The capture payload stays one byte: `0` requests an idle platform capture,
 Other bytes and lengths are invalid. Workload capture is not yet admitted:
 both rooted and rootless sessions refuse mode `2` with `ENOTSUP`, without
 killing or quiescing anything.
+
+The private freezer primitive waits for a complete `cgroup.events` record
+with `frozen 1`, under a deadline. A failed freeze attempts a checked thaw
+with a separate bounded rollback budget. Thaw attempts its write even after
+the caller's deadline, but reopens admission only after `frozen 0` is
+confirmed before expiry. A failed thaw permanently closes admission and
+requires ending the VM. The rooted capture coordinator and restore repair
+that will use this primitive are not yet enabled.
+
+The `workload-rooted-snapshot` KVM scenario runs an ignored Rust host-session
+test through `DiskCapture::Live`. Its EXEC confirms the private subtree in
+`/proc/self/cgroup`, PID 1 outside it, and no exposed cgroup controls or
+inherited cgroup descriptors, then stops the VM. Capture and restore are the
+next extension of that test.
 
 An init captures before it mounts anything from the devices that a restore
 replaces: the `distro` image, the scratch and the host filesystem device, and

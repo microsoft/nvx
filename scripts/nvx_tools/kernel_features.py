@@ -433,11 +433,14 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
         name="sandbox-isolation",
         summary="The namespaces, cgroups, seccomp, and BPF of programs in a guest",
         rationale=(
-            "Since SL7.8b, SL7.8c, and SL6.11b (#1123) deleted the old layered "
-            "sandbox root, no NVX component creates a cgroup, or a namespace "
-            "other than a mount namespace: nvx-init and the managed agent run "
-            "their workloads in the namespaces that they run in, without "
-            "cgroups (doc/design/4.3-isolation-and-resource-model.md). Only "
+            "nvx-init's opted-in workload snapshots use a private cgroup v2 "
+            "freezer subtree, never exposed to workloads; without the opt-in "
+            "no cgroup is created. The v2 freezer needs CONFIG_CGROUPS, not "
+            "the legacy v1 CONFIG_CGROUP_FREEZER controller. nvx-init and the "
+            "managed agent run workloads in their own namespaces, with no "
+            "per-execution resource limits "
+            "(doc/design/4.3-isolation-and-resource-model.md). Other than "
+            "that freezer, only "
             "root programs in a guest, such as an nvx run shell, can use "
             "the PID and UTS namespaces, the memory, process-count, and block "
             "cgroups with their writeback, and the cgroup BPF programs that "
@@ -449,6 +452,7 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
             "other namespace and cgroup controller types stay off."
         ),
         consumers=(
+            "nvx-init's opt-in workload-snapshot freezer",
             "root programs in a guest, such as an nvx run shell",
             "generic sandbox workloads",
         ),

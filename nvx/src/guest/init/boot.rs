@@ -29,6 +29,7 @@ use crate::protocol::{self, ProtocolError, status};
 use crate::{Error, Result};
 
 mod account;
+use super::freezer::{FreezeFailure, WorkloadFreezer};
 
 /// The real switched root and the descriptors and account defaults its control caller inherits.
 pub(super) struct Layered {
@@ -42,11 +43,14 @@ pub(super) struct Layered {
     pub(super) export: Option<SourceRoot>,
     pub(super) view: View,
     pub(super) workload_snapshots: WorkloadSnapshotConfig,
+    pub(super) freezer: Option<WorkloadFreezer>,
 }
 
 /// Initializes every fixed input before the VM's only switch; MAPS uses the retained handles.
 pub(super) fn cold_boot(command_line: &[u8]) -> Result<Layered> {
     let tokens = Tokens::parse(command_line)?;
+    let freezer =
+        WorkloadFreezer::create(tokens.workload_snapshots.enabled).map_err(freezer_error)?;
     let mut root = root::assemble(&tokens.assembly).map_err(system_error)?;
     let export = match &tokens.filesystem {
         Filesystem::Export(export) => Some(
@@ -94,11 +98,21 @@ pub(super) fn cold_boot(command_line: &[u8]) -> Result<Layered> {
         export,
         view: tokens.view,
         workload_snapshots: tokens.workload_snapshots,
+        freezer,
     })
 }
 
 fn system_error(error: impl std::error::Error + Send + Sync + 'static) -> Error {
     Error::io(format!("failed to boot the layered root: {error}")).with_source(error)
+}
+
+pub(super) fn freezer_error(failure: FreezeFailure) -> Error {
+    classed(status::WORKLOAD_FREEZER_UNAVAILABLE)(
+        Error::unavailable(format!(
+            "workload snapshots require a private cgroup v2 freezer: {failure}"
+        ))
+        .with_source(failure),
+    )
 }
 
 /// The boot inputs after the existing root and view codecs have checked them.
@@ -598,6 +612,18 @@ impl std::error::Error for Classed {
 /// Returns a step's failure with its message, classed with `status`.
 fn classed(status: u8) -> impl FnOnce(Error) -> Error {
     move |error| Error::new(error.code(), error.message()).with_source(Classed { status, error })
+}
+
+/// Preserves a boot check's distinct status instead of collapsing it into PID 1's generic 125.
+pub(super) fn cold_boot_status(error: &Error) -> Option<u8> {
+    std::iter::successors(Some(error as &dyn std::error::Error), |error| {
+        error.source()
+    })
+    .find_map(|cause| {
+        cause
+            .downcast_ref::<Classed>()
+            .map(|classed| classed.status)
+    })
 }
 
 /// Closes prepared handles before tearing down a space whose setup failed.

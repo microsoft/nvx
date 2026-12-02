@@ -1,6 +1,6 @@
 use std::ffi::CString;
 
-use crate::guest::init::Runtime;
+use crate::guest::init::{self, Runtime};
 use crate::guest::mappings::{Mapper, MappingTable, SourceRoot};
 use crate::guest::sys::{self, Errno, FileDescriptor};
 use crate::protocol::{
@@ -49,10 +49,11 @@ impl AgentConfig {
         runtime: &mut Runtime,
         control: FileDescriptor,
         (table, mapper, export): (MappingTable, Mapper, Option<SourceRoot>),
+        freezer: Option<init::freezer::WorkloadFreezer>,
     ) -> Result<u8, String> {
         let mappings = HostMappings::layered(table, mapper, export)
             .map_err(|error| format!("invalid layered mappings: {}", error.desc()))?;
-        self.serve_init(runtime, control, mappings, false)
+        self.serve_init(runtime, control, mappings, false, freezer)
     }
 
     /// The Fresh loop has no root, mapper, account resolution or workload admission.
@@ -67,7 +68,7 @@ impl AgentConfig {
             home: c"".to_owned(),
             restored_proxy: None,
         };
-        config.serve_init(runtime, control, HostMappings::default(), true)
+        config.serve_init(runtime, control, HostMappings::default(), true, None)
     }
 
     /// Borrows the one init runtime for either boot entry and returns its actual exit status: a
@@ -79,8 +80,9 @@ impl AgentConfig {
         control: FileDescriptor,
         mut mappings: HostMappings,
         fresh: bool,
+        freezer: Option<init::freezer::WorkloadFreezer>,
     ) -> Result<u8, String> {
-        let capture = runtime.capture(fresh);
+        let capture = runtime.capture(fresh, freezer);
         let mut system = RealSystem::new(Paths::default());
         let mut session = Session::with_runtime(control, runtime)?.with_capture(capture);
         run(&mut system, &mut session, self, &mut mappings)

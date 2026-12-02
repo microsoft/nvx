@@ -988,6 +988,7 @@ const nvx::protocol::status::TIME_CONFORMANCE
 const nvx::protocol::status::TIME_REPAIR
 const nvx::protocol::status::TIME_STATUSES
 const nvx::protocol::status::TIME_VIOLATION
+const nvx::protocol::status::WORKLOAD_FREEZER_UNAVAILABLE
 fn nvx::protocol::status::describe
 mod nvx::protocol::view
 const nvx::protocol::view::HOSTNAME_TOKEN

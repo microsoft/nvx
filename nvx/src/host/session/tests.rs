@@ -11,6 +11,8 @@ use crate::protocol::{
 
 #[cfg(any(target_os = "linux", windows))]
 mod managed_lifecycle;
+#[cfg(any(target_os = "linux", windows))]
+mod workload_rooted_snapshot;
 
 const INSTANCE: [u8; 16] = [7; 16];
 

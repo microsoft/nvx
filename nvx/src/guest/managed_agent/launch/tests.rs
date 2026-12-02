@@ -27,7 +27,7 @@ fn execution() -> GuestExecPayload {
 
 /// Prepares the direct agent's plain-process child without starting it.
 fn prepare_direct(config: &AgentConfig, execution: &GuestExecPayload) -> ExecRequest {
-    direct_request(config, execution).unwrap()
+    direct_request(config, execution, None).unwrap()
 }
 
 fn strings(strings: &[CString]) -> Vec<&[u8]> {
@@ -122,7 +122,7 @@ fn restored_proxy_defaults_replace_template_values_before_exec_overrides() {
     }
     let mut config = config();
     config.restored_proxy = Some(Some("http://restore.example:3128".to_owned()));
-    let plan = direct_request(&config, &execution()).unwrap();
+    let plan = direct_request(&config, &execution(), None).unwrap();
     for name in names {
         let expected = format!("{name}=http://restore.example:3128");
         assert!(strings(&plan.environment).contains(&expected.as_bytes()));
@@ -136,14 +136,14 @@ fn restored_proxy_defaults_replace_template_values_before_exec_overrides() {
         inherit_default_env: true,
         ..execution()
     };
-    let plan = direct_request(&config, &layered).unwrap();
+    let plan = direct_request(&config, &layered, None).unwrap();
     assert!(strings(&plan.environment).contains(&b"HTTP_PROXY=http://exec.example:2".as_slice()));
     assert!(
         strings(&plan.environment).contains(&b"http_proxy=http://restore.example:3128".as_slice())
     );
 
     config.restored_proxy = Some(None);
-    let plan = direct_request(&config, &execution()).unwrap();
+    let plan = direct_request(&config, &execution(), None).unwrap();
     for name in names {
         let prefix = format!("{name}=");
         assert!(
@@ -154,7 +154,7 @@ fn restored_proxy_defaults_replace_template_values_before_exec_overrides() {
     }
     assert!(strings(&plan.environment).contains(&b"HOME=/home/workload".as_slice()));
     config.restored_proxy = None;
-    let plan = direct_request(&config, &execution()).unwrap();
+    let plan = direct_request(&config, &execution(), None).unwrap();
     for name in names {
         let expected = format!("{name}=http://template.example:8080");
         assert!(strings(&plan.environment).contains(&expected.as_bytes()));
@@ -195,7 +195,7 @@ fn privileged_direct_launch_hardens_credentials_and_resets_priority() {
         cwd: None,
         ..execution()
     };
-    let mut workload = Exec::start(direct_request(&config, &execution).unwrap()).unwrap();
+    let mut workload = Exec::start(direct_request(&config, &execution, None).unwrap()).unwrap();
     let mut output = Vec::new();
     let mut errors = Vec::new();
     let mut buffer = [0; 4096];

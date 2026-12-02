@@ -2,7 +2,7 @@ use std::ffi::{CStr, CString};
 
 use crate::guest::init::ExecRequest;
 use crate::guest::parse::parse_decimal;
-use crate::guest::sys::{Errno, c_string};
+use crate::guest::sys::{Errno, FileDescriptor, c_string};
 use crate::protocol::GuestExecPayload;
 use crate::protocol::workload::WORKLOAD_IDS;
 
@@ -18,6 +18,7 @@ use super::environment;
 pub(crate) fn direct_request(
     config: &AgentConfig,
     execution: &GuestExecPayload,
+    cgroup: Option<FileDescriptor>,
 ) -> Result<ExecRequest, Errno> {
     let directory = working_directory(execution)?;
     let (environment, physical_pwd) = workload_environment(config, execution, &directory)?;
@@ -38,6 +39,7 @@ pub(crate) fn direct_request(
         input: false,
         search_path: None,
         physical_pwd,
+        cgroup,
     })
 }
 

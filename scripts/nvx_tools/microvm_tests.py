@@ -190,6 +190,7 @@ MICROVM_TEST_SCENARIOS = (
     "virtio-net",
     "vm-lifecycle",
     "workload-identity",
+    "workload-rooted-snapshot",
 )
 UBUNTU_UNSUPPORTED_SCENARIOS = frozenset(("console-snapshot",))
 SANDBOX_CONTROL_SCENARIOS = frozenset(
@@ -214,6 +215,7 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "untiered-network-policy",
         "virtio-features",
         "vm-lifecycle",
+        "workload-rooted-snapshot",
     )
 )
 # The public scenarios and raw OCI upper snapshots read the Ubuntu distro
@@ -233,6 +235,7 @@ PUBLIC_SANDBOX_SCENARIOS = frozenset(
         "snapshot-tiers",
         "untiered-network-policy",
         "vm-lifecycle",
+        "workload-rooted-snapshot",
     )
 )
 # The same-host restore cases also run on the CI debug kernel (doc/ci.md),
@@ -1764,6 +1767,93 @@ def run_managed_lifecycle(
 # `nvx`: nvx/tests/vm_lifecycle.rs.
 VM_LIFECYCLE_TEST = "vm_lifecycle"
 VM_LIFECYCLE_EVIDENCE_PREFIX = "vm-lifecycle-"
+
+WORKLOAD_ROOTED_SNAPSHOT_TEST = (
+    "host::session::tests::workload_rooted_snapshot::workload_rooted_snapshot"
+)
+
+
+def run_workload_rooted_snapshot(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
+) -> None:
+    """Prove opted-in private cgroup placement through a Rust live-capture session."""
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        raise ScriptError("workload-rooted-snapshot requires Cargo on PATH")
+    artifacts = load_workload_artifacts()
+    output_dir = output_dir.resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    build = BuildConstants.REPO_ROOT / "build"
+    build.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="wr-", dir=build) as temporary:
+        root = Path(temporary).resolve()
+        vm_dir = root / "vm"
+        inputs = {
+            "backend": backend,
+            "openvmm": os.fspath(executable.resolve()),
+            "kernel": os.fspath(kernel.resolve()),
+            "initramfs": os.fspath(initrd.resolve()),
+            "image": os.fspath(artifacts.distro.resolve()),
+            "image_uuid": artifacts.layer_uuid,
+            "vm_dir": os.fspath(vm_dir),
+            "cpu_profile": cpu_profile,
+            "memory_mib": memory_mib,
+            "timeout_seconds": timeout,
+        }
+        command = [
+            cargo,
+            "test",
+            "--manifest-path",
+            os.fspath(nvx_cli.DIRECTORY / "Cargo.toml"),
+            "--locked",
+            "--features",
+            "cli",
+            "--lib",
+            "--",
+            "--ignored",
+            "--nocapture",
+            "--exact",
+            WORKLOAD_ROOTED_SNAPSHOT_TEST,
+        ]
+        log_path = output_dir / "workload-rooted-snapshot.log"
+        print(f">> {shlex.join(command)} (log {log_path})", flush=True)
+        try:
+            with log_path.open("wb") as log:
+                process = subprocess.Popen(
+                    command,
+                    cwd=BuildConstants.REPO_ROOT,
+                    env=dict(
+                        os.environ, NVX_WORKLOAD_ROOTED_SNAPSHOT=json.dumps(inputs)
+                    ),
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                )
+                try:
+                    returncode = process.wait()
+                except BaseException:
+                    terminate_process_tree(process, process_group=False)
+                    raise
+        finally:
+            for name in (LOG, OUTCOME, "placement.txt", "guest.log"):
+                source = vm_dir / name
+                if source.is_file():
+                    shutil.copyfile(source, output_dir / f"workload-rooted-{name}")
+            survivors = end_openvmm_processes(root.name, timeout)
+        if returncode != 0:
+            raise RuntimeError(
+                f"the workload rooted session test failed with status {returncode}; "
+                f"see {log_path}"
+            )
+        if survivors:
+            raise RuntimeError(f"OpenVMM processes {list(survivors)} outlived the test")
 
 
 def end_openvmm_processes(marker: str, timeout: float) -> tuple[int, ...]:
@@ -13629,6 +13719,21 @@ def _run_scenarios(
             args.backend,
             timeout=args.timeout,
             output_dir=output_dir,
+        )
+    if "workload-rooted-snapshot" in scenarios:
+        report.start(
+            "workload-rooted-snapshot",
+            f"Running private workload cgroup placement on OpenVMM/{args.backend}",
+        )
+        run_workload_rooted_snapshot(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+            **launch_options,
         )
     if "managed-lifecycle" in scenarios:
         report.start(

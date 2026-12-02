@@ -103,7 +103,7 @@ changes only when the module's purpose does.
 | [`nvx::protocol::restore_ready`](#nvxprotocolrestore_ready) | The exact parser of OpenVMM's restore-ready event, including its terminating newline |
 | [`nvx::protocol::root`](#nvxprotocolroot) | The boot tokens that tell the guest which image its layered root assembles, where the root keeps its upper, and how the guest assembles them |
 | [`nvx::protocol::share`](#nvxprotocolshare) | The guest targets that a sandbox's live shares may not take, which the host and the guest both refuse |
-| [`nvx::protocol::status`](#nvxprotocolstatus) | The exit statuses with which a clone's guest ends its VM once it fails fast, and what each means |
+| [`nvx::protocol::status`](#nvxprotocolstatus) | The exit statuses of failed clone repair, guest restore and workload-freezer boot checks, and what each means |
 | [`nvx::protocol::view`](#nvxprotocolview) | The `View`, hostname and machine-ID mode that cold boots and restores share, with a cold boot's renderer and strict parser of their tokens |
 | [`nvx::protocol::workload_snapshot`](#nvxprotocolworkload_snapshot) | The workload-snapshot opt-in and bounded hex-encoded repair hook, with one host and guest codec |
 | [`nvx::guest_restore`](#nvxguest_restore) | The guest-restore record of a layered root, which a clone reads in place of its captured configuration, and what Ready reports |
@@ -267,7 +267,11 @@ each: the time ABI's own, `TIME_CONFORMANCE`, 193, `TIME_VIOLATION`, 194, and
 clone's repair's failures, `REPAIR_RESTORE` to `REPAIR_FINISH`, 40 to 45, which
 `nvx::guest::restore::RepairError::status` selects; and one reserved for each
 class of a clone's guest restore's failures, `GUEST_RESTORE_DEADLINE` to
-`GUEST_RESTORE_ORDER`, 50 to 58.
+`GUEST_RESTORE_ORDER`, 50 to 58. An opted-in cold boot whose private cgroup v2
+freezer is unavailable ends with `WORKLOAD_FREEZER_UNAVAILABLE`, 60,
+before any workload starts. The guest names the private freezer in its
+diagnostic; a host maps this distinct status to
+`workload snapshots require an available guest cgroup v2 freezer`.
 
 `describe` tells what a status means.
 

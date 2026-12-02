@@ -3,6 +3,24 @@ use std::cell::{Cell, RefCell};
 use super::*;
 use crate::guest::snapshot::{CaptureCause, CaptureStage, Disposition};
 
+#[test]
+fn unavailable_freezer_boot_keeps_its_distinct_exit_status_and_diagnostic() {
+    let error = boot::freezer_error(freezer::FreezeFailure::from(Errno::ENODEV));
+    let mut system = Fake::default();
+    let result = cold_boot_failed(&mut system, error);
+    finish(&mut system, result);
+    let [Call::Report(line), Call::ShutDown(status)] = system.calls.as_slice() else {
+        panic!("a failed freezer check reports and stops without admitting work");
+    };
+    assert!(
+        line.starts_with("NVX-INIT-ERROR: workload snapshots require a private cgroup v2 freezer")
+    );
+    assert_eq!(
+        *status,
+        crate::protocol::status::WORKLOAD_FREEZER_UNAVAILABLE
+    );
+}
+
 impl Capture {
     /// Supplies only a helper registry; no unit check can sweep the host through this fixture.
     pub(crate) fn fixture(fresh: bool) -> Self {
@@ -12,6 +30,7 @@ impl Capture {
                 announcer: Some(pid(43)),
             },
             fresh,
+            None,
         )
     }
 

@@ -15,6 +15,8 @@
 //!   the host's session, the restore packet's record and the resources that it expects, the
 //!   activation of the root, of the workload, of the host export, and of the network settings,
 //!   and the guest's own order.
+//! - [`WORKLOAD_FREEZER_UNAVAILABLE`], 60: an opted-in cold boot could not establish its private
+//!   cgroup v2 freezer before admitting workloads.
 //!
 //! The guest ends the VM with a status after a diagnostic that names the failure, such as a
 //! violation event of the time ABI, or an error line. A status alone does not tell the cause, nor
@@ -80,6 +82,9 @@ pub const GUEST_RESTORE_NETWORK: u8 = 57;
 /// The guest's own order misused the guest restore: it took a record twice, completed a guest
 /// restore that did not run, or started the sandbox before the clone was ready.
 pub const GUEST_RESTORE_ORDER: u8 = 58;
+/// An opted-in workload boot could not create and validate its private cgroup v2 freezer.
+/// The first start must report this as an unavailable guest freezer and leave no runtime record.
+pub const WORKLOAD_FREEZER_UNAVAILABLE: u8 = 60;
 
 /// The time ABI's statuses, from [`TIME_CONFORMANCE`] to [`TIME_REPAIR`].
 pub const TIME_STATUSES: RangeInclusive<u8> = TIME_CONFORMANCE..=TIME_REPAIR;
@@ -112,6 +117,9 @@ pub fn describe(status: u8) -> Option<&'static str> {
         GUEST_RESTORE_EXPORT => "a clone's host export cannot be mounted",
         GUEST_RESTORE_NETWORK => "a clone's network settings cannot be applied",
         GUEST_RESTORE_ORDER => "a guest's order misused a clone's activation",
+        WORKLOAD_FREEZER_UNAVAILABLE => {
+            "workload snapshots require an available guest cgroup v2 freezer"
+        }
         _ => return None,
     })
 }

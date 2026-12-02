@@ -1986,6 +1986,15 @@ lines that begin in its last 4 KiB, from its last line that begins with
 vmm-failure status 1; OpenVMM's log ends with: fatal error: failed to launch vm
 worker\n\nCaused by:\n ...`, with its line breaks and other control characters
 escaped, so that the error stays one line.
+
+The guest reserves `guest-exit status 60`,
+`nvx::protocol::status::WORKLOAD_FREEZER_UNAVAILABLE`, for an opted-in
+workload-snapshot boot that cannot establish its private cgroup v2 freezer.
+It prints `workload snapshots require a private cgroup v2 freezer` and
+starts no workload. This is separate from the generic boot failure status;
+the workload-snapshot start path must map it to
+`workload snapshots require an available guest cgroup v2 freezer`.
+
 OpenVMM writes the report to a file of its own in the state directory,
 `.tmp` and six ASCII letters or digits, before it publishes it: NVX removes
 such a file, which an OpenVMM that is terminated while it writes the report

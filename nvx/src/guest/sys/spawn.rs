@@ -65,6 +65,8 @@ const SIGNALS: c_int = 64;
 pub(crate) enum LaunchStage {
     /// The child makes itself the leader of a new process group.
     ProcessGroup,
+    /// The workload joins its private cgroup before any descriptor or credential is dropped.
+    Cgroup,
     /// The child places its standard streams. A workload's child first closes every descriptor
     /// that it does not use.
     Descriptors,
@@ -89,13 +91,13 @@ pub(crate) enum LaunchStage {
 }
 
 impl LaunchStage {
-    /// Returns the stage's number: from 1, for [`ProcessGroup`](Self::ProcessGroup), to 21, for
-    /// [`Exec`](Self::Exec), in the order of the stages, with gaps where stages left. A stage
-    /// that NVX adds takes 22, then 23, and so on, wherever it comes in the order, and no stage
+    /// Returns the stage's stable number, with gaps where stages left. A stage
+    /// that NVX adds takes 23, then 24, and so on, wherever it comes in the order, and no stage
     /// is numbered 0.
     pub(crate) const fn code(self) -> u32 {
         match self {
             Self::ProcessGroup => 1,
+            Self::Cgroup => 22,
             Self::Descriptors => 4,
             Self::Bounding => 13,
             Self::Identity => 14,
@@ -134,6 +136,8 @@ pub(crate) struct ChildSpec {
     reset_signals: bool,
     /// The identity of an init workload, without an entry or per-execution containment.
     workload: Option<(u32, u32)>,
+    /// Optional pre-opened placement control, used only in the just-forked workload child.
+    cgroup: Option<FileDescriptor>,
     /// Test-only outcome of the credential system calls, which the child then skips:
     /// `Some(None)` succeeds, and `Some(Some(error))` fails the first one with `error`.
     #[cfg(test)]
@@ -155,6 +159,7 @@ impl ChildSpec {
             process_group: false,
             reset_signals: false,
             workload: None,
+            cgroup: None,
             #[cfg(test)]
             simulated_credentials: None,
         }
@@ -191,6 +196,11 @@ impl ChildSpec {
         self.workload = Some((uid, gid));
         self.process_group = true;
         self.reset_signals = true;
+    }
+
+    /// Places a workload in this private cgroup before descriptors close or credentials change.
+    pub(crate) fn set_cgroup(&mut self, control: FileDescriptor) {
+        self.cgroup = Some(control);
     }
 }
 
@@ -286,6 +296,8 @@ pub(crate) struct PreparedChild {
     reset_signals: bool,
     /// The identity of an init workload, whose priority is reset before it takes it.
     workload: Option<(u32, u32)>,
+    /// Placement control, closed by descriptor placement immediately after the child joins.
+    cgroup: Option<FileDescriptor>,
     /// Reader of the launch report, which the caller receives.
     report_reader: FileDescriptor,
     /// Writer of the launch report, which only the child keeps.
@@ -323,6 +335,7 @@ impl PreparedChild {
                 .as_ref()
                 .is_some_and(|directory| directory.as_bytes().first() != Some(&b'/'))
             || (spec.physical_pwd && spec.environment.is_none())
+            || (spec.cgroup.is_some() && spec.workload.is_none())
         {
             return Err(Errno::EINVAL);
         }
@@ -334,6 +347,7 @@ impl PreparedChild {
         ];
         let (report_reader, report_writer) = super::create_pipe()?;
         let report_writer = above_standard_streams(report_writer)?;
+        let cgroup = spec.cgroup.map(above_standard_streams).transpose()?;
         let mut environment = spec.environment;
         let physical_pwd = match (&mut environment, spec.physical_pwd) {
             (Some(environment), true) => Some(PhysicalPwd::new(environment)),
@@ -355,6 +369,7 @@ impl PreparedChild {
             process_group: spec.process_group,
             reset_signals: spec.reset_signals,
             workload: spec.workload,
+            cgroup,
             report_reader,
             report_writer,
             used,
@@ -468,6 +483,12 @@ impl PreparedChild {
         {
             // SAFETY: the caller establishes that this is the post-fork child.
             unsafe { fail(report, LaunchStage::ProcessGroup, error) }
+        }
+        if let Some(cgroup) = &self.cgroup
+            && let Err(error) = cgroup.write_all(b"0\n")
+        {
+            // SAFETY: this is the just-forked child, before descriptor placement and exec.
+            unsafe { fail(report, LaunchStage::Cgroup, error) }
         }
         if let Err(error) = self.place_descriptors() {
             // SAFETY: as above.
