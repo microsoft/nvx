@@ -19,21 +19,17 @@ use crate::protocol::view::{self, MachineIdMode};
 use crate::uuid::Uuid;
 use crate::{Error, Result};
 
-use super::{
-    RestorePolicy, ScratchRestoreMode, SnapshotDisks, SnapshotManifest, SnapshotTier,
-    StorageGenerationId,
-};
+use super::snapshot::{RestorePolicy, ScratchRestoreMode, SnapshotTier, StorageGenerationId};
 
-pub(super) mod codec;
 #[cfg(test)]
 mod tests;
 
 /// Longest persisted resolved lower path, in UTF-8 bytes.
-pub(super) const MAX_PATH_LEN: usize = 4096;
+pub(in crate::host) const MAX_PATH_LEN: usize = 4096;
 /// Longest runtime hook, before hexadecimal kernel-token encoding.
 pub const MAX_WORKLOAD_HOOK_LEN: usize = 1024;
 /// Longest canonical native egress rule.
-pub(super) const MAX_RULE_LEN: usize = 128;
+pub(in crate::host) const MAX_RULE_LEN: usize = 128;
 
 /// A random artifact identity, not a content digest or storage generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -330,7 +326,7 @@ pub struct WorkloadRoot {
 
 impl WorkloadRoot {
     /// Builds the root-token contract using the checked lower's identity.
-    pub(super) fn layout(&self, lower: &DistroBindingRecord) -> Result<RootLayout> {
+    pub(in crate::host) fn layout(&self, lower: &DistroBindingRecord) -> Result<RootLayout> {
         let (upper, journal, max_memory_percent) = match self.upper {
             WorkloadUpper::Ram { max_memory_percent } => {
                 (RootUpper::Ram, None, Some(max_memory_percent))
@@ -498,32 +494,4 @@ pub struct WorkloadSnapshot {
     pub artifact_id: WorkloadArtifactId,
     /// The captured workload's authoritative configuration.
     pub projection: WorkloadProjection,
-}
-
-impl WorkloadSnapshot {
-    /// Compares every manifest-owned workload field, without scanning any artifact.
-    pub(super) fn check_manifest(&self, manifest: &SnapshotManifest) -> Result<()> {
-        let mode = match (self.projection.root.upper, manifest.disks()) {
-            (WorkloadUpper::Ram { .. }, SnapshotDisks::RamUpper { .. }) => true,
-            (
-                WorkloadUpper::Scratch { restore_mode, .. },
-                SnapshotDisks::Paired {
-                    restore_mode: captured,
-                    ..
-                },
-            ) => restore_mode == captured,
-            _ => false,
-        };
-        if self.tier != manifest.tier()
-            || self.restore_policy != manifest.restore_policy()
-            || Some(self.generation_id) != manifest.disks().generation()
-            || !mode
-            || self.projection.network.is_some() != manifest.machine.nic.is_some()
-            || self.projection.lower.image.length != manifest.disks().distro().length
-        {
-            return Err(Error::io("the workload key differs from its manifest"));
-        }
-        self.projection
-            .check_command_line(&manifest.machine.command_line)
-    }
 }

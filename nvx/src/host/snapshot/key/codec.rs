@@ -4,6 +4,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use super::workload as workload_codec;
 use crate::host::process::BootId;
 use crate::host::runtime::{
     ArtifactIdentity, CompatibilityIdentity, Hypervisor, MAX_IDENTITY_LEN, RuntimeIdentity,
@@ -16,7 +17,6 @@ use crate::host::snapshot::manifest::{
     MAX_PROCESSORS, MAX_TEXT_LEN, Machine, Memory, MemoryRange, Nic, PolicyIdentity, Rates,
     TimeContract, Topology,
 };
-use crate::host::snapshot::workload::codec as workload_codec;
 use crate::host::snapshot::{SnapshotTier, WorkloadSnapshot};
 
 /// Writes the runtime identity `runtime`: its artifacts, then its compatibility.

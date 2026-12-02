@@ -100,7 +100,7 @@ pub struct SealTime {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileSeal {
-    /// [`SEAL_VERSION`].
+    /// The metadata seal format, currently 1.
     pub version: u32,
     /// The host that took the seal.
     pub scheme: SealScheme,
@@ -138,11 +138,13 @@ impl FileSeal {
     }
 
     /// Returns the device, or on Windows the volume serial number.
+    #[cfg(any(feature = "cli", windows))]
     pub(crate) fn device(&self) -> u64 {
         self.device
     }
 
     /// Returns the inode, or on Windows the file ID.
+    #[cfg(any(feature = "cli", windows))]
     pub(crate) fn file_id(&self) -> u128 {
         self.file_id.0
     }

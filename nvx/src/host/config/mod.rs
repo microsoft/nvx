@@ -11,19 +11,21 @@ mod command_line;
 mod disk_path;
 mod identity;
 mod invariants;
+pub(in crate::host) mod snapshot;
+pub(in crate::host) mod workload;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use self::snapshot::StorageGenerationId;
+use self::workload::{
+    CapturedNetworkPolicy, WorkloadArtifactId, WorkloadProjection, WorkloadUpper,
+};
 use super::filesystem::{ExportPlan, ReservedTargets};
 use super::network::{self, NetworkPolicy};
 use super::runtime::{GuestPowerAction, Hypervisor, Runtime};
 use crate::error::{Error, Result};
-use crate::host::snapshot::{
-    CapturedNetworkPolicy, StorageGenerationId, WorkloadArtifactId, WorkloadProjection,
-    WorkloadUpper,
-};
 use crate::net::Ipv4Cidr;
 use crate::protocol::cmdline::{self, Parameter};
 use crate::protocol::maps::HostMap;
@@ -244,7 +246,7 @@ impl NetworkConfig {
 pub struct Boot {
     /// The caller's own kernel command-line tokens, to which NVX adds those of what it lowers.
     /// The root's tokens, `nvx_hostname`, `nvx_machine_id`, `nvx_maps` and `virtfs_*` are reserved,
-    /// and so, outside a capture, are those that OpenVMM's machine profile owns and supplies
+    /// and so, outside a fresh platform capture, are those that OpenVMM's machine profile owns and supplies
     /// itself: `earlycon`, `console`, `virtio_mmio.device`, `nr_cpus`, the NIC's `virtnet_ip`,
     /// `virtnet_mask`, `virtnet_gw`, `virtnet_dns`, `virtnet_ip6`, `virtnet_gw6` and
     /// `virtnet_ingress`, `nvx_snapshot_tier`, `nvx_workload_uid`, `nvx_workload_gid`,
@@ -253,12 +255,14 @@ pub struct Boot {
     /// `lapic_timer_hz`, with or without a value, whose names match with dashes and underscores
     /// alike. Every other token, including `nvx_entrypoint`, `nvx_arg` and `nvx_share`, is
     /// caller-owned.
-    /// A capture permits only OpenVMM's platform allowlist, which admits the kernel tuning
+    /// A fresh capture permits only OpenVMM's platform allowlist, which admits the kernel tuning
     /// parameters `mitigations=off`, `mitigations=auto`, `mitigations=auto,nosmt`,
     /// `no_timer_check`, `quiet`, and `loglevel=0` to `loglevel=7`, each parameter at most once,
     /// and refuses caller tokens whose tier, processor, console, device or network settings the
     /// builder supplies. It requires exactly one `nvx_sandbox=1` token, as the guest's init splits
     /// the command line.
+    /// A live capture retains root, view and managed caller tokens, while the profile-owned
+    /// tokens and clock parameters remain forbidden.
     pub command_line: String,
     /// Must be `None`: OpenVMM reserves a memory capacity only for a capture, so a capture's
     /// capacity is [`CaptureConfig::memory`]'s, and a cold boot without a capture reserves none.
@@ -391,8 +395,10 @@ impl VmConfig {
     /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when
     /// [`check`](Self::check) refuses the configuration or when it has no [`Boot`]. A restore
     /// receives its view through its guest-restore record, not a kernel command line.
-    /// A capture renders only accepted platform tokens and its boot-online processor count;
+    /// A fresh capture renders only accepted platform tokens and its boot-online processor count;
     /// OpenVMM adds the single tier token from the capture's `--snapshot-tier platform` option.
+    /// A live capture retains the layered root, view and managed tokens, and OpenVMM adds
+    /// `nvx_snapshot_tier=workload-start`.
     pub fn kernel_command_line(&self) -> Result<String> {
         self.check()?;
         let boot = self
@@ -757,7 +763,7 @@ impl VmConfig {
     /// cold boot. A blockless root has none.
     ///
     /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported).
-    pub(in crate::host) fn check_block_paths(&self, restore: bool) -> Result<()> {
+    pub(in crate::host) fn check_block_paths(&self, snapshot_capable: bool) -> Result<()> {
         let RootConfig::Layered(root) = &self.root else {
             return Ok(());
         };
@@ -776,7 +782,7 @@ impl VmConfig {
             }
             let shown = path.display().to_string();
             reject_disk_path(path, &shown)?;
-            reject_container_backend(path, &shown, writable || restore, true)?;
+            reject_container_backend(path, &shown, writable || snapshot_capable, true)?;
         }
         Ok(())
     }
@@ -796,7 +802,10 @@ impl VmConfig {
                 .to_string()
                 .into(),
         ];
-        self.check_block_paths(restore)?;
+        self.check_block_paths(
+            restore
+                || capture.is_some_and(|capture| matches!(capture.disks, DiskCapture::Live { .. })),
+        )?;
         if let RootConfig::Layered(root) = &self.root {
             let mut image = OsString::from("distro:file:");
             image.push(&root.image);
@@ -850,7 +859,7 @@ impl VmConfig {
     /// [`ExportPlan::check`] refuses for the root, whose error is the source; a boot's capture
     /// that [`CaptureConfig::check`] refuses; a boot memory capacity, which only a capture
     /// reserves; caller boot tokens that collide with the root's,
-    /// the view's, `nvx_maps`, or any `virtfs_*` name; and, outside a capture, a caller boot token
+    /// the view's, `nvx_maps`, or any `virtfs_*` name; and, outside a fresh capture, a caller boot token
     /// that OpenVMM's machine profile owns, which [`Boot::command_line`] lists, and which OpenVMM
     /// would refuse at every launch, and then a caller's clock parameter that OpenVMM's time ABI
     /// refuses at every cold boot, `tsc_early_khz` or `lapic_timer_hz`.
@@ -1106,7 +1115,7 @@ impl LayeredRoot {
 }
 
 impl CaptureConfig {
-    /// The capacity and platform tier shared by capture argument checks and rendering.
+    /// The capacity, tier and optional generation shared by capture checks and rendering.
     fn openvmm_arguments(&self) -> Vec<OsString> {
         let mut arguments = vec![
             "--memory-capacity".into(),
@@ -1142,6 +1151,8 @@ impl CaptureConfig {
     /// at boot or a processor capacity other than 1, 2, 4, or 8, more processors online at boot
     /// than the capacity, no memory at boot, a memory capacity below the memory at boot or not a
     /// multiple of 128 MiB, and a disk whose geometry is invalid.
+    /// Live resources equal their capacities, and their upper and original policy must match
+    /// their checked workload projection.
     pub fn check(&self) -> Result<()> {
         let Capacity { boot, capacity } = self.processors;
         let supported =
@@ -1201,11 +1212,7 @@ impl CaptureConfig {
                         "a live capture cannot reserve activation capacity",
                     ));
                 }
-                if scratch.is_some()
-                    != matches!(
-                        workload.root.upper,
-                        crate::host::snapshot::WorkloadUpper::Scratch { .. }
-                    )
+                if scratch.is_some() != matches!(workload.root.upper, WorkloadUpper::Scratch { .. })
                 {
                     return Err(Error::unsupported(
                         "the live capture disks and upper disagree",

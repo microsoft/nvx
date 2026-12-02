@@ -10,7 +10,7 @@ use super::manifest::{
     BlockGeometry, CpuProfile, FORMAT_VERSION, Machine, Nic, SnapshotManifest, TIME_ABI_VERSION,
     TimeContract, parse_profile_id,
 };
-use super::{RestorePolicy, SnapshotTier, WorkloadSnapshot};
+use super::{RestorePolicy, SnapshotDisks, SnapshotTier, WorkloadSnapshot, WorkloadUpper};
 use crate::error::{Error, Result};
 use crate::guest_restore;
 use crate::hex::{parse_hex, write_hex};
@@ -19,6 +19,7 @@ use crate::host::runtime::{Hypervisor, RuntimeIdentity};
 use crate::host::sandbox::mount::MOUNT_TAG;
 
 mod codec;
+mod workload;
 
 use codec::{read_machine, read_runtime, read_time, write_machine, write_runtime, write_time};
 
@@ -135,8 +136,8 @@ macro_rules! identity {
 
 identity!(
     /// The compatibility identity of a [`SnapshotKey`]: the SHA-256 digest of its canonical
-    /// compatibility prefix, after the domain `nvx snapshot key` and a NUL. The persisted
-    /// capture-time anchors do not contribute to it.
+    /// compatibility projection, after the domain `nvx snapshot key` and a NUL. Capture-time
+    /// anchors and the workload section beyond tier and policy do not contribute to it.
     ///
     /// Its text form, which `Display` writes and `FromStr` parses, is 64 lowercase hexadecimal
     /// digits; parsing also accepts uppercase ones.
@@ -203,7 +204,7 @@ fn guest_network_of(nic: &Nic) -> String {
     format!("{}/{}", nic.ipv4, nic.prefix_length)
 }
 
-/// The compatibility key of a template: a canonical, versioned projection of the small metadata
+/// The key of a snapshot: a canonical, versioned projection of the small metadata
 /// that decides which clones a template can serve, and on which hosts.
 ///
 /// A key holds, and nothing else:
@@ -233,7 +234,7 @@ fn guest_network_of(nic: &Nic) -> String {
 /// anchor, host, boot and lineage counter, but those per-capture fields are not part of the
 /// compatibility identity. The capture's creation time and artifact lengths remain in
 /// [`SnapshotManifest`]. Nothing of a clone is part of the key: its image, upper, export, network
-/// policy and settings, identity, or activation targets. So a template with a NIC serves the
+/// policy and settings, identity, or activation targets in a platform key. So a template with a NIC serves the
 /// clones of every network policy at its guest's address.
 ///
 /// The key comes from metadata alone: the artifacts' identities that their install metadata
@@ -244,6 +245,8 @@ fn guest_network_of(nic: &Nic) -> String {
 /// Its [`identity`](Self::identity) is the SHA-256 digest of its
 /// canonical compatibility prefix, after a domain that no other digest of this crate shares.
 /// [`to_bytes`](Self::to_bytes) appends the per-capture time fields to that prefix.
+/// Workload keys additionally persist their authoritative workload section; only its tier and
+/// policy enter compatibility, not the storage generation, random artifact ID or projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotKey {
     /// The required workload section, absent only for a platform key.
@@ -574,7 +577,7 @@ impl SnapshotKey {
         &self.machine.command_line
     }
 
-    /// Returns the geometry of the `distro`, whose length is the capacity of every clone's image.
+    /// Returns the distro geometry: platform capacity, or the exact bound workload lower.
     pub fn distro(&self) -> BlockGeometry {
         self.machine.distro
     }
@@ -728,6 +731,34 @@ impl SnapshotKey {
         let key = read(&mut reader).map_err(malformed)?;
         reader.finish().map_err(malformed)?;
         Ok(key)
+    }
+}
+
+impl WorkloadSnapshot {
+    /// Compares manifest-owned workload fields without scanning any artifact.
+    pub(super) fn check_manifest(&self, manifest: &SnapshotManifest) -> Result<()> {
+        let mode = match (self.projection.root.upper, manifest.disks()) {
+            (WorkloadUpper::Ram { .. }, SnapshotDisks::RamUpper { .. }) => true,
+            (
+                WorkloadUpper::Scratch { restore_mode, .. },
+                SnapshotDisks::Paired {
+                    restore_mode: captured,
+                    ..
+                },
+            ) => restore_mode == captured,
+            _ => false,
+        };
+        if self.tier != manifest.tier()
+            || self.restore_policy != manifest.restore_policy()
+            || Some(self.generation_id) != manifest.disks().generation()
+            || !mode
+            || self.projection.network.is_some() != manifest.machine.nic.is_some()
+            || self.projection.lower.image.length != manifest.disks().distro().length
+        {
+            return Err(Error::io("the workload key differs from its manifest"));
+        }
+        self.projection
+            .check_command_line(&manifest.machine.command_line)
     }
 }
 

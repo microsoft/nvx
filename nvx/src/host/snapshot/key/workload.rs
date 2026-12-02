@@ -1,8 +1,20 @@
 //! Canonical workload records appended in place to the version-1 key's disk section.
 
-use super::*;
-use crate::host::seal::{FileId, SealTime};
+use std::path::PathBuf;
+
+use crate::host::config::snapshot::{
+    RestorePolicy, ScratchRestoreMode, SnapshotTier, StorageGenerationId,
+};
+use crate::host::config::workload::{
+    BindingFormat, CapturedNetworkPolicy, CapturedProxy, DistroBindingRecord, MAX_PATH_LEN,
+    MAX_RULE_LEN, MAX_WORKLOAD_HOOK_LEN, WorkloadArtifactId, WorkloadProjection, WorkloadRoot,
+    WorkloadSnapshot, WorkloadUpper,
+};
+use crate::host::network::MAX_RULES;
+use crate::host::seal::{FileId, FileKind, FileSeal, SealScheme, SealTime};
 use crate::host::snapshot::canonical::{CanonicalError, Reader, Writer};
+use crate::protocol::view;
+use crate::{Error, Result};
 
 /// Converts a checked value's refusal to a canonical decoding error.
 fn malformed(error: Error) -> CanonicalError {

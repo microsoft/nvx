@@ -479,6 +479,22 @@ fn live_capture_keeps_root_tokens_bound_blocks_and_egress() {
 }
 
 #[test]
+fn live_capture_refuses_non_snapshot_capable_readonly_image_backends() {
+    let mut config = live_capture(true);
+    let RootConfig::Layered(root) = &mut config.root else {
+        unreachable!()
+    };
+    root.image.set_extension("iso");
+    let path = root.image.clone();
+    let capture = config.boot.as_mut().unwrap().capture.as_mut().unwrap();
+    let DiskCapture::Live { workload, .. } = &mut capture.disks else {
+        unreachable!()
+    };
+    workload.lower.path = path;
+    assert!(config.check_command_line().is_err());
+}
+
+#[test]
 fn live_capture_keeps_profile_and_clock_parameter_refusals() {
     for token in [
         "console=hvc0",

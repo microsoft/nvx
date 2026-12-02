@@ -195,8 +195,8 @@ impl DistroBinding {
     pub(crate) fn snapshot_record(
         &self,
         layer: &SandboxLayer,
-    ) -> Result<crate::host::snapshot::DistroBindingRecord> {
-        use crate::host::snapshot::{BindingFormat, DistroBindingRecord};
+    ) -> Result<crate::host::config::workload::DistroBindingRecord> {
+        use crate::host::config::workload::{BindingFormat, DistroBindingRecord};
         let record = DistroBindingRecord {
             version: self.version,
             format: match self.format {
@@ -227,9 +227,9 @@ impl DistroBinding {
         reason = "workload CLI restore consumes this library projection"
     )]
     pub(crate) fn from_snapshot(
-        record: &crate::host::snapshot::DistroBindingRecord,
+        record: &crate::host::config::workload::DistroBindingRecord,
     ) -> Result<Self> {
-        use crate::host::snapshot::BindingFormat;
+        use crate::host::config::workload::BindingFormat;
         record.validate()?;
         Ok(Self {
             version: record.version,

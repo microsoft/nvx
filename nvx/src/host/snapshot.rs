@@ -40,9 +40,7 @@ pub(super) mod key;
 pub(super) mod manifest;
 #[cfg(test)]
 pub(crate) mod tests;
-mod types;
 mod wire;
-mod workload;
 
 use std::ffi::OsString;
 use std::fs;
@@ -71,10 +69,10 @@ pub use self::manifest::{
     BlockGeometry, HostClock, MANIFEST_NAME, MAX_MANIFEST_LEN, SnapshotArtifact, SnapshotManifest,
     TimeContract,
 };
-pub use self::types::{
+pub use crate::host::config::snapshot::{
     RestorePolicy, ScratchRestoreMode, SnapshotDisks, SnapshotTier, StorageGenerationId,
 };
-pub use self::workload::{
+pub use crate::host::config::workload::{
     BindingFormat, CapturedNetworkPolicy, CapturedProxy, DistroBindingRecord,
     MAX_WORKLOAD_HOOK_LEN, WorkloadArtifactId, WorkloadProjection, WorkloadRoot, WorkloadSnapshot,
     WorkloadUpper,

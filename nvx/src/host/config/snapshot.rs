@@ -1,4 +1,4 @@
-//! Tier, policy and storage identities shared by capture and restore.
+//! Tier, policy and storage values shared by configuration, capture and restore.
 
 use std::fmt;
 
@@ -31,7 +31,7 @@ impl SnapshotTier {
     }
 
     /// Parses OpenVMM's spelling.
-    pub(super) fn parse(text: &str) -> Option<Self> {
+    pub(in crate::host) fn parse(text: &str) -> Option<Self> {
         match text {
             "platform" => Some(Self::Platform),
             "workload-start" => Some(Self::WorkloadStart),
@@ -41,7 +41,7 @@ impl SnapshotTier {
     }
 
     /// Reads the canonical tier token, or the unchanged platform layout when absent.
-    pub(super) fn command_line(command_line: &str) -> Result<Self, String> {
+    pub(in crate::host) fn command_line(command_line: &str) -> Result<Self, String> {
         let tokens: Vec<_> = command_line
             .split_ascii_whitespace()
             .filter(|token| {

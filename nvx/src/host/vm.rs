@@ -524,7 +524,7 @@ impl Prepared {
         &self.arguments
     }
 
-    /// Returns the checked capture context, if this launch prepares a blockless capture.
+    /// Returns the checked capture context for either a fresh or live capture.
     ///
     /// The caller chooses whether and how to persist it; creation writes no context file.
     pub fn capture_context(&self) -> Option<&CaptureContext> {
@@ -571,10 +571,12 @@ impl Prepared {
 /// names that OpenVMM creates when it runs: existing entries at those names are refused, not
 /// replaced. A failure closes and removes only files that this invocation created, preserving
 /// every pre-existing entry and the caller's inputs. The capability is never written to disk.
-/// With `boot.capture`, the root must be blockless and no export is accepted. Creation also
-/// prepares sparse image and scratch files, verifies their actual geometry, and retains the
-/// checked capture context. OpenVMM captures to `openvmm/` under this VM directory, with a
-/// configured NIC under deny-all. No key, description or context file is written.
+/// With `DiskCapture::Fresh`, creation prepares and verifies sparse placeholder disks for a
+/// blockless root, with no export, and OpenVMM captures to `openvmm/` with a deny-all NIC.
+/// `DiskCapture::Live` instead checks the real bound lower and optional real scratch, preserves
+/// root, managed tokens and original egress policy, creates no disks, and reserves the distinct
+/// direct-child `openvmm-capture/` destination. Both retain a checked capture context.
+/// No key, description or context file is written.
 ///
 /// On Linux the caller holds its per-snapshot lock from this call, including adding the hard
 /// links, through a peer-verified restore-ready event or the VM's verified exit, and around
