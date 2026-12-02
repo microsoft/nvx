@@ -158,7 +158,9 @@ pub(super) fn write_machine(writer: &mut Writer, machine: &Machine, tag: &str) {
     writer.text(&machine.command_line);
     writer.fixed(&machine.command_line_digest);
     write_geometry(writer, &machine.distro);
-    write_geometry(writer, &machine.scratch);
+    if let Some(scratch) = &machine.scratch {
+        write_geometry(writer, scratch);
+    }
     writer.text(&machine.interrupts.mode);
     writer.u64(machine.interrupts.status_page_start);
     writer.u64(machine.interrupts.status_page_length);
@@ -247,7 +249,7 @@ pub(super) fn read_machine(reader: &mut Reader<'_>) -> Result<(Machine, String),
         .to_owned();
     let command_line_digest = reader.fixed("the command line's digest")?;
     let distro = read_geometry(reader, "the distro geometry")?;
-    let scratch = read_geometry(reader, "the scratch geometry")?;
+    let scratch = Some(read_geometry(reader, "the scratch geometry")?);
     let interrupts = Interrupts {
         mode: short(reader, "the interrupt delivery mode")?,
         status_page_start: reader.u64("the interrupt-status page")?,

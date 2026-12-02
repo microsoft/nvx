@@ -387,8 +387,8 @@ impl SnapshotKey {
             );
         }
         for (role, found, requested) in [
-            ("distro", &machine.distro, class.distro),
-            ("scratch", &machine.scratch, class.scratch),
+            ("distro", Some(machine.distro), Some(*class.distro)),
+            ("scratch", machine.scratch, Some(*class.scratch)),
         ] {
             if found != requested {
                 return mismatch(
@@ -503,7 +503,7 @@ impl SnapshotKey {
     }
 
     /// Returns the geometry of the scratch.
-    pub fn scratch(&self) -> BlockGeometry {
+    pub fn scratch(&self) -> Option<BlockGeometry> {
         self.machine.scratch
     }
 

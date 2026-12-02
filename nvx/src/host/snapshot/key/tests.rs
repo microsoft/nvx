@@ -437,7 +437,7 @@ fn a_key_holds_what_its_capture_made() {
         ManifestSpec::with_network().contract().command_line
     );
     let (image, scratch) = disks(&mut context);
-    assert_eq!((made.distro(), made.scratch()), (*image, *scratch));
+    assert_eq!((made.distro(), made.scratch()), (*image, Some(*scratch)));
     assert!(made.has_network());
     assert_eq!(made.guest_network().as_deref(), Some("10.0.0.2/24"));
     let template = key(&support::context(), &ManifestSpec::template());

@@ -38,6 +38,7 @@ pub(super) mod key;
 pub(super) mod manifest;
 #[cfg(test)]
 pub(crate) mod tests;
+mod types;
 mod wire;
 
 use std::ffi::OsString;
@@ -63,6 +64,9 @@ pub use self::eligibility::{Downtime, DowntimeSource, Eligibility, HostTime, MAX
 pub use self::key::{Invariants, KeyIdentity, SnapshotKey};
 pub use self::manifest::{
     BlockGeometry, HostClock, MANIFEST_NAME, MAX_MANIFEST_LEN, SnapshotManifest, TimeContract,
+};
+pub use self::types::{
+    RestorePolicy, ScratchRestoreMode, SnapshotDisks, SnapshotTier, StorageGenerationId,
 };
 
 /// The canonical snapshot key.
@@ -323,7 +327,7 @@ impl Snapshot {
         }
         if let UpperConfig::Scratch { path, .. } = &root.upper {
             let scratch = restore_geometry(path, "scratch")?;
-            if scratch != self.key.scratch() {
+            if Some(scratch) != self.key.scratch() {
                 return Err(Error::unsupported(format!(
                     "snapshot scratch geometry {scratch:?} differs from the dormant scratch's {:?}",
                     self.key.scratch()

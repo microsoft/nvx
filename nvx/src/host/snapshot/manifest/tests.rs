@@ -109,11 +109,11 @@ fn a_templates_manifest_is_read_whole() {
                 logical_block_size: 512,
                 physical_block_size: 4096,
             },
-            BlockGeometry {
+            Some(BlockGeometry {
                 length: 64 * MIB,
                 logical_block_size: 512,
                 physical_block_size: 512,
-            }
+            })
         )
     );
     assert_eq!(
@@ -403,14 +403,14 @@ fn fields_that_the_format_does_not_have_are_refused() {
 }
 
 #[test]
-fn only_the_length_of_the_snapshot_id_is_checked() {
-    // A manifest of an earlier OpenVMM has no snapshot ID, and one that SaveVM wrote has one
-    // that is not zero.
+fn the_snapshot_id_is_retained_and_its_length_is_checked() {
     let template = parse(&ManifestSpec::template());
     for snapshot_id in [None, Some(vec![0xa5; 16])] {
         let mut spec = ManifestSpec::template();
-        spec.snapshot_id = snapshot_id;
-        assert_eq!(parse(&spec), template);
+        spec.snapshot_id = snapshot_id.clone();
+        let mut expected = template.clone();
+        expected.snapshot_id = snapshot_id.map_or([0; 16], |id| id.try_into().unwrap());
+        assert_eq!(parse(&spec), expected);
     }
     for len in [0, 15, 17] {
         assert_refused(
@@ -566,7 +566,6 @@ fn manifests_that_are_not_a_templates_are_refused() {
     let io = ErrorCode::Io;
     for (tier, policy, sections) in [
         ("workload-start", "clone", 1),
-        ("instance-checkpoint", "resume", 7),
         ("platform", "resume", 1),
         ("platform", "clone", 7),
         ("platform", "clone", 0),
@@ -641,6 +640,134 @@ fn manifests_that_are_not_a_templates_are_refused() {
         "has no time contract",
     );
     assert_refused(|spec| spec.contract().cpu = None, io, "has no CPU profile");
+}
+
+#[test]
+fn workload_ram_upper_requires_one_bound_distro_and_one_ram_token() {
+    let spec = ManifestSpec::workload(true);
+    let manifest = parse(&spec);
+    assert_eq!(manifest.tier(), SnapshotTier::WorkloadStart);
+    assert_eq!(manifest.restore_policy(), RestorePolicy::Clone);
+    assert!(matches!(manifest.disks(), SnapshotDisks::RamUpper { .. }));
+    assert_eq!(manifest.machine.scratch, None);
+    let changes: &[fn(&mut ManifestSpec)] = &[
+        |spec| {
+            spec.contract()
+                .command_line
+                .push_str(" nvx_overlay_upper=ramfs")
+        },
+        |spec| {
+            spec.contract()
+                .command_line
+                .push_str(" nvx-overlay-upper=ramfs")
+        },
+        |spec| {
+            spec.contract().command_line = spec
+                .contract()
+                .command_line
+                .replace(" nvx_overlay_upper=ramfs", "")
+        },
+        |spec| spec.contract().blocks[0].identity = vec![0; 16],
+        |spec| spec.contract().blocks[0].identity = vec![3; 15],
+        |spec| spec.contract().blocks[0].identity_kind = "sha256".to_owned(),
+        |spec| spec.contract().blocks[0].read_only = false,
+        |spec| spec.contract().blocks[0].artifact = "distro.img".to_owned(),
+        |spec| {
+            let extra = spec.contract().blocks[0].clone();
+            spec.contract().blocks.push(extra);
+        },
+        |spec| spec.contract().blocks[0].length += 1,
+    ];
+    for change in changes {
+        let mut changed = spec.clone();
+        change(&mut changed);
+        refusal(&changed.encode(), ErrorCode::Io);
+    }
+}
+
+#[test]
+fn workload_paired_requires_matching_generations_and_private_scratch() {
+    let spec = ManifestSpec::workload(false);
+    assert!(matches!(
+        parse(&spec).disks(),
+        SnapshotDisks::Paired {
+            restore_mode: ScratchRestoreMode::PrivateCopy,
+            ..
+        }
+    ));
+    for (mode, expected) in [
+        ("", ScratchRestoreMode::PrivateCopy),
+        ("copy-on-write", ScratchRestoreMode::CopyOnWrite),
+    ] {
+        let mut changed = spec.clone();
+        changed.contract().blocks[1].restore_mode = mode.to_owned();
+        assert!(matches!(parse(&changed).disks(), SnapshotDisks::Paired {
+            restore_mode, ..
+        } if restore_mode == expected));
+    }
+    let changes: &[fn(&mut ManifestSpec)] = &[
+        |spec| spec.contract().blocks[1].identity[0] ^= 1,
+        |spec| spec.contract().blocks[1].restore_mode = "direct-claimed".to_owned(),
+        |spec| spec.contract().blocks[1].artifact = "../scratch.img".to_owned(),
+        |spec| spec.contract().blocks[1].artifact.clear(),
+        |spec| spec.contract().blocks[1].read_only = true,
+        |spec| spec.contract().blocks[1].role = "distro".to_owned(),
+        |spec| spec.contract().blocks.reverse(),
+        |spec| {
+            spec.contract()
+                .command_line
+                .push_str(" nvx_overlay_upper=ramfs")
+        },
+    ];
+    for change in changes {
+        let mut changed = spec.clone();
+        change(&mut changed);
+        refusal(&changed.encode(), ErrorCode::Io);
+    }
+}
+
+#[test]
+fn workload_tier_policy_sections_and_artifact_mismatches_are_refused() {
+    let spec = ManifestSpec::workload(true);
+    let changes: &[fn(&mut ManifestSpec)] = &[
+        |spec| spec.restore_policy = "resume".to_owned(),
+        |spec| spec.consumed_sections = 1,
+        |spec| spec.tier = "platform".to_owned(),
+        |spec| {
+            spec.contract()
+                .command_line
+                .push_str(" nvx_snapshot_tier=workload-start")
+        },
+        |spec| {
+            spec.contract().command_line = spec
+                .contract()
+                .command_line
+                .replace("workload-start", "platform")
+        },
+        |spec| spec.contract().filesystem = Some(Vec::new()),
+        |spec| spec.contract().attachments[0].stable_id = "fs:microvm0".to_owned(),
+    ];
+    for change in changes {
+        let mut changed = spec.clone();
+        change(&mut changed);
+        refusal(&changed.encode(), ErrorCode::Io);
+    }
+    let mut unexpanded = spec.clone();
+    unexpanded.contract().expansion_version = 0;
+    unexpanded.contract().memory_capacity = 0;
+    unexpanded.contract().memory_block_size = 0;
+    assert_eq!(parse(&unexpanded).machine.memory.capacity, 512 * MIB);
+    let mut instance = spec;
+    instance.tier = "instance-checkpoint".to_owned();
+    instance.restore_policy = "resume".to_owned();
+    instance.contract().command_line = instance
+        .contract()
+        .command_line
+        .replace("workload-start", "instance-checkpoint");
+    instance.snapshot_id = Some(vec![9; 16]);
+    let manifest = parse(&instance);
+    assert_eq!(manifest.tier(), SnapshotTier::InstanceCheckpoint);
+    assert_eq!(manifest.snapshot_id(), &[9; 16]);
 }
 
 /// A change to the manifest of a template.

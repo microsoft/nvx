@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 
 use super::wire::{self, Field, Message, WireError};
+use super::{RestorePolicy, ScratchRestoreMode, SnapshotDisks, SnapshotTier, StorageGenerationId};
 use crate::error::{Error, ErrorCode, Result};
 use crate::host::platform;
 use crate::host::process::BootId;
@@ -84,13 +85,7 @@ pub(super) const FILESYSTEM_SLOT_VERSION: u32 = 1;
 /// Version of the restore-time memory expansion of a microVM.
 const MEMORY_EXPANSION_VERSION: u32 = 1;
 
-/// The tier of a template's capture.
-const TIER_PLATFORM: &str = "platform";
-
-/// The restore policy of a template, which restores independent clones.
-const RESTORE_POLICY_CLONE: &str = "clone";
-
-/// The configuration sections that a platform capture consumed: its invariants only.
+/// The configuration sections that a platform capture consumed.
 const CONSUMED_INVARIANTS: u32 = 1;
 
 /// Longest effective kernel command line of a microVM, in bytes, without its NUL.
@@ -564,7 +559,7 @@ pub(super) struct Machine {
     /// The read-only `distro` block device.
     pub(super) distro: BlockGeometry,
     /// The scratch block device.
-    pub(super) scratch: BlockGeometry,
+    pub(super) scratch: Option<BlockGeometry>,
     /// The interrupt delivery of the virtio devices.
     pub(super) interrupts: Interrupts,
     /// The devices, in their order.
@@ -627,7 +622,9 @@ impl Machine {
         {
             return Some("has an effective command line whose digest does not match it".to_owned());
         }
-        for (role, geometry) in [("distro", self.distro), ("scratch", self.scratch)] {
+        for (role, geometry) in std::iter::once(("distro", self.distro))
+            .chain(self.scratch.map(|scratch| ("scratch", scratch)))
+        {
             if let Some(problem) = geometry.problem() {
                 return Some(format!("has a {role} block whose {problem}"));
             }
@@ -666,11 +663,10 @@ impl Machine {
 /// of a manifest that is a regular file, not a link or other reparse point, and refuses a manifest
 /// of any other version of OpenVMM's snapshot format, microVM ABI, boot layout, or time ABI than
 /// it reads, a field that this format does not have, a field that is not of its type or that
-/// appears twice, truncated bytes, and a manifest that is not a template's: a platform-tier
-/// capture of a microVM, for clones, with a read-only `distro` whose identity is unbound, a fresh
-/// scratch, and the dormant filesystem slot. Of the snapshot ID in field 18, which OpenVMM's
-/// SaveVM records and a microVM capture leaves zero, it checks only the length. It never reads
-/// another artifact of the snapshot.
+/// appears twice, or truncated bytes. Platform captures require an unbound read-only `distro`
+/// and fresh scratch. Workload captures require generation-bound blocks: one read-only `distro`
+/// and either a RAM upper or paired scratch. No attached filesystem is admitted. Field 18's
+/// independent OpenVMM snapshot ID is retained, including zero. It never reads another artifact.
 ///
 /// The schema of the saved device state is OpenVMM's alone: the reader requires one, and records
 /// it without interpreting it, and OpenVMM refuses to restore a saved state of a schema that it
@@ -682,6 +678,14 @@ impl Machine {
 /// one key differ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotManifest {
+    /// The captured tier.
+    tier: SnapshotTier,
+    /// The restore policy.
+    restore_policy: RestorePolicy,
+    /// The strict block contract.
+    disks: SnapshotDisks,
+    /// OpenVMM's independent snapshot ID, which may be zero.
+    snapshot_id: [u8; 16],
     /// When OpenVMM created the snapshot.
     created_at: SystemTime,
     /// The version of the OpenVMM that captured it.
@@ -762,6 +766,26 @@ impl SnapshotManifest {
         self.machine.memory.boot
     }
 
+    /// Returns the captured tier.
+    pub fn tier(&self) -> SnapshotTier {
+        self.tier
+    }
+
+    /// Returns the captured restore policy.
+    pub fn restore_policy(&self) -> RestorePolicy {
+        self.restore_policy
+    }
+
+    /// Returns the strict block contract.
+    pub fn disks(&self) -> SnapshotDisks {
+        self.disks
+    }
+
+    /// Returns OpenVMM's snapshot ID, independent of NVX's artifact ID.
+    pub fn snapshot_id(&self) -> &[u8; 16] {
+        &self.snapshot_id
+    }
+
     /// Checks the decoded manifest `raw`, and returns the manifest.
     fn from_raw(raw: RawManifest) -> Result<Self, Problem> {
         // The version and the magic were checked before the manifest was decoded.
@@ -786,12 +810,14 @@ impl SnapshotManifest {
                 raw.state_size
             )));
         }
-        if (
-            raw.tier.as_str(),
-            raw.restore_policy.as_str(),
-            raw.consumed_sections,
-        ) != (TIER_PLATFORM, RESTORE_POLICY_CLONE, CONSUMED_INVARIANTS)
-        {
+        let tier = SnapshotTier::parse(&raw.tier);
+        let restore_policy = match (tier, raw.restore_policy.as_str(), raw.consumed_sections) {
+            (Some(SnapshotTier::Platform), "clone", CONSUMED_INVARIANTS)
+            | (Some(SnapshotTier::WorkloadStart), "clone", 7) => Some(RestorePolicy::Clone),
+            (Some(SnapshotTier::InstanceCheckpoint), "resume", 7) => Some(RestorePolicy::Resume),
+            _ => None,
+        };
+        if restore_policy.is_none() {
             return Err(invalid(format!(
                 "is not a template's: it was captured at tier {:?} with restore policy {:?} after \
                  consuming configuration sections {:#x}, not at tier \"platform\" for clones after \
@@ -799,6 +825,8 @@ impl SnapshotManifest {
                 raw.tier, raw.restore_policy, raw.consumed_sections
             )));
         }
+        let tier = tier.expect("a canonical tier was checked");
+        let restore_policy = restore_policy.expect("a canonical policy was checked");
         let (seconds, nanos) = raw.created_at;
         let created_at = u64::try_from(seconds)
             .ok()
@@ -815,8 +843,19 @@ impl SnapshotManifest {
             return Err(invalid("has no machine contract"));
         };
         let attachments = std::mem::take(&mut contract.attachments);
-        let (machine, time) = check_contract(contract, raw.vp_count, raw.memory_size)?;
+        if tier != SnapshotTier::Platform
+            && attachments
+                .iter()
+                .any(|attachment| attachment.stable_id.starts_with("fs:"))
+        {
+            return Err(invalid("workload snapshots do not support host shares"));
+        }
+        let (machine, time, disks) = check_contract(contract, raw.vp_count, raw.memory_size, tier)?;
         Ok(Self {
+            tier,
+            restore_policy,
+            disks,
+            snapshot_id: raw.snapshot_id,
             created_at,
             openvmm_version: raw.openvmm_version,
             state_len: raw.state_size,
@@ -968,6 +1007,8 @@ fn push_bounded<T>(items: &mut Vec<T>, item: T, limit: usize, what: &str) -> Res
 /// The manifest, as its fields encode it.
 #[derive(Default)]
 struct RawManifest {
+    /// Field 18, zero when omitted.
+    snapshot_id: [u8; 16],
     /// Field 2: seconds and nanoseconds.
     created_at: (i64, i32),
     /// Field 3.
@@ -1036,6 +1077,7 @@ fn decode_manifest(data: &[u8]) -> Result<RawManifest, String> {
                             id.len()
                         ));
                     }
+                    raw.snapshot_id.copy_from_slice(id);
                 }
                 _ => unreachable!("the message refuses unknown fields"),
             }
@@ -1417,7 +1459,8 @@ fn check_contract(
     raw: RawContract,
     vp_count: u32,
     memory_size: u64,
-) -> Result<(Machine, TimeContract), Problem> {
+    tier: SnapshotTier,
+) -> Result<(Machine, TimeContract, SnapshotDisks), Problem> {
     if raw.machine_profile != MACHINE_PROFILE
         || raw.abi_version != MICROVM_ABI_VERSION
         || raw.boot_layout_version != BOOT_LAYOUT_VERSION
@@ -1428,11 +1471,21 @@ fn check_contract(
         )));
     }
     let time = check_time(raw.time)?;
-    if raw.expansion_version != MEMORY_EXPANSION_VERSION {
+    let no_expansion = tier != SnapshotTier::Platform && raw.expansion_version == 0;
+    if raw.expansion_version != MEMORY_EXPANSION_VERSION && !no_expansion {
         return Err(invalid(format!(
             "is not a template's: it declares memory expansion version {}, not version 1",
             raw.expansion_version
         )));
+    }
+    if no_expansion
+        && (raw.memory_capacity != 0
+            || raw.memory_block_size != 0
+            || !raw.expansion_ranges.is_empty())
+    {
+        return Err(invalid(
+            "has a capacity without a memory expansion contract",
+        ));
     }
     if raw.filesystem_slot_version != FILESYSTEM_SLOT_VERSION || raw.filesystem {
         return Err(invalid(
@@ -1460,7 +1513,25 @@ fn check_contract(
         offset = offset.saturating_add(length);
         ranges.push(MemoryRange { start, length });
     }
-    let (distro, scratch) = check_blocks(raw.blocks)?;
+    let disks = check_blocks(raw.blocks, tier, &raw.command_line)?;
+    if tier != SnapshotTier::Platform {
+        let block_ids: Vec<_> = raw
+            .devices
+            .iter()
+            .filter(|(device, _)| device.kind == "virtio-blk")
+            .map(|(device, _)| device.stable_id.as_str())
+            .collect();
+        let expected = if disks.scratch().is_some() {
+            vec!["blk:sandbox:distro", "blk:sandbox:scratch"]
+        } else {
+            vec!["blk:sandbox:distro"]
+        };
+        if block_ids != expected {
+            return Err(invalid(
+                "workload block devices do not match their block contract",
+            ));
+        }
+    }
     let nic = raw.network.map(check_network).transpose()?;
     let machine = Machine {
         hypervisor,
@@ -1475,15 +1546,23 @@ fn check_contract(
         boot_processors: raw.boot_online_vp_count,
         memory: Memory {
             boot: memory_size,
-            capacity: raw.memory_capacity,
-            block_size: raw.memory_block_size,
+            capacity: if no_expansion {
+                memory_size
+            } else {
+                raw.memory_capacity
+            },
+            block_size: if no_expansion {
+                1
+            } else {
+                raw.memory_block_size
+            },
             ranges,
             expansion: raw.expansion_ranges,
         },
         command_line: raw.command_line,
         command_line_digest,
-        distro,
-        scratch,
+        distro: disks.distro(),
+        scratch: disks.scratch(),
         interrupts: Interrupts {
             mode: raw.interrupt_mode,
             status_page_start: raw.status_page_start,
@@ -1496,7 +1575,7 @@ fn check_contract(
     if let Some(problem) = machine.problem() {
         return Err(invalid(problem));
     }
-    Ok((machine, time))
+    Ok((machine, time, disks))
 }
 
 /// Checks the decoded time contract `raw`, and returns it.
@@ -1563,7 +1642,102 @@ fn check_cpu_profile(raw: Option<RawCpuProfile>) -> Result<CpuProfile, Problem> 
 
 /// Checks the decoded sandbox blocks `raw`: a template's read-only `distro`, whose identity is
 /// unbound, then its fresh scratch. Returns their geometries, which [`Machine::problem`] checks.
-fn check_blocks(raw: Vec<RawBlock>) -> Result<(BlockGeometry, BlockGeometry), Problem> {
+fn check_blocks(
+    raw: Vec<RawBlock>,
+    tier: SnapshotTier,
+    command_line: &str,
+) -> Result<SnapshotDisks, Problem> {
+    let geometry = |block: &RawBlock| BlockGeometry {
+        length: block.geometry.0,
+        logical_block_size: block.geometry.1,
+        physical_block_size: block.geometry.2,
+    };
+    if tier != SnapshotTier::Platform {
+        if SnapshotTier::command_line(command_line).map_err(invalid)? != tier {
+            return Err(invalid(
+                "has a tier that differs from its nvx_snapshot_tier token",
+            ));
+        }
+        let upper: Vec<_> = command_line
+            .split_ascii_whitespace()
+            .filter(|token| {
+                token
+                    .split('=')
+                    .next()
+                    .is_some_and(|name| name.replace('-', "_") == "nvx_overlay_upper")
+            })
+            .collect();
+        let ram = match upper.as_slice() {
+            [] => false,
+            ["nvx_overlay_upper=ramfs"] => true,
+            _ => return Err(invalid("requires exactly one canonical RAM upper token")),
+        };
+        let generation = |block: &RawBlock| -> Result<StorageGenerationId, Problem> {
+            if block.identity_kind != "generation" {
+                return Err(invalid(
+                    "workload blocks require storage generation identities",
+                ));
+            }
+            let bytes = block
+                .identity
+                .as_slice()
+                .try_into()
+                .map_err(|_| invalid("a storage generation must be 16 bytes"))?;
+            StorageGenerationId::from_bytes(bytes).map_err(|error| invalid(error.message()))
+        };
+        let Some(distro) = raw.first() else {
+            return Err(invalid("workload snapshots require a bound distro"));
+        };
+        if distro.role != "distro"
+            || !distro.read_only
+            || !distro.artifact.is_empty()
+            || !distro.restore_mode.is_empty()
+        {
+            return Err(invalid(
+                "workload snapshots require one read-only bound distro",
+            ));
+        }
+        let generation_id = generation(distro)?;
+        if ram {
+            if raw.len() != 1 {
+                return Err(invalid("a RAM upper must have no scratch or extra blocks"));
+            }
+            return Ok(SnapshotDisks::RamUpper {
+                distro: geometry(distro),
+                generation: generation_id,
+            });
+        }
+        let [_, scratch] = raw.as_slice() else {
+            return Err(invalid(
+                "a paired upper requires exactly distro and scratch",
+            ));
+        };
+        if scratch.role != "scratch" || scratch.read_only || scratch.artifact != "scratch.img" {
+            return Err(invalid(
+                "a paired upper requires writable scratch with artifact scratch.img",
+            ));
+        }
+        if generation(scratch)? != generation_id {
+            return Err(invalid(
+                "workload blocks do not share one storage generation",
+            ));
+        }
+        let restore_mode = match scratch.restore_mode.as_str() {
+            "" | "private-copy" => ScratchRestoreMode::PrivateCopy,
+            "copy-on-write" => ScratchRestoreMode::CopyOnWrite,
+            _ => {
+                return Err(invalid(
+                    "a workload upper requires private-copy or copy-on-write scratch",
+                ));
+            }
+        };
+        return Ok(SnapshotDisks::Paired {
+            distro: geometry(distro),
+            scratch: geometry(scratch),
+            generation: generation_id,
+            restore_mode,
+        });
+    }
     let not_template = || {
         invalid(
             "is not a template's: its sandbox blocks are not a read-only distro whose identity is \
@@ -1582,12 +1756,10 @@ fn check_blocks(raw: Vec<RawBlock>) -> Result<(BlockGeometry, BlockGeometry), Pr
     if !is(&distro, "distro", true, "unbound") || !is(&scratch, "scratch", false, "fresh") {
         return Err(not_template());
     }
-    let geometry = |block: &RawBlock| BlockGeometry {
-        length: block.geometry.0,
-        logical_block_size: block.geometry.1,
-        physical_block_size: block.geometry.2,
-    };
-    Ok((geometry(&distro), geometry(&scratch)))
+    Ok(SnapshotDisks::Fresh {
+        distro: geometry(&distro),
+        scratch: geometry(&scratch),
+    })
 }
 
 /// Checks the decoded network `raw`, and returns the fixed NIC, which [`Machine::problem`]

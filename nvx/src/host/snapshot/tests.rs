@@ -629,6 +629,36 @@ const COMMAND_LINE: &str = "earlycon=xe9 console=hvc1 reboot=t panic=-1 nvx_sand
                             virtio_mmio.device=0x1000@0xd0007000:23 nvx_control_tty=hvc2";
 
 impl ManifestSpec {
+    /// Returns a bound workload clone point with either upper shape and no expansion.
+    pub(in crate::host) fn workload(ram: bool) -> Self {
+        let mut spec = Self::template();
+        spec.tier = "workload-start".to_owned();
+        spec.consumed_sections = 7;
+        let contract = spec.contract();
+        contract.command_line = contract.command_line.replace(
+            "nvx_snapshot_tier=platform",
+            "nvx_snapshot_tier=workload-start",
+        );
+        contract.memory_capacity = 512 * MIB;
+        contract.expansion_ranges.clear();
+        for block in &mut contract.blocks {
+            block.identity_kind = "generation".to_owned();
+            block.identity = vec![3; 16];
+        }
+        if ram {
+            contract.blocks.pop();
+            contract
+                .devices
+                .retain(|device| device.stable_id != "blk:sandbox:scratch");
+            contract.renumber();
+            contract.command_line.push_str(" nvx_overlay_upper=ramfs");
+        } else {
+            contract.blocks[1].artifact = "scratch.img".to_owned();
+            contract.blocks[1].restore_mode = "private-copy".to_owned();
+        }
+        spec
+    }
+
     /// Returns the manifest of a template: a KVM microVM of 2 processors, all online at boot, and
     /// 512 MiB of RAM, of a capacity of 2 GiB, with a `distro` of 1 GiB, a scratch of 64 MiB, the
     /// dormant filesystem slot, a console, a control console, and no NIC.
@@ -1597,7 +1627,7 @@ impl RestoreFixture {
         };
         context.capture.disks = DiskCapture::Fresh {
             image: manifest.machine.distro,
-            scratch: manifest.machine.scratch,
+            scratch: manifest.machine.scratch.unwrap(),
         };
         context.nic = self
             .snapshot
