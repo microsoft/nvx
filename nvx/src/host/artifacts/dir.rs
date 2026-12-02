@@ -363,7 +363,7 @@ impl ArtifactDir {
         };
         Ok([
             listed(format!("{RELEASE_BIN_DIR}/{}", openvmm_executable()))?,
-            listed(format!("{RELEASE_GUEST_DIR}/{KERNEL_NAME}"))?,
+            listed(format!("{RELEASE_GUEST_DIR}/{}", self.kernel_name()))?,
             listed(format!(
                 "{RELEASE_GUEST_DIR}/{}",
                 Guest::Alpine.initramfs_name()
