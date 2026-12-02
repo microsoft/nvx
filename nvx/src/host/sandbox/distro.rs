@@ -57,12 +57,8 @@ use crate::host::seal::{self, FileKind, FileSeal};
 /// new policy before it launches.
 pub(crate) const DISTRO_POLICY_REVISION: u32 = 1;
 
-/// The original binding version, still written for a layer without a manifest.
+/// The version of the serde form of [`DistroBinding`] that this build writes and checks.
 const BINDING_VERSION: u32 = 1;
-
-/// A manifest-backed binding whose digest check belongs to the control plane. Older builds
-/// must not mistake it for a layer they verified by hashing.
-const CONTROL_PLANE_DIGEST_VERSION: u32 = 2;
 
 /// How the operations of a binding reach files: the opens of [`seal`] and [`FileSeal::of`], or,
 /// in tests, opens that forbid reading the content, and seals that change a file as it is read.
@@ -150,16 +146,15 @@ impl PolicyVerdict {
 /// it before a launch. Its serde form, which callers record, holds every field, each required:
 ///
 /// ```json
-/// {"version": VERSION, "format": "erofs", "identity": "11111111-1111-1111-1111-111111111111",
+/// {"version": 1, "format": "erofs", "identity": "11111111-1111-1111-1111-111111111111",
 ///  "image": SEAL, "manifest": SEAL or null, "policy": {"revision": 1, "result": "accepted"}}
 /// ```
 ///
-/// where `VERSION` is 1, or 2 for a manifest digest checked by the control plane, `format` is
-/// `erofs` or `gpt`, and each `SEAL` is the serde form of a [`FileSeal`].
+/// where `format` is `erofs` or `gpt`, and each `SEAL` is the serde form of a [`FileSeal`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DistroBinding {
-    /// [`BINDING_VERSION`] or [`CONTROL_PLANE_DIGEST_VERSION`].
+    /// [`BINDING_VERSION`].
     version: u32,
     /// The layer's format.
     format: DistroFormat,
@@ -214,7 +209,7 @@ impl DistroBinding {
     /// Checks the distro layer `layer` against this binding from metadata alone, and returns the
     /// layer, open, as the check found it.
     ///
-    /// The binding must have a supported version, hold an accepted verdict of
+    /// The binding must be of [`BINDING_VERSION`], hold an accepted verdict of
     /// `policy_revision`, the revision of the distro policy that the caller accepts, such as
     /// [`DISTRO_POLICY_REVISION`], and name the format and identity of `layer`. The check then
     /// opens the layer and its manifest, and compares their seals with the binding's: a
@@ -246,11 +241,7 @@ impl DistroBinding {
         policy: PolicyVerdict,
     ) -> Self {
         Self {
-            version: if manifest.is_some() {
-                CONTROL_PLANE_DIGEST_VERSION
-            } else {
-                BINDING_VERSION
-            },
+            version: BINDING_VERSION,
             format: layer.format(),
             identity: layer.uuid().to_owned(),
             image,
@@ -270,9 +261,7 @@ impl DistroBinding {
         let shown = path.display();
         let stale =
             |detail: String| Error::unavailable(format!("the distro binding of {shown} {detail}"));
-        if !(self.version == BINDING_VERSION
-            || (self.version == CONTROL_PLANE_DIGEST_VERSION && self.manifest.is_some()))
-        {
+        if self.version != BINDING_VERSION {
             return Err(stale(format!(
                 "has version {}, which this build does not check",
                 self.version

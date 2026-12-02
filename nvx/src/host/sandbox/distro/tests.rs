@@ -283,20 +283,6 @@ fn bindings_round_trip_through_their_serde_form() {
 }
 
 #[test]
-fn manifest_bindings_distinguish_control_plane_digests_but_still_accept_version_one() {
-    let staged = Staged::new(true);
-    let layer = staged.layer();
-    let binding = DistroBinding::verify(&layer).unwrap();
-    let mut value = serde_json::to_value(binding).unwrap();
-    assert_eq!(value["version"], 2);
-    value["version"] = 1.into();
-    let older: DistroBinding = serde_json::from_value(value).unwrap();
-    older
-        .check_with(&layer, DISTRO_POLICY_REVISION, METADATA_ONLY)
-        .unwrap();
-}
-
-#[test]
 fn verification_reads_only_the_manifest_and_the_staged_check_reads_neither_file() {
     let staged = Staged::new(true);
     let layer = staged.layer();
@@ -658,13 +644,13 @@ fn the_staged_check_fails_without_reading_for_another_policy_or_layer() {
 
     // A binding of another version.
     let mut value = serde_json::to_value(&binding).unwrap();
-    value["version"] = 3.into();
+    value["version"] = 2.into();
     let newer: DistroBinding = serde_json::from_value(value).unwrap();
     assert_eq!(
         failure(newer.check_with(&layer, DISTRO_POLICY_REVISION, METADATA_ONLY)),
         (
             ErrorKind::Unavailable,
-            format!("the distro binding of {image} has version 3, which this build does not check")
+            format!("the distro binding of {image} has version 2, which this build does not check")
         )
     );
 }

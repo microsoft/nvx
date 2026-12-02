@@ -1146,10 +1146,7 @@ layer, so that nothing modifies, renames, or replaces it while it is held.
 Read-only opens, such as OpenVMM's open of a sandbox's layer, share it.
 
 `nvx sandbox run` and `provision` check the distro manifest in their
-preflight, at the path given. New bindings for layers with a manifest use
-version 2 so older CLIs do not mistake them for layers hashed by NVX.
-Bindings without a manifest still use version 1, and version 1 bindings with
-a manifest remain usable. `provision` records the layer at its resolved
+preflight, at the path given. `provision` records the layer at its resolved
 path, as it records every path, with the binding of the layer there, under
 `distro_binding` in `config.json`. When the path given is a link to a layer of
 another name, `start` checks the manifest beside the link's target, so
