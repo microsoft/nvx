@@ -376,8 +376,10 @@ confirmed before expiry. The coordinator uses the 30-second preparation
 deadline only before the request, and gives cleanup a fresh bounded thaw
 budget after capture or repair. On rollback it returns to the workload root,
 FITHAWs scratch and thaws the cgroup, in that order; only confirmed usability
-reopens admission. A failed cleanup is terminal and never reports a usable
-sandbox. A successful capture still publishes and terminates the source.
+reopens admission. A failed cleanup ends the running source or just-repaired
+clone with status 125 and never reports a usable sandbox. Its
+`NVX-INIT-CAPTURE:` console line distinguishes this cleanup failure from other
+125s. A successful capture still publishes and terminates the source.
 
 The `workload-rooted-snapshot` KVM scenario runs an ignored Rust host-session
 test through `DiskCapture::Live` and `finish_workload_capture`, not the shell

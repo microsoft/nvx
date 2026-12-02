@@ -1,7 +1,7 @@
 //! V9: rooted workload capture, rollback and independently repaired clones through the library.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -407,6 +407,17 @@ fn start_tree(session: &mut ControlSession, timeout: Duration) -> String {
     )
 }
 
+fn ext4_features(path: &Path) -> (u32, u32) {
+    let mut file = File::open(path).unwrap();
+    file.seek(SeekFrom::Start(1024 + 0x5c)).unwrap();
+    let mut flags = [0; 8];
+    file.read_exact(&mut flags).unwrap();
+    (
+        u32::from_le_bytes(flags[..4].try_into().unwrap()),
+        u32::from_le_bytes(flags[4..].try_into().unwrap()),
+    )
+}
+
 fn capture_case(
     inputs: &Inputs,
     runtime: &Runtime,
@@ -435,6 +446,16 @@ fn capture_case(
     fs::write(source.join("placement.txt"), &placement).unwrap();
     let source_id = shell(&mut session, "cat /etc/machine-id", timeout);
     let (_, at_capture) = progressing(&mut session, timeout);
+    let scratch_incompat_before = scratch_path.as_deref().map(|path| {
+        let (compatible, incompatible) = ext4_features(path);
+        assert_ne!(compatible & 0x4, 0, "V9 must exercise an ext4 journal");
+        assert_ne!(
+            incompatible & 0x4,
+            0,
+            "the live writable scratch must need journal recovery before freeze",
+        );
+        incompatible
+    });
     let request = session
         .capture(CaptureMode::Workload, Instant::now() + timeout)
         .unwrap();
@@ -454,6 +475,20 @@ fn capture_case(
     drop(running);
     let artifact = source.join("capture");
     assert_eq!(artifact.join("openvmm/scratch.img").exists(), scratch);
+    let scratch_incompat_captured = scratch.then(|| {
+        let (compatible, incompatible) = ext4_features(&artifact.join("openvmm/scratch.img"));
+        assert_ne!(
+            compatible & 0x4,
+            0,
+            "the capture must retain the ext4 journal"
+        );
+        assert_eq!(
+            incompatible & 0x4,
+            0,
+            "FIFREEZE must flush the journal before scratch.img is captured",
+        );
+        incompatible
+    });
     let snapshot = Snapshot::open(&artifact).unwrap();
     let mut restored_config = config.clone();
     restored_config.boot = None;
@@ -535,7 +570,9 @@ fn capture_case(
     assert_ne!(clones[0]["machineId"], clones[1]["machineId"]);
     assert_ne!(clones[0]["getrandom"], clones[1]["getrandom"]);
     json!({ "name": name, "scratch": scratch, "hook": if hook.is_empty() { "empty" } else { "checked" },
-        "sourceMachineId": source_id.trim(), "atCapture": at_capture, "clones": clones })
+        "sourceMachineId": source_id.trim(), "atCapture": at_capture, "clones": clones,
+        "scratchIncompatBefore": scratch_incompat_before,
+        "scratchIncompatCaptured": scratch_incompat_captured })
 }
 
 fn disabled_case(inputs: &Inputs, runtime: &Runtime) -> Value {

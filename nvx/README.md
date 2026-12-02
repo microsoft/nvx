@@ -349,11 +349,13 @@ then a tagged, length-prefixed field for each part in the order of their tags,
 424 bytes at most, and `GuestRestoreRecord::decode` reads exactly those bytes
 back and refuses any others, naming the `Field` at fault. Version 1 is refused.
 
-`GuestRestoreReady` is what Ready reports about the guest restore once it
-applied: a clone's transaction ID, which `GuestRestoreReady::of` takes from a
-record, and nothing more for a cold boot, in a canonical encoding of `COLD_LEN`
-or `CLONE_LEN` bytes, 1 or 17, that `GuestRestoreReady::encode` writes and
-`GuestRestoreReady::decode` reads.
+`GuestRestoreReady` reports a cold boot, a platform activation's transaction
+ID, which `GuestRestoreReady::of` takes from a record, or a repaired and thawed
+rooted resume. Its canonical encodings are `0` for cold (`COLD_LEN`, 1 byte),
+`1` and the transaction ID for activation (`CLONE_LEN`, 17 bytes), and the
+single byte `2`, without a payload, for resume (`RESUMED_LEN`, 1 byte).
+`GuestRestoreReady::encode` writes them and `GuestRestoreReady::decode` reads
+them.
 
 The records and both encodings need no features.
 
