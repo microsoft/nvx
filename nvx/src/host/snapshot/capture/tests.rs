@@ -322,11 +322,15 @@ fn finish_checks_the_context_against_the_effective_capture() {
         |context| context.capture.memory.boot = 256,
         |context| context.capture.memory.capacity = 1024,
         |context| {
-            let DiskCapture::Fresh { image, .. } = &mut context.capture.disks;
+            let DiskCapture::Fresh { image, .. } = &mut context.capture.disks else {
+                panic!("fresh fixture")
+            };
             image.length *= 2;
         },
         |context| {
-            let DiskCapture::Fresh { scratch, .. } = &mut context.capture.disks;
+            let DiskCapture::Fresh { scratch, .. } = &mut context.capture.disks else {
+                panic!("fresh fixture")
+            };
             scratch.physical_block_size *= 2;
         },
         |context| {

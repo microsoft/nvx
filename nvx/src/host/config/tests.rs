@@ -495,14 +495,18 @@ fn each_refusal_of_a_capture_names_what_it_refuses() {
         ),
         (
             |capture| {
-                let DiskCapture::Fresh { image, .. } = &mut capture.disks;
+                let DiskCapture::Fresh { image, .. } = &mut capture.disks else {
+                    panic!("fresh fixture")
+                };
                 image.logical_block_size = 256;
             },
             "the image disk of a capture is invalid: its logical block size 256",
         ),
         (
             |capture| {
-                let DiskCapture::Fresh { scratch, .. } = &mut capture.disks;
+                let DiskCapture::Fresh { scratch, .. } = &mut capture.disks else {
+                    panic!("fresh fixture")
+                };
                 scratch.length = 1000;
             },
             "the scratch disk of a capture is invalid: its length 1000",

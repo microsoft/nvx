@@ -79,27 +79,39 @@ fn each_input_that_identifies_a_capture_changes_its_identity() {
             runtime.cpu_profile = Some("auto".to_owned());
         }),
         ("the image's length", |capture, _, _| {
-            let DiskCapture::Fresh { image, .. } = &mut capture.disks;
+            let DiskCapture::Fresh { image, .. } = &mut capture.disks else {
+                panic!("fresh fixture")
+            };
             image.length *= 2;
         }),
         ("the image's logical blocks", |capture, _, _| {
-            let DiskCapture::Fresh { image, .. } = &mut capture.disks;
+            let DiskCapture::Fresh { image, .. } = &mut capture.disks else {
+                panic!("fresh fixture")
+            };
             image.logical_block_size = 4096;
         }),
         ("the image's physical blocks", |capture, _, _| {
-            let DiskCapture::Fresh { image, .. } = &mut capture.disks;
+            let DiskCapture::Fresh { image, .. } = &mut capture.disks else {
+                panic!("fresh fixture")
+            };
             image.physical_block_size = 512;
         }),
         ("the scratch's length", |capture, _, _| {
-            let DiskCapture::Fresh { scratch, .. } = &mut capture.disks;
+            let DiskCapture::Fresh { scratch, .. } = &mut capture.disks else {
+                panic!("fresh fixture")
+            };
             scratch.length *= 2;
         }),
         ("the scratch's logical blocks", |capture, _, _| {
-            let DiskCapture::Fresh { scratch, .. } = &mut capture.disks;
+            let DiskCapture::Fresh { scratch, .. } = &mut capture.disks else {
+                panic!("fresh fixture")
+            };
             scratch.logical_block_size = 4096;
         }),
         ("the scratch's physical blocks", |capture, _, _| {
-            let DiskCapture::Fresh { scratch, .. } = &mut capture.disks;
+            let DiskCapture::Fresh { scratch, .. } = &mut capture.disks else {
+                panic!("fresh fixture")
+            };
             scratch.physical_block_size = 512;
         }),
         ("the processors at boot", |capture, _, _| {

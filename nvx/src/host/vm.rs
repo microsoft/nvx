@@ -725,9 +725,13 @@ pub fn create(
                 destination.into_os_string(),
             ]);
             fit_process_command_line(runtime.openvmm.as_os_str(), &arguments, 0)?;
-            let DiskCapture::Fresh { image, scratch } = capture.disks;
-            let image = capture_disk(&image_path, image, &mut created)?;
-            let scratch = capture_disk(&scratch_path, scratch, &mut created)?;
+            let DiskCapture::Fresh { image, scratch } = &capture.disks else {
+                return Err(Error::unsupported(
+                    "live capture lowering requires bound workload disks",
+                ));
+            };
+            let image = capture_disk(&image_path, *image, &mut created)?;
+            let scratch = capture_disk(&scratch_path, *scratch, &mut created)?;
             Some(CaptureContext {
                 capture: CaptureConfig {
                     disks: DiskCapture::Fresh { image, scratch },

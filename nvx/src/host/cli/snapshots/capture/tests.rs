@@ -246,7 +246,9 @@ fn write_recipe(root: &Path, prepared: &Prepared, behavior: &str) {
         1
     );
     let context = prepared.capture_context().unwrap();
-    let DiskCapture::Fresh { image, scratch } = context.capture.disks;
+    let DiskCapture::Fresh { image, scratch } = context.capture.disks else {
+        panic!("fresh fixture")
+    };
     // The fake's manifest has a NIC, at 10.0.0.2/24, only for a VM that has one.
     let mut manifest = match context.nic {
         Some(_) => ManifestSpec::with_network(),

@@ -187,6 +187,70 @@ pub(crate) struct CheckedDistro {
 }
 
 impl DistroBinding {
+    /// Projects an already verified binding without reading or hashing either file.
+    #[allow(
+        dead_code,
+        reason = "workload CLI capture consumes this library projection"
+    )]
+    pub(crate) fn snapshot_record(
+        &self,
+        layer: &SandboxLayer,
+    ) -> Result<crate::host::snapshot::DistroBindingRecord> {
+        use crate::host::snapshot::{BindingFormat, DistroBindingRecord};
+        let record = DistroBindingRecord {
+            version: self.version,
+            format: match self.format {
+                DistroFormat::Erofs => BindingFormat::Erofs,
+                DistroFormat::Gpt => BindingFormat::Gpt,
+            },
+            identity: self.identity.clone(),
+            path: paths::absolute(layer.path()).map_err(|error| {
+                Error::io("cannot resolve a captured lower binding").with_source(error)
+            })?,
+            image: self.image.clone(),
+            manifest: self.manifest.clone(),
+            policy_revision: self.policy.revision,
+            policy_accepted: self.policy.result == PolicyResult::Accepted,
+        };
+        record.validate()?;
+        if self.format != layer.format() || self.identity != layer.uuid() {
+            return Err(Error::unavailable(
+                "the captured lower binding names another layer",
+            ));
+        }
+        Ok(record)
+    }
+
+    /// Imports the captured authority, never falling back to explicit verification.
+    #[allow(
+        dead_code,
+        reason = "workload CLI restore consumes this library projection"
+    )]
+    pub(crate) fn from_snapshot(
+        record: &crate::host::snapshot::DistroBindingRecord,
+    ) -> Result<Self> {
+        use crate::host::snapshot::BindingFormat;
+        record.validate()?;
+        Ok(Self {
+            version: record.version,
+            format: match record.format {
+                BindingFormat::Erofs => DistroFormat::Erofs,
+                BindingFormat::Gpt => DistroFormat::Gpt,
+            },
+            identity: record.identity.clone(),
+            image: record.image.clone(),
+            manifest: record.manifest.clone(),
+            policy: PolicyVerdict {
+                revision: record.policy_revision,
+                result: if record.policy_accepted {
+                    PolicyResult::Accepted
+                } else {
+                    PolicyResult::Rejected
+                },
+            },
+        })
+    }
+
     /// Verifies the distro layer `layer` explicitly, and returns its binding.
     ///
     /// Without a manifest beside the layer, the layer passes without being read: the binding

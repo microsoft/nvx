@@ -177,6 +177,26 @@ fn verification_binds_the_layer_its_manifest_and_the_policy() {
     }
 }
 
+#[test]
+fn workload_binding_conversion_retains_authority_without_reading_or_fallback() {
+    for manifest in [false, true] {
+        let staged = Staged::new(manifest);
+        let binding = DistroBinding::verify(&staged.layer()).unwrap();
+        let record = binding.snapshot_record(&staged.layer()).unwrap();
+        let imported = DistroBinding::from_snapshot(&record).unwrap();
+        assert_eq!(imported, binding);
+        imported
+            .check_with(&staged.layer(), DISTRO_POLICY_REVISION, METADATA_ONLY)
+            .unwrap();
+        touch(&staged.image());
+        assert!(
+            imported
+                .check_with(&staged.layer(), DISTRO_POLICY_REVISION, METADATA_ONLY)
+                .is_err()
+        );
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn verification_takes_the_manifest_of_a_layer_whose_path_spells_its_name_in_another_case() {

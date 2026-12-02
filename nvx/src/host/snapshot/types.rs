@@ -40,7 +40,7 @@ impl SnapshotTier {
         }
     }
 
-    /// Reads the single canonical tier token, which selects a key's layout.
+    /// Reads the canonical tier token, or the unchanged platform layout when absent.
     pub(super) fn command_line(command_line: &str) -> Result<Self, String> {
         let tokens: Vec<_> = command_line
             .split_ascii_whitespace()
@@ -51,6 +51,9 @@ impl SnapshotTier {
                     .is_some_and(|name| name.replace('-', "_") == "nvx_snapshot_tier")
             })
             .collect();
+        if tokens.is_empty() {
+            return Ok(Self::Platform);
+        }
         let [token] = tokens.as_slice() else {
             return Err("requires exactly one canonical nvx_snapshot_tier token".to_owned());
         };

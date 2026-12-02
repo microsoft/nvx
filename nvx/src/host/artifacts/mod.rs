@@ -93,7 +93,6 @@ pub(crate) const KERNEL_NAME: &str = "vmlinux";
 #[cfg(feature = "cli")]
 const PACKAGE_MANIFEST_SUFFIX: &str = ".packages.json";
 /// Suffix of the manifest of a distro layer, which binds the layer's digest and packages.
-#[cfg(feature = "cli")]
 pub(crate) const DISTRO_MANIFEST_SUFFIX: &str = ".manifest.json";
 /// Repository-layout directory of guest artifacts.
 #[cfg(feature = "cli")]

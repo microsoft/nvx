@@ -19,8 +19,9 @@ mod tests;
 /// digest.
 const CAPTURE_DOMAIN: &[u8] = b"nvx capture\0";
 
-/// The identity of a capture, which names its snapshots: the SHA-256 digest of what identifies
-/// the capture, after the domain `nvx capture` and a NUL. [`CaptureConfig::identity`] returns it.
+/// The identity of a capture. A platform capture uses a domain-separated compatibility digest;
+/// a live capture uses its random artifact ID followed by 16 zero bytes, without hashing.
+/// [`CaptureConfig::identity`] returns it.
 ///
 /// It displays as 64 lowercase hexadecimal digits, and serializes as that text.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -60,7 +61,11 @@ impl CaptureConfig {
     /// which names its snapshots: equal for equal inputs, and another when anything that tells
     /// captures apart differs.
     ///
-    /// It identifies the captures that NVX supports, fresh captures of a blockless VM, from the
+    /// A live capture returns its independently drawn artifact ID followed by 16 zero bytes,
+    /// without hashing its workload or deriving an ID from its contents. The CLI publishes
+    /// workload artifacts by their [`crate::host::snapshot::WorkloadArtifactId`] directly.
+    ///
+    /// A fresh capture identifies a blockless VM from the
     /// values alone: it reads nothing on the host, refuses no configuration, which creating the
     /// capture checks, and digests nothing of the VM's root. It digests the runtime's identity,
     /// whose OpenVMM identity stands for OpenVMM's snapshot format, saved device state, and time
@@ -74,6 +79,11 @@ impl CaptureConfig {
     /// which each restore replaces, and not the VM's own processors and memory, for which the
     /// capture's count.
     pub fn identity(&self, config: &VmConfig, runtime: &Runtime) -> CaptureIdentity {
+        if let DiskCapture::Live { artifact_id, .. } = &self.disks {
+            let mut identity = [0; 32];
+            identity[..16].copy_from_slice(artifact_id.as_bytes());
+            return CaptureIdentity(identity);
+        }
         let mut fed = Identifying(Sha256::new_with_prefix(CAPTURE_DOMAIN));
         let identity = &runtime.identity;
         for artifact in [&identity.openvmm, &identity.kernel, &identity.initramfs] {
@@ -89,6 +99,7 @@ impl CaptureConfig {
                 fed.geometry(image);
                 fed.geometry(scratch);
             }
+            DiskCapture::Live { .. } => unreachable!("live captures use their random artifact ID"),
         }
         for resource in [self.processors, self.memory] {
             fed.number(resource.boot);

@@ -652,6 +652,9 @@ impl ManifestSpec {
                 .retain(|device| device.stable_id != "blk:sandbox:scratch");
             contract.renumber();
             contract.command_line.push_str(" nvx_overlay_upper=ramfs");
+            contract.command_line = contract
+                .command_line
+                .replace("virtio_mmio.device=0x1000@0xd0006000:22 ", "");
         } else {
             contract.blocks[1].artifact = "scratch.img".to_owned();
             contract.blocks[1].restore_mode = "private-copy".to_owned();
@@ -1039,6 +1042,90 @@ pub(in crate::host) fn context() -> CaptureContext {
         hypervisor: Hypervisor::Kvm,
         cpu_profile: Some("auto".to_owned()),
     }
+}
+
+/// Returns a fully projected workload capture with deterministic, metadata-only binding data.
+pub(in crate::host) fn workload_context(ram: bool) -> (CaptureContext, ManifestSpec) {
+    use super::*;
+    let mut spec = ManifestSpec::workload(ram);
+    let lower = DistroBindingRecord {
+        version: 1,
+        format: BindingFormat::Erofs,
+        identity: "11111111-1111-1111-1111-111111111111".to_owned(),
+        path: PathBuf::from(if cfg!(windows) {
+            r"C:\bound\distro.erofs"
+        } else {
+            "/bound/distro.erofs"
+        }),
+        image: BindingSeal {
+            version: 1,
+            scheme: BindingSealScheme::Linux,
+            device: 10,
+            file_id: BindingFileId(42),
+            kind: BindingFileKind::Regular,
+            length: 1024 * MIB,
+            modified: BindingTime {
+                seconds: 1_700_000_000,
+                nanoseconds: 1,
+            },
+            changed: Some(BindingTime {
+                seconds: 1_700_000_000,
+                nanoseconds: 2,
+            }),
+        },
+        manifest: None,
+        policy_revision: 1,
+        policy_accepted: true,
+    };
+    let projection = WorkloadProjection {
+        lower,
+        root: WorkloadRoot {
+            upper: if ram {
+                WorkloadUpper::Ram {
+                    max_memory_percent: 50,
+                }
+            } else {
+                WorkloadUpper::Scratch {
+                    journal: true,
+                    restore_mode: ScratchRestoreMode::PrivateCopy,
+                }
+            },
+            trust_lowers: true,
+            gpt_first_partition_bound: None,
+        },
+        hostname: b"workload".to_vec(),
+        uid: 1000,
+        gid: 1001,
+        workload_snapshots: true,
+        hook: String::new(),
+        network: None,
+    };
+    let mut command_line = spec
+        .contract()
+        .command_line
+        .replace(" nvx_overlay_upper=ramfs", "");
+    command_line.push(' ');
+    command_line.push_str(
+        &projection
+            .root
+            .layout(&projection.lower)
+            .unwrap()
+            .tokens()
+            .join(" "),
+    );
+    command_line.push_str(" nvx_hostname=776f726b6c6f6164 nvx_machine_id=generated nvx_mode=managed nvx_identity=1000:1001 nvx_workload_snapshots=1 nvx_workload_snapshot_hook=");
+    spec.contract().command_line = command_line;
+    let manifest = SnapshotManifest::parse(&spec.encode()).unwrap();
+    let mut context = context();
+    context.capture.memory.capacity = 512;
+    context.capture.disks = DiskCapture::Live {
+        image: manifest.disks().distro(),
+        scratch: manifest.disks().scratch(),
+        generation_id: StorageGenerationId::from_bytes([3; 16]).unwrap(),
+        artifact_id: WorkloadArtifactId::from_bytes([4; 16]).unwrap(),
+        workload: Box::new(projection),
+    };
+    (context, spec)
 }
 
 /// Returns the checked inputs of the capture of [`ManifestSpec::with_network`].

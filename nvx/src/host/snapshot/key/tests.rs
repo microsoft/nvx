@@ -55,7 +55,9 @@ fn identity_after(change: Change) -> KeyIdentity {
 /// Returns the geometries of the placeholder image and of the dormant scratch that the capture of
 /// `context` attaches.
 fn disks(context: &mut CaptureContext) -> (&mut BlockGeometry, &mut BlockGeometry) {
-    let DiskCapture::Fresh { image, scratch } = &mut context.capture.disks;
+    let DiskCapture::Fresh { image, scratch } = &mut context.capture.disks else {
+        panic!("fresh fixture")
+    };
     (image, scratch)
 }
 
@@ -847,6 +849,100 @@ fn identities_have_a_text_form() {
             error.message(),
             format!("{invalid:?} is not a template key's identity, which is 64 hexadecimal digits")
         );
+    }
+}
+
+#[test]
+fn workload_key_round_trips_tier_policy_generation_and_identity() {
+    for ram in [true, false] {
+        let (context, spec) = support::workload_context(ram);
+        let made = key(&context, &spec);
+        let decoded = SnapshotKey::from_bytes(&made.to_bytes()).unwrap();
+        assert_eq!(decoded, made);
+        decoded.check_manifest(&manifest(&spec)).unwrap();
+        let workload = decoded.workload().unwrap();
+        assert_eq!(workload.generation_id.as_bytes(), &[3; 16]);
+        assert_eq!(workload.artifact_id.as_bytes(), &[4; 16]);
+        assert_eq!(decoded.tier(), SnapshotTier::WorkloadStart);
+        let mut changed = made.clone();
+        let section = changed.workload.as_mut().unwrap();
+        section.generation_id = super::super::StorageGenerationId::from_bytes([8; 16]).unwrap();
+        section.artifact_id = super::super::WorkloadArtifactId::from_bytes([9; 16]).unwrap();
+        section.projection.lower.image.file_id.0 += 1;
+        assert_ne!(made.to_bytes(), changed.to_bytes());
+        assert_eq!(made.identity(), changed.identity());
+        changed.workload.as_mut().unwrap().restore_policy = RestorePolicy::Resume;
+        assert_ne!(made.identity(), changed.identity());
+    }
+}
+
+#[test]
+fn ram_upper_key_has_no_scratch_geometry() {
+    let (context, spec) = support::workload_context(true);
+    let made = key(&context, &spec);
+    assert_eq!(made.scratch(), None);
+    let decoded = SnapshotKey::from_bytes(&made.to_bytes()).unwrap();
+    assert_eq!(decoded.scratch(), None);
+    assert!(matches!(
+        decoded.workload().unwrap().projection.root.upper,
+        super::super::WorkloadUpper::Ram { .. }
+    ));
+}
+
+#[test]
+fn workload_key_rejects_noncanonical_truncated_and_mismatched_metadata() {
+    let (context, mut spec) = support::workload_context(false);
+    let made = key(&context, &spec);
+    let bytes = made.to_bytes();
+    for length in 0..bytes.len() {
+        assert!(
+            SnapshotKey::from_bytes(&bytes[..length]).is_err(),
+            "{length}"
+        );
+    }
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert!(SnapshotKey::from_bytes(&trailing).is_err());
+    let mut changed = made.clone();
+    changed.workload.as_mut().unwrap().projection.hook = "true".to_owned();
+    assert!(SnapshotKey::from_bytes(&changed.to_bytes()).is_err());
+    let mut changed = made.clone();
+    changed
+        .workload
+        .as_mut()
+        .unwrap()
+        .projection
+        .lower
+        .policy_accepted = false;
+    assert!(SnapshotKey::from_bytes(&changed.to_bytes()).is_err());
+    let mut changed = made;
+    changed.workload.as_mut().unwrap().tier = SnapshotTier::InstanceCheckpoint;
+    assert!(SnapshotKey::from_bytes(&changed.to_bytes()).is_err());
+    spec.contract().blocks[0].identity = vec![8; 16];
+    spec.contract().blocks[1].identity = vec![8; 16];
+    assert!(SnapshotKey::from_capture(&context, &manifest(&spec)).is_err());
+}
+
+#[test]
+fn platform_key_vectors_remain_identical() {
+    for (name, bytes, values) in vectors("KEY") {
+        let key = SnapshotKey::from_bytes(&bytes).unwrap();
+        assert_eq!(key.tier(), SnapshotTier::Platform, "{name}");
+        assert_eq!(key.to_bytes(), bytes, "{name}");
+        assert_eq!(values, [key.identity().to_string()], "{name}");
+    }
+}
+
+#[test]
+fn workload_key_conformance_vectors() {
+    let vectors = vectors("WORKLOAD_KEY");
+    assert_eq!(vectors.len(), 2);
+    for (name, bytes, values) in vectors {
+        let key = SnapshotKey::from_bytes(&bytes).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(key.to_bytes(), bytes, "{name}");
+        assert_eq!(values, [key.identity().to_string()], "{name}");
+        assert_eq!(key.tier(), SnapshotTier::WorkloadStart);
+        assert_eq!(key.scratch().is_none(), name == "RAM_UPPER");
     }
 }
 

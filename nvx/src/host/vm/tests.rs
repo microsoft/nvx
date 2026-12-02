@@ -268,7 +268,9 @@ fn capture_creation_records_sparse_disks_devices_and_a_complete_serde_context() 
                 context.clone()
             );
             assert!(!serialized.contains("policy"));
-            let DiskCapture::Fresh { image, scratch } = context.capture.disks;
+            let DiskCapture::Fresh { image, scratch } = context.capture.disks else {
+                panic!("fresh fixture")
+            };
             for (name, geometry) in [(CAPTURE_IMAGE, image), (CAPTURE_SCRATCH, scratch)] {
                 let path = vm.path().join(name);
                 let file = File::open(&path).unwrap();
@@ -504,7 +506,9 @@ fn capture_geometry_mismatches_roll_back_only_the_new_files() {
             fs::write(&input, b"preserved").unwrap();
             let mut config = capture_config(&vm);
             let capture = config.boot.as_mut().unwrap().capture.as_mut().unwrap();
-            let DiskCapture::Fresh { image, scratch } = &mut capture.disks;
+            let DiskCapture::Fresh { image, scratch } = &mut capture.disks else {
+                panic!("fresh fixture")
+            };
             let geometry = if scratch_disk { scratch } else { image };
             if logical {
                 geometry.logical_block_size = 1024;

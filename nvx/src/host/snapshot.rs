@@ -40,6 +40,7 @@ pub(super) mod manifest;
 pub(crate) mod tests;
 mod types;
 mod wire;
+mod workload;
 
 use std::ffi::OsString;
 use std::fs;
@@ -68,6 +69,15 @@ pub use self::manifest::{
 pub use self::types::{
     RestorePolicy, ScratchRestoreMode, SnapshotDisks, SnapshotTier, StorageGenerationId,
 };
+pub use self::workload::{
+    BindingFormat, CapturedNetworkPolicy, CapturedProxy, DistroBindingRecord,
+    MAX_WORKLOAD_HOOK_LEN, WorkloadArtifactId, WorkloadProjection, WorkloadRoot, WorkloadSnapshot,
+    WorkloadUpper,
+};
+pub use crate::host::seal::{
+    FileId as BindingFileId, FileKind as BindingFileKind, FileSeal as BindingSeal,
+    SealScheme as BindingSealScheme, SealTime as BindingTime,
+};
 
 /// The canonical snapshot key.
 pub const KEY_FILE: &str = "key.bin";
@@ -83,8 +93,9 @@ pub(super) const SNAPSHOT_ARTIFACTS: [&str; 3] = [MANIFEST_NAME, "memory.bin", "
 ///
 /// [`crate::host::vm::Prepared::capture_context`] returns it after verifying the actual sparse
 /// disk geometries. Callers choose whether and how to persist it; creation writes no context,
-/// key or snapshot description into the VM directory. Runtime paths and network policy are
-/// not part of the context.
+/// key or snapshot description into the VM directory. A live context additionally records its
+/// bound lower and the original resolved policy in its workload projection; a platform context
+/// holds no clone policy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureContext {
     /// Capture resources, invariants and verified image and scratch geometries.

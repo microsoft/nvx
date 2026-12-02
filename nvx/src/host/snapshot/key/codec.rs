@@ -16,6 +16,8 @@ use crate::host::snapshot::manifest::{
     MAX_PROCESSORS, MAX_TEXT_LEN, Machine, Memory, MemoryRange, Nic, PolicyIdentity, Rates,
     TimeContract, Topology,
 };
+use crate::host::snapshot::workload::codec as workload_codec;
+use crate::host::snapshot::{SnapshotTier, WorkloadSnapshot};
 
 /// Writes the runtime identity `runtime`: its artifacts, then its compatibility.
 pub(super) fn write_runtime(writer: &mut Writer, runtime: &RuntimeIdentity) {
@@ -126,7 +128,13 @@ pub(super) fn read_time(
 
 /// Writes the machine `machine`, whose filesystem slot has the tag `tag`, as
 /// [`SnapshotKey::to_bytes`](super::SnapshotKey::to_bytes) describes it.
-pub(super) fn write_machine(writer: &mut Writer, machine: &Machine, tag: &str) {
+pub(super) fn write_machine(
+    writer: &mut Writer,
+    machine: &Machine,
+    tag: &str,
+    workload: Option<&WorkloadSnapshot>,
+    complete: bool,
+) {
     writer.text(machine.hypervisor.as_str());
     let cpu = &machine.cpu;
     writer.text(&cpu.vendor);
@@ -158,7 +166,14 @@ pub(super) fn write_machine(writer: &mut Writer, machine: &Machine, tag: &str) {
     writer.text(&machine.command_line);
     writer.fixed(&machine.command_line_digest);
     write_geometry(writer, &machine.distro);
-    if let Some(scratch) = &machine.scratch {
+    if let Some(workload) = workload {
+        writer.option(machine.scratch.as_ref(), write_geometry);
+        if complete {
+            workload_codec::write(writer, workload);
+        } else {
+            workload_codec::write_header(writer, workload);
+        }
+    } else if let Some(scratch) = &machine.scratch {
         write_geometry(writer, scratch);
     }
     writer.text(&machine.interrupts.mode);
@@ -206,7 +221,9 @@ pub(super) fn write_machine(writer: &mut Writer, machine: &Machine, tag: &str) {
 
 /// Reads a machine and the tag of its filesystem slot, as [`write_machine`] writes them, and
 /// checks the machine as a manifest's is checked.
-pub(super) fn read_machine(reader: &mut Reader<'_>) -> Result<(Machine, String), CanonicalError> {
+pub(super) fn read_machine(
+    reader: &mut Reader<'_>,
+) -> Result<(Machine, String, Option<WorkloadSnapshot>), CanonicalError> {
     let short = |reader: &mut Reader<'_>, what: &str| -> Result<String, CanonicalError> {
         Ok(reader.text(MAX_TEXT_LEN, what)?.to_owned())
     };
@@ -248,8 +265,16 @@ pub(super) fn read_machine(reader: &mut Reader<'_>) -> Result<(Machine, String),
         .text(MAX_COMMAND_LINE_LEN, "the command line")?
         .to_owned();
     let command_line_digest = reader.fixed("the command line's digest")?;
+    let tier = SnapshotTier::command_line(&command_line).map_err(CanonicalError::new)?;
     let distro = read_geometry(reader, "the distro geometry")?;
-    let scratch = Some(read_geometry(reader, "the scratch geometry")?);
+    let (scratch, workload) = if tier == SnapshotTier::Platform {
+        (Some(read_geometry(reader, "the scratch geometry")?), None)
+    } else {
+        let scratch = reader.option("the scratch geometry", |reader| {
+            read_geometry(reader, "the scratch geometry")
+        })?;
+        (scratch, Some(workload_codec::read(reader, tier)?))
+    };
     let interrupts = Interrupts {
         mode: short(reader, "the interrupt delivery mode")?,
         status_page_start: reader.u64("the interrupt-status page")?,
@@ -353,7 +378,24 @@ pub(super) fn read_machine(reader: &mut Reader<'_>) -> Result<(Machine, String),
             "the filesystem slot is not the dormant slot of version 1, with a tag",
         ));
     }
-    Ok((machine, tag))
+    if let Some(workload) = &workload {
+        workload
+            .projection
+            .check_command_line(&machine.command_line)
+            .map_err(|error| CanonicalError::new(error.message()))?;
+        if workload.projection.network.is_some() != machine.nic.is_some()
+            || matches!(
+                workload.projection.root.upper,
+                crate::host::snapshot::WorkloadUpper::Scratch { .. }
+            ) != machine.scratch.is_some()
+            || workload.projection.lower.image.length != machine.distro.length
+        {
+            return Err(CanonicalError::new(
+                "the workload projection differs from its machine",
+            ));
+        }
+    }
+    Ok((machine, tag, workload))
 }
 
 #[cfg(test)]

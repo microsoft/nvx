@@ -20,6 +20,7 @@ use super::filesystem::{ExportPlan, ReservedTargets};
 use super::network::{self, NetworkPolicy};
 use super::runtime::{GuestPowerAction, Hypervisor, Runtime};
 use crate::error::{Error, Result};
+use crate::host::snapshot::{StorageGenerationId, WorkloadArtifactId, WorkloadProjection};
 use crate::net::Ipv4Cidr;
 use crate::protocol::cmdline::{self, Parameter};
 use crate::protocol::maps::HostMap;
@@ -279,7 +280,7 @@ pub struct CaptureConfig {
 }
 
 /// How a capture's snapshot treats the disks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum DiskCapture {
     /// A fresh capture of a blockless VM, to which the capture attaches a placeholder of the
@@ -289,6 +290,19 @@ pub enum DiskCapture {
         image: BlockGeometry,
         /// The dormant scratch.
         scratch: BlockGeometry,
+    },
+    /// A live, opted-in workload, with real generation-bound blocks.
+    Live {
+        /// The exact bound lower geometry, verified during preparation.
+        image: BlockGeometry,
+        /// The exact scratch geometry, absent for a RAM upper.
+        scratch: Option<BlockGeometry>,
+        /// The reserved storage generation for this launch's one capture.
+        generation_id: StorageGenerationId,
+        /// The independently drawn artifact identity.
+        artifact_id: WorkloadArtifactId,
+        /// Caller-vouched lower binding and captured configuration.
+        workload: Box<WorkloadProjection>,
     },
 }
 
@@ -1063,6 +1077,36 @@ impl CaptureConfig {
                             "the {disk} disk of a capture is invalid: its {problem}"
                         )));
                     }
+                }
+            }
+            DiskCapture::Live {
+                image,
+                scratch,
+                workload,
+                ..
+            } => {
+                for geometry in std::iter::once(image).chain(scratch.as_ref()) {
+                    if let Some(problem) = geometry.problem() {
+                        return Err(Error::unsupported(format!("a live capture disk {problem}")));
+                    }
+                }
+                workload.check()?;
+                if self.processors.boot != self.processors.capacity
+                    || self.memory.boot != self.memory.capacity
+                {
+                    return Err(Error::unsupported(
+                        "a live capture cannot reserve activation capacity",
+                    ));
+                }
+                if scratch.is_some()
+                    != matches!(
+                        workload.root.upper,
+                        crate::host::snapshot::WorkloadUpper::Scratch { .. }
+                    )
+                {
+                    return Err(Error::unsupported(
+                        "the live capture disks and upper disagree",
+                    ));
                 }
             }
         }

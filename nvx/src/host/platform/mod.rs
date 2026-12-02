@@ -139,7 +139,6 @@ pub(in crate::host) fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
 /// the longest name of the directory's file system, which `statvfs` reports, and on Windows,
 /// against the 255 UTF-16 code units of the longest name of its file systems. On other hosts,
 /// nothing shows it.
-#[cfg(feature = "cli")]
 pub(in crate::host) fn name_too_long(path: &Path, error: &io::Error) -> bool {
     if error.kind() != io::ErrorKind::InvalidFilename {
         return false;

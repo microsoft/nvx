@@ -10,6 +10,7 @@ use super::manifest::{
     BlockGeometry, CpuProfile, FORMAT_VERSION, Machine, Nic, SnapshotManifest, TIME_ABI_VERSION,
     TimeContract, parse_profile_id,
 };
+use super::{RestorePolicy, SnapshotTier, WorkloadSnapshot};
 use crate::error::{Error, Result};
 use crate::guest_restore;
 use crate::hex::{parse_hex, write_hex};
@@ -245,6 +246,8 @@ fn guest_network_of(nic: &Nic) -> String {
 /// [`to_bytes`](Self::to_bytes) appends the per-capture time fields to that prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotKey {
+    /// The required workload section, absent only for a platform key.
+    workload: Option<WorkloadSnapshot>,
     /// The runtime: OpenVMM, the guest kernel and initramfs, and the caller's compatibility.
     runtime: RuntimeIdentity,
     /// The versions of the representations through which clones are restored.
@@ -278,7 +281,9 @@ struct CaptureInputs<'a> {
     /// The placeholder image's geometry.
     distro: &'a BlockGeometry,
     /// The dormant scratch's geometry.
-    scratch: &'a BlockGeometry,
+    scratch: Option<&'a BlockGeometry>,
+    /// The caller-vouched workload binding and captured configuration.
+    workload: Option<WorkloadSnapshot>,
     /// The resolved NIC address, without a network policy.
     guest_network: Option<String>,
     /// The caller's invariant settings.
@@ -287,6 +292,10 @@ struct CaptureInputs<'a> {
 
 impl SnapshotKey {
     /// Version of the canonical encoding of a key, its first two bytes.
+    ///
+    /// The saved `nvx_snapshot_tier` token selects the disk layout in place. Platform bytes are
+    /// unchanged; workload keys carry optional scratch geometry and a required workload section.
+    /// There is no separate legacy reader.
     ///
     /// Version 1 omits the guest build, appends the complete capture-time contract, and holds
     /// the snapshot's NIC, if it has one, with the identity of the complete
@@ -314,7 +323,26 @@ impl SnapshotKey {
             super::mib_bytes(mib)
                 .ok_or_else(|| Error::unsupported("capture memory in MiB overflows bytes"))
         };
-        let DiskCapture::Fresh { image, scratch } = &context.capture.disks;
+        let (image, scratch, workload) = match &context.capture.disks {
+            DiskCapture::Fresh { image, scratch } => (image, Some(scratch), None),
+            DiskCapture::Live {
+                image,
+                scratch,
+                generation_id,
+                artifact_id,
+                workload,
+            } => (
+                image,
+                scratch.as_ref(),
+                Some(WorkloadSnapshot {
+                    tier: SnapshotTier::WorkloadStart,
+                    restore_policy: RestorePolicy::Clone,
+                    generation_id: *generation_id,
+                    artifact_id: *artifact_id,
+                    projection: workload.as_ref().clone(),
+                }),
+            ),
+        };
         Self::from_inputs(
             CaptureInputs {
                 runtime: &context.runtime,
@@ -326,6 +354,7 @@ impl SnapshotKey {
                 memory_capacity: bytes(context.capture.memory.capacity)?,
                 distro: image,
                 scratch,
+                workload,
                 guest_network: context.nic.map(|nic| nic.guest_network.to_string()),
                 invariants: &context.capture.invariants,
             },
@@ -388,7 +417,7 @@ impl SnapshotKey {
         }
         for (role, found, requested) in [
             ("distro", Some(machine.distro), Some(*class.distro)),
-            ("scratch", machine.scratch, Some(*class.scratch)),
+            ("scratch", machine.scratch, class.scratch.copied()),
         ] {
             if found != requested {
                 return mismatch(
@@ -407,7 +436,17 @@ impl SnapshotKey {
                 describe(requested_network),
             );
         }
+        match (&class.workload, manifest.tier()) {
+            (None, SnapshotTier::Platform) => {}
+            (Some(workload), SnapshotTier::WorkloadStart) => workload.check_manifest(manifest)?,
+            _ => {
+                return Err(Error::io(
+                    "the capture tier differs from its checked context",
+                ));
+            }
+        }
         Ok(Self {
+            workload: class.workload,
             runtime: class.runtime.clone(),
             contracts: Contracts::of(manifest),
             machine: machine.clone(),
@@ -445,7 +484,28 @@ impl SnapshotKey {
                 "the snapshot key is not consistent with its manifest and this format's contracts",
             ));
         }
+        match (&self.workload, manifest.tier()) {
+            (None, SnapshotTier::Platform) => {}
+            (Some(workload), _) => workload.check_manifest(manifest)?,
+            _ => {
+                return Err(Error::io(
+                    "the workload manifest requires a workload key section",
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// Returns the workload section, absent for a platform template.
+    pub fn workload(&self) -> Option<&WorkloadSnapshot> {
+        self.workload.as_ref()
+    }
+
+    /// Returns the captured tier.
+    pub fn tier(&self) -> SnapshotTier {
+        self.workload
+            .as_ref()
+            .map_or(SnapshotTier::Platform, |workload| workload.tier)
     }
 
     /// Returns the backend.
@@ -502,7 +562,7 @@ impl SnapshotKey {
         self.machine.distro
     }
 
-    /// Returns the geometry of the scratch.
+    /// Returns the scratch geometry, absent for a workload RAM upper.
     pub fn scratch(&self) -> Option<BlockGeometry> {
         self.machine.scratch
     }
@@ -570,19 +630,36 @@ impl SnapshotKey {
     ///    `u64`s; the host clock, a text; the host and boot identities, 16 bytes each; the lineage,
     ///    a `u32`; and the optional cut-to-anchor interval, a `u64`. The complete contract's rates
     ///    are already encoded in item 3.
+    ///
+    /// For a workload token, item 6 instead holds distro geometry, optional scratch geometry,
+    /// then the required workload section: tier and policy texts, 16-byte storage generation,
+    /// independent 16-byte random artifact ID, and the bounded typed workload projection.
+    /// Only that section's tier and policy enter [`identity`](Self::identity); the rest is
+    /// persisted authority, not compatibility. Platform keys retain every existing byte.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut writer = Writer::default();
-        self.write_compatibility(&mut writer);
+        self.write_prefix(&mut writer, true);
         write_time(&mut writer, &self.time);
         writer.finish()
     }
 
     /// Writes exactly the compatibility prefix that the key's identity digests.
     fn write_compatibility(&self, writer: &mut Writer) {
+        self.write_prefix(writer, false);
+    }
+
+    /// Writes a persisted prefix or its compatibility-only projection.
+    fn write_prefix(&self, writer: &mut Writer, complete: bool) {
         writer.u16(Self::VERSION);
         write_runtime(writer, &self.runtime);
         self.contracts.write(writer);
-        write_machine(writer, &self.machine, &self.filesystem_tag);
+        write_machine(
+            writer,
+            &self.machine,
+            &self.filesystem_tag,
+            self.workload.as_ref(),
+            complete,
+        );
         self.invariants.write(writer);
     }
 
@@ -618,7 +695,7 @@ impl SnapshotKey {
         let read = |reader: &mut Reader<'_>| -> Result<Self, CanonicalError> {
             let runtime = read_runtime(reader)?;
             let contracts = Contracts::read(reader)?;
-            let (machine, filesystem_tag) = read_machine(reader)?;
+            let (machine, filesystem_tag, workload) = read_machine(reader)?;
             let invariants = Invariants::read(reader)?;
             let time = read_time(reader, machine.rates)?;
             Ok(Self {
@@ -628,6 +705,7 @@ impl SnapshotKey {
                 filesystem_tag,
                 invariants,
                 time,
+                workload,
             })
         };
         let key = read(&mut reader).map_err(malformed)?;
