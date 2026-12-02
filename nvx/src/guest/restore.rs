@@ -46,6 +46,14 @@
 //!    reports them as violations of the time ABI, which stop the VM, with the time ABI's status,
 //!    unless the ABI is report-only, since the daemon enforces it.
 //!
+//! This resource-activation path is for platform snapshots. With
+//! [`RestoreMode::RestoreMachine`](crate::guest::snapshot::RestoreMode::RestoreMachine), a
+//! frozen workload keeps its assembled root and captured resources: target resources, replacement
+//! network settings and activation records are refused. After reseed, the caller's
+//! [`MachineRepair`](crate::guest::snapshot::MachineRepair) refreshes identity and runs its hook,
+//! each once and before acknowledgement. It thaws after capture returns, then reports resumed
+//! Ready without constructing this module's activation state machine.
+//!
 //! It returns the [`Repaired`] clone: its new VM generation ID, its number of online CPUs, the
 //! size of its online memory blocks, which a guest restore checks against the resources that its
 //! record expects, when it acknowledged the restore, and the activation record that its restore
@@ -138,7 +146,7 @@
 //! use std::time::{Duration, Instant};
 //!
 //! use nvx::guest::restore::GuestRestore;
-//! use nvx::guest::snapshot::{self, Captured, Devices, Disks, Disposition};
+//! use nvx::guest::snapshot::{self, Captured, Devices, Disks, Disposition, RestoreMode};
 //! use nvx::protocol::root::{DISTRO_MMIO_BASE, SCRATCH_MMIO_BASE};
 //!
 //! // At boot, the agent started the time daemon with `TimeAbi::start_daemon`, and supervises it.
@@ -148,7 +156,7 @@
 //!     filesystem_tag: "microvm".to_owned(),
 //! };
 //! let timeout = Duration::from_secs(30);
-//! match snapshot::capture(&devices, Disks::Fresh, Instant::now() + timeout) {
+//! match snapshot::capture(&devices, Disks::Fresh, RestoreMode::ActivatePlatform, Instant::now() + timeout) {
 //!     Ok(Captured::Restored(repaired)) => {
 //!         // A clone continues here, repaired: its memory activated, its kernel reseeded, and its
 //!         // restore acknowledged.

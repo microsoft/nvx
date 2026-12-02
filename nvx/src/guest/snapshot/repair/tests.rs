@@ -48,11 +48,38 @@ enum Call {
     Dropped(Vec<[u8; Seed::LENGTH]>),
     /// The restore was finished.
     Finish(RestoreFinish),
+    Identity,
+    Hook,
 }
 
 /// The log of a test's calls, which the test shares with its fake system.
 #[derive(Clone, Default)]
 struct Calls(Arc<Mutex<Vec<Call>>>);
+
+struct Machine {
+    calls: Calls,
+    fail: Option<RepairStage>,
+}
+
+impl crate::guest::snapshot::MachineRepair for Machine {
+    fn refresh_identity(&mut self) -> io::Result<()> {
+        self.calls.push(Call::Identity);
+        if self.fail == Some(RepairStage::Identity) {
+            Err(Errno::EIO.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn runtime_hook(&mut self) -> io::Result<()> {
+        self.calls.push(Call::Hook);
+        if self.fail == Some(RepairStage::RuntimeHook) {
+            Err(Errno::ETIMEDOUT.into())
+        } else {
+            Ok(())
+        }
+    }
+}
 
 impl Calls {
     /// Records `call`.
@@ -254,9 +281,129 @@ fn restore() -> Restore {
 
 /// Returns the repair of `restore` on `system`, once the test's thread forgot the seeds that it
 /// dropped before.
-fn repairing(restore: Restore, system: FakeSystem) -> Repair {
+fn repairing(restore: Restore, system: FakeSystem) -> Repair<'static> {
     take_dropped();
-    Repair::with_system(restore, Box::new(system))
+    Repair::with_system(restore, RestoreMode::ActivatePlatform, Box::new(system))
+}
+
+#[test]
+fn restore_machine_reseeds_then_refreshes_identity_then_hook_then_acks() {
+    let calls = Calls::default();
+    let mut machine = Machine {
+        calls: calls.clone(),
+        fail: None,
+    };
+    take_dropped();
+    let mut repair = Repair::with_system(
+        restore(),
+        RestoreMode::RestoreMachine(&mut machine),
+        Box::new(FakeSystem::new(&calls)),
+    );
+    let repaired = repair.run().unwrap();
+    assert_eq!(repair.run().unwrap(), repaired);
+    let stages: Vec<_> = calls
+        .take()
+        .into_iter()
+        .filter(|call| {
+            matches!(
+                call,
+                Call::Reseed(_) | Call::Identity | Call::Hook | Call::Finish(_)
+            )
+        })
+        .collect();
+    assert_eq!(
+        stages,
+        [
+            Call::Reseed(RESTORED),
+            Call::Identity,
+            Call::Hook,
+            Call::Finish(RestoreFinish::new().new_cpus(CpuSet::new()).acknowledge()),
+        ]
+    );
+    assert!(repair.progress.identity_refreshed());
+    assert!(repair.progress.hook_completed());
+}
+
+#[test]
+fn retry_does_not_repeat_reseed_identity_or_hook_after_a_machine_repair_failure() {
+    for (stage, status) in [
+        (RepairStage::Reseed, crate::protocol::status::REPAIR_RESEED),
+        (
+            RepairStage::Identity,
+            crate::protocol::status::REPAIR_IDENTITY,
+        ),
+        (
+            RepairStage::RuntimeHook,
+            crate::protocol::status::REPAIR_RUNTIME_HOOK,
+        ),
+    ] {
+        let calls = Calls::default();
+        let mut machine = Machine {
+            calls: calls.clone(),
+            fail: Some(stage),
+        };
+        let mut system = FakeSystem::new(&calls);
+        if stage == RepairStage::Reseed {
+            system.reseed_failure = Some(Errno::EIO);
+        }
+        let mut repair = Repair::with_system(
+            restore(),
+            RestoreMode::RestoreMachine(&mut machine),
+            Box::new(system),
+        );
+        assert_eq!(repair.run().unwrap_err().status(), status);
+        let first = calls.take();
+        assert!(!first.iter().any(|call| matches!(call, Call::Finish(_))));
+        assert_eq!(repair.run().unwrap_err().status(), status);
+        assert!(calls.take().is_empty());
+        assert_eq!(
+            first
+                .iter()
+                .filter(|call| matches!(call, Call::Reseed(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            first
+                .iter()
+                .filter(|call| matches!(call, Call::Identity))
+                .count(),
+            usize::from(stage != RepairStage::Reseed)
+        );
+        assert_eq!(
+            first
+                .iter()
+                .filter(|call| matches!(call, Call::Hook))
+                .count(),
+            usize::from(stage == RepairStage::RuntimeHook)
+        );
+    }
+}
+
+#[test]
+fn restore_machine_refuses_activation_and_resource_targets_before_reseed() {
+    for restore in [
+        restore().with_activation_record(b"record"),
+        restore().with_processor_target(2),
+        restore().with_memory_target(&[(512 * MIB, 128 * MIB)]),
+        restore().with_network(None, false),
+    ] {
+        let calls = Calls::default();
+        let mut machine = Machine {
+            calls: calls.clone(),
+            fail: None,
+        };
+        let mut repair = Repair::with_system(
+            restore,
+            RestoreMode::RestoreMachine(&mut machine),
+            Box::new(FakeSystem::new(&calls)),
+        );
+        assert!(matches!(
+            repair.run().unwrap_err().cause(),
+            RepairCause::MachineConfiguration
+        ));
+        assert!(calls.take().is_empty());
+    }
 }
 
 /// Runs the existing repair through the single capture call, before that call returns.
@@ -852,6 +999,32 @@ fn each_failure_class_ends_the_clone_with_a_status_of_its_own() {
     let error = failure(restore(), undaemoned);
     cases.push(("the time daemon", error, status::TIME_CONFORMANCE));
 
+    for (stage, class, name) in [
+        (
+            RepairStage::Identity,
+            status::REPAIR_IDENTITY,
+            "the rooted identity",
+        ),
+        (
+            RepairStage::RuntimeHook,
+            status::REPAIR_RUNTIME_HOOK,
+            "the runtime hook",
+        ),
+    ] {
+        let calls = Calls::default();
+        let mut machine = Machine {
+            calls: calls.clone(),
+            fail: Some(stage),
+        };
+        let error = Repair::with_system(
+            restore(),
+            RestoreMode::RestoreMachine(&mut machine),
+            Box::new(system()),
+        )
+        .run()
+        .unwrap_err();
+        cases.push((name, error, class));
+    }
     let mut classes = Vec::new();
     for (case, error, class) in cases {
         assert_eq!(error.status(), class, "{case}: {error}");

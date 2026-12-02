@@ -2,6 +2,37 @@ use std::collections::VecDeque;
 
 use super::*;
 
+impl WorkloadFreezer {
+    pub(crate) fn fixture(path: &std::path::Path) -> Self {
+        for (name, bytes) in [
+            ("cgroup.procs", b"".as_slice()),
+            ("cgroup.freeze", b"0\n"),
+            ("cgroup.events", b"populated 0\nfrozen 0\n"),
+        ] {
+            std::fs::write(path.join(name), bytes).unwrap();
+        }
+        let directory = || {
+            sys::open(
+                &sys::path_c_string(path).unwrap(),
+                OpenFlags::O_RDONLY | OpenFlags::O_DIRECTORY | OpenFlags::O_CLOEXEC,
+                Mode::empty(),
+            )
+            .unwrap()
+        };
+        Self {
+            _mount: directory(),
+            directory: directory(),
+            state: State {
+                io: Files {
+                    freeze: control(&directory(), c"cgroup.freeze", OpenFlags::O_WRONLY).unwrap(),
+                    events: control(&directory(), c"cgroup.events", OpenFlags::O_RDONLY).unwrap(),
+                },
+                admission: Admission::Open,
+            },
+        }
+    }
+}
+
 struct Fake {
     now: Instant,
     records: VecDeque<Result<Vec<u8>, Errno>>,
@@ -200,6 +231,24 @@ fn even_expired_thaw_attempts_the_write_but_cannot_advertise_open() {
     assert_eq!(state.thaw(state.io.now), Err(Errno::ETIMEDOUT));
     assert_eq!(state.io.writes, [false]);
     assert_eq!(state.admission, Admission::Failed);
+}
+
+#[test]
+fn closing_admission_precedes_freeze_and_only_an_unstarted_capture_can_cancel_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut freezer = WorkloadFreezer::fixture(directory.path());
+    freezer.close_admission().unwrap();
+    assert_eq!(freezer.admit(), Err(Errno::EBUSY));
+    assert_eq!(freezer.prepare_child().err(), Some(Errno::EBUSY));
+    assert_eq!(
+        std::fs::read(directory.path().join("cgroup.freeze")).unwrap(),
+        b"0\n"
+    );
+    freezer.cancel_admission();
+    assert_eq!(freezer.admit(), Ok(()));
+    freezer.state.admission = Admission::Failed;
+    freezer.cancel_admission();
+    assert_eq!(freezer.admit(), Err(Errno::EBUSY));
 }
 
 #[test]

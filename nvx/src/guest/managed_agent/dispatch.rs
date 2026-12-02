@@ -49,11 +49,11 @@ impl AgentConfig {
         runtime: &mut Runtime,
         control: FileDescriptor,
         (table, mapper, export): (MappingTable, Mapper, Option<SourceRoot>),
-        freezer: Option<init::freezer::WorkloadFreezer>,
+        capture: init::CaptureContext,
     ) -> Result<u8, String> {
         let mappings = HostMappings::layered(table, mapper, export)
             .map_err(|error| format!("invalid layered mappings: {}", error.desc()))?;
-        self.serve_init(runtime, control, mappings, false, freezer)
+        self.serve_init(runtime, control, mappings, capture)
     }
 
     /// The Fresh loop has no root, mapper, account resolution or workload admission.
@@ -68,7 +68,12 @@ impl AgentConfig {
             home: c"".to_owned(),
             restored_proxy: None,
         };
-        config.serve_init(runtime, control, HostMappings::default(), true, None)
+        config.serve_init(
+            runtime,
+            control,
+            HostMappings::default(),
+            init::CaptureContext::Platform,
+        )
     }
 
     /// Borrows the one init runtime for either boot entry and returns its actual exit status: a
@@ -79,10 +84,9 @@ impl AgentConfig {
         runtime: &mut Runtime,
         control: FileDescriptor,
         mut mappings: HostMappings,
-        fresh: bool,
-        freezer: Option<init::freezer::WorkloadFreezer>,
+        context: init::CaptureContext,
     ) -> Result<u8, String> {
-        let capture = runtime.capture(fresh, freezer);
+        let capture = runtime.capture(context);
         let mut system = RealSystem::new(Paths::default());
         let mut session = Session::with_runtime(control, runtime)?.with_capture(capture);
         run(&mut system, &mut session, self, &mut mappings)
@@ -226,10 +230,15 @@ fn handle_data(
         return Ok(None);
     }
     let config = restored.as_ref().unwrap_or(config);
+    if matches!(request.kind, APP_EXEC | APP_MAPS) && session.admit().is_err() {
+        session.send_error(request.request_id, Errno::EBUSY as i32, protocol::BUSY)?;
+        return Ok(None);
+    }
     match request.kind {
         APP_CAPTURE => {
             if session.queue_capture(request, false)? {
-                return finish_capture(session, restored, mappings);
+                let config = config.clone();
+                return finish_capture(session, &config, restored, mappings);
             }
         }
         APP_PING => {
@@ -278,7 +287,8 @@ fn handle_data(
                 return stopped(system, session, request_id);
             }
             if session.capture_pending() {
-                return finish_capture(session, restored, mappings);
+                let config = config.clone();
+                return finish_capture(session, &config, restored, mappings);
             }
         }
         APP_CANCEL => {
@@ -314,10 +324,11 @@ fn handle_data(
 /// host asks for Ready, which keeps the clone's space and the account of its mapping table.
 fn finish_capture(
     session: &mut Session,
+    config: &AgentConfig,
     restored: &mut Option<AgentConfig>,
     mappings: &mut HostMappings,
 ) -> Result<Option<Outcome>, Errno> {
-    let outcome = session.finish_capture()?;
+    let outcome = session.finish_capture(config)?;
     if outcome.is_none()
         && let Some(handoff) = session.activate()?
     {

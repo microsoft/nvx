@@ -8,7 +8,7 @@
 //!   them itself. In strict mode, which a guest init or agent selects when it runs the time ABI's
 //!   calls in its own process, such as a clone's capture and repair, a call fails with the
 //!   violation instead, whose status is one of these, and the caller ends the VM with it.
-//! - [`REPAIR_RESTORE`] to [`REPAIR_FINISH`], 40 to 45: the other failures of a clone's repair, one
+//! - [`REPAIR_RESTORE`] to [`REPAIR_RUNTIME_HOOK`], 40 to 47: the other failures of a clone's repair, one
 //!   status for each class.
 //! - [`GUEST_RESTORE_DEADLINE`] to [`GUEST_RESTORE_ORDER`], 50 to 58: the failures of a clone's
 //!   guest restore, which follows its repair, one status reserved for each class: the deadline,
@@ -54,6 +54,10 @@ pub const REPAIR_RESEED: u8 = 44;
 /// with the violation's status, or an earlier attempt at it never returned. It may have
 /// acknowledged the restore.
 pub const REPAIR_FINISH: u8 = 45;
+/// A rooted clone's machine ID or captured hostname could not be refreshed before ack.
+pub const REPAIR_IDENTITY: u8 = 46;
+/// A rooted clone's runtime hook failed to launch, failed, or exceeded its 10-second deadline.
+pub const REPAIR_RUNTIME_HOOK: u8 = 47;
 
 /// The clone was not activated before its deadline, which starts at its repair's
 /// acknowledgement, as when its host never asked for its Ready.
@@ -89,8 +93,8 @@ pub const WORKLOAD_FREEZER_UNAVAILABLE: u8 = 60;
 /// The time ABI's statuses, from [`TIME_CONFORMANCE`] to [`TIME_REPAIR`].
 pub const TIME_STATUSES: RangeInclusive<u8> = TIME_CONFORMANCE..=TIME_REPAIR;
 /// The statuses of a clone's repair besides the time ABI's, from [`REPAIR_RESTORE`] to
-/// [`REPAIR_FINISH`].
-pub const REPAIR_STATUSES: RangeInclusive<u8> = REPAIR_RESTORE..=REPAIR_FINISH;
+/// [`REPAIR_RUNTIME_HOOK`].
+pub const REPAIR_STATUSES: RangeInclusive<u8> = REPAIR_RESTORE..=REPAIR_RUNTIME_HOOK;
 /// The statuses of a clone's guest restore, from [`GUEST_RESTORE_DEADLINE`] to
 /// [`GUEST_RESTORE_ORDER`].
 pub const GUEST_RESTORE_STATUSES: RangeInclusive<u8> = GUEST_RESTORE_DEADLINE..=GUEST_RESTORE_ORDER;
@@ -108,6 +112,8 @@ pub fn describe(status: u8) -> Option<&'static str> {
         REPAIR_MEMORY => "a clone's memory activation failed",
         REPAIR_RESEED => "a clone's reseed failed",
         REPAIR_FINISH => "a clone's restore finish failed",
+        REPAIR_IDENTITY => "a clone's identity refresh failed",
+        REPAIR_RUNTIME_HOOK => "a clone's runtime restore hook failed",
         GUEST_RESTORE_DEADLINE => "a clone was not activated before its deadline",
         GUEST_RESTORE_PROTOCOL => "the host broke a repaired clone's session before Ready",
         GUEST_RESTORE_RECORD => "a clone's restore packet record is refused",

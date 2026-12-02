@@ -168,7 +168,12 @@ fn termination(helper_ends: bool) {
         );
         Err(session.runtime_failure().unwrap())
     } else {
-        config.serve_layered(&mut runtime, descriptor, mappings, None)
+        config.serve_layered(
+            &mut runtime,
+            descriptor,
+            mappings,
+            init::CaptureContext::Rooted,
+        )
     };
     drop(runtime);
     if helper_ends {

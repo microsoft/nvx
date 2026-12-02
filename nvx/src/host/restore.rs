@@ -410,7 +410,8 @@ impl RestoreMachine {
                         RestoreEvidence::Malformed,
                         Some(Box::new(Error::protocol(format!(
                             "Ready echoed transaction {:?}, not {:?}",
-                            reported.transaction, self.expected.transaction
+                            reported.transaction(),
+                            self.expected.transaction()
                         )))),
                     );
                 }

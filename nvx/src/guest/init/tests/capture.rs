@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 
 use super::*;
 use crate::guest::snapshot::{CaptureCause, CaptureStage, Disposition};
+use crate::protocol::CaptureMode::{PlatformIdle, PlatformKill};
 
 #[test]
 fn unavailable_freezer_boot_keeps_its_distinct_exit_status_and_diagnostic() {
@@ -22,6 +23,51 @@ fn unavailable_freezer_boot_keeps_its_distinct_exit_status_and_diagnostic() {
 }
 
 impl Capture {
+    #[cfg(feature = "cli")]
+    pub(crate) fn close_admission_fixture(&mut self) {
+        let CaptureContext::Workload(workload) = &mut self.context else {
+            unreachable!()
+        };
+        workload.freezer.close_admission().unwrap();
+    }
+
+    pub(crate) fn workload_fixture(capture_enabled: bool) -> (tempfile::TempDir, Self) {
+        let directory = tempfile::tempdir().unwrap();
+        let open = || {
+            sys::open(
+                &sys::path_c_string(directory.path()).unwrap(),
+                OpenFlags::O_RDONLY | OpenFlags::O_DIRECTORY | OpenFlags::O_CLOEXEC,
+                Mode::empty(),
+            )
+            .unwrap()
+        };
+        let machine = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(directory.path().join("machine-id"))
+            .unwrap();
+        let machine_id = FileDescriptor::from_owned(machine.into());
+        machine_id
+            .write_all(b"00000000000040008000000000000000\n")
+            .unwrap();
+        let workload = workload::Workload {
+            roots: rooted::Roots {
+                initramfs: open(),
+                workload: open(),
+                machine_id,
+                scratch: None,
+            },
+            freezer: freezer::WorkloadFreezer::fixture(directory.path()),
+            hostname: b"captured".to_vec(),
+            hook: String::new(),
+            capture_enabled,
+        };
+        let mut capture = Self::fixture(false);
+        capture.context = CaptureContext::Workload(workload);
+        (directory, capture)
+    }
+
     /// Supplies only a helper registry; no unit check can sweep the host through this fixture.
     pub(crate) fn fixture(fresh: bool) -> Self {
         Self::new(
@@ -29,8 +75,11 @@ impl Capture {
                 time: pid(42),
                 announcer: Some(pid(43)),
             },
-            fresh,
-            None,
+            if fresh {
+                CaptureContext::Platform
+            } else {
+                CaptureContext::Rooted
+            },
         )
     }
 
@@ -105,8 +154,8 @@ impl Capture {
 #[test]
 fn capture_preparation_and_acknowledgement_precede_one_synchronous_call() {
     let mut state = Capture::fixture(true);
-    assert!(state.queue(17, true));
-    assert!(!state.queue(18, true));
+    assert!(state.queue(17, PlatformKill));
+    assert!(!state.queue(18, PlatformKill));
     let calls = RefCell::new(Vec::new());
     let deadline = state.pending.unwrap().2;
     let returned = state
@@ -158,7 +207,7 @@ fn capture_preparation_and_acknowledgement_precede_one_synchronous_call() {
 fn refused_preparation_or_failed_acknowledgement_never_calls_snapshot() {
     for refusal in [Errno::EBUSY, Errno::EIO, Errno::ETIMEDOUT] {
         let mut state = Capture::fixture(true);
-        assert!(state.queue(19, false));
+        assert!(state.queue(19, PlatformIdle));
         assert!(matches!(
             state
                 .perform_with(
@@ -174,7 +223,7 @@ fn refused_preparation_or_failed_acknowledgement_never_calls_snapshot() {
         ));
     }
     let mut state = Capture::fixture(true);
-    assert!(state.queue(20, false));
+    assert!(state.queue(20, PlatformIdle));
     assert_eq!(
         state
             .perform_with(
@@ -190,7 +239,7 @@ fn refused_preparation_or_failed_acknowledgement_never_calls_snapshot() {
 #[test]
 fn surviving_processes_time_out_the_capture_before_acknowledgement() {
     let mut state = Capture::fixture(true);
-    assert!(state.queue(23, true));
+    assert!(state.queue(23, PlatformKill));
     let helpers = state.helpers;
     let deadline = state.pending.unwrap().2;
     let scans = Cell::new(0);
@@ -234,7 +283,7 @@ fn surviving_processes_time_out_the_capture_before_acknowledgement() {
     assert_eq!(*killed.borrow(), [51]);
     assert!(!state.pending());
     assert_eq!(state.shutdown_status(), None);
-    assert!(state.queue(24, false));
+    assert!(state.queue(24, PlatformIdle));
 }
 
 #[test]
@@ -266,7 +315,7 @@ fn a_scan_that_finishes_after_expiry_neither_kills_nor_reports_success() {
 fn an_expired_preparation_deadline_is_refused_before_acknowledgement() {
     for budget in [Duration::ZERO, Duration::from_millis(5)] {
         let mut state = Capture::fixture(true);
-        assert!(state.queue(25, true));
+        assert!(state.queue(25, PlatformKill));
         let deadline = Instant::now() + budget;
         state.pending.as_mut().unwrap().2 = deadline;
         let returned = state
@@ -295,7 +344,7 @@ fn an_expired_preparation_deadline_is_refused_before_acknowledgement() {
 #[test]
 fn an_old_epoch_drops_its_pending_capture_without_restarting_it() {
     let mut state = Capture::fixture(false);
-    assert!(state.queue(21, true));
+    assert!(state.queue(21, PlatformKill));
     state.reset();
     let called = Cell::new(false);
     assert!(
@@ -393,7 +442,7 @@ fn workload_tier_reaches_cold_boot_only_with_opt_in_and_root_tokens() {
 fn fatal_capture_status_goes_directly_to_pid1_shutdown_without_starting_work() {
     for status in [0, 41, 194] {
         let mut capture = Capture::fixture(true);
-        assert!(capture.queue(22, false));
+        assert!(capture.queue(22, PlatformIdle));
         let returned = capture
             .perform_with(
                 |_, _| Ok(()),
@@ -422,4 +471,31 @@ fn fatal_capture_status_goes_directly_to_pid1_shutdown_without_starting_work() {
         finish(&mut system, Ok(capture.shutdown_status().unwrap()));
         assert_eq!(system.calls, [Call::ShutDown(status)]);
     }
+}
+
+#[test]
+fn completed_resume_can_queue_next_capture_and_reset_reopens_unstarted_admission() {
+    let (_directory, mut capture) = Capture::workload_fixture(true);
+    capture.restored(crate::guest::snapshot::repair::tests::repaired_fixture());
+    assert!(!capture.rootless());
+    assert!(matches!(
+        capture.restored,
+        Some(RestoredState::ResumeMachine)
+    ));
+    assert!(capture.supports(crate::protocol::CaptureMode::Workload));
+    assert!(capture.queue(31, crate::protocol::CaptureMode::Workload));
+    assert_eq!(capture.admit(), Err(Errno::EBUSY));
+    capture.reset();
+    assert_eq!(capture.admit(), Ok(()));
+    assert!(capture.queue(32, crate::protocol::CaptureMode::Workload));
+}
+
+#[test]
+fn a_workload_capture_requires_both_the_opt_in_and_the_workload_start_tier() {
+    assert!(!Capture::fixture(false).supports(crate::protocol::CaptureMode::Workload));
+    let (_directory, capture) = Capture::workload_fixture(false);
+    assert!(!capture.supports(crate::protocol::CaptureMode::Workload));
+    let (_directory, capture) = Capture::workload_fixture(true);
+    assert!(capture.supports(crate::protocol::CaptureMode::Workload));
+    assert!(!capture.supports(PlatformKill));
 }

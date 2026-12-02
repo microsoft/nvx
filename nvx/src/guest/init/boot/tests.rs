@@ -110,7 +110,7 @@ fn restored_resource_steps_finish_before_completion_and_ready() {
     payload.truncate(protocol::ACTIVATION_IDENTITY_LEN);
     payload.extend(record.encode());
     let mut capture = super::super::Capture::restored_fixture(Some(&payload));
-    let restored = capture.restored.as_mut().unwrap();
+    let restored = capture.restored.as_mut().unwrap().platform_mut().unwrap();
     restored.accept(Instant::now()).unwrap();
     let (accepted, workload) = restored.accepted.as_ref().unwrap();
     assert_eq!(**accepted, record);
@@ -296,17 +296,21 @@ fn a_failed_activation_ends_the_vm_with_the_status_of_its_class() {
     flag[8] = 2;
     // The clone whose restore packet carried `record`, once its guest restore refused it.
     let refused = |record: Option<&[u8]>| {
-        let mut restored = super::super::Capture::restored_fixture(record)
-            .restored
-            .unwrap();
+        let mut restored = platform(
+            super::super::Capture::restored_fixture(record)
+                .restored
+                .unwrap(),
+        );
         restored.accept(now).unwrap_err();
         restored
     };
     let activating = || {
-        super::super::Capture::activation_fixture()
-            .0
-            .restored
-            .unwrap()
+        platform(
+            super::super::Capture::activation_fixture()
+                .0
+                .restored
+                .unwrap(),
+        )
     };
     // The record's application fails with `error`, as `Restored::apply` returns it.
     let failed = |error: Error| {
@@ -347,9 +351,11 @@ fn a_failed_activation_ends_the_vm_with_the_status_of_its_class() {
         .unwrap_err();
     let mut ordered = activating();
     ordered.activation.start().unwrap_err();
-    let mut completed = super::super::Capture::restored_fixture(Some(&payload))
-        .restored
-        .unwrap();
+    let mut completed = platform(
+        super::super::Capture::restored_fixture(Some(&payload))
+            .restored
+            .unwrap(),
+    );
     completed.activation.complete(now, Ok(())).unwrap_err();
     let mut again = activating();
     again
@@ -471,6 +477,30 @@ fn a_failed_activation_ends_the_vm_with_the_status_of_its_class() {
     ready.activation.complete(now, Ok(())).unwrap();
     ready.ready(now).unwrap();
     assert_eq!(ready.failure_status(now + Duration::from_secs(3600)), None);
+}
+
+fn platform(restored: RestoredState) -> Restored {
+    match restored {
+        RestoredState::ActivatePlatform(restored) => *restored,
+        RestoredState::ResumeMachine => panic!("a platform fixture must activate"),
+    }
+}
+
+#[test]
+fn resumed_restore_arms_no_activation_deadline() {
+    let now = Instant::now();
+    let mut restored = RestoredState::ResumeMachine;
+    assert_eq!(restored.deadline(), None);
+    assert!(!restored.rootless());
+    restored.reset(now + Duration::from_secs(3600)).unwrap();
+    assert_eq!(
+        restored.failure_status(now + Duration::from_secs(3600)),
+        None
+    );
+    assert_eq!(
+        restored.ready(now + Duration::from_secs(3600)).unwrap(),
+        GuestRestoreAction::Ready(guest_restore::GuestRestoreReady::Resumed),
+    );
 }
 
 fn tokens(extra: &str) -> Tokens {

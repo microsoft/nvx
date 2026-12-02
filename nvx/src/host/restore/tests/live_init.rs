@@ -288,10 +288,7 @@ fn run() -> Result<(), AnyError> {
     activation.extend(record.encode());
     let activation_record = root.join("activation-record.bin");
     fs::write(&activation_record, &activation)?;
-    let expected_ready = GuestRestoreReady {
-        transaction: Some(transaction),
-    }
-    .encode();
+    let expected_ready = GuestRestoreReady::Activated { transaction }.encode();
     let mut options: Vec<OsString> = vec![
         "--machine".into(),
         "microvm".into(),

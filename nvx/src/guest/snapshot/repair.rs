@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use super::RestoreMode;
 use crate::guest::GenerationId;
 use crate::guest::parse::{parse_decimal, parse_hexadecimal};
 use crate::guest::reseed::{self, ReseedError, Seed};
@@ -67,14 +68,15 @@ const ONLINE: &[u8] = b"online";
 ///   yet, and adds or onlines only the memory blocks that are not online yet. The first attempt
 ///   records the CPUs that are online before it brings any online, and derives the end of the RAM
 ///   that the clone captured, before it adds any memory block, and every later one keeps both.
-/// - The reseed and the finish run at most once. A failure of either is final: every later call
+/// - The reseed, rooted identity and runtime hook, and finish run at most once. A failure is final:
+///   every later call
 ///   returns its error again.
 /// - Once the repair completed, every later call returns the same [`Repaired`].
 ///
 /// The repair takes the time ABI in strict mode, [`TimeAbi::strict`], so that a violation of the
 /// ABI fails it, with the violation's status, instead of stopping the VM: it never powers the VM
 /// off, and the caller ends the VM with [`RepairError::status`].
-pub(super) struct Repair {
+pub(super) struct Repair<'a> {
     /// The restore that the clone's capture returned, without its seed.
     restore: Restore,
     /// The restore's fresh entropy, until the reseed drops it.
@@ -90,14 +92,20 @@ pub(super) struct Repair {
     progress: RepairProgress,
     /// The kernel and the time ABI.
     system: Box<dyn RepairSystem>,
+    /// Platform activation, or the caller's rooted identity and hook operations.
+    mode: RestoreMode<'a>,
 }
 
-impl Repair {
+impl<'a> Repair<'a> {
     /// Returns the repair of the clone that `restore` started, on `system`, which takes the
     /// restore's seed: the clone's capture requests the in-memory mode,
     /// [`CaptureRequest::in_memory`](crate::guest::time::CaptureRequest::in_memory), so that the
     /// restore holds it.
-    pub(super) fn with_system(mut restore: Restore, system: Box<dyn RepairSystem>) -> Self {
+    pub(super) fn with_system(
+        mut restore: Restore,
+        mode: RestoreMode<'a>,
+        system: Box<dyn RepairSystem>,
+    ) -> Self {
         let seed = restore.take_seed();
         Self {
             restore,
@@ -107,6 +115,7 @@ impl Repair {
             activations: Activations::default(),
             progress: RepairProgress::default(),
             system,
+            mode,
         }
     }
 
@@ -145,6 +154,22 @@ impl Repair {
                         self.state = State::Failed(error.clone());
                         return Err(error);
                     }
+                    self.state = if matches!(self.mode, RestoreMode::RestoreMachine(_)) {
+                        State::Identity(resources)
+                    } else {
+                        State::Finish(resources)
+                    };
+                }
+                State::Identity(resources) => {
+                    let resources = *resources;
+                    self.machine_step(RepairStage::Identity)?;
+                    self.progress.identity_refreshed = true;
+                    self.state = State::RuntimeHook(resources);
+                }
+                State::RuntimeHook(resources) => {
+                    let resources = *resources;
+                    self.machine_step(RepairStage::RuntimeHook)?;
+                    self.progress.hook_completed = true;
                     self.state = State::Finish(resources);
                 }
                 State::Finish(resources) => return self.finish(*resources),
@@ -157,6 +182,18 @@ impl Repair {
     /// Checks the restore, and activates the processor and memory targets: the steps before the
     /// reseed, which a failure leaves to a retry.
     fn activate(&mut self) -> Result<Resources, RepairError> {
+        if matches!(self.mode, RestoreMode::RestoreMachine(_))
+            && (self.restore.activation_record().is_some()
+                || self.restore.processor_target().is_some()
+                || self.restore.memory_target()
+                || !self.restore.memory_ranges().is_empty()
+                || self.restore.network().is_some())
+        {
+            return Err(RepairError::new(
+                RepairStage::Restore,
+                RepairCause::MachineConfiguration,
+            ));
+        }
         if self.restore.finished() {
             return Err(RepairError::new(
                 RepairStage::Restore,
@@ -297,6 +334,25 @@ impl Repair {
         Ok(())
     }
 
+    /// Marks a rooted stage final before calling it, including an attempt that never returns.
+    fn machine_step(&mut self, stage: RepairStage) -> Result<(), RepairError> {
+        self.state = State::Failed(RepairError::new(stage, RepairCause::Incomplete));
+        let RestoreMode::RestoreMachine(machine) = &mut self.mode else {
+            unreachable!("only a workload restore enters machine repair");
+        };
+        let result = match stage {
+            RepairStage::Identity => machine.refresh_identity(),
+            RepairStage::RuntimeHook => machine.runtime_hook(),
+            _ => unreachable!("a machine repair has only identity and hook stages"),
+        };
+        if let Err(cause) = result {
+            let error = RepairError::new(stage, RepairCause::Io(cause));
+            self.state = State::Failed(error.clone());
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Finishes the restore, with the acknowledgement if the host gates its input until then,
     /// once, and returns the repaired clone, which has `resources`. The finish records the CPUs
     /// that the repair brought online, which the time ABI's restore checks check too.
@@ -331,7 +387,7 @@ impl Repair {
     }
 }
 
-impl fmt::Debug for Repair {
+impl fmt::Debug for Repair<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Repair")
@@ -353,7 +409,11 @@ enum State {
     },
     /// The memory target is active, with these resources: the reseed is next.
     Reseed(Resources),
-    /// The kernel's random number generator is reseeded: the finish is next.
+    /// The kernel is reseeded; the rooted identity must be refreshed before the hook.
+    Identity(Resources),
+    /// Identity is refreshed; the runtime hook must finish before acknowledgement.
+    RuntimeHook(Resources),
+    /// The kernel and, for a rooted clone, its identity and runtime are repaired.
     Finish(Resources),
     /// The repair completed.
     Repaired(Repaired),
@@ -471,6 +531,10 @@ pub struct RepairProgress {
     onlined: u64,
     /// Whether the repair reseeded the kernel's random number generator.
     reseeded: bool,
+    /// Whether a rooted clone's machine ID and hostname were successfully refreshed.
+    identity_refreshed: bool,
+    /// Whether the rooted runtime hook completed, including an explicit no-op.
+    hook_completed: bool,
     /// Whether the repair started the finish.
     finish_started: bool,
 }
@@ -493,6 +557,16 @@ impl RepairProgress {
         self.reseeded
     }
 
+    /// Returns whether the rooted clone's machine ID and hostname were refreshed.
+    pub fn identity_refreshed(&self) -> bool {
+        self.identity_refreshed
+    }
+
+    /// Returns whether the rooted clone's runtime hook completed, including an explicit no-op.
+    pub fn hook_completed(&self) -> bool {
+        self.hook_completed
+    }
+
     /// Returns whether the repair started the restore's finish, which may have acknowledged the
     /// restore.
     pub fn finish_started(&self) -> bool {
@@ -509,6 +583,12 @@ impl fmt::Display for RepairProgress {
         )?;
         if self.reseeded {
             formatter.write_str(", reseeded")?;
+        }
+        if self.identity_refreshed {
+            formatter.write_str(", refreshed identity")?;
+        }
+        if self.hook_completed {
+            formatter.write_str(", completed the runtime hook")?;
         }
         if self.finish_started {
             formatter.write_str(", started the finish")?;
@@ -531,6 +611,10 @@ pub enum RepairStage {
     Memory,
     /// Reseeding the kernel's random number generator with the restore's seed.
     Reseed,
+    /// Refreshing a rooted clone's machine ID and captured hostname.
+    Identity,
+    /// Running a rooted clone's bounded, unprivileged runtime hook.
+    RuntimeHook,
     /// Finishing the restore, with its acknowledgement, which hands the deferred time work to
     /// the time daemon.
     Finish,
@@ -544,6 +628,8 @@ impl fmt::Display for RepairStage {
             Self::Processors => "activate the processor target",
             Self::Memory => "activate the memory target",
             Self::Reseed => "reseed the kernel's random number generator",
+            Self::Identity => "refresh the workload identity",
+            Self::RuntimeHook => "run the workload restore hook",
             Self::Finish => "finish the restore",
         })
     }
@@ -592,6 +678,8 @@ pub enum RepairCause {
     NoSeed,
     /// The restore's capture finished it, so that the host may admit input before its repair.
     Finished,
+    /// A workload restore carried activation, target-resource or replacement-network settings.
+    MachineConfiguration,
     /// The online CPUs, as the kernel lists them, are not a prefix of the CPUs, such as `0-3`.
     OnlineCpus(String),
     /// The restore asks for fewer online CPUs than are online, which the repair doesn't take
@@ -650,6 +738,8 @@ impl fmt::Display for RepairCause {
             Self::Io(error) => formatter.write_str(&sys::describe(error)),
             Self::NoSeed => formatter.write_str("the restore holds no seed"),
             Self::Finished => formatter.write_str("the restore's capture finished it"),
+            Self::MachineConfiguration => formatter
+                .write_str("a workload restore must keep its captured root, resources and network"),
             Self::OnlineCpus(cpus) => {
                 write!(
                     formatter,
@@ -731,12 +821,13 @@ impl RepairError {
     /// of [`TimeError::Violation`], has the violation's
     /// [`status`](crate::guest::time::Violation::status): 193 for a conformance check, or 195
     /// for the time ABI's part of the repair. Any other failure has its stage's status, from 40
-    /// to 45: [`REPAIR_RESTORE`](status::REPAIR_RESTORE),
+    /// to 47: [`REPAIR_RESTORE`](status::REPAIR_RESTORE),
     /// [`REPAIR_PROCESSORS`](status::REPAIR_PROCESSORS),
     /// [`REPAIR_MEMORY_TARGET`](status::REPAIR_MEMORY_TARGET) for a memory target that the memory
     /// stage refused before it added any memory block, [`REPAIR_MEMORY`](status::REPAIR_MEMORY)
     /// for the memory stage's other failures, [`REPAIR_RESEED`](status::REPAIR_RESEED), and
-    /// [`REPAIR_FINISH`](status::REPAIR_FINISH).
+    /// [`REPAIR_FINISH`](status::REPAIR_FINISH), [`REPAIR_IDENTITY`](status::REPAIR_IDENTITY), and
+    /// [`REPAIR_RUNTIME_HOOK`](status::REPAIR_RUNTIME_HOOK).
     pub fn status(&self) -> u8 {
         if let RepairCause::Time(TimeError::Violation(violation)) = self.cause.as_ref() {
             return violation.status();
@@ -753,6 +844,8 @@ impl RepairError {
             ) => status::REPAIR_MEMORY_TARGET,
             (RepairStage::Memory, _) => status::REPAIR_MEMORY,
             (RepairStage::Reseed, _) => status::REPAIR_RESEED,
+            (RepairStage::Identity, _) => status::REPAIR_IDENTITY,
+            (RepairStage::RuntimeHook, _) => status::REPAIR_RUNTIME_HOOK,
             (RepairStage::Finish, _) => status::REPAIR_FINISH,
         }
     }

@@ -466,6 +466,19 @@ impl ControlSession {
             (id, frame) if id == request_id && ready(frame)?.is_some_and(<[u8]>::is_empty) => {
                 Ok(request_id)
             }
+            (id, Frame::Error { status, category })
+                if id == request_id && matches!(request, Frame::Capture(_)) =>
+            {
+                Err(SessionError::Protocol(format!(
+                    "the guest agent did not acknowledge {what}: {} (status {status})",
+                    error_category(category),
+                )))
+            }
+            (id, Frame::Busy) if id == request_id && matches!(request, Frame::Capture(_)) => {
+                Err(SessionError::Protocol(format!(
+                    "the guest agent did not acknowledge {what}: busy",
+                )))
+            }
             _ => Err(SessionError::Protocol(format!(
                 "the guest agent did not acknowledge {what}"
             ))),

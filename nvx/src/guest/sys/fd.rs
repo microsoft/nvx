@@ -24,6 +24,14 @@ use super::Errno;
 pub(crate) struct FileDescriptor(OwnedFd);
 
 impl FileDescriptor {
+    /// Duplicates this descriptor with close-on-exec set.
+    pub(crate) fn try_clone(&self) -> Result<Self, Errno> {
+        self.0
+            .try_clone()
+            .map(Self)
+            .map_err(|error| super::errno_of(&error))
+    }
+
     /// Takes ownership of a descriptor number that the caller validated.
     ///
     /// # Safety

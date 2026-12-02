@@ -1,4 +1,4 @@
-//! A Fresh platform capture and restore repair in the calling guest process.
+//! Platform and frozen, rooted workload capture and inline restore repair in the caller.
 //!
 //! [`capture`] checks mounts and the time ABI, suppresses the stall detectors, reads the
 //! generation ID, and requests capture. All pre-request steps, locks, waits and rollback
@@ -8,7 +8,7 @@
 //! The caller keeps its executions still. After answering the capture request, its transport
 //! sends nothing until this call returns. After [`Captured::Continued`] or a failure with
 //! [`Disposition::Resumed`], it reports on the same session. After [`Captured::Restored`], its
-//! guest restore takes the activation record of the restore packet, which
+//! platform guest restore takes the activation record of the restore packet, which
 //! [`Repaired::activation_record`] returns, and the caller takes the session's reset, an
 //! `Event::Reset`, and acknowledges it with `Connection::acknowledge` before it answers the host.
 //!
@@ -19,6 +19,13 @@
 //! returned [`Repaired`] reports the generation ID, online CPUs and memory, and acknowledgement
 //! instant. A repair failure is always [`Disposition::MustEnd`], with [`RepairError::status`].
 //! Fresh restore network settings are explicitly refused.
+//! With [`Disks::Workload`], the caller freezes its cgroup and scratch and keeps the root
+//! assembled. [`RestoreMode::RestoreMachine`] refuses activation records and resource or network
+//! targets; after reseed it calls [`MachineRepair::refresh_identity`] and
+//! [`MachineRepair::runtime_hook`] once each before finish/ack. A failed stage is terminal.
+//! The caller then returns to its workload root, thaws scratch and cgroup, takes RESET and
+//! answers PING with [`GuestRestoreReady::Resumed`](crate::guest_restore::GuestRestoreReady::Resumed).
+//! It constructs no platform activation and must not apply or switch a new root.
 //!
 //! The [guest-agent guidelines] give the caller's obligations around this call: its
 //! workspaces, its silent transport, a failure's disposition, and the restore's order. They
@@ -28,7 +35,7 @@
 //! use std::time::{Duration, Instant};
 //!
 //! use nvx::guest::restore::GuestRestore;
-//! use nvx::guest::snapshot::{self, Captured, Devices, Disks, Disposition};
+//! use nvx::guest::snapshot::{self, Captured, Devices, Disks, Disposition, RestoreMode};
 //!
 //! /// What the caller does next; it sent nothing on its transport while `capture` ran.
 //! enum Next {
@@ -42,7 +49,7 @@
 //! }
 //!
 //! fn capture(devices: &Devices, deadline: Instant, timeout: Duration) -> Next {
-//!     match snapshot::capture(devices, Disks::Fresh, deadline) {
+//!     match snapshot::capture(devices, Disks::Fresh, RestoreMode::ActivatePlatform, deadline) {
 //!         Ok(Captured::Continued) => Next::Report,
 //!         Ok(Captured::Restored(repaired)) => {
 //!             Next::Activate(GuestRestore::new(&repaired, timeout, Instant::now()))
@@ -91,7 +98,7 @@ pub use super::restore::{CaptureCause, CaptureStage};
 /// The most bytes of the caller's mount table that capture accepts: 1 MiB.
 pub const MOUNT_TABLE_LIMIT: usize = 1 << 20;
 
-/// The devices from which a platform capture must find nothing mounted.
+/// The devices whose mounts a capture classifies according to its disk policy.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Devices {
     /// The distro device's MMIO base, including all of its partitions.
@@ -108,6 +115,36 @@ pub struct Devices {
 pub enum Disks {
     /// Capture before mounting the disks that each clone replaces.
     Fresh,
+    /// Keep the assembled root, whose workload and scratch the caller has frozen.
+    Workload {
+        /// The captured overlay's upper.
+        upper: WorkloadUpper,
+    },
+}
+
+/// The storage of an assembled workload root's upper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WorkloadUpper {
+    /// The upper is in captured RAM; no scratch device exists.
+    Ram,
+    /// The upper is a frozen ext4 scratch, paired with the captured RAM.
+    Scratch,
+}
+
+/// The caller's rooted identity and runtime repair, performed after reseed and before ack.
+pub trait MachineRepair {
+    /// Refreshes the retained machine-ID inode and restores the captured hostname.
+    fn refresh_identity(&mut self) -> io::Result<()>;
+    /// Runs the captured hook outside the frozen workload, or does nothing for an empty hook.
+    fn runtime_hook(&mut self) -> io::Result<()>;
+}
+
+/// Whether a restore assembles a platform clone or resumes the captured workload root.
+pub enum RestoreMode<'a> {
+    /// Activate a platform clone from its restore packet's activation record.
+    ActivatePlatform,
+    /// Repair the already assembled workload before acknowledging or thawing it.
+    RestoreMachine(&'a mut dyn MachineRepair),
 }
 
 /// How a capture ended in this guest.
@@ -207,19 +244,34 @@ impl std::error::Error for CaptureFailure {
     }
 }
 
-/// Captures a Fresh template without freezing or inspecting the caller's executions.
+/// Captures a platform template or an already frozen workload, without owning its barrier.
 ///
 /// The deadline bounds pre-request work only. This call drives no transport and never powers off
 /// the VM. A restore is repaired inline, and failures return its disposition. Only a report-only
 /// finish without a running time daemon starts helper processes: it runs the restore's deferred
 /// time work itself, which needs a process that has no other thread, through a child that waits
 /// for a grandchild that forces an RCU grace period, and it waits for that child alone.
+///
+/// `Fresh` requires `ActivatePlatform` and refuses mounted captured devices and overlays.
+/// `Workload` requires `RestoreMachine`, admits the assembled distro and root overlay and only a
+/// scratch upper's scratch mounts, and always requests the paired policy. The caller must run
+/// from the initramfs root so the time ABI reaches the daemon's private records and writable
+/// kernel interfaces. Its `MachineRepair` callback owns any bounded hook process and collector.
 pub fn capture(
     devices: &Devices,
     disks: Disks,
+    mode: RestoreMode<'_>,
     deadline: Instant,
 ) -> Result<Captured, CaptureFailure> {
-    let Disks::Fresh = disks;
+    if matches!(disks, Disks::Fresh) != matches!(mode, RestoreMode::ActivatePlatform) {
+        return Err(CaptureFailure::new(
+            CaptureStage::CaptureChecks,
+            CaptureCause::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the disk and restore modes must describe the same snapshot tier",
+            )),
+        ));
+    }
     sys::check_released().map_err(|error| {
         CaptureFailure::new(
             CaptureStage::CaptureChecks,
@@ -230,6 +282,8 @@ pub fn capture(
     capture_with(
         capture_system(Some(deadline)).as_mut(),
         devices,
+        disks,
+        mode,
         deadline,
         repair::live_system(),
     )
@@ -239,12 +293,14 @@ pub fn capture(
 fn capture_with(
     system: &mut dyn System,
     devices: &Devices,
+    disks: Disks,
+    mode: RestoreMode<'_>,
     deadline: Instant,
     repair_system: Box<dyn repair::RepairSystem>,
 ) -> Result<Captured, CaptureFailure> {
     let mut suppressed = false;
     let prepared: Result<_, CaptureFailure> = (|| {
-        check_mounts(system, devices, Some(deadline))
+        check_mounts(system, devices, disks, Some(deadline))
             .map_err(|cause| CaptureFailure::new(CaptureStage::Mounts, cause))?;
         system
             .pre_capture_until(deadline)
@@ -259,7 +315,11 @@ fn capture_with(
             CaptureFailure::new(CaptureStage::GenerationId, CaptureCause::Time(error))
         })?;
         before(CaptureStage::GenerationId, deadline)?;
-        Ok(CaptureRequest::in_memory(ScratchPolicy::Fresh, generation))
+        let scratch = match disks {
+            Disks::Fresh => ScratchPolicy::Fresh,
+            Disks::Workload { .. } => ScratchPolicy::Paired,
+        };
+        Ok(CaptureRequest::in_memory(scratch, generation))
     })();
     let request = prepared.map_err(|failure| failure.cleanup(system, suppressed))?;
     let outcome = system.capture(request).map_err(|(error, unbounded)| {
@@ -276,7 +336,7 @@ fn capture_with(
             Ok(Captured::Continued)
         }
         CaptureOutcome::Restored(restore) => {
-            if restore.network().is_some() {
+            if matches!(disks, Disks::Fresh) && restore.network().is_some() {
                 return Err(CaptureFailure::new(
                     CaptureStage::Capture,
                     CaptureCause::Io(io::Error::new(
@@ -286,7 +346,7 @@ fn capture_with(
                 )
                 .cleanup(system, suppressed));
             }
-            repair::Repair::with_system(restore, repair_system)
+            repair::Repair::with_system(restore, mode, repair_system)
                 .run()
                 .map(Captured::Restored)
                 .map_err(CaptureFailure::unrepaired)
@@ -315,6 +375,7 @@ fn release(system: &mut dyn System) -> Result<(), CaptureCause> {
 pub(super) fn check_mounts(
     system: &mut dyn System,
     devices: &Devices,
+    disks: Disks,
     deadline: Option<Instant>,
 ) -> Result<(), CaptureCause> {
     sys::FileLock::check_deadline(deadline).map_err(|error| CaptureCause::Io(error.into()))?;
@@ -325,7 +386,7 @@ pub(super) fn check_mounts(
             format!("the mount table is longer than {MOUNT_TABLE_LIMIT} bytes"),
         )));
     }
-    match first_blocking(system, devices, &table, deadline).map_err(CaptureCause::Io)? {
+    match first_blocking(system, devices, disks, &table, deadline).map_err(CaptureCause::Io)? {
         Some(mounted) => Err(CaptureCause::Mounted(mounted)),
         None => Ok(()),
     }
@@ -527,6 +588,7 @@ impl fmt::Display for Mounted {
 pub(super) fn first_blocking(
     system: &mut dyn System,
     devices: &Devices,
+    disks: Disks,
     table: &[u8],
     deadline: Option<Instant>,
 ) -> io::Result<Option<Mounted>> {
@@ -549,7 +611,9 @@ pub(super) fn first_blocking(
         })?;
         let origin = if line.filesystem == OVERLAY {
             Some(Origin::Overlay)
-        } else if line.filesystem == VIRTIOFS && line.source == tag {
+        } else if line.filesystem == VIRTIOFS
+            && (line.source == tag || matches!(disks, Disks::Workload { .. }))
+        {
             Some(Origin::Filesystem)
         } else if line.device.major == 0 {
             None
@@ -567,6 +631,19 @@ pub(super) fn first_blocking(
             }
         };
         if let Some(origin) = origin {
+            if matches!(disks, Disks::Workload { .. })
+                && (origin == Origin::Distro
+                    || (origin == Origin::Overlay && line.mount_point == Path::new("/"))
+                    || (origin == Origin::Scratch
+                        && matches!(
+                            disks,
+                            Disks::Workload {
+                                upper: WorkloadUpper::Scratch
+                            }
+                        )))
+            {
+                continue;
+            }
             return Ok(Some(Mounted {
                 origin,
                 mount_point: line.mount_point,

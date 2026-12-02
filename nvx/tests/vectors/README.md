@@ -87,6 +87,11 @@ Bidirectional or unknown mode bytes are refused.
   earlier build encoded is supported, since nothing migrates it.
   The workload extension keeps version 1 too: the key's own saved tier token
   chooses its layout, and every existing platform vector remains byte-identical.
+  The workload prototype also extends Ready in place: the single byte `2`
+  now means a repaired rooted resume, so the former `FLAG_2` rejection is
+  replaced by `FLAG_3` and a resumed report with trailing data is refused.
+  Host and guest deploy together; the record schema and frame versions do
+  not change, and no compatibility decoder is added.
 - The bytes come from the protocol's definition, never from the code that they
   check, and so do the values of each vector.
 

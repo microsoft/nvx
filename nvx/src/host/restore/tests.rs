@@ -728,7 +728,10 @@ fn restore_machine_asks_each_session_for_ready_and_stops_at_ready() {
 fn restore_machine_checks_the_transaction_and_refuses_a_cold_record() {
     for transaction in [None, Some(TransactionId::from_bytes([2; 16]))] {
         let mut machine = restore_machine_at(RestorePhase::Ready);
-        machine.input(RestoreInput::GuestReady(GuestRestoreReady { transaction }));
+        let ready = transaction.map_or(GuestRestoreReady::Cold, |transaction| {
+            GuestRestoreReady::Activated { transaction }
+        });
+        machine.input(RestoreInput::GuestReady(ready));
         let error = restore_failure(&mut machine);
         assert_eq!(error.phase, RestorePhase::Ready);
         assert_eq!(error.evidence, RestoreEvidence::Malformed);

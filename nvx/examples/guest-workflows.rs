@@ -79,7 +79,12 @@ mod linux {
     /// The init keeps its executions still, and its session sends nothing until `capture`
     /// returns.
     pub fn capture(devices: &Devices, deadline: Instant) -> AfterCapture {
-        match snapshot::capture(devices, Disks::Fresh, deadline) {
+        match snapshot::capture(
+            devices,
+            Disks::Fresh,
+            snapshot::RestoreMode::ActivatePlatform,
+            deadline,
+        ) {
             Ok(Captured::Continued) => AfterCapture::Continue(None),
             Ok(Captured::Restored(repaired)) => AfterCapture::Activate(repaired),
             Err(failure) => match failure.disposition {

@@ -3,6 +3,56 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 #[test]
+fn machine_id_refresh_keeps_bound_inode_and_reads_randomness_only_after_validation() {
+    use std::os::unix::fs::MetadataExt;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("machine-id");
+    let bound = directory.path().join("bound-machine-id");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    let file = sys::FileDescriptor::from_owned(file.into());
+    file.write_all(&machine_id_text([1; 16])).unwrap();
+    file.set_mode(Mode::from_bits_retain(0o444)).unwrap();
+    std::fs::hard_link(&path, &bound).unwrap();
+    let inode = std::fs::metadata(&bound).unwrap().ino();
+    MachineId::refresh_with(&file, || Ok([2; 16])).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+    assert_eq!(std::fs::metadata(&bound).unwrap().ino(), inode);
+    assert_eq!(std::fs::read(&bound).unwrap(), machine_id_text([2; 16]));
+    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o444);
+    MachineId::refresh_with(&file, || Err(sys::Errno::EIO.into())).unwrap_err();
+    assert_eq!(std::fs::read(&bound).unwrap(), machine_id_text([2; 16]));
+    file.truncate(0).unwrap();
+    assert!(
+        MachineId::refresh_with(&file, || panic!("invalid backing draws no randomness")).is_err()
+    );
+}
+
+#[test]
+fn machine_id_backing_refuses_image_mode_links_and_nonregular_files() {
+    assert_eq!(
+        MachineId::Image.open_backing().err(),
+        Some(sys::Errno::EINVAL)
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("link");
+    std::os::unix::fs::symlink(directory.path(), &path).unwrap();
+    assert_eq!(
+        MachineId::Generated(path).open_backing().err(),
+        Some(sys::Errno::ELOOP)
+    );
+    assert_eq!(
+        MachineId::Generated(directory.path().to_owned())
+            .open_backing()
+            .err(),
+        Some(sys::Errno::EISDIR)
+    );
+}
+#[test]
 fn machine_ids_are_version_4_uuids_in_lowercase_hexadecimal() {
     assert_eq!(
         &machine_id_text([0; 16]),

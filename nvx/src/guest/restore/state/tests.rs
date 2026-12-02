@@ -176,7 +176,7 @@ fn a_clone_activates_from_its_packet_before_the_host_asks_and_becomes_ready_with
     // same deadline.
     let ready = activation.complete(after(t0, 2), Ok(())).unwrap();
     assert_eq!(ready, reported());
-    assert_eq!(ready.transaction, Some(TRANSACTION));
+    assert_eq!(ready.transaction(), Some(TRANSACTION));
     assert_eq!(activation.state(), GuestRestoreState::Applied);
     assert_eq!(activation.deadline(), Some(after(t0, 10)));
     assert_eq!(activation.established(), None);

@@ -14,7 +14,7 @@ const ID: u64 = 0x0102_0304_0506_0708;
 
 /// A frame of each kind, and one of each outcome of an execution, with the code of its kind, its
 /// status and its payload, as the protocol defines them, independently of the codec.
-const FRAMES: [(Frame<'static>, u8, i32, &[u8]); 22] = [
+const FRAMES: [(Frame<'static>, u8, i32, &[u8]); 23] = [
     (Frame::Ping, 0x01, 0, b""),
     (Frame::Exec(b"workload"), 0x02, 0, b"workload"),
     (Frame::Stop, 0x03, 0, b""),
@@ -25,6 +25,7 @@ const FRAMES: [(Frame<'static>, u8, i32, &[u8]); 22] = [
     (Frame::StdinEnd, 0x0a, 0, b""),
     (ready(2, b""), 0x81, 0, &[2]),
     (ready(2, &[0]), 0x81, 0, &[2, 0]),
+    (ready(2, &[2]), 0x81, 0, &[2, 2]),
     (Frame::Stdout(b"output"), 0x82, 0, b"output"),
     (Frame::Stderr(b"error"), 0x83, 0, b"error"),
     (exit(0, Outcome::Exit), 0x84, 0, b"exit"),

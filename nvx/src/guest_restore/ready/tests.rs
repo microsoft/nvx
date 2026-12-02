@@ -33,7 +33,7 @@ fn the_lengths_keep_their_values() {
 
 #[test]
 fn a_cold_boot_reports_a_zero() {
-    let ready = GuestRestoreReady { transaction: None };
+    let ready = GuestRestoreReady::Cold;
     assert_eq!(ready.encode(), [0]);
     assert_eq!(ready.encode().len(), GuestRestoreReady::COLD_LEN);
     assert_eq!(GuestRestoreReady::decode(&[0]), Ok(ready));
@@ -41,8 +41,8 @@ fn a_cold_boot_reports_a_zero() {
 
 #[test]
 fn a_clone_reports_a_one_then_its_transaction() {
-    let ready = GuestRestoreReady {
-        transaction: Some(transaction()),
+    let ready = GuestRestoreReady::Activated {
+        transaction: transaction(),
     };
     let bytes = [&[1][..], transaction().as_bytes()].concat();
     assert_eq!(ready.encode(), bytes);
@@ -61,7 +61,7 @@ fn every_other_form_is_refused() {
             let bytes = [&[flag][..], &transaction().as_bytes().repeat(2)[..tail]].concat();
             let decoded = GuestRestoreReady::decode(&bytes);
             match (flag, tail) {
-                (0, 0) | (1, TransactionId::LEN) => assert!(decoded.is_ok()),
+                (0 | 2, 0) | (1, TransactionId::LEN) => assert!(decoded.is_ok()),
                 _ => assert_eq!(
                     decoded,
                     Err(GuestRestoreError::Ready),
@@ -79,7 +79,7 @@ fn ready_reports_a_clone_s_transaction_and_nothing_more_for_a_cold_boot() {
             .unwrap_or_else(|error| panic!("RECORD {name}: {error}"));
         let ready = GuestRestoreReady::of(&record);
         assert_eq!(
-            ready.transaction,
+            ready.transaction(),
             record.restore().map(|restore| restore.transaction),
             "{name}"
         );
@@ -98,7 +98,9 @@ fn ready_activations_match_their_vectors() {
         let transaction =
             values.optional(|values| TransactionId::from_bytes(values.bytes().try_into().unwrap()));
         drop(values);
-        let ready = GuestRestoreReady { transaction };
+        let ready = transaction.map_or(GuestRestoreReady::Cold, |transaction| {
+            GuestRestoreReady::Activated { transaction }
+        });
         assert_eq!(ready.encode(), vector.bytes, "{}", vector.name);
         assert_eq!(
             GuestRestoreReady::decode(&vector.bytes),
@@ -113,7 +115,8 @@ fn ready_activations_match_their_vectors() {
 fn invalid_ready_activations_are_refused() {
     let names = [
         "EMPTY",
-        "FLAG_2",
+        "FLAG_3",
+        "RESUMED_WITH_TRAILING_BYTE",
         "COLD_WITH_TRANSACTION",
         "COLD_WITH_TRAILING_BYTE",
         "CLONE_WITHOUT_TRANSACTION",
@@ -134,7 +137,7 @@ fn invalid_ready_activations_are_refused() {
 fn the_refusal_names_the_rule() {
     assert_eq!(
         GuestRestoreError::Ready.to_string(),
-        "what Ready reports is neither 0, nor 1 followed by a transaction ID"
+        "what Ready reports is neither 0, nor 1 followed by a transaction ID, nor 2"
     );
 }
 
@@ -146,17 +149,36 @@ fn inputs() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![prop::collection::vec(any::<u8>(), 0..32), forms]
 }
 
+#[test]
+fn resumed_ready_is_distinct_from_activation_ready() {
+    let ready = GuestRestoreReady::Resumed;
+    assert_eq!(ready.encode(), [2]);
+    assert_eq!(GuestRestoreReady::decode(&[2]), Ok(ready));
+    assert_ne!(ready, GuestRestoreReady::Cold);
+    assert_ne!(
+        ready,
+        GuestRestoreReady::Activated {
+            transaction: transaction()
+        }
+    );
+}
+
 proptest! {
     /// Every activation encodes to bytes that decode back to it, while every prefix of them, and
     /// every longer form, is refused.
     #[test]
     fn ready_activations_round_trip(
         transaction in any::<Option<[u8; 16]>>(),
+        resumed in any::<bool>(),
         cut in any::<prop::sample::Index>(),
         extra in any::<u8>(),
     ) {
-        let ready = GuestRestoreReady {
-            transaction: transaction.map(TransactionId::from_bytes),
+        let ready = if resumed {
+            GuestRestoreReady::Resumed
+        } else {
+            transaction.map_or(GuestRestoreReady::Cold, |transaction| {
+                GuestRestoreReady::Activated { transaction: TransactionId::from_bytes(transaction) }
+            })
         };
         let mut bytes = ready.encode();
         prop_assert_eq!(GuestRestoreReady::decode(&bytes), Ok(ready));

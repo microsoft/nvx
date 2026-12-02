@@ -148,6 +148,20 @@ fn the_physical_pwd_entry_takes_the_first_pwd_entry_s_place() {
 }
 
 #[test]
+fn a_hook_root_failure_is_reported_before_credentials_or_exec() {
+    let directory = tempfile::tempdir().unwrap();
+    let marker = directory.path().join("ran");
+    let mut spec = shell(&format!("printf ran >'{}'", marker.display()));
+    spec.set_workload(0, 0);
+    spec.simulate_credentials(None);
+    spec.set_root(descriptor());
+    let (report, status) = run(spec);
+    assert_eq!(report, Some((23, Errno::ENOTDIR as i32)));
+    assert_eq!(status, Some(ChildStatus::Exited(125)));
+    assert!(!marker.exists());
+}
+
+#[test]
 fn invalid_specs_are_refused_before_forking() {
     let mut spec = shell("exit 0");
     spec.arguments.clear();

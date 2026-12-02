@@ -225,6 +225,64 @@ fn read_outer(host: &mut UnixStream) -> (OuterHeader, Vec<u8>) {
 mod runtime;
 mod streams;
 
+#[test]
+fn exec_is_admitted_after_resumed_ready() -> TestResult {
+    if super::super::tests::isolate_process_test(
+        "NVX_RESUMED_EXEC_TEST",
+        "guest::managed_agent::dispatch::tests::exec_is_admitted_after_resumed_ready",
+    ) {
+        return Ok(());
+    }
+    let _process = super::super::tests::PROCESS_TEST_LOCK.lock()?;
+    let (_directory, mut capture) = Capture::workload_fixture(true);
+    capture.restored(crate::guest::snapshot::repair::tests::repaired_fixture());
+    let mut system = TestSystem::new(Paths::default());
+    system.direct_starter = Some(super::super::seam::tests::start_as_privileged);
+    let mut harness = Harness::spawn_with_capture(
+        system,
+        AgentConfig::for_test(),
+        HostMappings::announced(0),
+        Some(capture),
+    );
+    harness.reset(1, 7);
+    let execution = workload_payload(&["/bin/sh", "-c", "printf resumed"], None)?;
+    for (epoch, id) in [(1, 43), (2, 44)] {
+        if epoch == 2 {
+            harness.reset(epoch, 4);
+        }
+        assert_eq!(
+            harness.request(APP_PING, &[]),
+            response(APP_READY, 42, 0, &[2])
+        );
+        assert_eq!(
+            stdout_from(harness.request_all(id, APP_EXEC, &execution), id, 0),
+            b"resumed"
+        );
+    }
+    assert_eq!(harness.stop().spawn_calls, 2);
+    Ok(())
+}
+
+#[test]
+fn closed_capture_admission_refuses_exec_and_maps_as_busy_before_validation_or_spawn() {
+    let (_directory, mut capture) = Capture::workload_fixture(true);
+    capture.close_admission_fixture();
+    let mut harness = Harness::spawn_with_capture(
+        TestSystem::new(Paths::default()),
+        AgentConfig::for_test(),
+        HostMappings::announced(1),
+        Some(capture),
+    );
+    harness.reset(1, 7);
+    for kind in [APP_EXEC, APP_MAPS] {
+        assert_eq!(
+            harness.request(kind, b"invalid"),
+            response(APP_BUSY, 42, 0, &[])
+        );
+    }
+    assert_eq!(harness.stop().spawn_calls, 0);
+}
+
 /// Returns the request of version 2 of `kind`, with `request_id`, status 0 and `payload`, as the
 /// protocol defines it, whatever the payload that the kind allows.
 fn frame(kind: u8, request_id: u64, payload: &[u8]) -> Vec<u8> {
@@ -504,7 +562,7 @@ fn restored_ready_maps_and_first_exec_share_the_existing_start_transition() -> T
     let mut mappings = HostMappings::announced(2);
     // The restore's record applied from its restore packet before the session served anything.
     let (mut capture, _) = Capture::activation_fixture();
-    let activation = capture.restored.as_mut().unwrap();
+    let activation = capture.restored.as_mut().unwrap().platform_mut().unwrap();
     let ready = activation
         .activation
         .complete(std::time::Instant::now(), Ok(()))?
@@ -570,7 +628,7 @@ fn running_restored_workload(system: TestSystem) -> (Harness, Vec<u8>, sys::Proc
     let config = AgentConfig::for_test();
     let mappings = HostMappings::announced(0);
     let (mut capture, _) = Capture::activation_fixture();
-    let restored = capture.restored.as_mut().unwrap();
+    let restored = capture.restored.as_mut().unwrap().platform_mut().unwrap();
     let now = std::time::Instant::now();
     let ready = restored.activation.complete(now, Ok(())).unwrap().encode();
     let mut harness = Harness::spawn_with_capture(system, config, mappings, Some(capture));

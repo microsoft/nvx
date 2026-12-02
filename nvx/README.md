@@ -264,7 +264,7 @@ The exit statuses with which a clone's guest ends its VM once it fails fast,
 from which the host classifies a clone's end, with the diagnostic that precedes
 each: the time ABI's own, `TIME_CONFORMANCE`, 193, `TIME_VIOLATION`, 194, and
 `TIME_REPAIR`, 195, which keep their meanings; one for each other class of a
-clone's repair's failures, `REPAIR_RESTORE` to `REPAIR_FINISH`, 40 to 45, which
+clone's repair's failures, `REPAIR_RESTORE` to `REPAIR_RUNTIME_HOOK`, 40 to 47, which
 `nvx::guest::restore::RepairError::status` selects; and one reserved for each
 class of a clone's guest restore's failures, `GUEST_RESTORE_DEADLINE` to
 `GUEST_RESTORE_ORDER`, 50 to 58. An opted-in cold boot whose private cgroup v2
@@ -1011,7 +1011,7 @@ did not start.
 
 ### `nvx::guest::snapshot`
 
-x86_64: `capture(&Devices, Disks::Fresh, deadline)` composes the platform
+x86_64: `capture(&Devices, Disks::Fresh, RestoreMode::ActivatePlatform, deadline)` composes the platform
 template's mount checks, strict time checks, stall-detector suppression,
 generation ID and capture request, without inspecting or freezing the
 caller's executions. `Devices` names the distro and scratch devices by their
@@ -1036,6 +1036,18 @@ the generation ID, CPU count, memory size and acknowledgement instant; every
 repair failure is `MustEnd` with the existing `RepairError`'s status and detail.
 Fresh platform restore packets must carry no network settings; even an
 otherwise empty network policy is explicitly refused.
+
+`Disks::Workload { upper }` with `RestoreMode::RestoreMachine` keeps an
+already assembled and frozen root, requests the paired policy for either
+upper, and refuses activation, resource targets and replacement network.
+Its `MachineRepair` callbacks refresh identity and run the runtime hook once,
+after reseed and before acknowledgement. nvx-init retains the initramfs,
+workload, machine-ID and scratch descriptors across its switch, coordinates
+cgroup then scratch freeze, and returns to the workload root before scratch
+then cgroup thaw. Hook output goes to drained pipes, not scratch; a failure
+ends the clone without acknowledgement or thaw. After RESET, PING gets
+`GuestRestoreReady::Resumed`, encoded as the single byte `2`, and EXEC needs
+no activation. Both the cold and platform-activated Ready forms stay distinct.
 
 The caller owns its transport. After answering the capture request, send
 nothing until `capture` returns. After `Continued` or a `Resumed` failure,

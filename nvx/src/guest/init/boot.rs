@@ -41,9 +41,7 @@ pub(super) struct Layered {
     pub(super) table: MappingTable,
     pub(super) mapper: Mapper,
     pub(super) export: Option<SourceRoot>,
-    pub(super) view: View,
-    pub(super) workload_snapshots: WorkloadSnapshotConfig,
-    pub(super) freezer: Option<WorkloadFreezer>,
+    pub(super) capture: super::CaptureContext,
 }
 
 /// Initializes every fixed input before the VM's only switch; MAPS uses the retained handles.
@@ -85,8 +83,31 @@ pub(super) fn cold_boot(command_line: &[u8]) -> Result<Layered> {
     let (user, home) = account::resolve(root.path(), tokens.identity, tokens.create_account)?;
     let control = Terminal::open(&tokens.control).map_err(system_error)?;
     control.configure_raw().map_err(system_error)?;
-    view::apply(&mut root, &tokens.view, tokens.dns)?;
+    let machine_id = view::apply(&mut root, &tokens.view, tokens.dns)?;
+    let roots = tokens
+        .workload_snapshots
+        .enabled
+        .then(|| super::rooted::Roots::retain(&root, &machine_id))
+        .transpose()
+        .map_err(system_error)?;
     root.switch().map_err(system_error)?;
+    let capture = match (roots, freezer) {
+        (Some(roots), Some(freezer)) => {
+            super::CaptureContext::Workload(super::workload::Workload {
+                roots,
+                freezer,
+                hostname: tokens.view.hostname,
+                hook: tokens
+                    .workload_snapshots
+                    .hook
+                    .expect("the codec requires a hook"),
+                capture_enabled: parameter(command_line, b"nvx_snapshot_tier")?
+                    == Some(b"workload-start"),
+            })
+        }
+        (None, None) => super::CaptureContext::Rooted,
+        _ => unreachable!("the opt-in owns both the roots and freezer"),
+    };
     Ok(Layered {
         root,
         command_line: command_line.to_vec(),
@@ -96,9 +117,7 @@ pub(super) fn cold_boot(command_line: &[u8]) -> Result<Layered> {
         table: tokens.table,
         mapper,
         export,
-        view: tokens.view,
-        workload_snapshots: tokens.workload_snapshots,
-        freezer,
+        capture,
     })
 }
 
@@ -367,6 +386,61 @@ pub(crate) struct Restored {
     /// restore took the record, which ends the VM.
     refused: Option<u8>,
     _applied: Option<Applied>,
+}
+
+pub(crate) enum RestoredState {
+    ActivatePlatform(Box<Restored>),
+    ResumeMachine,
+}
+
+impl RestoredState {
+    pub(crate) fn platform(&self) -> Option<&Restored> {
+        match self {
+            Self::ActivatePlatform(restored) => Some(restored),
+            Self::ResumeMachine => None,
+        }
+    }
+
+    pub(crate) fn platform_mut(&mut self) -> Option<&mut Restored> {
+        match self {
+            Self::ActivatePlatform(restored) => Some(restored),
+            Self::ResumeMachine => None,
+        }
+    }
+
+    pub(crate) fn rootless(&self) -> bool {
+        self.platform()
+            .is_some_and(|restored| restored.activation.established().is_none())
+    }
+
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.platform()
+            .and_then(|restored| restored.activation.deadline())
+    }
+
+    pub(crate) fn accept(&mut self, now: Instant) -> Result<()> {
+        self.platform_mut()
+            .map_or(Ok(()), |restored| restored.accept(now))
+    }
+
+    pub(crate) fn reset(&mut self, now: Instant) -> Result<()> {
+        self.platform_mut()
+            .map_or(Ok(()), |restored| restored.reset(now))
+    }
+
+    pub(crate) fn ready(&mut self, now: Instant) -> Result<GuestRestoreAction> {
+        match self {
+            Self::ActivatePlatform(restored) => restored.ready(now),
+            Self::ResumeMachine => Ok(GuestRestoreAction::Ready(
+                guest_restore::GuestRestoreReady::Resumed,
+            )),
+        }
+    }
+
+    pub(crate) fn failure_status(&mut self, now: Instant) -> Option<u8> {
+        self.platform_mut()
+            .and_then(|restored| restored.failure_status(now))
+    }
 }
 
 /// The account and open mapping handles handed to the shared dispatcher after activation.

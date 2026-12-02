@@ -375,12 +375,12 @@ fn an_image_reports_its_format_and_expected_identity() {
 
 #[test]
 fn ready_reports_a_transaction_only_for_a_clone() {
-    let cold = GuestRestoreReady { transaction: None };
-    let clone = GuestRestoreReady {
-        transaction: Some(restore().transaction),
+    let cold = GuestRestoreReady::Cold;
+    let clone = GuestRestoreReady::Activated {
+        transaction: restore().transaction,
     };
     assert_eq!(
-        clone.transaction,
+        clone.transaction(),
         Some(TransactionId::from_bytes([0x22; 16]))
     );
     assert_ne!(cold, clone);

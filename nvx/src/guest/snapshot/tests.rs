@@ -31,6 +31,7 @@ struct CaptureSystem {
     expire_request: bool,
     /// Whether final capture preflight completes after the deadline.
     expire_preflight: bool,
+    policy: ScratchPolicy,
 }
 
 impl CaptureSystem {
@@ -49,6 +50,7 @@ impl CaptureSystem {
             expire_generation: false,
             expire_request: false,
             expire_preflight: false,
+            policy: ScratchPolicy::Fresh,
         }
     }
 }
@@ -107,7 +109,7 @@ impl System for CaptureSystem {
         assert_eq!(
             request,
             CaptureRequest::in_memory(
-                ScratchPolicy::Fresh,
+                self.policy,
                 GenerationId::from_bytes([7; GenerationId::LENGTH]),
             )
         );
@@ -137,13 +139,52 @@ fn capture_devices() -> Devices {
     }
 }
 
+#[test]
+fn both_workload_uppers_request_paired_without_weakening_fresh_mount_checks() {
+    struct Machine;
+    impl MachineRepair for Machine {
+        fn refresh_identity(&mut self) -> io::Result<()> {
+            panic!("no restore")
+        }
+        fn runtime_hook(&mut self) -> io::Result<()> {
+            panic!("no restore")
+        }
+    }
+    for upper in [WorkloadUpper::Ram, WorkloadUpper::Scratch] {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut system = CaptureSystem::new(deadline);
+        system.policy = ScratchPolicy::Paired;
+        system
+            .table
+            .extend_from_slice(b"2 1 0:44 / / rw - overlay overlay rw\n");
+        let result = super::capture_with(
+            &mut system,
+            &capture_devices(),
+            Disks::Workload { upper },
+            RestoreMode::RestoreMachine(&mut Machine),
+            deadline,
+            repair::live_system(),
+        )
+        .unwrap();
+        assert_eq!(result, Captured::Continued);
+        assert_eq!(system.calls.last(), Some(&"release"));
+    }
+}
+
 /// Runs the capture fixture on the existing live repair seam when no repair can reach it.
 fn capture_with(
     system: &mut dyn System,
     devices: &Devices,
     deadline: Instant,
 ) -> Result<Captured, CaptureFailure> {
-    super::capture_with(system, devices, deadline, repair::live_system())
+    super::capture_with(
+        system,
+        devices,
+        Disks::Fresh,
+        RestoreMode::ActivatePlatform,
+        deadline,
+        repair::live_system(),
+    )
 }
 
 /// Returns a capture's inline repair result on the repair tests' existing kernel/time seam.
@@ -154,7 +195,14 @@ pub(super) fn capture_restored(
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut system = CaptureSystem::new(deadline);
     system.outcome = Some(Ok(CaptureOutcome::Restored(restore)));
-    let result = super::capture_with(&mut system, &capture_devices(), deadline, repair_system);
+    let result = super::capture_with(
+        &mut system,
+        &capture_devices(),
+        Disks::Fresh,
+        RestoreMode::ActivatePlatform,
+        deadline,
+        repair_system,
+    );
     assert_eq!(
         system.calls,
         [

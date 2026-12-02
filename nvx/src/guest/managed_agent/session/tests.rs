@@ -14,12 +14,22 @@ const INSTANCE: [u8; 16] = [7; 16];
 /// The kind of `BUSY`, with which the agent refuses a request while an execution runs.
 const APP_BUSY: u8 = 0x87;
 
+fn capture_config() -> super::super::AgentConfig {
+    super::super::AgentConfig::layered(
+        b"nvx_identity=1000:1001",
+        c"workload".to_owned(),
+        c"/home/workload".to_owned(),
+    )
+    .unwrap()
+}
+
 impl Session<'_> {
     pub(crate) fn activation_state_for_test(&self) -> Option<GuestRestoreState> {
         self.capture
             .as_ref()?
             .restored
             .as_ref()
+            .and_then(init::RestoredState::platform)
             .map(|state| state.activation.state())
     }
 }
@@ -127,7 +137,7 @@ fn connected(fresh: bool) -> (Session<'static>, Peer) {
 fn restored() -> (Session<'static>, Peer, Vec<u8>) {
     let (mut session, peer) = connected(true);
     let (capture, payload) = Capture::activation_fixture();
-    let deadline = capture.restored.as_ref().unwrap().activation.deadline();
+    let deadline = capture.restored.as_ref().unwrap().deadline();
     session.capture = Some(capture);
     session.descriptor().set_nonblocking().unwrap();
     session.connection.get_ref().deadline.set(deadline);
@@ -207,14 +217,22 @@ fn a_restored_clone_applies_its_record_once_and_answers_each_session_s_request_f
 #[test]
 fn postactivation_capture_stays_refused_without_pending_cleanup() {
     let (mut session, mut peer, _) = restored();
-    let state = session.capture.as_mut().unwrap().restored.as_mut().unwrap();
+    let state = session
+        .capture
+        .as_mut()
+        .unwrap()
+        .restored
+        .as_mut()
+        .unwrap()
+        .platform_mut()
+        .unwrap();
     state.activation.complete(Instant::now(), Ok(())).unwrap();
     state.ready(Instant::now()).unwrap();
     session.start_activation().unwrap();
     for kill in [0, 1] {
         assert!(!queue(&mut session, &mut peer, 71, &[kill], false));
         assert!(!session.capture_pending());
-        assert!(session.finish_capture().unwrap().is_none());
+        assert!(session.finish_capture(&capture_config()).unwrap().is_none());
         peer.app(
             APP_ERROR,
             71,
@@ -299,7 +317,15 @@ fn a_restored_capture_whose_packet_carried_no_record_ends_before_its_session() {
 fn short_deadline(session: &mut Session<'_>) -> Instant {
     let now = Instant::now();
     let repaired = crate::guest::snapshot::repair::tests::repaired_fixture();
-    let state = session.capture.as_mut().unwrap().restored.as_mut().unwrap();
+    let state = session
+        .capture
+        .as_mut()
+        .unwrap()
+        .restored
+        .as_mut()
+        .unwrap()
+        .platform_mut()
+        .unwrap();
     state.activation = crate::guest::restore::GuestRestore::with_resources(
         crate::guest_restore::ExpectedResources {
             cpus: repaired.cpus(),
@@ -395,13 +421,13 @@ fn capture_refuses_active_execution_without_kill_and_validates_the_mode() {
 }
 
 #[test]
-fn rooted_capture_refuses_all_modes_without_acknowledgement_or_pending_cleanup() {
+fn disabled_rooted_capture_refuses_without_quiesce() {
     for active in [false, true] {
         for mode in [0, 1, 2] {
             let (mut session, mut peer) = connected(false);
             assert!(!queue(&mut session, &mut peer, 37, &[mode], active));
             assert!(!session.capture_pending());
-            assert!(session.finish_capture().unwrap().is_none());
+            assert!(session.finish_capture(&capture_config()).unwrap().is_none());
             peer.app(
                 APP_ERROR,
                 37,
@@ -414,6 +440,52 @@ fn rooted_capture_refuses_all_modes_without_acknowledgement_or_pending_cleanup()
                 io::ErrorKind::WouldBlock
             );
         }
+    }
+}
+
+#[test]
+fn active_streaming_exec_refuses_checkpoint_before_closing_admission() {
+    let (mut session, mut peer) = connected(false);
+    let (directory, capture) = Capture::workload_fixture(true);
+    session.capture = Some(capture);
+    assert!(!queue(&mut session, &mut peer, 76, &[2], true));
+    peer.app(APP_BUSY, 76, 0, &[]);
+    assert!(!session.capture_pending());
+    assert_eq!(session.admit(), Ok(()));
+    assert_eq!(
+        std::fs::read(directory.path().join("cgroup.freeze")).unwrap(),
+        b"0\n"
+    );
+}
+
+#[test]
+fn a_resumed_ready_is_replayed_without_activation_or_a_deadline() {
+    let (mut session, mut peer) = connected(false);
+    let (_directory, mut capture) = Capture::workload_fixture(true);
+    capture.restored(crate::guest::snapshot::repair::tests::repaired_fixture());
+    session.capture = Some(capture);
+    assert!(!session.rootless());
+    assert!(
+        session
+            .activate_with::<()>(|_, _| panic!("a resumed root is not assembled"))
+            .unwrap()
+            .is_none()
+    );
+    let mut bytes = Vec::new();
+    for (epoch, id) in [(1, 81), (2, 82)] {
+        if epoch == 2 {
+            peer.reset(epoch, 4);
+            assert!(matches!(session.next_event(), Ok(Event::Reset)));
+            session.acknowledge().unwrap();
+            assert_eq!(peer.read().0.record_type, OUTER_ACK);
+        }
+        let request = ping(&mut session, &mut peer, id, &mut bytes);
+        session.ready(request).unwrap();
+        peer.app(APP_READY, id, 0, &[2]);
+        session.start_activation().unwrap();
+        assert_eq!(session.connection.get_ref().deadline.get(), None);
+        assert_eq!(session.activation_status(), None);
+        assert_eq!(session.admit(), Ok(()));
     }
 }
 

@@ -49,6 +49,20 @@ nix::ioctl_none!(
     0x07
 );
 
+/// Freezes a mounted file system through a retained descriptor.
+pub(crate) fn freeze_file_system(descriptor: &FileDescriptor) -> Result<(), Errno> {
+    // SAFETY: Linux's FIFREEZE encodes an int but dereferences no argument.
+    let request = nix::request_code_readwrite!(b'X', 119, size_of::<c_int>());
+    Errno::result(unsafe { nix::libc::ioctl(descriptor.raw(), request as _, 0) }).map(drop)
+}
+
+/// Thaws a mounted file system through a retained descriptor.
+pub(crate) fn thaw_file_system(descriptor: &FileDescriptor) -> Result<(), Errno> {
+    // SAFETY: Linux's FITHAW encodes an int but dereferences no argument.
+    let request = nix::request_code_readwrite!(b'X', 120, size_of::<c_int>());
+    Errno::result(unsafe { nix::libc::ioctl(descriptor.raw(), request as _, 0) }).map(drop)
+}
+
 nix::ioctl_none!(
     /// Writes a block device's dirty buffers and drops its cached ones: Linux `BLKFLSBUF`,
     /// `_IO(0x12, 97)`.

@@ -104,8 +104,25 @@ impl WorkloadFreezer {
         control(&self.directory, c"cgroup.procs", OpenFlags::O_WRONLY)
     }
 
+    pub(crate) fn admit(&self) -> Result<(), Errno> {
+        self.state.admit()
+    }
+
+    pub(crate) fn close_admission(&mut self) -> Result<(), Errno> {
+        self.state.admit()?;
+        self.state.admission = Admission::Quiescing;
+        Ok(())
+    }
+
+    pub(crate) fn cancel_admission(&mut self) {
+        if self.state.admission == Admission::Quiescing {
+            self.state.admission = Admission::Open;
+        }
+    }
+
     /// Freezes by the caller's deadline. A failure attempts and verifies a thaw under a separate
-    /// bounded rollback budget; `thaw.is_some()` means admission remains permanently closed.
+    /// bounded rollback budget. The caller checks actual admission after failure: an already
+    /// failed freezer can refuse before attempting rollback, without a new `thaw` error.
     pub(crate) fn freeze_until(&mut self, deadline: Instant) -> Result<(), FreezeFailure> {
         self.state.freeze_until(deadline)
     }
@@ -191,7 +208,9 @@ impl<I: Io> State<I> {
     }
 
     fn freeze_until(&mut self, deadline: Instant) -> Result<(), FreezeFailure> {
-        self.admit()?;
+        if !matches!(self.admission, Admission::Open | Admission::Quiescing) {
+            return Err(Errno::EBUSY.into());
+        }
         self.admission = Admission::Quiescing;
         let result = check_deadline(&self.io, deadline)
             .and_then(|()| self.io.set_frozen(true))

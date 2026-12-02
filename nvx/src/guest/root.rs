@@ -690,6 +690,14 @@ impl Root {
         &self.runtime
     }
 
+    /// Returns the ext4 upper's mount point before switching, or none for a RAM upper.
+    pub(crate) fn scratch(&self) -> Option<&Path> {
+        match (self.upper_kind, &self.upper) {
+            (UpperKind::Scratch, Some((_, path))) => Some(path),
+            _ => None,
+        }
+    }
+
     /// Reserves the root's one view application before it changes the VM's hostname or files.
     pub(crate) fn begin_view(&mut self) -> crate::Result<()> {
         if self.switched || self.latched || self.view_binds.is_some() {

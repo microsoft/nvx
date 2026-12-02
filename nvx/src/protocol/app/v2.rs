@@ -31,8 +31,9 @@
 //! The exchanges of version 1 keep their payloads and their order. `PING` asks whether the guest
 //! agent is ready, and `READY` answers with the protocol version, which the host checks; a
 //! restored clone's `READY` also carries what Ready reports about its guest restore, in the
-//! canonical encoding of [`GuestRestoreReady`](crate::guest_restore::GuestRestoreReady), since
-//! the host's `PING` is its request for the clone's Ready. `MAPS` and `CAPTURE` carry the payloads
+//! canonical encoding of [`GuestRestoreReady`](crate::guest_restore::GuestRestoreReady).
+//! A rooted workload's resumed form is the single byte `2`, with no transaction or payload.
+//! The host's `PING` is its request for the clone's Ready. `MAPS` and `CAPTURE` carry the payloads
 //! that their codecs encode and decode, as in version 1, and `READY` acknowledges them. `ERROR`
 //! refuses a request, and `BUSY` refuses one while an execution runs. `STOP` shuts the VM down,
 //! also while an execution runs, and `STOPPED` acknowledges it. Kind `0x08` is unassigned: a

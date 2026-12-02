@@ -1,7 +1,7 @@
 use super::*;
 
 /// Every status that the module names, in its order.
-const ALL: [u8; 19] = [
+const ALL: [u8; 21] = [
     TIME_CONFORMANCE,
     TIME_VIOLATION,
     TIME_REPAIR,
@@ -11,6 +11,8 @@ const ALL: [u8; 19] = [
     REPAIR_MEMORY,
     REPAIR_RESEED,
     REPAIR_FINISH,
+    REPAIR_IDENTITY,
+    REPAIR_RUNTIME_HOOK,
     GUEST_RESTORE_DEADLINE,
     GUEST_RESTORE_PROTOCOL,
     GUEST_RESTORE_RECORD,
@@ -28,11 +30,11 @@ fn the_statuses_are_pinned() {
     assert_eq!(
         ALL,
         [
-            193, 194, 195, 40, 41, 42, 43, 44, 45, 50, 51, 52, 53, 54, 55, 56, 57, 58, 60
+            193, 194, 195, 40, 41, 42, 43, 44, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56, 57, 58, 60
         ]
     );
     assert_eq!(TIME_STATUSES, 193..=195);
-    assert_eq!(REPAIR_STATUSES, 40..=45);
+    assert_eq!(REPAIR_STATUSES, 40..=47);
     assert_eq!(GUEST_RESTORE_STATUSES, 50..=58);
 }
 

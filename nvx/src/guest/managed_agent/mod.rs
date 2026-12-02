@@ -80,6 +80,7 @@ use seam::{Paths, RealSystem, System, path_c_string};
 use session::Session;
 
 /// Immutable command-line configuration of a long-lived agent.
+#[derive(Clone)]
 pub(crate) struct AgentConfig {
     /// Decimal workload user ID.
     uid: CString,

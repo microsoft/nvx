@@ -68,6 +68,7 @@ pub(super) fn request(script: &str) -> ExecRequest {
         search_path: None,
         physical_pwd: false,
         cgroup: None,
+        root: None,
     }
 }
 

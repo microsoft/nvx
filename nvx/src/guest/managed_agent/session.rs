@@ -332,6 +332,10 @@ impl<'r> Session<'r> {
             .map_or(Ok(None), Capture::prepare_child)
     }
 
+    pub(crate) fn admit(&self) -> Result<(), Errno> {
+        self.capture.as_ref().map_or(Ok(()), Capture::admit)
+    }
+
     /// The status of the failed restored activation's class, which the PID-1 caller uses once
     /// the session has failed, or `None` without a restored activation that failed.
     pub(crate) fn activation_status(&mut self) -> Option<u8> {
@@ -348,7 +352,12 @@ impl<'r> Session<'r> {
         request: protocol::AppFrame<'_>,
         active: bool,
     ) -> Result<bool, Errno> {
-        if !self.rootless() {
+        if !self.rootless()
+            && !self
+                .capture
+                .as_ref()
+                .is_some_and(|capture| capture.supports(protocol::CaptureMode::Workload))
+        {
             self.send_error(
                 request.request_id,
                 Errno::ENOTSUP as i32,
@@ -356,17 +365,8 @@ impl<'r> Session<'r> {
             )?;
             return Ok(false);
         }
-        let kill = match protocol::decode_capture_payload(request.payload) {
-            Ok(protocol::CaptureMode::PlatformIdle) => false,
-            Ok(protocol::CaptureMode::PlatformKill) => true,
-            Ok(protocol::CaptureMode::Workload) => {
-                self.send_error(
-                    request.request_id,
-                    Errno::ENOTSUP as i32,
-                    "unsupported-operation",
-                )?;
-                return Ok(false);
-            }
+        let mode = match protocol::decode_capture_payload(request.payload) {
+            Ok(mode) => mode,
             Err(_) => {
                 self.send_error(
                     request.request_id,
@@ -376,12 +376,24 @@ impl<'r> Session<'r> {
                 return Ok(false);
             }
         };
-        if (active && !kill)
+        if !self
+            .capture
+            .as_ref()
+            .is_some_and(|capture| capture.supports(mode))
+        {
+            self.send_error(
+                request.request_id,
+                Errno::ENOTSUP as i32,
+                "unsupported-operation",
+            )?;
+            return Ok(false);
+        }
+        if (active && mode != protocol::CaptureMode::PlatformKill)
             || !self
                 .capture
                 .as_mut()
                 .expect("init owns capture")
-                .queue(request.request_id, kill)
+                .queue(request.request_id, mode)
         {
             self.send_error(request.request_id, Errno::EBUSY as i32, protocol::BUSY)?;
             return Ok(false);
@@ -395,10 +407,95 @@ impl<'r> Session<'r> {
     }
 
     /// Acknowledges, captures synchronously, and handles the result on this connection.
-    pub(crate) fn finish_capture(&mut self) -> Result<Option<super::dispatch::Outcome>, Errno> {
+    pub(crate) fn finish_capture(
+        &mut self,
+        config: &super::AgentConfig,
+    ) -> Result<Option<super::dispatch::Outcome>, Errno> {
         self.finish_capture_with(|capture, session| {
-            capture.perform(|request_id| session.send_app(protocol::APP_READY, request_id, 0, &[]))
+            capture.perform(&mut Driver { session, config })
         })
+    }
+
+    fn runtime_hook(
+        &mut self,
+        config: &super::AgentConfig,
+        root: &FileDescriptor,
+        command: &str,
+    ) -> io::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let request = super::launch::hook_request(config, root, command)?;
+        let mut hook = match init::Exec::start(request) {
+            Ok(hook) => hook,
+            Err(failure) => {
+                if let Some(process) = failure.process {
+                    self.watch(process.raw().unsigned_abs());
+                    let cleanup_deadline = Instant::now() + Duration::from_secs(1);
+                    loop {
+                        let mut collected = false;
+                        self.collect(|id, _| collected |= id == process.raw().unsigned_abs())?;
+                        if collected || !failure.is_pending()? {
+                            break;
+                        }
+                        sys::FileLock::check_deadline(Some(cleanup_deadline))?;
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                return Err(failure.error);
+            }
+        };
+        self.watch(hook.id());
+        let mut failed = None;
+        let mut killing_until = None;
+        let mut buffer = [0; 4096];
+        loop {
+            self.collect(|id, status| {
+                hook.observe(id, status);
+            })?;
+            if Instant::now() >= deadline && killing_until.is_none() {
+                hook.reset();
+                failed = Some(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "workload restore hook timed out",
+                ));
+                killing_until = Some(Instant::now() + Duration::from_secs(1));
+            }
+            let event = match hook.next_event(&mut buffer) {
+                Ok(event) => event,
+                Err(error) => {
+                    failed.get_or_insert(error);
+                    hook.reset();
+                    killing_until.get_or_insert(Instant::now() + Duration::from_secs(1));
+                    None
+                }
+            };
+            match event {
+                Some(
+                    init::Event::Launch(Ok(None)) | init::Event::Output(..) | init::Event::Closed,
+                ) => {}
+                Some(init::Event::Launch(Ok(Some(failure)))) => {
+                    failed = Some(io::Error::other(failure.to_string()));
+                }
+                Some(init::Event::Launch(Err(error)) | init::Event::KillFailed(_, error)) => {
+                    failed.get_or_insert(error);
+                    hook.reset();
+                    killing_until.get_or_insert(Instant::now() + Duration::from_secs(1));
+                }
+                Some(init::Event::ReadFailed) => {
+                    failed.get_or_insert_with(|| Errno::EIO.into());
+                    hook.reset();
+                    killing_until.get_or_insert(Instant::now() + Duration::from_secs(1));
+                }
+                Some(init::Event::Ended(status)) => {
+                    return match failed {
+                        Some(error) => Err(error),
+                        None if status.success() => Ok(()),
+                        None => Err(io::Error::other(format!("workload restore hook {status}"))),
+                    };
+                }
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+            sys::FileLock::check_deadline(killing_until)?;
+        }
     }
 
     /// Keeps capture state across the operation and the existing session's RESET.
@@ -421,6 +518,7 @@ impl<'r> Session<'r> {
                     };
                     self.send_error(request_id, error as i32, category)?;
                 }
+
                 Some(CaptureStep::Returned { request_id, result }) => match result {
                     Ok(Captured::Continued) => {
                         self.send_error(request_id, Errno::EAGAIN as i32, "capture-continued")?;
@@ -434,10 +532,7 @@ impl<'r> Session<'r> {
                             .accept(Instant::now())
                             .map_err(activation_failure)?;
                         self.descriptor().set_nonblocking()?;
-                        self.connection
-                            .get_ref()
-                            .deadline
-                            .set(restored.activation.deadline());
+                        self.connection.get_ref().deadline.set(restored.deadline());
                         match self.next_event() {
                             Ok(Event::Reset) => {
                                 restored.reset(Instant::now()).map_err(activation_failure)?;
@@ -494,7 +589,11 @@ impl<'r> Session<'r> {
     ) -> Result<Option<R>, Errno> {
         let mut capture = self.capture.take().ok_or(Errno::ENOTSUP)?;
         let result = (|| {
-            let Some(restored) = capture.restored.as_mut() else {
+            let Some(restored) = capture
+                .restored
+                .as_mut()
+                .and_then(init::RestoredState::platform_mut)
+            else {
                 return Ok(None);
             };
             if restored.activation.state() != GuestRestoreState::Activating {
@@ -549,6 +648,7 @@ impl<'r> Session<'r> {
             .capture
             .as_mut()
             .and_then(|capture| capture.restored.as_mut())
+            .and_then(init::RestoredState::platform_mut)
             && restored.activation.state() != GuestRestoreState::Started
         {
             restored.activation.start().map_err(activation_failure)?;
@@ -794,6 +894,22 @@ impl<'r> Session<'r> {
         };
         self.last_error = Some(error);
         error
+    }
+}
+
+struct Driver<'a, 'r> {
+    session: &'a mut Session<'r>,
+    config: &'a super::AgentConfig,
+}
+
+impl init::CaptureDriver for Driver<'_, '_> {
+    fn acknowledge(&mut self, request_id: u64) -> Result<(), Errno> {
+        self.session
+            .send_app(protocol::APP_READY, request_id, 0, &[])
+    }
+
+    fn runtime_hook(&mut self, root: &FileDescriptor, command: &str) -> io::Result<()> {
+        self.session.runtime_hook(self.config, root, command)
     }
 }
 

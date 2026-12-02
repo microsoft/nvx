@@ -157,6 +157,11 @@ nvx-init's space keeps these rules:
 - **The one switch.** The init moves the root onto `/`, then enters it with
   `chroot` and `chdir`, once: executions need no root of their own. From then
   on nothing unmounts the root, and the VM ends by syncing and powering off.
+  An opted-in boot retains descriptors to the initramfs root, workload root,
+  machine-ID backing inode and any scratch mount. For capture and repair,
+  PID 1 temporarily re-enters the initramfs through its descriptor: the time
+  daemon's private `/run/nvx` records, writable sysfs and MSR devices live
+  there, not in the workload root. It returns before thawing anything.
   Before the switch, a step that fails admits no workload: the root tries to
   unmount what it mounted, in reverse, and nvx-init ends the VM, whatever the
   cleanup leaves mounted.
@@ -341,39 +346,47 @@ enforces none of it.
 - `thaw()` reverses a freeze, and `after_restore()` renews what the
   executions need after a restore, before Ready.
 
-nvx-init has no workspace: it refuses a capture while an execution runs, or
-kills the process groups and sweeps when the host asks, as its capture
-request says. Without permission to kill, it refuses the request as `busy`
-while any process but PID 1 and its registered helpers runs; with it, it ends
-a running execution's process group, then sweeps, killing every process but
-PID 1 and its helpers again and again until none remains. The checks, the
-sweep and the capture's own preparation share one 30-second deadline. Today
-nvx-init captures only the Fresh boot of a platform capture,
-`nvx_snapshot_tier=platform`, which assembles no root and admits no
-execution: a session with a root, cold-booted or restored, refuses the request
-with `ENOTSUP` before it checks or kills anything.
+nvx-init's platform capture keeps its idle or kill-and-sweep policy. Without
+permission to kill, any process but PID 1 and its registered helpers makes
+it `busy`; with permission, it ends an execution's group and repeatedly
+sweeps every non-helper, including descendants that left their group.
+This Fresh entry assembles no root and admits no execution.
 
 The capture payload stays one byte: `0` requests an idle platform capture,
 `1` permits the platform kill-and-sweep, and `2` requests a workload capture.
-Other bytes and lengths are invalid. Workload capture is not yet admitted:
-both rooted and rootless sessions refuse mode `2` with `ENOTSUP`, without
-killing or quiescing anything.
+Other bytes and lengths are invalid. A rooted workload capture requires the
+boot opt-in and `nvx_snapshot_tier=workload-start`; otherwise it is refused
+with `ENOTSUP` before quiescing. An EXEC still streaming to the host makes
+it `EBUSY / busy`: the MVP captures only detached work, whose entire tree
+has closed host stdio and left the completed execution's process group.
+
+The workload coordinator closes admission before preparation: EXEC and MAPS
+are refused as `busy`, rather than failing during launch. It freezes the
+private cgroup and waits for `frozen 1`, re-enters the initramfs root, then
+syncs and FIFREEZEs a scratch upper through its retained descriptor. A RAM
+upper needs no filesystem freeze. Both shapes request `ScratchPolicy::Paired`;
+the rooted mount rule admits the captured distro, root overlay and, only
+for a scratch upper, scratch, but not host shares or another overlay.
 
 The private freezer primitive waits for a complete `cgroup.events` record
 with `frozen 1`, under a deadline. A failed freeze attempts a checked thaw
 with a separate bounded rollback budget. Thaw attempts its write even after
 the caller's deadline, but reopens admission only after `frozen 0` is
-confirmed before expiry. A failed thaw permanently closes admission and
-requires ending the VM. The rooted capture coordinator and restore repair
-that will use this primitive are not yet enabled.
+confirmed before expiry. The coordinator uses the 30-second preparation
+deadline only before the request, and gives cleanup a fresh bounded thaw
+budget after capture or repair. On rollback it returns to the workload root,
+FITHAWs scratch and thaws the cgroup, in that order; only confirmed usability
+reopens admission. A failed cleanup is terminal and never reports a usable
+sandbox. A successful capture still publishes and terminates the source.
 
 The `workload-rooted-snapshot` KVM scenario runs an ignored Rust host-session
-test through `DiskCapture::Live`. Its EXEC confirms the private subtree in
-`/proc/self/cgroup`, PID 1 outside it, and no exposed cgroup controls or
-inherited cgroup descriptors, then stops the VM. Capture and restore are the
-next extension of that test.
+test through `DiskCapture::Live` and `finish_workload_capture`, not the shell
+snapshot helper. It exercises both uppers, detached counters and a setsid
+descendant, two clones, entropy and identity repair, empty and checked hooks,
+publication rollback and disabled admission. Its checked hook reads stable
+counters while frozen and writes its marker only on `/dev/shm` tmpfs.
 
-An init captures before it mounts anything from the devices that a restore
+For `Disks::Fresh`, an init captures before it mounts anything from devices that a restore
 replaces: the `distro` image, the scratch and the host filesystem device, and
 any overlay. `capture` refuses while one is mounted, but the decision to
 capture, and the cleanup before it, are the init's.
@@ -397,7 +410,9 @@ When the call returns:
   restore packet, which `Repaired::activation_record` returns, then waits for
   the reset, within the guest restore's deadline, fails on anything else, and
   acknowledges it, as `Connection::acknowledge` does, before it applies the
-  record.
+  record. A rooted workload restore instead retains its root and mappings:
+  repair and thaw have already finished, and RESET abandons no captured
+  descendant. Its next PING receives resumed Ready, the single byte `2`.
 
 The guidelines quote this excerpt of the
 [`guest::snapshot`](../nvx/src/guest/snapshot.rs) rustdoc, where it
@@ -407,7 +422,7 @@ compiles as a public-API doc test:
 use std::time::{Duration, Instant};
 
 use nvx::guest::restore::GuestRestore;
-use nvx::guest::snapshot::{self, Captured, Devices, Disks, Disposition};
+use nvx::guest::snapshot::{self, Captured, Devices, Disks, Disposition, RestoreMode};
 
 /// What the caller does next; it sent nothing on its transport while `capture` ran.
 enum Next {
@@ -421,7 +436,7 @@ enum Next {
 }
 
 fn capture(devices: &Devices, deadline: Instant, timeout: Duration) -> Next {
-    match snapshot::capture(devices, Disks::Fresh, deadline) {
+    match snapshot::capture(devices, Disks::Fresh, RestoreMode::ActivatePlatform, deadline) {
         Ok(Captured::Continued) => Next::Report,
         Ok(Captured::Restored(repaired)) => {
             Next::Activate(GuestRestore::new(&repaired, timeout, Instant::now()))
@@ -443,7 +458,30 @@ fn capture(devices: &Devices, deadline: Instant, timeout: Duration) -> Next {
 `capture` repairs a restored guest before it returns
 `Captured::Restored(repaired)`: it activates the restore's processor and
 memory targets, reseeds the kernel's random number generator, and finishes
-the restore with its acknowledgement. The init makes one `GuestRestore` of that
+the restore with its acknowledgement. With `RestoreMode::RestoreMachine`,
+activation, resource-target and replacement-network settings are refused.
+After reseed, its once-only identity stage draws a new machine ID with
+`getrandom`, overwrites the retained 33-byte backing inode in place so every
+bind sees it, and resets the captured hostname. Its once-only hook stage
+runs `/bin/sh -c COMMAND` through the workload launch path, with the captured
+identity, empty capabilities and `no_new_privs`, outside the frozen cgroup,
+in its own process group and entering the workload root in the child.
+PID 1's single collector reaps it; a 10-second deadline bounds it, and output
+is discarded through pipes, never written to frozen scratch. An empty
+command starts no process. Hooks must not write frozen scratch, detach
+work, or wait for a frozen process. Identity, hook or reseed failure is
+terminal: no restore acknowledgement or workload thaw follows.
+
+After successful rooted repair and acknowledgement, the coordinator returns
+to the workload root, thaws scratch and the cgroup, then acknowledges the
+new session's RESET. PING gets `GuestRestoreReady::Resumed`, encoded as `2`
+with no transaction or payload. This path is rooted from the start, starts
+no activation and arms no activation deadline; EXEC works after Ready.
+Later sessions replay resumed Ready, and that completed history does not
+block a later capture request. Immediate recapture still needs the time
+daemon's suppression handoff.
+
+For a platform restore, the init makes one `GuestRestore` of the
 `Repaired`, whose deadline counts from the repair's acknowledgement, or from
 when the init makes it for a restore that the host did not gate on one, and
 never from a session or a retry. A restore then takes these steps, in this
@@ -519,6 +557,8 @@ Each restore resumes the captured memory, so:
   own random state: a runtime repairs its randomness before it accepts work
   after a restore, in its workspace's `after_restore()` where it has one.
 
-nvx-init captures a Fresh boot, before any workload runs, so a restore resumes
-no workload's state, and its view generates a machine ID only after the
-repair's reseed, when the record asks for one.
+Platform captures precede every workload, and their activation generates a
+machine ID only after reseed when the record asks for one. Workload-start
+captures instead retain frozen process state; kernel reseed, in-place
+identity refresh and the configured runtime hook all precede acknowledgement
+and thaw.

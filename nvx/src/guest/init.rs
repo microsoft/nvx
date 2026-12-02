@@ -65,7 +65,9 @@ use super::sys::{
 
 mod boot;
 pub(crate) mod freezer;
-pub(crate) use boot::{RestoreHandoff, Restored};
+mod rooted;
+mod workload;
+pub(crate) use boot::{RestoreHandoff, Restored, RestoredState};
 
 /// The process ID of the init process.
 const INIT_PROCESS: i32 = 1;
@@ -189,19 +191,28 @@ impl Helpers {
 /// The capture request's one pre-request deadline, including workload cleanup.
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(30);
 
+pub(crate) enum CaptureContext {
+    Platform,
+    Rooted,
+    Workload(workload::Workload),
+}
+
+pub(crate) trait CaptureDriver {
+    fn acknowledge(&mut self, request_id: u64) -> Result<(), Errno>;
+    fn runtime_hook(&mut self, root: &FileDescriptor, command: &str) -> io::Result<()>;
+}
+
 /// Init's capture inputs and outcome, retained across the existing control session's reset.
 pub(crate) struct Capture {
     /// The only processes that capture cleanup spares besides PID 1.
     helpers: Helpers,
-    /// This boot has not assembled a root.
-    fresh: bool,
-    /// Request ID, kill flag and the original pre-request deadline.
-    pending: Option<(u64, bool, Instant)>,
+    context: CaptureContext,
+    /// Request ID, mode and the original pre-request deadline.
+    pending: Option<(u64, crate::protocol::CaptureMode, Instant)>,
     /// The repair whose RESET must be acknowledged before later activation.
-    pub(crate) restored: Option<Restored>,
+    pub(crate) restored: Option<RestoredState>,
     /// A fatal capture disposition, whose status PID 1 must preserve.
     shutdown: Option<u8>,
-    freezer: Option<freezer::WorkloadFreezer>,
 }
 
 /// Preparation refused the request, or the acknowledged snapshot call returned.
@@ -224,31 +235,62 @@ pub(crate) enum CaptureStep {
 
 impl Capture {
     /// Retains init's helpers, without constructing any space.
-    fn new(helpers: Helpers, fresh: bool, freezer: Option<freezer::WorkloadFreezer>) -> Self {
+    fn new(helpers: Helpers, context: CaptureContext) -> Self {
         Self {
             helpers,
-            fresh,
+            context,
             pending: None,
             restored: None,
             shutdown: None,
-            freezer,
         }
     }
 
     /// Keeps the freezer in PID 1 and lends only a placement control to a workload child.
     pub(crate) fn prepare_child(&self) -> Result<Option<FileDescriptor>, Errno> {
-        self.freezer
-            .as_ref()
-            .map(freezer::WorkloadFreezer::prepare_child)
-            .transpose()
+        match &self.context {
+            CaptureContext::Workload(workload) => workload.freezer.prepare_child().map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn admit(&self) -> Result<(), Errno> {
+        if self.pending.is_some() || self.shutdown.is_some() {
+            return Err(Errno::EBUSY);
+        }
+        match &self.context {
+            CaptureContext::Workload(workload) => workload.freezer.admit(),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn supports(&self, mode: crate::protocol::CaptureMode) -> bool {
+        use crate::protocol::CaptureMode;
+        match (&self.context, mode) {
+            (CaptureContext::Platform, CaptureMode::PlatformIdle | CaptureMode::PlatformKill) => {
+                self.rootless()
+            }
+            (CaptureContext::Workload(workload), CaptureMode::Workload) => workload.capture_enabled,
+            _ => false,
+        }
     }
 
     /// Keeps one pending request and anchors its deadline before cleanup.
-    pub(crate) fn queue(&mut self, request_id: u64, kill: bool) -> bool {
-        if self.pending.is_some() || self.restored.is_some() || self.shutdown.is_some() {
+    pub(crate) fn queue(&mut self, request_id: u64, mode: crate::protocol::CaptureMode) -> bool {
+        if self.pending.is_some()
+            || matches!(self.restored, Some(RestoredState::ActivatePlatform(_)))
+            || self.shutdown.is_some()
+        {
             return false;
         }
-        self.pending = Some((request_id, kill, Instant::now() + CAPTURE_TIMEOUT));
+        if mode == crate::protocol::CaptureMode::Workload {
+            let CaptureContext::Workload(workload) = &mut self.context else {
+                return false;
+            };
+            if workload.freezer.close_admission().is_err() {
+                return false;
+            }
+        }
+        self.pending = Some((request_id, mode, Instant::now() + CAPTURE_TIMEOUT));
         true
     }
 
@@ -259,19 +301,29 @@ impl Capture {
 
     /// Drops an old epoch's request, not the repaired state.
     pub(crate) fn reset(&mut self) {
-        self.pending = None;
+        if self.pending.take().is_some()
+            && let CaptureContext::Workload(workload) = &mut self.context
+        {
+            workload.freezer.cancel_admission();
+        }
     }
 
     /// Whether this session must admit no root-dependent operation.
     pub(crate) fn rootless(&self) -> bool {
-        self.restored.as_ref().map_or(self.fresh, |restored| {
-            restored.activation.established().is_none()
-        })
+        self.restored.as_ref().map_or(
+            matches!(self.context, CaptureContext::Platform),
+            RestoredState::rootless,
+        )
     }
 
     /// Starts one activation from the repair's original acknowledgement.
     pub(crate) fn restored(&mut self, repaired: Repaired) {
-        self.restored = Some(Restored::new(&repaired, Instant::now()));
+        self.restored = Some(match self.context {
+            CaptureContext::Workload(_) => RestoredState::ResumeMachine,
+            _ => {
+                RestoredState::ActivatePlatform(Box::new(Restored::new(&repaired, Instant::now())))
+            }
+        });
     }
 
     /// Records the fatal status before the loop returns directly to PID 1.
@@ -286,20 +338,39 @@ impl Capture {
 
     /// Performs the existing repeated sweep after group termination.
     pub(crate) fn sweep(&self) -> Result<(), Errno> {
-        let (_, _, deadline) = self.pending.ok_or(Errno::EINVAL)?;
+        let (_, mode, deadline) = self.pending.ok_or(Errno::EINVAL)?;
+        if mode != crate::protocol::CaptureMode::PlatformKill {
+            return Err(Errno::EPERM);
+        }
         self.helpers.sweep(deadline)
     }
 
     /// Prepares workloads, acknowledges the request, then calls the snapshot library once.
     pub(crate) fn perform(
         &mut self,
-        acknowledge: impl FnOnce(u64) -> Result<(), Errno>,
+        driver: &mut impl CaptureDriver,
     ) -> Result<Option<CaptureStep>, Errno> {
+        if let CaptureContext::Workload(workload) = &mut self.context {
+            let Some((request_id, mode, deadline)) = self.pending.take() else {
+                return Ok(None);
+            };
+            if mode != crate::protocol::CaptureMode::Workload {
+                return Err(Errno::EINVAL);
+            }
+            return workload.perform(request_id, deadline, driver).map(Some);
+        }
         let helpers = self.helpers;
         self.perform_with(
             |kill, deadline| helpers.prepare_capture(kill, deadline),
-            acknowledge,
-            snapshot::capture,
+            |id| driver.acknowledge(id),
+            |devices, disks, deadline| {
+                snapshot::capture(
+                    devices,
+                    disks,
+                    snapshot::RestoreMode::ActivatePlatform,
+                    deadline,
+                )
+            },
         )
     }
 
@@ -310,11 +381,11 @@ impl Capture {
         acknowledge: impl FnOnce(u64) -> Result<(), Errno>,
         capture: impl FnOnce(&Devices, Disks, Instant) -> Result<Captured, CaptureFailure>,
     ) -> Result<Option<CaptureStep>, Errno> {
-        let Some((request_id, kill, deadline)) = self.pending.take() else {
+        let Some((request_id, mode, deadline)) = self.pending.take() else {
             return Ok(None);
         };
         let prepared = sys::FileLock::check_deadline(Some(deadline))
-            .and_then(|()| prepare(kill, deadline))
+            .and_then(|()| prepare(mode == crate::protocol::CaptureMode::PlatformKill, deadline))
             .and_then(|()| sys::FileLock::check_deadline(Some(deadline)));
         if let Err(error) = prepared {
             return Ok(Some(CaptureStep::Refused { request_id, error }));
@@ -471,6 +542,8 @@ pub(crate) struct ExecRequest {
     pub(crate) physical_pwd: bool,
     /// Pre-opened private workload placement control, or none for helpers and disabled boots.
     pub(crate) cgroup: Option<FileDescriptor>,
+    /// A runtime hook's root, entered in the child before privileges and descriptors are dropped.
+    pub(crate) root: Option<FileDescriptor>,
 }
 
 impl ExecRequest {
@@ -508,7 +581,7 @@ impl LaunchReport {
         let code = u32::from_ne_bytes(self.bytes[..4].try_into().expect("four bytes"));
         let error = i32::from_ne_bytes(self.bytes[4..].try_into().expect("four bytes"));
         Some(
-            matches!(code, 1 | 4 | 13..=16 | 18..=22)
+            matches!(code, 1 | 4 | 13..=16 | 18..=23)
                 .then_some(Some(LaunchFailure { stage: code, error }))
                 .ok_or_else(|| Errno::EPROTO.into()),
         )
@@ -543,6 +616,9 @@ impl Exec {
         spec.set_workload(request.uid, request.gid);
         if let Some(cgroup) = request.cgroup {
             spec.set_cgroup(cgroup);
+        }
+        if let Some(root) = request.root {
+            spec.set_root(root);
         }
         if let Some(path) = request.search_path {
             spec.set_search_path(path);
@@ -969,12 +1045,8 @@ impl Runtime {
     }
 
     /// Hands the same helper registry to the shared loop's capture caller.
-    pub(crate) fn capture(
-        &self,
-        fresh: bool,
-        freezer: Option<freezer::WorkloadFreezer>,
-    ) -> Capture {
-        Capture::new(self.helpers, fresh, freezer)
+    pub(crate) fn capture(&self, context: CaptureContext) -> Capture {
+        Capture::new(self.helpers, context)
     }
 
     /// Hands terminal statuses to the active execution; a helper failure wins over shutdown.
@@ -1034,7 +1106,6 @@ fn serve_boot(runtime: &mut Runtime) -> Result<u8, String> {
     // Keeps the switched root, with its runtime directory's lock and the descriptors of its view
     // and live shares, until the VM's service ends.
     let _root = boot.root;
-    let _snapshot_config = (boot.workload_snapshots, boot.view);
     runtime.system.report(
         format!(
             "NVX-INIT-ROOT: switched mappings={}\n",
@@ -1048,7 +1119,7 @@ fn serve_boot(runtime: &mut Runtime) -> Result<u8, String> {
             runtime,
             boot.control,
             (boot.table, boot.mapper, boot.export),
-            boot.freezer,
+            boot.capture,
         )
 }
 

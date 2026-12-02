@@ -122,8 +122,9 @@
 //! the record of its restore, since the host picks a new transaction ID for each restore and
 //! sends no other record under it. What Ready reports has a canonical encoding, which
 //! [`GuestRestoreReady::encode`] writes and [`GuestRestoreReady::decode`] reads back: `0` for a
-//! cold boot, or `1` and the clone's 16-byte transaction ID, [`GuestRestoreReady::COLD_LEN`] or
-//! [`GuestRestoreReady::CLONE_LEN`] bytes. A Ready that embeds these bytes therefore has the same
+//! cold boot, `1` and a platform clone's 16-byte transaction ID, or the single byte `2` for a
+//! repaired and thawed rooted workload. These hold [`GuestRestoreReady::COLD_LEN`],
+//! [`GuestRestoreReady::CLONE_LEN`] or [`GuestRestoreReady::RESUMED_LEN`] bytes. A Ready that embeds these bytes therefore has the same
 //! encoding for a clone as for a cold boot.
 //!
 //! The conformance vectors of `tests/vectors/activation-v2.txt` hold records, and what Ready
@@ -466,13 +467,18 @@ impl GuestRestoreRecord {
     }
 }
 
-/// What Ready reports about a layered root's guest restore: that it applied, and, for a clone,
-/// the transaction ID of the restore that it activated. Its canonical [encoding](self#ready)
-/// holds [`COLD_LEN`](Self::COLD_LEN) or [`CLONE_LEN`](Self::CLONE_LEN) bytes.
+/// What Ready reports about a cold boot, a platform activation, or a repaired rooted resume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct GuestRestoreReady {
-    /// The transaction ID of a clone's restore, or `None` for a cold boot.
-    pub transaction: Option<TransactionId>,
+pub enum GuestRestoreReady {
+    /// A cold boot, encoded as `0`.
+    Cold,
+    /// A platform clone applied this restore's record, encoded as `1` and its transaction ID.
+    Activated {
+        /// The transaction that the platform clone applied.
+        transaction: TransactionId,
+    },
+    /// A captured workload root completed repair and thaw, encoded as the single byte `2`.
+    Resumed,
 }
 
 /// Why a guest-restore record, or what Ready reports about a guest restore, was refused: the limit
@@ -521,7 +527,7 @@ pub enum GuestRestoreError {
     /// A field that only a record with a network holds, its DNS server's or its proxy's, is
     /// present without one.
     WithoutNetwork(Field),
-    /// The bytes of what Ready reports are neither `0`, nor `1` followed by a transaction ID.
+    /// The bytes are neither `0`, `1` followed by a transaction ID, nor the single byte `2`.
     Ready,
 }
 
@@ -592,8 +598,9 @@ impl fmt::Display for GuestRestoreError {
             Self::WithoutNetwork(field) => {
                 write!(formatter, "the record has a {field} field but no network")
             }
-            Self::Ready => formatter
-                .write_str("what Ready reports is neither 0, nor 1 followed by a transaction ID"),
+            Self::Ready => formatter.write_str(
+                "what Ready reports is neither 0, nor 1 followed by a transaction ID, nor 2",
+            ),
         }
     }
 }

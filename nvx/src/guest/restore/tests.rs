@@ -181,7 +181,40 @@ fn devices() -> Devices {
 /// Checks the mount table of `system` for the template's devices, as a capture does before it
 /// prepares anything.
 fn check(system: &mut FakeSystem) -> Result<(), CaptureCause> {
-    mounts::check_mounts(system, &devices(), None)
+    mounts::check_mounts(system, &devices(), mounts::Disks::Fresh, None)
+}
+
+#[test]
+fn rooted_mounts_accept_the_captured_distro_overlay_and_only_a_paired_scratch() {
+    let root = "\
+30 1 254:0 / /run/nvx/layers/distro ro - erofs /dev/vda ro
+31 1 0:44 / / rw - overlay overlay rw
+";
+    for upper in [mounts::WorkloadUpper::Ram, mounts::WorkloadUpper::Scratch] {
+        let disks = mounts::Disks::Workload { upper };
+        let mut system = FakeSystem::new(&Calls::default()).with_lines(root);
+        mounts::check_mounts(&mut system, &devices(), disks, None).unwrap();
+        assert!(matches!(check(&mut system), Err(CaptureCause::Mounted(_))));
+        for (extra, accepted) in [
+            (
+                "32 1 254:16 / /run/nvx/scratch rw - ext4 /dev/vdb rw\n",
+                upper == mounts::WorkloadUpper::Scratch,
+            ),
+            ("33 1 0:45 / /other rw - overlay overlay rw\n", false),
+            ("34 1 0:46 / /share rw - virtiofs microvm rw\n", false),
+            (
+                "35 1 0:47 / /other-share rw - virtiofs another-tag rw\n",
+                false,
+            ),
+        ] {
+            let mut system =
+                FakeSystem::new(&Calls::default()).with_lines(&format!("{root}{extra}"));
+            assert_eq!(
+                mounts::check_mounts(&mut system, &devices(), disks, None).is_ok(),
+                accepted
+            );
+        }
+    }
 }
 
 #[test]
@@ -456,9 +489,15 @@ fn the_live_system_finds_windows_and_block_devices_in_procfs_and_sysfs() {
         scratch: SCRATCH,
         filesystem_tag: TAG.to_owned(),
     };
-    let mounted = mounts::first_blocking(&mut system, &canonical, table.as_bytes(), None)
-        .unwrap()
-        .unwrap();
+    let mounted = mounts::first_blocking(
+        &mut system,
+        &canonical,
+        mounts::Disks::Fresh,
+        table.as_bytes(),
+        None,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(mounted.origin(), Origin::Distro);
     assert_eq!(mounted.mount_point(), Path::new("/run/nvx/layers/p2"));
 

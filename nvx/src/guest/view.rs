@@ -43,18 +43,29 @@ pub(crate) enum MachineId {
 }
 
 impl MachineId {
+    /// Retains a writable, non-symlink generated backing inode before the root switch.
+    pub(crate) fn open_backing(&self) -> std::result::Result<sys::FileDescriptor, sys::Errno> {
+        let Self::Generated(path) = self else {
+            return Err(sys::Errno::EINVAL);
+        };
+        let file = sys::open(
+            &sys::path_c_string(path)?,
+            OpenFlags::O_RDWR | OpenFlags::O_NOFOLLOW | OpenFlags::O_CLOEXEC,
+            Mode::empty(),
+        )?;
+        if sys::file_size(&file)? != (true, 33) {
+            return Err(sys::Errno::EINVAL);
+        }
+        Ok(file)
+    }
+
     /// Generates a random version 4 UUID and writes it to a new file at `path`, with mode 0444
     /// whatever the umask: 32 lowercase hexadecimal digits and a newline.
     ///
     /// An existing file or symbolic link fails with `AlreadyExists` and is left alone.
     pub(crate) fn generate(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
-        let mut id = [0u8; 16];
-        getrandom::fill(&mut id).map_err(|error| {
-            error
-                .raw_os_error()
-                .map_or_else(|| io::Error::other(error), io::Error::from_raw_os_error)
-        })?;
+        let id = random_id()?;
         let mode = Mode::from_bits_retain(MACHINE_ID_MODE);
         let file = sys::open(
             &sys::path_c_string(&path)?,
@@ -70,6 +81,43 @@ impl MachineId {
         file.close()?;
         Ok(Self::Generated(path))
     }
+
+    /// Draws a post-reseed ID and overwrites the retained inode without replacing its binds.
+    pub(crate) fn refresh(file: &sys::FileDescriptor) -> io::Result<()> {
+        Self::refresh_with(file, random_id)
+    }
+
+    /// Validates the backing before drawing randomness and writing its fixed-length text in place.
+    fn refresh_with(
+        file: &sys::FileDescriptor,
+        random: impl FnOnce() -> io::Result<[u8; 16]>,
+    ) -> io::Result<()> {
+        if sys::file_size(file)? != (true, 33) {
+            return Err(sys::Errno::EINVAL.into());
+        }
+        let text = machine_id_text(random()?);
+        let mut offset = 0;
+        while offset < text.len() {
+            match file.pwrite(&text[offset..], offset as u64) {
+                Ok(0) => return Err(sys::Errno::EIO.into()),
+                Ok(count) => offset += count,
+                Err(sys::Errno::EINTR) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Draws the bytes that the machine-ID formatter turns into a version 4 UUID.
+fn random_id() -> io::Result<[u8; 16]> {
+    let mut id = [0u8; 16];
+    getrandom::fill(&mut id).map_err(|error| {
+        error
+            .raw_os_error()
+            .map_or_else(|| io::Error::other(error), io::Error::from_raw_os_error)
+    })?;
+    Ok(id)
 }
 
 /// Sets the VM's hostname and applies its machine-ID mode and optional single DNS server.

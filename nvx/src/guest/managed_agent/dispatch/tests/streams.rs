@@ -243,7 +243,7 @@ fn version_2_carries_capture_and_a_restored_clone_s_ready_with_their_payloads() 
     let config = AgentConfig::for_test();
     let mappings = HostMappings::announced(0);
     let (mut capture, _) = Capture::activation_fixture();
-    let restored = capture.restored.as_mut().unwrap();
+    let restored = capture.restored.as_mut().unwrap().platform_mut().unwrap();
     let ready = restored
         .activation
         .complete(Instant::now(), Ok(()))

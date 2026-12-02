@@ -899,8 +899,7 @@ fn capture_sends_all_modes_and_waits_for_acknowledgement() {
 
 #[test]
 fn capture_refuses_invalid_acknowledgements() {
-    let answers: [fn(u8, u64) -> Vec<u8>; 4] = [
-        |_, id| encode(id, Frame::Busy),
+    let answers: [fn(u8, u64) -> Vec<u8>; 3] = [
         |_, id| encode(id, Frame::Stopped),
         |_, id| ready_frame(id ^ 1, &[]),
         |_, id| ready_frame(id, b"x"),
@@ -924,6 +923,29 @@ fn capture_refuses_invalid_acknowledgements() {
         "the NVXC frame of version 2 is malformed",
         "a READY with a status",
     );
+}
+
+#[test]
+fn capture_refusals_preserve_busy_and_unsupported_categories() {
+    for (reply, message) in [
+        (
+            Frame::Busy,
+            "the guest agent did not acknowledge capture: busy",
+        ),
+        (
+            Frame::Error {
+                status: 95,
+                category: b"unsupported-operation",
+            },
+            "the guest agent did not acknowledge capture: unsupported-operation (status 95)",
+        ),
+    ] {
+        let (mut session, _) = responding(Box::new(move |_, id| vec![encode(id, reply)]));
+        let error = session
+            .capture(protocol::CaptureMode::Workload, deadline())
+            .unwrap_err();
+        assert_violation(&error, message, "a valid capture refusal");
+    }
 }
 
 #[test]
@@ -982,7 +1004,7 @@ fn ready_pings_a_restored_clone_and_returns_the_activation_that_its_ready_report
     });
     let ready = session.ready(deadline()).unwrap();
     assert_eq!(
-        ready.transaction,
+        ready.transaction(),
         Some(crate::guest_restore::TransactionId::from_bytes([9; 16]))
     );
     // The request carries nothing: the clone took its record from its restore packet.
@@ -992,7 +1014,7 @@ fn ready_pings_a_restored_clone_and_returns_the_activation_that_its_ready_report
 #[cfg(feature = "cli")]
 #[test]
 fn ready_refuses_a_reply_other_than_a_restored_clone_s_valid_ready() {
-    let answers: [fn(u8, u64) -> Vec<u8>; 5] = [
+    let answers: [fn(u8, u64) -> Vec<u8>; 6] = [
         |_, id| {
             let frame = Frame::Error {
                 status: 22,
@@ -1002,7 +1024,8 @@ fn ready_refuses_a_reply_other_than_a_restored_clone_s_valid_ready() {
         },
         |_, id| ready_frame(id ^ 1, &[0]),
         |_, id| patched(ready_frame(id, &[0]), 16, &[1]),
-        |_, id| ready_frame(id, &[2]),
+        |_, id| ready_frame(id, &[3]),
+        |_, id| ready_frame(id, &[2, 0]),
         // A cold boot's Ready, which reports no guest restore.
         |_, id| ready_frame(id, &[]),
     ];
@@ -1010,6 +1033,7 @@ fn ready_refuses_a_reply_other_than_a_restored_clone_s_valid_ready() {
         let error = attached(answer).ready(deadline()).unwrap_err();
         assert!(matches!(error, SessionError::Protocol(_)), "{error:?}");
     }
+
     // A guest that awaits an activate request refuses the request for Ready of its session,
     // whose root it lacks, as an unsupported operation.
     let error = attached(|_, id| {

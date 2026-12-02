@@ -67,6 +67,8 @@ pub(crate) enum LaunchStage {
     ProcessGroup,
     /// The workload joins its private cgroup before any descriptor or credential is dropped.
     Cgroup,
+    /// A repair hook enters the retained workload root before dropping its privileges.
+    Root,
     /// The child places its standard streams. A workload's child first closes every descriptor
     /// that it does not use.
     Descriptors,
@@ -92,12 +94,13 @@ pub(crate) enum LaunchStage {
 
 impl LaunchStage {
     /// Returns the stage's stable number, with gaps where stages left. A stage
-    /// that NVX adds takes 23, then 24, and so on, wherever it comes in the order, and no stage
+    /// that NVX adds takes 24, then 25, and so on, wherever it comes in the order, and no stage
     /// is numbered 0.
     pub(crate) const fn code(self) -> u32 {
         match self {
             Self::ProcessGroup => 1,
             Self::Cgroup => 22,
+            Self::Root => 23,
             Self::Descriptors => 4,
             Self::Bounding => 13,
             Self::Identity => 14,
@@ -138,6 +141,8 @@ pub(crate) struct ChildSpec {
     workload: Option<(u32, u32)>,
     /// Optional pre-opened placement control, used only in the just-forked workload child.
     cgroup: Option<FileDescriptor>,
+    /// A repair hook's root, entered before descriptor placement and credential changes.
+    root: Option<FileDescriptor>,
     /// Test-only outcome of the credential system calls, which the child then skips:
     /// `Some(None)` succeeds, and `Some(Some(error))` fails the first one with `error`.
     #[cfg(test)]
@@ -160,6 +165,7 @@ impl ChildSpec {
             reset_signals: false,
             workload: None,
             cgroup: None,
+            root: None,
             #[cfg(test)]
             simulated_credentials: None,
         }
@@ -201,6 +207,11 @@ impl ChildSpec {
     /// Places a workload in this private cgroup before descriptors close or credentials change.
     pub(crate) fn set_cgroup(&mut self, control: FileDescriptor) {
         self.cgroup = Some(control);
+    }
+
+    /// Enters this retained root in the child, then closes it during descriptor placement.
+    pub(crate) fn set_root(&mut self, root: FileDescriptor) {
+        self.root = Some(root);
     }
 }
 
@@ -298,6 +309,8 @@ pub(crate) struct PreparedChild {
     workload: Option<(u32, u32)>,
     /// Placement control, closed by descriptor placement immediately after the child joins.
     cgroup: Option<FileDescriptor>,
+    /// The hook's retained root, used before descriptor placement closes it.
+    root: Option<FileDescriptor>,
     /// Reader of the launch report, which the caller receives.
     report_reader: FileDescriptor,
     /// Writer of the launch report, which only the child keeps.
@@ -348,6 +361,7 @@ impl PreparedChild {
         let (report_reader, report_writer) = super::create_pipe()?;
         let report_writer = above_standard_streams(report_writer)?;
         let cgroup = spec.cgroup.map(above_standard_streams).transpose()?;
+        let root = spec.root.map(above_standard_streams).transpose()?;
         let mut environment = spec.environment;
         let physical_pwd = match (&mut environment, spec.physical_pwd) {
             (Some(environment), true) => Some(PhysicalPwd::new(environment)),
@@ -370,6 +384,7 @@ impl PreparedChild {
             reset_signals: spec.reset_signals,
             workload: spec.workload,
             cgroup,
+            root,
             report_reader,
             report_writer,
             used,
@@ -489,6 +504,12 @@ impl PreparedChild {
         {
             // SAFETY: this is the just-forked child, before descriptor placement and exec.
             unsafe { fail(report, LaunchStage::Cgroup, error) }
+        }
+        if let Some(root) = &self.root
+            && let Err(error) = enter_root(root)
+        {
+            // SAFETY: this is the just-forked child, before descriptor placement and exec.
+            unsafe { fail(report, LaunchStage::Root, error) }
         }
         if let Err(error) = self.place_descriptors() {
             // SAFETY: as above.

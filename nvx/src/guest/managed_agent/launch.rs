@@ -40,7 +40,30 @@ pub(crate) fn direct_request(
         search_path: None,
         physical_pwd,
         cgroup,
+        root: None,
     })
+}
+
+pub(super) fn hook_request(
+    config: &AgentConfig,
+    root: &FileDescriptor,
+    command: &str,
+) -> Result<ExecRequest, Errno> {
+    let execution = GuestExecPayload {
+        timeout_ms: 10_000,
+        argv: vec![
+            b"/bin/sh".to_vec(),
+            b"-c".to_vec(),
+            command.as_bytes().to_vec(),
+        ],
+        cwd: None,
+        environment: None,
+        inherit_default_env: false,
+    };
+    let mut request = direct_request(config, &execution, None)?;
+    request.root = Some(root.try_clone()?);
+    request.timeout = Some(std::time::Duration::from_secs(10));
+    Ok(request)
 }
 
 /// Returns the request's working directory, or `/` without one.
