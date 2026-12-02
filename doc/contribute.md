@@ -295,6 +295,20 @@ Each module retains the `CiConfigurationTests` class name. Dedicated helpers
 stay with their tests; shared workflow and action helpers live in
 [nvx_tools_testing.py](../scripts/nvx_tools_testing.py).
 
+The microVM harness's save and restore tests are grouped by responsibility:
+
+- [Snapshot preparation, cancellation, and rollback](../scripts/test_microvm_snapshot.py).
+- [Snapshot storage and shared folders](../scripts/test_microvm_snapshot_storage.py).
+- [Processor and memory restoration](../scripts/test_microvm_restore_resources.py).
+- [Network settings during restoration](../scripts/test_microvm_restore_network.py).
+
+Run each module independently with, for example,
+`python -m unittest scripts.test_microvm_snapshot`. Dedicated helpers stay
+with their tests; shared helpers live in
+[microvm_testing.py](../scripts/microvm_testing.py). The remaining scenario,
+runner, duration, and shard tests stay in
+[test_microvm_tests.py](../scripts/test_microvm_tests.py).
+
 ## Test layout
 
 Tests live apart from the code that they test, so that a change to one never
@@ -344,7 +358,8 @@ Python unit tests are the `test_*.py` modules of `scripts/`,
 scenario drivers are the `*_tests.py` modules of `scripts/nvx_tools/`, whose
 guest workloads live in `scripts/nvx_tools/microvm_test_scripts/`. No other
 module imports `unittest`, `pytest`, `doctest`, a `test_*` module, or the
-test support of `scripts/powershell_testing.py` and `scripts/nvx_tools_testing.py`.
+test support of `scripts/powershell_testing.py`, `scripts/nvx_tools_testing.py`,
+and `scripts/microvm_testing.py`.
 
 `check_test_layout.py` checks these rules, which check-quality runs. It reads
 the package and target tables of each `Cargo.toml`, whose keys it reads when
