@@ -6,13 +6,14 @@
   The v9.0 reorganization moved the chain from `2df58398b634dc67ec0106cc35776953d69592d3`, the fork base of v8.1.
 - Mapped fork tip: `2fe7c87e1f25f41448dfb6859b1bc609455fc759`, position 126. The graph, PR summary, and exact mapping
   cover positions 001-126.
-- NVX's pinned OpenVMM revision: `7546c09ca9b1fb1cd4356bd1869bed6cfe286919`, position 397, the head
-  of microsoft/openvmm#5327, whose commits, positions 395-397, follow position 394, `78536a30a`,
-  the head of `feature/microvm/release/v9.0` and of `feature/microvm/dev`. Positions 001-394
-  reorganize the v8.1 line through its last NVX pin, `8a41259cf5222fa61a0b3cf36b925e702b683bf3`,
-  with its nine fixups folded into the commits that they fix. The pin is 271 commits past the mapped
-  tip. Positions 127-397 remain unassigned, and position 397 backports upstream's
-  microsoft/openvmm#5324, which the next rebase drops; see
+- NVX's pinned OpenVMM revision: `1a3bebc856ec7dc8c5c9716d58476cc90974d885`, position 398, the head
+  of microsoft/openvmm#5344, whose commit, position 398, follows position 397, `7546c09ca`, the
+  head of `feature/microvm/dev`, to which microsoft/openvmm#5327 fast-forwarded it with positions
+  395-397 from position 394, `78536a30a`, the head of `feature/microvm/release/v9.0`.
+  Positions 001-394 reorganize the v8.1 line through its last NVX pin,
+  `8a41259cf5222fa61a0b3cf36b925e702b683bf3`, with its nine fixups folded into the commits that
+  they fix. The pin is 272 commits past the mapped tip. Positions 127-398 remain unassigned, and
+  position 397 backports upstream's microsoft/openvmm#5324, which the next rebase drops; see
   [Commits after the mapped tip](#commits-after-the-mapped-tip).
 - Upstream main: `c47844ce83f6b2e0f0270326568afdb2445e180e` (2026-11-30), 21 commits past the
   fork base; see [Upstream main past the fork base](#upstream-main-past-the-fork-base).
@@ -1977,7 +1978,8 @@ de11aa1b6
   -> tied CPU profile derivation votes settled by the previous revision [395]
   -> Alder Lake's profile with 39 address bits and without TAA_NO and FB_CLEAR [396]
   -> upstream's release/1.8.2607 OpenHCL baseline for the VMM tests, microsoft/openvmm#5324 [397]
-  -> 7546c09ca (NVX pin)
+  -> NXDOMAIN answers for names that the Windows DNS resolver rejects [398]
+  -> 1a3bebc85 (NVX pin)
 ```
 
 For upstream review, PR01-PR03, PR05, PR06, and PR14 can be rebased independently onto current
@@ -2002,7 +2004,7 @@ see [The v6.0 reorganization](#the-v60-reorganization),
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past position 126 without merges, by 271 commits, none of which is
+The NVX pin extends the chain past position 126 without merges, by 272 commits, none of which is
 assigned to a PR yet, and position 397 backports upstream's microsoft/openvmm#5324, which the next
 rebase drops. Each of positions 127-181 combines the v2.4 commits that the table lists, as
 v3.0 positions 145-160 and 162-200 did, which developed one concept; "(part)" marks a v2.4 fixup
@@ -2012,19 +2014,19 @@ followed the v5.0 reorganization, positions 214 and 215 followed the v5.1 rebase
 followed the v6.0 reorganization, positions 254-296 followed the v6.1 rebase, positions 297-314
 followed the v7.0 reorganization, positions 315-331 followed the v7.1 rebase, positions 332-355
 followed the v7.2 rebase, positions 356-393 followed the v8.0 reorganization, position 394
-followed the v8.1 rebase, and positions 395-397 followed the v9.0 reorganization, so they
+followed the v8.1 rebase, and positions 395-398 followed the v9.0 reorganization, so they
 combine none, apart from position 215, which combines v5.1
 positions 222 and 223, and the commits that the v7.0, v8.0, and v9.0 reorganizations folded into
 them. The v8.1 column counts the old chain through `8a41259cf`, so through position 374 a commit's
 v8.1 position is its own, and the v8.0 column counts the old chain through `ee66d2311`. The table
 also gives each commit's v7.2 position, which through position 301 is its own, since the v8.0
 reorganization folded v7.2 positions 302, 316, 333, 335-340, 342, 345, 347, 349, 351, and 365, and
-which positions 356-397 lack. Each commit through v7.2 position 316 has the position that it had in
+which positions 356-398 lack. Each commit through v7.2 position 316 has the position that it had in
 v7.0 and v7.1, and each of v7.2 positions 317-334 is its v7.1 position less one, since the v7.2
 rebase dropped v7.1 position 317, upstream's microsoft/openvmm#5160, which v7.1 had backported. Each
 commit's v6.1 position is its v6.0 position less seven, the number of commits that the v6.1 rebase
 dropped before it, and its v6.0 position is its v5.1 position through 147 and one less from v5.1
-position 149 on, and positions 297-397 have no position before v7.0; see [The v9.0
+position 149 on, and positions 297-398 have no position before v7.0; see [The v9.0
 reorganization](#the-v90-reorganization), [The v8.0 reorganization](#the-v80-reorganization),
 [Conflicts of the v7.2 rebase](#conflicts-of-the-v72-rebase), [The v7.0
 reorganization](#the-v70-reorganization), [Conflicts of the v6.1
@@ -2311,6 +2313,7 @@ whose first 220 commits are those of `feature/microvm/release/v6.0`, and a v4.0 
 | 395 | `613ceaf66` | - | - | - | - | - | - | - | - | - | cpu_profile: settle a tied derivation vote with the previous revision (microsoft/openvmm#5327) |
 | 396 | `b1843e59c` | - | - | - | - | - | - | - | - | - | cpu_profile: pin intel.alderlake.v2 with 39 address bits and no TAA_NO (microsoft/openvmm#5327) |
 | 397 | `7546c09ca` | - | - | - | - | - | - | - | - | - | flowey: refresh latest OpenHCL release baseline (microsoft/openvmm#5324, backported by microsoft/openvmm#5327 from upstream's `1fac079a2`); the next rebase drops it |
+| 398 | `1a3bebc85` | - | - | - | - | - | - | - | - | - | consomme: answer NXDOMAIN for names the Windows resolver rejects (microsoft/openvmm#5344) |
 
 The remarks below retain the historical SHAs and review evidence of their original mappings.
 The remarks that say whether commits apply to upstream main record what was found on upstream main
@@ -2326,7 +2329,8 @@ v8.0, for positions 327-355, `b50d0c979`, upstream main later on 2026-11-23, for
 `5d6ab1cfa`, upstream main later that day, for positions 357-368, `efe0b08df`, upstream main later
 still, for positions 369-374, `8d4e03132`, upstream main on 2026-11-24, for positions
 375-393, `de11aa1b6`, upstream main on 2026-11-26 and the fork base of v9.0, for positions
-394-396, and `c0e957917`, upstream main on 2026-12-01, for position 397.
+394-396, `c0e957917`, upstream main on 2026-12-01, for position 397, and `c47844ce8`, the upstream
+main of the Scope, for position 398.
 They name the positions that the commits have now, but neither the v9.0 reorganization on
 `de11aa1b6`, the v8.1 rebase on `2df58398b`,
 the v8.0 reorganization and the v7.2 rebase, both on `bf353460f`, the v7.1 rebase on `9a875b563`,
@@ -6218,6 +6222,20 @@ which positions 122 and 123 also change, are those that `cargo xflowey regen` ge
 chain's flowey code. It follows position 181; of positions 182-396, none changes its files. It is
 not a fixup of a mapped PR. The next rebase onto an upstream main that has it, such as
 `c0e957917`, drops it as landed, and [Landed upstream](#landed-upstream) then lists it.
+
+Position 398 has consomme's Windows DNS resolver answer NXDOMAIN instead of SERVFAIL for a name
+that `DnsQueryRaw` refuses with `DNS_ERROR_INVALID_NAME_CHAR` (9560), such as `(none)`, the
+kernel's default hostname (microsoft/nvx#2319). musl's resolver retries SERVFAIL until it times
+out, so a lookup of such a name in an Alpine guest on a Windows host stalled for 10 s before it
+failed, and it takes NXDOMAIN as final. In `dns_resolver/mod.rs`, `build_servfail_response` now
+delegates to a `build_dns_error_response` that takes the response code, which the new Windows-only
+`build_nxdomain_response` also uses. In `dns_resolver/windows/mod.rs`, a status of 9560 gets
+NXDOMAIN and every other failure SERVFAIL, both when `DnsQueryRaw` fails at once and when its
+callback reports the query's failure, which the callback answered with SERVFAIL before, and the
+new `windows/tests.rs` tests both answers. It follows position 397; no earlier commit of the
+chain changes its files. It is not a fixup, since it changes no line that a mapped PR adds. It
+merges cleanly with upstream main, `c47844ce8`, and `cargo check -p consomme --all-targets` passes
+on the merged tree on Windows, so it can go upstream on its own.
 
 ## PR summary
 
