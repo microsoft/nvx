@@ -31,18 +31,26 @@ pub(super) fn cleanup(state: &LockedState) -> Result {
         }
     }
     if let Some(publication) = &plan.publication {
-        let store = Store::open(&publication.store)?;
-        store.check_checkpoint_state(state.dir())?;
-        let named = store.lock(&publication.name, Deadline::after(10.0))?;
-        let staged = named.staging_path(&publication.staging)?;
-        match fs::symlink_metadata(&staged) {
-            Ok(_) => inventory.snapshot(&staged)?,
+        let probe = state.dir().join(publication.staging.as_str());
+        match fs::symlink_metadata(&probe) {
+            Ok(_) => inventory.probe(&probe)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error(ErrorCode::Io, &error, &staged)),
+            Err(error) => return Err(io_error(ErrorCode::Io, &error, &probe)),
         }
-        inventory.remove()?;
-        platform::sync_dir(staged.parent().expect("a staging basename has a parent"))
-            .map_err(error_with_cause)?;
+        if let Some(store) = Store::open_for_capture_cleanup(&publication.store)? {
+            let named = store.lock(&publication.name, Deadline::after(10.0))?;
+            let staged = named.staging_path(&publication.staging)?;
+            match fs::symlink_metadata(&staged) {
+                Ok(_) => inventory.snapshot(&staged)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io_error(ErrorCode::Io, &error, &staged)),
+            }
+            inventory.remove()?;
+            platform::sync_dir(staged.parent().expect("a staging basename has a parent"))
+                .map_err(error_with_cause)?;
+        } else {
+            inventory.remove()?;
+        }
     } else {
         inventory.remove()?;
     }
@@ -57,6 +65,17 @@ struct Inventory {
 }
 
 impl Inventory {
+    fn probe(&mut self, path: &Path) -> Result {
+        if let Some(entry) = self.directory(path)?.next() {
+            return Err(foreign(
+                &entry.map_err(Exit::from_os_error)?.path(),
+                "is not an empty rename probe",
+            ));
+        }
+        self.directories.push(path.to_owned());
+        Ok(())
+    }
+
     fn directory(&self, path: &Path) -> Result<fs::ReadDir> {
         if let Some(problem) = platform::check_snapshot_dir(path).map_err(Exit::from_os_error)? {
             return Err(foreign(path, &problem));
@@ -143,6 +162,17 @@ fn metadata_temporary(name: &str) -> bool {
                 .parse::<u64>()
                 .is_ok_and(|value| value.to_string() == suffix)
     })
+}
+
+pub(super) fn remove_probe(path: &Path) -> Result {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(io_error(ErrorCode::Io, &error, path)),
+        Ok(_) => {}
+    }
+    let mut inventory = Inventory::default();
+    inventory.probe(path)?;
+    inventory.remove()
 }
 
 fn foreign(path: &Path, problem: &str) -> Exit {

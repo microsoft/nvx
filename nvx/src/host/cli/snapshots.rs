@@ -355,6 +355,17 @@ impl Store {
         })
     }
 
+    pub(super) fn open_for_capture_cleanup(root: &Path) -> Result<Option<Self>> {
+        for path in [root.to_owned(), root.join("staging")] {
+            match StateDir::open(&path) {
+                Ok(_) => {}
+                Err(error) if error.code() == Some(ErrorCode::NotFound) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        Self::open(root).map(Some)
+    }
+
     fn check(&self) -> Result {
         for directory in [&self.root, &self.entries, &self.locks, &self.staging] {
             StateDir::open(directory.dir())?;
@@ -399,6 +410,12 @@ pub(super) struct LockedSnapshot<'a> {
 #[serde(try_from = "String")]
 pub(super) struct StagingName(String);
 
+impl StagingName {
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl TryFrom<String> for StagingName {
     type Error = Error;
 
@@ -427,6 +444,10 @@ fn require_checkpoint_filesystem(state_device: u64, staging_device: u64) -> Resu
 }
 
 impl LockedSnapshot<'_> {
+    pub(super) fn name(&self) -> &Name {
+        &self.name
+    }
+
     pub(super) fn stage(&self) -> Result<StateDir> {
         self.stage_reserved(&self.reserve_staging()?)
     }

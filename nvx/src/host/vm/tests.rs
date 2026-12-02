@@ -361,6 +361,7 @@ fn live_capture_refuses_existing_finished_output_before_spawn() {
 }
 
 #[test]
+#[cfg(any(target_os = "linux", windows))]
 fn paired_restore_never_opens_a_caller_scratch() {
     for ram in [true, false] {
         let mut fixture = crate::host::snapshot::tests::RestoreFixture::workload(ram, true);

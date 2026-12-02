@@ -139,3 +139,43 @@ fn crash_during_store_staging_removes_only_the_recorded_entry() {
     assert!(other.dir().join(DESCRIPTION_FILE).exists());
     assert!(!state.path(StateFile::CapturePlan).exists());
 }
+
+#[test]
+fn missing_store_or_staging_does_not_block_local_capture_cleanup() {
+    for missing in ["root", "staging"] {
+        let (root, state) = state();
+        let store_path = root.path().join("store");
+        let store = Store::create(&store_path).unwrap();
+        let name = crate::host::cli::snapshots::Name::try_from("B".to_owned()).unwrap();
+        let named = store.lock(&name, Deadline::after(1.0)).unwrap();
+        let reserved = named.reserve_staging().unwrap();
+        let probe = state.dir().join(reserved.as_str());
+        StateDir::create(&probe).unwrap();
+        let output = StateDir::create(&state.dir().join("openvmm-capture")).unwrap();
+        file(&output.dir().join("memory.bin"));
+        let locked = state.lock(Deadline::after(1.0)).unwrap();
+        let mut plan = locked.capture_plan().unwrap().unwrap();
+        plan.publication = Some(crate::host::cli::store::CapturePublication {
+            store: store_path.clone(),
+            name,
+            staging: reserved,
+        });
+        locked.write_capture_plan(&plan).unwrap();
+        drop((locked, named));
+        drop(store);
+        if missing == "root" {
+            fs::rename(&store_path, root.path().join("moved-store")).unwrap();
+        } else {
+            fs::remove_dir(store_path.join("staging")).unwrap();
+        }
+        drop(LifecycleLock::acquire(state.dir(), 1.0, false).unwrap());
+        assert!(!probe.exists());
+        assert!(!output.dir().exists());
+        assert!(!state.path(StateFile::CapturePlan).exists());
+        LifecycleLock::acquire(state.dir(), 1.0, false)
+            .unwrap()
+            .remove(1.0)
+            .unwrap();
+        assert!(!state.dir().exists());
+    }
+}

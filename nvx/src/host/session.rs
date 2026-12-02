@@ -173,6 +173,15 @@ impl From<HostConnection> for ControlSession {
     }
 }
 
+/// The guest's conclusive capture decision, separate from an unobserved response.
+#[derive(Debug)]
+pub(crate) enum CaptureResponse {
+    /// The acknowledged request ID.
+    Accepted(u64),
+    /// An explicit guest refusal, rendered as the existing control error.
+    Refused(SessionError),
+}
+
 impl ControlSession {
     /// Authenticates with the capability OpenVMM received at launch, and waits until `deadline`
     /// while OpenVMM's broker waits for the guest to acknowledge the session.
@@ -199,8 +208,41 @@ impl ControlSession {
         mode: protocol::CaptureMode,
         deadline: Instant,
     ) -> Result<u64, SessionError> {
+        match self.capture_response(mode, deadline)? {
+            CaptureResponse::Accepted(request_id) => Ok(request_id),
+            CaptureResponse::Refused(error) => Err(error),
+        }
+    }
+
+    /// Keeps an explicit guest refusal distinct from an unobserved acknowledgement.
+    pub(crate) fn capture_response(
+        &mut self,
+        mode: protocol::CaptureMode,
+        deadline: Instant,
+    ) -> Result<CaptureResponse, SessionError> {
         let payload = protocol::encode_capture_payload(mode);
-        self.acknowledged(Frame::Capture(&payload), "capture", deadline)
+        let request_id = request_id()?;
+        self.send(request_id, Frame::Capture(&payload), Some(deadline))?;
+        let reply = self.receive(Some(deadline))?;
+        match Frame::decode(&reply)? {
+            (id, Frame::Error { status, category }) if id == request_id => {
+                Ok(CaptureResponse::Refused(SessionError::Protocol(format!(
+                    "the guest agent did not acknowledge capture: {} (status {status})",
+                    error_category(category),
+                ))))
+            }
+            (id, Frame::Busy) if id == request_id => {
+                Ok(CaptureResponse::Refused(SessionError::Protocol(
+                    "the guest agent did not acknowledge capture: busy".to_owned(),
+                )))
+            }
+            (id, frame) if id == request_id && ready(frame)?.is_some_and(<[u8]>::is_empty) => {
+                Ok(CaptureResponse::Accepted(request_id))
+            }
+            _ => Err(SessionError::Protocol(
+                "the guest agent did not acknowledge capture".to_owned(),
+            )),
+        }
     }
 
     /// Waits until `deadline` for the guest agent's report that the capture `request_id`, which it
@@ -478,19 +520,6 @@ impl ControlSession {
         match Frame::decode(&reply)? {
             (id, frame) if id == request_id && ready(frame)?.is_some_and(<[u8]>::is_empty) => {
                 Ok(request_id)
-            }
-            (id, Frame::Error { status, category })
-                if id == request_id && matches!(request, Frame::Capture(_)) =>
-            {
-                Err(SessionError::Protocol(format!(
-                    "the guest agent did not acknowledge {what}: {} (status {status})",
-                    error_category(category),
-                )))
-            }
-            (id, Frame::Busy) if id == request_id && matches!(request, Frame::Capture(_)) => {
-                Err(SessionError::Protocol(format!(
-                    "the guest agent did not acknowledge {what}: busy",
-                )))
             }
             _ => Err(SessionError::Protocol(format!(
                 "the guest agent did not acknowledge {what}"

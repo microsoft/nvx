@@ -12,17 +12,19 @@ use super::{Artifacts, error_with_cause};
 use crate::ErrorCode;
 use crate::host::cli::deadline::{Deadline, RETRY_INTERVAL};
 use crate::host::cli::exec_lock::ExecLock;
-use crate::host::cli::snapshots::{Name, Store};
+use crate::host::cli::snapshots::{LockedSnapshot, Name, Store};
 use crate::host::cli::store::{CapturePlan, CapturePublication, StateFile};
 use crate::host::cli::{Exit, Result, check_interrupt, io_error};
 use crate::host::config::DiskCapture;
 use crate::host::paths;
+use crate::host::platform;
 use crate::host::process::{Exited, KILL_TIMEOUT, Process};
-use crate::host::session::{ControlSession, SessionError};
+use crate::host::session::{CaptureResponse, ControlSession, SessionError};
 use crate::host::snapshot::{
     DESCRIPTION_FILE, KEY_FILE, OPENVMM_DIR, WORKLOAD_OUTPUT_DIR, finish_workload_capture,
 };
 use crate::host::transport;
+use crate::host::vm::VmDir;
 use crate::protocol::CaptureMode;
 
 #[derive(Clone, Copy)]
@@ -32,12 +34,49 @@ enum PublicationBoundary {
     Durable,
 }
 
+#[derive(Debug)]
+struct CaptureFailure {
+    error: Exit,
+    conclusive: bool,
+}
+
+impl From<Exit> for CaptureFailure {
+    fn from(error: Exit) -> Self {
+        Self {
+            error,
+            conclusive: false,
+        }
+    }
+}
+
+type CaptureResult = std::result::Result<Exited, CaptureFailure>;
+
 pub(super) fn run(
     state_path: &str,
     store_path: &str,
     name: &Name,
     artifacts: &Artifacts<'_>,
     timeout: f64,
+) -> Result {
+    run_with(
+        state_path,
+        store_path,
+        name,
+        artifacts,
+        timeout,
+        |source, target| fs::rename(source, target),
+        request_and_wait,
+    )
+}
+
+fn run_with(
+    state_path: &str,
+    store_path: &str,
+    name: &Name,
+    artifacts: &Artifacts<'_>,
+    timeout: f64,
+    rename_probe: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    request: impl FnOnce(&str, &[u8; crate::protocol::CAPABILITY_LEN], &Process, f64) -> CaptureResult,
 ) -> Result {
     check_interrupt()?;
     let state = prepare_state_directory(state_path)?;
@@ -51,6 +90,11 @@ pub(super) fn run(
         )
     })?;
     config.check()?;
+    let _lower = workload
+        .projection
+        .lower
+        .check()
+        .map_err(error_with_cause)?;
     let Running { saved, process } = running_vm(&state, &mut lock, artifacts)?;
     let mut plan: CapturePlan = lock
         .locked()
@@ -99,57 +143,42 @@ pub(super) fn run(
     store.check_checkpoint_state(&state)?;
     let named = store.lock(name, Deadline::after(timeout))?;
     named.require_absent()?;
-    let exited = match request_and_wait(&saved.endpoint, &saved.capability, &process, timeout) {
+    probe_rename(
+        &mut lock,
+        &mut plan,
+        &named,
+        &store_path,
+        name,
+        rename_probe,
+    )?;
+    let exited = match request(&saved.endpoint, &saved.capability, &process, timeout) {
         Ok(exited) => exited,
-        Err(error) => {
-            if process
-                .wait(Instant::now())
-                .map_err(|error| indeterminate(format!("cannot prove the source's exit: {error}")))?
-                .is_some()
-            {
-                drop(named);
-                drop(process);
-                let cleanup = lock.clear_runtime();
-                return Err(ended_without_publication(name, error, cleanup));
+        Err(failure) => {
+            if let Some(exited) = process.wait(Instant::now()).map_err(|error| {
+                indeterminate(format!("cannot prove the source's exit: {error}"))
+            })? {
+                if failure.conclusive {
+                    drop(named);
+                    drop(process);
+                    let cleanup = lock.clear_runtime();
+                    return Err(ended_without_publication(name, failure.error, cleanup));
+                }
+                exited
+            } else {
+                return Err(failure.error);
             }
-            return Err(error);
         }
     };
     let mut boundary = PublicationBoundary::NotPublished;
-    let publication: Result = (|| {
-        finish_workload_capture(&saved.vm_dir, &plan.context, &exited).map_err(error_with_cause)?;
-        let staging = named.reserve_staging()?;
-        plan.publication = Some(CapturePublication {
-            store: store_path,
-            name: name.clone(),
-            staging: staging.clone(),
-        });
-        lock.locked()
-            .write_capture_plan(&plan)
-            .map_err(error_with_cause)?;
-        let staged = named.stage_reserved(&staging)?;
-        let output = saved.vm_dir.path().join(WORKLOAD_OUTPUT_DIR);
-        for entry in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
-            fs::rename(output.join(entry), staged.dir().join(entry))
-                .map_err(|error| io_error(ErrorCode::Io, &error, &output.join(entry)))?;
-        }
-        match named.publish_tracked(staged) {
-            Ok(_) => {
-                boundary = PublicationBoundary::Durable;
-                Ok(())
-            }
-            Err(failure) => {
-                boundary = if failure.durable {
-                    PublicationBoundary::Durable
-                } else if failure.renamed {
-                    PublicationBoundary::Renamed
-                } else {
-                    PublicationBoundary::NotPublished
-                };
-                Err(failure.error)
-            }
-        }
-    })();
+    let publication = publish_capture(
+        &mut lock,
+        &saved.vm_dir,
+        &mut plan,
+        &named,
+        store_path,
+        &exited,
+        &mut boundary,
+    );
     drop(named);
     drop(process);
     let cleanup = lock.clear_runtime();
@@ -168,6 +197,120 @@ pub(super) fn run(
     }
 }
 
+fn probe_rename(
+    lock: &mut LifecycleLock,
+    plan: &mut CapturePlan,
+    named: &LockedSnapshot<'_>,
+    store: &Path,
+    name: &Name,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result {
+    let staging = named.reserve_staging()?;
+    let target = named.staging_path(&staging)?;
+    let source = lock.locked().dir().join(staging.as_str());
+    match fs::symlink_metadata(&target) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error(ErrorCode::Io, &error, &target)),
+        Ok(_) => {
+            return Err(Exit::error(
+                ErrorCode::Io,
+                "the reserved rename probe already exists",
+            ));
+        }
+    }
+    plan.publication = Some(CapturePublication {
+        store: store.to_owned(),
+        name: name.clone(),
+        staging: staging.clone(),
+    });
+    lock.locked()
+        .write_capture_plan(plan)
+        .map_err(error_with_cause)?;
+    let (mut local, mut staged) = (false, false);
+    let probed: Result = (|| {
+        crate::host::vm::create_private_dir(&source).map_err(error_with_cause)?;
+        local = true;
+        rename(&source, &target).map_err(|error| {
+            Exit::error(
+                ErrorCode::Unsupported,
+                format!("workload checkpoint cannot rename from STATE to STORE/staging: {error}"),
+            )
+        })?;
+        staged = true;
+        Ok(())
+    })();
+    let cleanup = (|| {
+        if local {
+            super::capture::remove_probe(&source)?;
+        }
+        if staged {
+            super::capture::remove_probe(&target)?;
+        }
+        platform::sync_dir(lock.locked().dir()).map_err(error_with_cause)?;
+        platform::sync_dir(target.parent().expect("a staging basename has a parent"))
+            .map_err(error_with_cause)
+    })();
+    if let Err(cleanup) = cleanup {
+        return Err(with_cleanup(
+            probed.err().unwrap_or_else(|| {
+                Exit::error(ErrorCode::Io, "checkpoint rename probe cleanup failed")
+            }),
+            Err(cleanup),
+        ));
+    }
+    plan.publication = None;
+    lock.locked()
+        .write_capture_plan(plan)
+        .map_err(error_with_cause)?;
+    probed
+}
+
+fn publish_capture(
+    lock: &mut LifecycleLock,
+    dir: &VmDir,
+    plan: &mut CapturePlan,
+    named: &LockedSnapshot<'_>,
+    store: std::path::PathBuf,
+    exited: &Exited,
+    boundary: &mut PublicationBoundary,
+) -> Result {
+    finish_workload_capture(dir, &plan.context, exited).map_err(error_with_cause)?;
+    let staging = named.reserve_staging()?;
+    plan.publication = Some(CapturePublication {
+        store,
+        name: named.name().clone(),
+        staging: staging.clone(),
+    });
+    lock.locked()
+        .write_capture_plan(plan)
+        .map_err(error_with_cause)?;
+    let staged = named.stage_reserved(&staging)?;
+    let output = dir.path().join(WORKLOAD_OUTPUT_DIR);
+    for entry in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
+        fs::rename(output.join(entry), staged.dir().join(entry))
+            .map_err(|error| io_error(ErrorCode::Io, &error, &output.join(entry)))?;
+    }
+    match named.publish_tracked(staged) {
+        Ok(_) => {
+            *boundary = PublicationBoundary::Durable;
+            plan.publication = None;
+            lock.locked()
+                .write_capture_plan(plan)
+                .map_err(error_with_cause)
+        }
+        Err(failure) => {
+            *boundary = if failure.durable {
+                PublicationBoundary::Durable
+            } else if failure.renamed {
+                PublicationBoundary::Renamed
+            } else {
+                PublicationBoundary::NotPublished
+            };
+            Err(failure.error)
+        }
+    }
+}
+
 fn ended_without_publication(name: &Name, error: Exit, cleanup: Result) -> Exit {
     with_cleanup(
         publication_failure(name, PublicationBoundary::NotPublished, error),
@@ -181,7 +324,7 @@ fn publication_failure(name: &Name, boundary: PublicationBoundary, error: Exit) 
         PublicationBoundary::Renamed => {
             "was renamed into the store, but publication durability is indeterminate"
         }
-        PublicationBoundary::Durable => "was published, but reopening it failed",
+        PublicationBoundary::Durable => "was published",
     };
     Exit::error(
         error.code().unwrap_or(ErrorCode::Io),
@@ -204,7 +347,7 @@ fn request_and_wait(
     capability: &[u8; crate::protocol::CAPABILITY_LEN],
     process: &Process,
     timeout: f64,
-) -> Result<Exited> {
+) -> CaptureResult {
     let until = Deadline::after(timeout).instant();
     check_interrupt()?;
     let transport = transport::connect_verified(endpoint, process.reference(), until)
@@ -213,21 +356,26 @@ fn request_and_wait(
     let mut session =
         ControlSession::attach(transport, capability, until).map_err(control_error)?;
     check_interrupt()?;
-    let request_id =
-        session
-            .capture(CaptureMode::Workload, until)
-            .map_err(|error| match error {
-                SessionError::Protocol(_) => control_error(error),
-                error => {
-                    indeterminate(format!("capture acknowledgement was not observed: {error}"))
-                }
-            })?;
+    let response = session
+        .capture_response(CaptureMode::Workload, until)
+        .map_err(|error| {
+            indeterminate(format!("capture acknowledgement was not observed: {error}"))
+        })?;
+    let request_id = match response {
+        CaptureResponse::Accepted(request_id) => request_id,
+        CaptureResponse::Refused(error) => {
+            return Err(CaptureFailure {
+                error: control_error(error),
+                conclusive: true,
+            });
+        }
+    };
     wait_after_ack(process, session, request_id)
 }
 
 /// After acknowledgement only the guest's report or verified exit resolves capture. Loss of
 /// observation keeps the runtime and plan intact, and never authorizes terminating the source.
-fn wait_after_ack(process: &Process, session: ControlSession, request_id: u64) -> Result<Exited> {
+fn wait_after_ack(process: &Process, session: ControlSession, request_id: u64) -> CaptureResult {
     let mut session = Some(session);
     let mut disconnected = None;
     loop {
@@ -236,12 +384,15 @@ fn wait_after_ack(process: &Process, session: ControlSession, request_id: u64) -
             match connected.poll_capture_report(request_id, step) {
                 Ok(None) => {}
                 Ok(Some((status, category))) => {
-                    return Err(Exit::error(
-                        ErrorCode::Protocol,
-                        format!(
-                            "the guest agent captured no snapshot: {category} (status {status})"
+                    return Err(CaptureFailure {
+                        error: Exit::error(
+                            ErrorCode::Protocol,
+                            format!(
+                                "the guest agent captured no snapshot: {category} (status {status})"
+                            ),
                         ),
-                    ));
+                        conclusive: true,
+                    });
                 }
                 Err(error) => {
                     disconnected = Some((Instant::now() + KILL_TIMEOUT, error.to_string()));
@@ -258,9 +409,9 @@ fn wait_after_ack(process: &Process, session: ControlSession, request_id: u64) -
             Ok(None) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => {
-                return Err(indeterminate(format!(
-                    "cannot prove the source's exit: {error}"
-                )));
+                return Err(
+                    indeterminate(format!("cannot prove the source's exit: {error}")).into(),
+                );
             }
         }
         if let Some((until, error)) = &disconnected
@@ -268,7 +419,8 @@ fn wait_after_ack(process: &Process, session: ControlSession, request_id: u64) -
         {
             return Err(indeterminate(format!(
                 "capture observation was lost ({error}) and the source's exit is unproved"
-            )));
+            ))
+            .into());
         }
     }
 }

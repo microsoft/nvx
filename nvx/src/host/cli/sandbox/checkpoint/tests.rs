@@ -269,6 +269,101 @@ fn a_plan_for_another_process_never_contacts_the_guest() {
 }
 
 #[test]
+fn a_rename_probe_refusal_keeps_the_source_running_without_guest_contact() {
+    let fixture = Fixture::new(true, "publish");
+    let error = run_with(
+        fixture.saved.vm_dir.path().to_str().unwrap(),
+        fixture.root.path().join("store").to_str().unwrap(),
+        &Name::try_from("B".to_owned()).unwrap(),
+        &Artifacts {
+            root: fixture.root.path().to_str(),
+        },
+        2.0,
+        |source, target| {
+            assert!(fs::read_dir(source).unwrap().next().is_none());
+            assert!(!target.exists());
+            let plan: CapturePlan = serde_json::from_slice(
+                &fs::read(
+                    fixture
+                        .saved
+                        .vm_dir
+                        .path()
+                        .join(StateFile::CapturePlan.name()),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let publication = plan.publication.unwrap();
+            assert_eq!(target.file_name().unwrap(), publication.staging.as_str());
+            assert_eq!(target.parent().unwrap(), publication.store.join("staging"));
+            Err(io::Error::from_raw_os_error(18))
+        },
+        |_, _, _, _| panic!("the rename proof must precede any guest request"),
+    )
+    .unwrap_err();
+    assert!(
+        error.message().unwrap().contains("cannot rename"),
+        "{error}"
+    );
+    assert!(fixture.requests().is_empty());
+    assert!(fixture.live());
+    let state = StateDir::open(fixture.saved.vm_dir.path()).unwrap();
+    let locked = state.lock(Deadline::after(1.0)).unwrap();
+    assert!(
+        locked
+            .capture_plan()
+            .unwrap()
+            .unwrap()
+            .publication
+            .is_none()
+    );
+    assert_eq!(
+        fs::read_dir(fixture.root.path().join("store/staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert!(fs::read_dir(state.dir()).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".snapshot.")
+    }));
+    drop(locked);
+    fixture.ping();
+}
+
+#[test]
+fn changed_lower_seal_or_manifest_presence_refuses_before_contacting_the_guest() {
+    for changed in ["ctime", "manifest"] {
+        let fixture = Fixture::new(true, "publish");
+        let config = Config::new(
+            read_config(&fixture.saved.vm_dir.path().join(StateFile::Config.name())).unwrap(),
+        )
+        .unwrap();
+        let lower = &config.workload().unwrap().projection.lower;
+        if changed == "ctime" {
+            let original = fs::metadata(&lower.path).unwrap();
+            fs::set_permissions(&lower.path, fs::Permissions::from_mode(0o400)).unwrap();
+            assert_eq!(fs::metadata(&lower.path).unwrap().len(), original.len());
+        } else {
+            let mut manifest = lower.path.as_os_str().to_os_string();
+            manifest.push(crate::host::artifacts::DISTRO_MANIFEST_SUFFIX);
+            fs::write(PathBuf::from(manifest), b"{}").unwrap();
+        }
+        let error = fixture.checkpoint("B", 2.0).unwrap_err();
+        assert!(
+            error.message().unwrap().contains("binding is stale"),
+            "{changed}: {error}"
+        );
+        assert!(fixture.requests().is_empty());
+        assert!(fixture.live());
+        fixture.ping();
+    }
+}
+
+#[test]
 fn an_existing_name_or_state_inside_the_store_never_freezes_the_source() {
     let fixture = Fixture::new(true, "publish");
     let store = Store::create(&fixture.root.path().join("store")).unwrap();
@@ -388,6 +483,113 @@ fn checkpoint_needs_capture_outcome_and_proved_exit_before_publish() {
             .join(StateFile::Runtime.name())
             .exists()
     );
+}
+
+#[test]
+fn proven_late_exit_publishes_unless_the_guest_conclusively_reported_failure() {
+    for conclusive in [false, true] {
+        let fixture = Fixture::new(true, "publish");
+        let result = run_with(
+            fixture.saved.vm_dir.path().to_str().unwrap(),
+            fixture.root.path().join("store").to_str().unwrap(),
+            &Name::try_from("B".to_owned()).unwrap(),
+            &Artifacts {
+                root: fixture.root.path().to_str(),
+            },
+            2.0,
+            |source, target| fs::rename(source, target),
+            |endpoint, capability, process, timeout| {
+                request_and_wait(endpoint, capability, process, timeout).unwrap();
+                Err(CaptureFailure {
+                    error: if conclusive {
+                        Exit::error(ErrorCode::Protocol, "the guest reported capture-failed")
+                    } else {
+                        indeterminate("the final exit observation raced with an error".to_owned())
+                    },
+                    conclusive,
+                })
+            },
+        );
+        assert_eq!(result.is_ok(), !conclusive);
+        assert!(!fixture.live());
+        if let Err(error) = result {
+            assert!(error.message().unwrap().contains("source has ended"));
+            assert!(!error.message().unwrap().contains("were retained"));
+        }
+        let store = Store::open(&fixture.root.path().join("store")).unwrap();
+        assert_eq!(
+            store
+                .lock(
+                    &Name::try_from("B".to_owned()).unwrap(),
+                    Deadline::after(1.0)
+                )
+                .unwrap()
+                .open()
+                .is_ok(),
+            !conclusive
+        );
+        for entry in [
+            StateFile::Runtime,
+            StateFile::Capability,
+            StateFile::CapturePlan,
+        ] {
+            assert!(!fixture.saved.vm_dir.path().join(entry.name()).exists());
+        }
+    }
+}
+
+#[test]
+fn successful_publication_clears_store_ownership_before_releasing_the_name_lock() {
+    let fixture = Fixture::new(true, "publish");
+    let Opened::Running(process) = Process::open(&fixture.saved.process).unwrap() else {
+        panic!("source runs")
+    };
+    let exited = request_and_wait(
+        &fixture.saved.endpoint,
+        &fixture.saved.capability,
+        &process,
+        2.0,
+    )
+    .unwrap();
+    let mut lock = LifecycleLock::acquire(fixture.saved.vm_dir.path(), 2.0, false).unwrap();
+    let mut plan = lock.locked().capture_plan().unwrap().unwrap();
+    let store_path = fixture.root.path().join("store");
+    let store = Store::create(&store_path).unwrap();
+    let name = Name::try_from("B".to_owned()).unwrap();
+    let named = store.lock(&name, Deadline::after(1.0)).unwrap();
+    let mut boundary = PublicationBoundary::NotPublished;
+    publish_capture(
+        &mut lock,
+        &fixture.saved.vm_dir,
+        &mut plan,
+        &named,
+        store_path.clone(),
+        &exited,
+        &mut boundary,
+    )
+    .unwrap();
+    assert!(
+        lock.locked()
+            .capture_plan()
+            .unwrap()
+            .unwrap()
+            .publication
+            .is_none()
+    );
+    let moved = fixture.root.path().join("moved-store");
+    fs::rename(&store_path, &moved).unwrap();
+    // Neither the still-held name lock nor the now-missing store may delay local cleanup.
+    lock.clear_runtime().unwrap();
+    assert!(
+        !fixture
+            .saved
+            .vm_dir
+            .path()
+            .join(StateFile::CapturePlan.name())
+            .exists()
+    );
+    crate::host::snapshot::Snapshot::open(&moved.join("snapshots/42")).unwrap();
+    drop(named);
 }
 
 #[test]

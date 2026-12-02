@@ -1940,6 +1940,9 @@ lock. It refuses a non-opted-in sandbox, a launch without a checked capture
 plan, an existing name, or a state directory inside the store, before asking
 the guest to capture. STATE and `STORE/staging` must share a filesystem:
 publication moves the finished capture by rename, never by copying RAM.
+Under the destination lock, checkpoint also records and renames an empty probe
+from STATE into `STORE/staging` before contacting the guest. This refuses
+different mount points, including bind mounts with the same filesystem ID.
 An execution still streaming to the host is refused as busy; even descendants
 that leave their process group must be detached, for example with `setsid`,
 and close their inherited host stdio before the execution returns.
@@ -1957,13 +1960,17 @@ cancel capture: the command waits for the guest's report or verified VM
 exit. If observation is lost and exit cannot be proved, it reports an
 indeterminate checkpoint, never kills a VM that might be committing, and
 retains its runtime and capture plan for recovery.
+A late proven exit after an observation error still finishes and publishes a
+valid capture; a conclusive guest refusal does not.
 
 An error after source exit explicitly says whether the snapshot was not
 published, was durably published but cleanup failed, or its publication
 durability is indeterminate. Recovery after proven exit only removes owned
 unpublished output and the recorded staging entry under its name lock;
-it never rolls forward or deletes a published named snapshot. Workload
-restore and recapture through the CLI are separate follow-on work. New
+it never rolls forward or deletes a published named snapshot. Recovery treats
+a deleted store root or staging directory as already gone.
+Successful publication clears staging ownership before releasing the name lock.
+Workload restore and recapture through the CLI are separate follow-on work. New
 outbound connections after a workload restore use the captured egress
 policy; connections open at capture must reconnect, and ingress and shares
 remain unsupported.
