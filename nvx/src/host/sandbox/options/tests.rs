@@ -243,11 +243,22 @@ fn distro_manifest_binds_the_layer() {
     binding
         .check(&layer.layer(), DISTRO_POLICY_REVISION)
         .unwrap();
+    // A fresh preflight trusts the control plane's digest check; the old binding is still stale.
+    fs::write(layer.path("distro.erofs"), b"changed distro").unwrap();
+    layer.preflight("/bin/sh").unwrap();
+    assert_eq!(
+        binding
+            .check(&layer.layer(), DISTRO_POLICY_REVISION)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Unavailable,
+    );
     for (field, value) in [
         ("format", json!(2)),
         ("format", json!("1")),
         ("artifact", json!("other.erofs")),
-        ("artifact_sha256", json!("0".repeat(64))),
+        ("artifact_sha256", json!("A".repeat(64))),
+        ("artifact_sha256", json!(1)),
         ("packages", json!(null)),
         ("packages", json!([1])),
         ("packages", json!([{}])),
@@ -272,12 +283,6 @@ fn distro_manifest_binds_the_layer() {
             ErrorKind::Unsupported,
         );
     }
-    layer.manifest(&valid.to_string());
-    fs::write(layer.path("distro.erofs"), b"changed distro").unwrap();
-    assert_eq!(
-        layer.preflight("/bin/sh").unwrap_err().kind(),
-        ErrorKind::Unsupported,
-    );
 }
 
 #[cfg(feature = "cli")]

@@ -1101,22 +1101,21 @@ file, that each refusal names, a fragment of its reason, and its error code.
 
 ## Distro bindings
 
-Three separate checks guard the distro layer of a sandbox, and only explicit
-verification reads it. The bindings and the seals that they record are private
-to the crate, for the CLI:
+The control plane verifies the distro layer's SHA-256 digest against its
+trusted manifest before staging it. Three sandbox checks operate without
+reading the layer's contents. Their bindings and seals are private to the
+crate, for the CLI:
 
 - `options::validate_sandbox_entrypoint` refuses the entrypoints of systemd,
   which the sandbox security profile does not run. Every launch applies it,
   whether or not the layer has a manifest, and it reads nothing.
-- `DistroBinding::verify` verifies the layer explicitly. With a manifest,
-  `LAYER.manifest.json`, beside the layer, it reads the manifest, hashes the
-  whole layer, compares the digest with the manifest's `artifact_sha256`, and
-  then refuses a `systemd` package, in the order and with the messages of
-  `nvx.py`. The manifest's `artifact` must name the layer as the host compares
-  file names: on Windows, whose file names ignore case, in any case, of letters
+- `DistroBinding::verify` seals the layer and reads its manifest,
+  `LAYER.manifest.json`, if present. It requires `artifact_sha256` to be 64
+  lowercase hexadecimal digits but does not recompute it. It checks the package
+  list and refuses a `systemd` package. The manifest's `artifact` must name
+  the layer as the host compares file names: on Windows, in any case, of letters
   beyond ASCII too, and exactly elsewhere. A layer without a manifest passes
-  unread. It reads each file through the file that it opened, and fails if the
-  file's metadata changed meanwhile.
+  unread. Verification fails if the manifest's metadata changes while it is read.
 - `DistroBinding::check` compares the layer and its manifest with a binding
   from their metadata alone, and returns the layer, open, as a
   `CheckedDistro`. It never reads, maps, or hashes either file.
@@ -1151,7 +1150,7 @@ Windows an owned handle that denies other opens for writing or deleting the
 layer, so that nothing modifies, renames, or replaces it while it is held.
 Read-only opens, such as OpenVMM's open of a sandbox's layer, share it.
 
-`nvx sandbox run` and `provision` verify the distro layer in their
+`nvx sandbox run` and `provision` check the distro manifest in their
 preflight, at the path given. `provision` records the layer at its resolved
 path, as it records every path, with the binding of the layer there, under
 `distro_binding` in `config.json`. When the path given is a link to a layer of

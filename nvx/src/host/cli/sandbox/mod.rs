@@ -266,10 +266,10 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
     };
     let environment = checks.check()?;
     let artifacts = Artifacts { root };
-    // A run holds the lock of the downloads into a checkout from before it reads the distro
+    // A run holds the lock of the downloads into a checkout from before it checks the distro
     // layer, which may be a release's, until its VM is ready, so that no download replaces the
     // layer or the artifacts meanwhile. It reports a failure to take it where it decides to
-    // download, after its options. A provision holds it while it reads the layer and records the
+    // download, after its options. A provision holds it while it binds the layer and records the
     // sandbox, where it can take it: it runs no artifact, so it needs no artifact root. Ctrl-C
     // ends the wait for a download, and the command with it.
     let early = match operation {
@@ -330,8 +330,8 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
         if let Some(export) = &export {
             export.check(ReservedTargets::CONTAINER_ROOT)?;
         }
-        // `run` and `provision` verify the distro layer explicitly, at the path given;
-        // `provision` records its binding, which `start` checks without reading the layer again.
+        // `run` and `provision` verify the distro manifest at the path given;
+        // `provision` records its binding, which `start` checks from metadata alone.
         let binding = DistroBinding::verify(&layer)?;
         // The network's policy is checked before anything launches or is recorded.
         sandbox_network(&options.network, &rules)?;
