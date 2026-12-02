@@ -49,6 +49,22 @@ fn errors_keep_their_kind_message_and_cause() {
     assert_eq!(ErrorKind::TimedOut.to_string(), "timed-out");
 }
 
+#[cfg(feature = "host")]
+#[test]
+fn host_io_failures_are_unavailable_only_on_unsupported_hosts() {
+    for (cause, kind) in [
+        (std::io::ErrorKind::Unsupported, ErrorKind::Unavailable),
+        (std::io::ErrorKind::PermissionDenied, ErrorKind::Io),
+    ] {
+        let error = Error::host_io("cannot use the endpoint", std::io::Error::from(cause));
+        assert_eq!(error.kind(), kind);
+        assert_eq!(error.to_string(), "cannot use the endpoint");
+        let source = std::error::Error::source(&error).unwrap();
+        let source = source.downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(source.kind(), cause);
+    }
+}
+
 #[test]
 fn codes_determine_kinds() {
     let error = Error::new(ErrorCode::SandboxExited, "sandbox x stopped unexpectedly");

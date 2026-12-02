@@ -27,8 +27,8 @@
 //! - [`net`]: IP networks in CIDR notation and their subtraction, and the forms of a VM's
 //!   hostname and guest network address.
 //! - [`uuid`]: UUIDs, such as the GUIDs of a GPT disk, in their canonical text, the one form that
-//!   NVX writes and reads, and in the layout in which GPT stores them. It has no dependencies, so
-//!   the host and the guest share it.
+//!   NVX writes and reads, and in the layout in which GPT stores them. It depends only on the
+//!   crate's shared hexadecimal text, so the host and the guest share it.
 //! - [`Error`]: the crate's error, whose [`ErrorKind`]s callers act on.
 //! - [`host`] (feature `host`): a VM's runtime, with the
 //!   [`Hypervisor`](host::runtime::Hypervisor) that runs it, and its configuration; its launch,

@@ -80,8 +80,11 @@ pub fn probe_hypervisor(hypervisor: Hypervisor) -> Result<()> {
 /// Longest [`ArtifactIdentity`] and [`CompatibilityIdentity`], in bytes.
 pub const MAX_IDENTITY_LEN: usize = 128;
 
-/// Hexadecimal digits of a SHA-256 digest: two for each of its 32 bytes.
-pub(crate) const SHA256_HEX_LEN: usize = 64;
+/// Bytes of a SHA-256 digest.
+pub(crate) const SHA256_LEN: usize = 32;
+
+/// Hexadecimal digits of a SHA-256 digest: two for each of its [`SHA256_LEN`] bytes.
+pub(crate) const SHA256_HEX_LEN: usize = 2 * SHA256_LEN;
 
 /// Opaque text of 1 to [`MAX_IDENTITY_LEN`] printable ASCII characters and no space: the form of
 /// an [`ArtifactIdentity`] and of a [`CompatibilityIdentity`], which the library only compares.
@@ -252,6 +255,14 @@ impl fmt::Display for IdentityPart {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.name())
     }
+}
+
+/// Returns `parts`, such as those in which [`RuntimeIdentity::differences`] finds two runtime
+/// identities to differ, as messages list them: their [names](IdentityPart::name), in order and
+/// joined with commas, such as `OpenVMM, initramfs`.
+pub(in crate::host) fn differing_parts(parts: &[IdentityPart]) -> String {
+    let names: Vec<&str> = parts.iter().map(|part| part.name()).collect();
+    names.join(", ")
 }
 
 /// Identity of the runtime that a VM was launched with: its OpenVMM executable, guest kernel, and

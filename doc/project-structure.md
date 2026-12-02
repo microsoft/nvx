@@ -10,7 +10,7 @@ are build products or caches and are not part of the tracked source tree. The
 | --- | --- |
 | `.github/workflows` | CI, nightly failure report, test change flag, module diagram, release verification, adversarial campaign, and Copilot environment workflows |
 | `.github/actions` | Reusable local CI actions |
-| `.github/skills` | Copilot agent skills for NVX's own workflows, among them the issue fixer |
+| `.github/skills` | Copilot agent skills for NVX's own workflows, among them the bug reproducer and the issue fixer |
 | `.github/agents` | Copilot custom agent: the bounded adversarial strategist |
 | `.github/specula` | Incremental formal verification adapter and runner setup |
 | `doc` | User and contributor documentation |
@@ -191,7 +191,7 @@ nvx/
 |   |-- ci_triage.py             Classification of a CI run and its first failure
 |   |-- host_probe.py            Report of whether a host can run NVX
 |   |-- host_worktree.py         Temporary worktrees of an NVX checkout
-|   |-- issue_workspace.py       Existing work, topic branch, and cleanup of an issue's fix
+|   |-- issue_workspace.py       Issue type, existing work, topic branch, and cleanup of an issue's fix
 |   |-- local_gates.py           The CI gates that a change selects, read from CI, run locally
 |   |-- module_diagrams.py       Module diagram generator of the nvx crate
 |   |-- nvx-hosts.example.json   Template for the ignored .nvx-hosts.json
@@ -209,6 +209,7 @@ nvx/
 |   |-- publish_development_release.py Development release publisher run by CI
 |   |-- publish_nvx_crate.py     nvx crate publisher run by CI's full runs of dev
 |   |-- rebase_check.py          Checks of a branch before and after a rebase
+|   |-- reproduction_check.py    Checks that a bug's tests reproduce it and that its fix passes them
 |   |-- scripts_coverage.py      Coverage of the Python tooling's unit tests, run by CI
 |   |-- test-layout-allowlist.json The test hooks that production files may hold
 |   `-- test_*.py                Python tooling unit tests
@@ -261,9 +262,10 @@ management. The `skills/` directory defines Copilot agent skills for NVX's own
 workflows, which run their deterministic steps through the tools in `scripts/`:
 preparing a host, running and benchmarking microVMs on it, triaging CI runs,
 promoting OpenVMM pins, and rebasing the OpenVMM chain. Among them,
-`nvx-fix-issue` takes an issue from its reproduction on the configured hosts to
-a pull request with green CI and resolved review threads, and runs only when a
-user invokes it. Generic workflows, such as commits, pull requests, reviews,
+`nvx-reproduce-bug` commits regression tests that reproduce a bug at the latest
+`dev`, and `nvx-fix-issue`, which runs it first for a bug, takes an issue to a
+pull request with green CI and resolved review threads; both run only when a
+user invokes them. Generic workflows, such as commits, pull requests, reviews,
 and rebases, are left to the agents' own skills, which follow
 `copilot-instructions.md`, the repository-wide Copilot instructions, and
 `pull_request_template.md`. The `agents/` directory defines `nvx-adversary`, the
@@ -433,9 +435,12 @@ selects, with the commands that those actions define, and runs them.
 conversation comments, and replies to and resolves threads, checking each
 reply and that the pull request's head holds a fix; `ci_triage.py` classifies a
 CI run and finds its first failure; and `rebase_check.py` checks a branch
-before and after a rebase. `issue_workspace.py` finds the work that may already
-cover an issue, and creates and cleans up the topic branch of its fix, in a
-worktree that `host_worktree.py` adds when the checkout holds changes.
+before and after a rebase. `issue_workspace.py` reports an issue's type, finds
+the work that may already cover it, and creates and cleans up the topic branch
+of its fix, in a worktree that `host_worktree.py` adds when the checkout holds
+changes. `reproduction_check.py` confirms that the tests of a bug's branch fail
+at its base with the bug's symptom, and that its fix makes them pass, while
+they still fail with the base's production files in a temporary worktree.
 `nvx_hosts.py` resolves the profiles of the remote host inventory and runs
 commands and scripts on those hosts, where `host_probe.py` reports whether a
 host can run NVX and `host_worktree.py` adds temporary worktrees.

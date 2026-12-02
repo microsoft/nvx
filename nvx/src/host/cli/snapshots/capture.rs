@@ -18,7 +18,9 @@ use crate::host::cli::sandbox::{
     exited_during_startup, hypervisor, wait_for_exit,
 };
 use crate::host::cli::session::closes;
-use crate::host::cli::store::{LockedState, StateDir, StateFile, is_random_staging, split_staging};
+use crate::host::cli::store::{
+    LockedState, StateDir, StateFile, is_random_staging, is_u64_suffix, split_staging,
+};
 use crate::host::cli::{Exit, Result, check_interrupt, io_error, output};
 use crate::host::config::{
     BlockGeometry, Boot, Capacity, CaptureConfig, ConsoleAttachment, DiskCapture, Invariants,
@@ -507,9 +509,7 @@ fn capture_temporary(name: &str) -> bool {
         DESCRIPTION_FILE,
     ]
     .contains(&file)
-        && suffix
-            .parse::<u64>()
-            .is_ok_and(|value| value.to_string() == suffix)
+        && is_u64_suffix(suffix)
 }
 
 /// Uses authentication and the actual held process, never the capture acknowledgement as exit.

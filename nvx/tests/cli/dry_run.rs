@@ -912,6 +912,13 @@ fn run_dry_runs() -> Vec<DryRun> {
             cold_boot(),
         )
         .refusing("nvx_share"),
+        // Only `sandbox` hands the guest to the init of a layered root, whose tokens `run` lacks.
+        dry_run(
+            "run: sandbox token in the command line",
+            run(&["--cmdline", "quiet nvx_sandbox=1"]),
+            cold_boot(),
+        )
+        .refusing("nvx_sandbox"),
         dry_run(
             "run: command line starting with a dash",
             run(&["--cmdline=-x"]),

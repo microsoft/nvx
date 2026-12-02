@@ -53,6 +53,7 @@
 //! execution that ended get no answer; and standard input beyond the window, or after its end,
 //! ends the session.
 
+use std::fmt;
 use std::ops::Range;
 
 use crate::protocol::{APP_HEADER_LEN, OUTER_MAX_PAYLOAD, ProtocolError, array, violation};
@@ -216,15 +217,21 @@ pub(crate) enum Outcome {
 }
 
 impl Outcome {
-    /// Returns the text that names this outcome in an `EXIT` payload.
-    fn text(self) -> &'static [u8] {
+    /// Returns the name of this outcome, such as `signal`: the text that names it in an `EXIT`
+    /// payload, which messages and the CLI's exit categories print too.
+    pub(crate) const fn name(self) -> &'static str {
         match self {
-            Self::Exit => b"exit",
-            Self::Signal => b"signal",
-            Self::Timeout => b"timeout",
-            Self::Cancelled => b"cancelled",
-            Self::Failed => b"failed",
+            Self::Exit => "exit",
+            Self::Signal => "signal",
+            Self::Timeout => "timeout",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
         }
+    }
+
+    /// Returns the text that names this outcome in an `EXIT` payload: its [name](Self::name).
+    fn text(self) -> &'static [u8] {
+        self.name().as_bytes()
     }
 
     /// Returns the outcome that `text` names, if any.
@@ -238,6 +245,13 @@ impl Outcome {
         ]
         .into_iter()
         .find(|outcome| outcome.text() == text)
+    }
+}
+
+impl fmt::Display for Outcome {
+    /// Writes the outcome's [name](Outcome::name), as an `EXIT` payload holds it.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.name())
     }
 }
 

@@ -33,7 +33,7 @@ use windows_sys::Win32::System::Threading::CreateEventW;
 use super::identity::opened_file_identity;
 use super::identity::{opened_file_id, status_error};
 use super::private::{CurrentUser, Required, privacy_problem, with_owner_only_attributes};
-use super::{last_error, owned, raw, wide};
+use super::{last_error, os_error, owned, raw, wide};
 use crate::hex::hex;
 
 /// Claims a launch's fresh log, which `file` holds open.
@@ -135,7 +135,7 @@ pub(crate) fn create_log_job(log: &fs::File) -> io::Result<Option<OwnedHandle>> 
             LogJobName::Free => {}
         }
     }
-    Err(io::Error::from_raw_os_error(error as i32))
+    Err(os_error(error))
 }
 
 /// How many times [`create_log_job`] tries to create a job whose name it finds taken, and then

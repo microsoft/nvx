@@ -782,21 +782,16 @@ impl Session {
     }
 }
 
-/// Returns the category of [`EXIT_CATEGORIES`] of a workload that ended with `outcome`, or fails
-/// for a cancellation, whose end no execution of this session reports.
+/// Returns the category of [`EXIT_CATEGORIES`] of a workload that ended with `outcome`, the
+/// outcome's name, or fails for a cancellation, whose end no execution of this session reports.
 fn exit_category(outcome: Outcome) -> Result<&'static str> {
-    Ok(match outcome {
-        Outcome::Exit => "exit",
-        Outcome::Timeout => "timeout",
-        Outcome::Signal => "signal",
-        Outcome::Failed => "failed",
-        Outcome::Cancelled => {
-            return Err(Exit::error(
-                ErrorCode::Protocol,
-                "managed guest returned an unsupported exit category",
-            ));
-        }
-    })
+    match outcome {
+        Outcome::Exit | Outcome::Timeout | Outcome::Signal | Outcome::Failed => Ok(outcome.name()),
+        Outcome::Cancelled => Err(Exit::error(
+            ErrorCode::Protocol,
+            "managed guest returned an unsupported exit category",
+        )),
+    }
 }
 
 /// Returns the receiver of the chunks of this process's standard input, which a thread of its own

@@ -1899,7 +1899,12 @@ finds it held tries again until `--wait` seconds, 60 by default, have passed,
 and then fails with `sandbox-busy`. `stop` takes no exec
 lock, so it proceeds while a workload runs. A provisioned state directory keeps
 `sandbox.lock`, and `exec.lock` from its first `exec` on, and `deprovision`
-removes them with NVX's other files. A
+removes them with NVX's other files. These include the staging files through
+which NVX replaces its files, which a write that is interrupted leaves, and
+which `start`, `stop`, and `deprovision` remove: `.NAME.N.tmp` for the file
+`NAME`, with `N` a random 64-bit number in decimal without leading zeros, and
+`.config.json.HEX.tmp`, with 32 lowercase hexadecimal digits. A file whose name
+only resembles theirs, such as `.runtime.json.007.tmp`, is not NVX's. A
 transition that leaves a state directory without `config.json`, such as one of
 a sandbox that was never provisioned, removes `sandbox.lock` as it releases the
 lock. These are the rules of the CLI's own store of a sandbox. On NFS, where a

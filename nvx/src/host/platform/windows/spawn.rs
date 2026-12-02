@@ -3,6 +3,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::path::Path;
@@ -108,13 +109,16 @@ impl LaunchedProcess {
     }
 }
 
-/// Owns an initialized process-thread attribute list.
-struct AttributeList {
+/// Owns an initialized process-thread attribute list, which borrows the handles of its attributes
+/// for `'a`, so that they outlive every use of the list.
+struct AttributeList<'a> {
     /// Backing storage, kept `usize`-aligned for the opaque list structure.
     buffer: Vec<usize>,
+    /// The handles that the list's attributes point to.
+    handles: PhantomData<&'a [HANDLE]>,
 }
 
-impl AttributeList {
+impl<'a> AttributeList<'a> {
     /// Allocates and initializes a list with room for `count` attributes.
     fn new(count: u32) -> io::Result<Self> {
         let mut size = 0;
@@ -128,16 +132,44 @@ impl AttributeList {
         {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { buffer })
+        Ok(Self {
+            buffer,
+            handles: PhantomData,
+        })
     }
 
     /// Returns the mutable opaque-list pointer used by Win32 process APIs.
     fn as_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
         self.buffer.as_mut_ptr().cast()
     }
+
+    /// Sets `attribute`, such as `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, to `handles`.
+    ///
+    /// Fails with the error that `UpdateProcThreadAttribute` reports, such as for an attribute
+    /// that the system does not support, or for one more than the list has room for.
+    fn update(&mut self, attribute: u32, handles: &'a [HANDLE]) -> io::Result<()> {
+        // SAFETY: the list was initialized in `new`, and the system refuses an attribute beyond its
+        // room. `handles`, which the list borrows for `'a`, stays alive and unchanged while the
+        // list is used, as `CreateProcessW` uses it.
+        if unsafe {
+            UpdateProcThreadAttribute(
+                self.as_ptr(),
+                0,
+                attribute as usize,
+                handles.as_ptr().cast(),
+                mem::size_of_val(handles),
+                ptr::null_mut(),
+                ptr::null(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
-impl Drop for AttributeList {
+impl Drop for AttributeList<'_> {
     fn drop(&mut self) {
         // SAFETY: the list was initialized in `new`.
         unsafe { DeleteProcThreadAttributeList(self.as_ptr()) };
@@ -410,44 +442,15 @@ fn spawn_listed(
     let mut flags = mode.flags() | CREATE_UNICODE_ENVIRONMENT;
     if let Some(attributes) = &mut attributes {
         if !handles.is_empty() {
-            // SAFETY: the list has room for this attribute, and `handles` outlives
-            // CreateProcessW.
-            if unsafe {
-                UpdateProcThreadAttribute(
-                    attributes.as_ptr(),
-                    0,
-                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                    handles.as_ptr().cast(),
-                    mem::size_of_val(handles.as_slice()),
-                    ptr::null_mut(),
-                    ptr::null(),
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
+            attributes.update(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
             startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
             startup.StartupInfo.hStdInput = standard[0];
             startup.StartupInfo.hStdOutput = standard[1];
             startup.StartupInfo.hStdError = standard[2];
         }
         if !jobs.is_empty() {
-            // SAFETY: the list has room for this attribute, and `jobs`, whose handles `job` and
-            // `owner` keep open, outlives CreateProcessW.
-            if unsafe {
-                UpdateProcThreadAttribute(
-                    attributes.as_ptr(),
-                    0,
-                    PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
-                    jobs.as_ptr().cast(),
-                    mem::size_of_val(jobs),
-                    ptr::null_mut(),
-                    ptr::null(),
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
+            // `job` and `owner` keep the handles of `jobs` open.
+            attributes.update(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs)?;
         }
         startup.lpAttributeList = attributes.as_ptr();
         flags |= EXTENDED_STARTUPINFO_PRESENT;
@@ -576,3 +579,6 @@ fn append_argument(line: &mut Vec<u16>, argument: &OsStr, always_quote: bool) ->
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

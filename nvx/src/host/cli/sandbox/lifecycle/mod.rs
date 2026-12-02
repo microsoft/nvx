@@ -42,7 +42,9 @@ use crate::host::cli::store::StateFile;
 use crate::host::cli::{Exit, Result};
 use crate::host::filesystem::PlannedExport;
 use crate::host::process::{Opened, Process};
-use crate::host::runtime::{IdentityPart, LaunchOptions, Runtime, RuntimeIdentity};
+use crate::host::runtime::{
+    IdentityPart, LaunchOptions, Runtime, RuntimeIdentity, differing_parts,
+};
 use crate::host::sandbox::layer::SandboxLayer;
 use crate::host::sandbox::require_file;
 use crate::host::vm::SavedVm;
@@ -172,12 +174,6 @@ fn find_vm(lock: &mut LifecycleLock, artifacts: &Artifacts<'_>) -> Result<Found>
     } else {
         Found::Mismatched(saved, process, differences)
     })
-}
-
-/// Returns the parts of a runtime identity that `differences` names, as messages list them.
-fn differing_parts(differences: &[IdentityPart]) -> String {
-    let parts: Vec<&str> = differences.iter().map(|part| part.name()).collect();
-    parts.join(", ")
 }
 
 /// Returns the error of a transition other than stop on a VM that another runtime identity than
