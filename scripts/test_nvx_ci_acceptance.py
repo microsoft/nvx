@@ -25,6 +25,7 @@ from nvx_tools import (  # noqa: E402
     ci,
     microvm_durations,
     microvm_shards,
+    performance,
     performance_history,
 )
 from nvx_tools.build_constants import (  # noqa: E402
@@ -704,18 +705,37 @@ class CiConfigurationTests(unittest.TestCase):
     def test_ci_measures_each_performance_series_on_its_benchmark_runner(self):
         # Each backend's pool mixes VMs whose results differ by more than the
         # run-to-run noise (#383, #415). The platform jobs, and only they,
-        # require the label of the one runner per pool that measures a series.
-        # They also require the vendor of their series' CPUs, `intel`, since a
-        # selector cannot exclude an AMD runner that carries `benchmark`.
+        # require the label of the one runner per pool and CPU vendor that
+        # measures a series. They also require the vendor of their series'
+        # CPUs, since a selector cannot exclude the other vendor's runner that
+        # carries `benchmark`: `intel`, or `amd` for an `-amd` series (#410).
         github = BuildConstants.REPO_ROOT / ".github"
         workflow = (github / "workflows" / "ci.yml").read_text(encoding="utf-8")
         platform_workflow = (github / "workflows" / "run-platform.yml").read_text(
             encoding="utf-8"
         )
         pools = {
-            "platform-kvm": ("linux", "kvm"),
-            "platform-mshv": ("linux", "mshv"),
-            "platform-whp": ("windows", "whp"),
+            "platform-kvm": ("linux", "kvm", "intel", "linux-kvm-virtual-machine"),
+            "platform-mshv": ("linux", "mshv", "intel", "linux-mshv-virtual-machine"),
+            "platform-whp": ("windows", "whp", "intel", "windows-whp-virtual-machine"),
+            "platform-kvm-amd": (
+                "linux",
+                "kvm",
+                "amd",
+                "linux-kvm-virtual-machine-amd",
+            ),
+            "platform-mshv-amd": (
+                "linux",
+                "mshv",
+                "amd",
+                "linux-mshv-virtual-machine-amd",
+            ),
+            "platform-whp-amd": (
+                "windows",
+                "whp",
+                "amd",
+                "windows-whp-virtual-machine-amd",
+            ),
         }
         self.assertEqual(set(pools), set(ci.REQUIRED_CI_PLATFORM_JOBS))
         jobs = re.findall(
@@ -730,7 +750,7 @@ class CiConfigurationTests(unittest.TestCase):
             ]
             with self.subTest(job=job_name):
                 if job_name in pools:
-                    operating_system, backend = pools[job_name]
+                    operating_system, backend, vendor, platform = pools[job_name]
                     self.assertIn(
                         "    uses: ./.github/workflows/run-platform.yml\n", job
                     )
@@ -743,10 +763,14 @@ class CiConfigurationTests(unittest.TestCase):
                                 backend,
                                 "virtual-machine",
                                 "benchmark",
-                                "intel",
+                                vendor,
                             ]
                         ],
                     )
+                    self.assertIn(f"      backend: {backend}\n", job)
+                    self.assertIn(f"      benchmark-platform: {platform}\n", job)
+                    self.assertEqual(performance.OPENVMM_BACKENDS[platform], backend)
+                    self.assertIn(platform, performance.PLATFORM_NAMES)
                 else:
                     self.assertNotIn("run-platform.yml", job)
                     for labels in runners:
@@ -756,18 +780,10 @@ class CiConfigurationTests(unittest.TestCase):
         self.assertIn(
             "    runs-on: ${{ fromJSON(inputs.runner) }}\n", platform_workflow
         )
-        self.assertIn(
-            "    - benchmark\n",
-            (github / "actionlint.yaml").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "    - general\n",
-            (github / "actionlint.yaml").read_text(encoding="utf-8"),
-        )
-        self.assertIn(
-            "    - intel\n",
-            (github / "actionlint.yaml").read_text(encoding="utf-8"),
-        )
+        actionlint = (github / "actionlint.yaml").read_text(encoding="utf-8")
+        for label in ("benchmark", "general", "intel", "amd"):
+            with self.subTest(label=label):
+                self.assertIn(f"    - {label}\n", actionlint)
 
     def test_benchmark_diagnostics_preserve_each_workflow_attempt(self):
         action = (
@@ -813,7 +829,8 @@ class CiConfigurationTests(unittest.TestCase):
         self.assertEqual(len(artifacts), 6)
 
     def test_benchmark_result_handoff_keeps_run_scoped_names(self):
-        actions = Path(__file__).parents[1] / ".github" / "actions"
+        github = Path(__file__).parents[1] / ".github"
+        actions = github / "actions"
         action = (actions / "run-benchmark" / "action.yml").read_text(encoding="utf-8")
         prepare = (actions / "prepare-performance-results" / "action.yml").read_text(
             encoding="utf-8"
@@ -826,14 +843,21 @@ class CiConfigurationTests(unittest.TestCase):
         self.assertIn("        overwrite: true", results)
         self.assertNotIn("github.run_attempt", results)
         self.assertNotIn("github.run_attempt", prepare)
-        for platform in (
-            "linux-kvm-virtual-machine",
-            "linux-mshv-virtual-machine",
-            "windows-whp-virtual-machine",
-        ):
+        # Every series that a platform job measures reaches the gate and the
+        # recording, the Intel and the AMD ones alike.
+        series = re.findall(
+            r"^ +benchmark-platform: (\S+)$",
+            (github / "workflows" / "ci.yml").read_text(encoding="utf-8"),
+            re.MULTILINE,
+        )
+        self.assertEqual(len(series), len(ci.REQUIRED_CI_PLATFORM_JOBS))
+        collect = _composite_action_step(prepare, "Collect p50 results")
+        for platform in series:
             with self.subTest(platform=platform):
                 artifact = name.replace("${{ inputs.platform }}", platform)
-                self.assertIn(f"        name: {artifact}", prepare)
+                self.assertIn(f"        name: {artifact}\n", prepare)
+                self.assertIn(f"        path: data/runs/{platform}\n", prepare)
+                self.assertRegex(collect, rf"(?m)^ +{re.escape(platform)}( \\|; do)$")
 
     def test_benchmarks_check_the_expected_host_before_measuring(self):
         # A series' history comes from the host in data/<platform>-host.json,

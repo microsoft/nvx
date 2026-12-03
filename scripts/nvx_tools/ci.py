@@ -57,6 +57,9 @@ REQUIRED_CI_RESULT_ENVIRONMENTS = {
     "platform-kvm": "PLATFORM_KVM_RESULT",
     "platform-mshv": "PLATFORM_MSHV_RESULT",
     "platform-whp": "PLATFORM_WHP_RESULT",
+    "platform-kvm-amd": "PLATFORM_KVM_AMD_RESULT",
+    "platform-mshv-amd": "PLATFORM_MSHV_AMD_RESULT",
+    "platform-whp-amd": "PLATFORM_WHP_AMD_RESULT",
     "package-kvm": "PACKAGE_KVM_RESULT",
     "package-mshv": "PACKAGE_MSHV_RESULT",
     "package-whp": "PACKAGE_WHP_RESULT",
@@ -109,13 +112,19 @@ REQUIRED_CI_DEBUG_KERNEL_JOB = "debug-kernel"
 # request, whose artifacts it checks as the dev push that merges it would
 # before it reuses them; only the required status check waits for it.
 REQUIRED_CI_GUEST_ARTIFACT_REUSE_JOB = "guest-artifact-reuse"
+# Each measures one performance series on the benchmark runner of its
+# backend's pool and CPU vendor: the Intel series first, then the AMD ones
+# (doc/benchmarks.md#ci-collection).
 REQUIRED_CI_PLATFORM_JOBS = (
     "platform-kvm",
     "platform-mshv",
     "platform-whp",
+    "platform-kvm-amd",
+    "platform-mshv-amd",
+    "platform-whp-amd",
 )
-# GitHub-hosted, one per platform job, which they run beside: each packages
-# the platform's release, and runs whenever its platform job does.
+# GitHub-hosted, one per backend, beside its platform jobs: each packages the
+# backend's release, and runs whenever its platform jobs do.
 REQUIRED_CI_PACKAGE_JOBS = (
     "package-kvm",
     "package-mshv",

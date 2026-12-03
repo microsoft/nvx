@@ -1704,20 +1704,26 @@ class MshvTests(unittest.TestCase):
                 self.check_installation(*case)
 
     def test_pins_install_the_expected_benchmark_host(self):
-        # The pins install the host of the Linux/MSHV series' history, so a
-        # pin moves only with a new expected host (#980).
-        host = json.loads(
-            (builder.REPO / "data" / "linux-mshv-virtual-machine-host.json").read_text(
-                encoding="utf-8"
-            )
+        # The pins install the host of each Linux/MSHV series' history, the
+        # Intel one and the AMD one alike, so a pin moves only with new
+        # expected hosts (#980, #410).
+        hosts = sorted(
+            (builder.REPO / "data").glob("linux-mshv-virtual-machine*-host.json")
         )
+        self.assertTrue(hosts)
         pins = linux_mshv.MSHV_PINS
-        self.assertEqual(pins["kernel-mshv"], host["os"]["release"])
-        # The mshv package's version starts with the hypervisor's build and
-        # service: mshv 26100.9444.2609032029.1 is hypervisor 10.0.26100.9444.
-        _, _, build, service = host["hypervisor_build"].split(".")
-        self.assertTrue(pins["mshv"].startswith(f"{build}.{service}."), pins["mshv"])
         self.assertEqual(pins["mshv-bootloader-lx"], pins["mshv"])
+        for path in hosts:
+            with self.subTest(host=path.name):
+                host = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(pins["kernel-mshv"], host["os"]["release"])
+                # The mshv package's version starts with the hypervisor's build
+                # and service: mshv 26100.9444.2609032029.1 is hypervisor
+                # 10.0.26100.9444.
+                _, _, build, service = host["hypervisor_build"].split(".")
+                self.assertTrue(
+                    pins["mshv"].startswith(f"{build}.{service}."), pins["mshv"]
+                )
 
     def test_dom0_entry_must_chainload_the_hypervisor(self):
         entry = (

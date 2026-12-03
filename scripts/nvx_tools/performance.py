@@ -698,23 +698,29 @@ PLATFORM_NAMES = {
     "linux-kvm": "Linux / KVM",
     "linux-kvm-baremetal": "Linux / KVM / Bare metal",
     "linux-kvm-virtual-machine": "Linux / KVM / Virtual machine",
+    "linux-kvm-virtual-machine-amd": "Linux / KVM / Virtual machine / AMD",
     "linux-mshv": "Linux / MSHV",
     "linux-mshv-baremetal": "Linux / MSHV / Bare metal",
     "linux-mshv-virtual-machine": "Linux / MSHV / Virtual machine",
+    "linux-mshv-virtual-machine-amd": "Linux / MSHV / Virtual machine / AMD",
     "windows-whp": "Windows / WHP",
     "windows-whp-baremetal": "Windows / WHP / Bare metal",
     "windows-whp-virtual-machine": "Windows / WHP / Virtual machine",
+    "windows-whp-virtual-machine-amd": "Windows / WHP / Virtual machine / AMD",
 }
 OPENVMM_BACKENDS = {
     "linux-kvm": "kvm",
     "linux-kvm-baremetal": "kvm",
     "linux-kvm-virtual-machine": "kvm",
+    "linux-kvm-virtual-machine-amd": "kvm",
     "linux-mshv": "mshv",
     "linux-mshv-baremetal": "mshv",
     "linux-mshv-virtual-machine": "mshv",
+    "linux-mshv-virtual-machine-amd": "mshv",
     "windows-whp": "whp",
     "windows-whp-baremetal": "whp",
     "windows-whp-virtual-machine": "whp",
+    "windows-whp-virtual-machine-amd": "whp",
 }
 
 

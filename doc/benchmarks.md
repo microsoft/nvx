@@ -46,41 +46,44 @@ The OpenVMM benchmark coordinator is implemented in `scripts/nvx_tools/benchmark
 through the supported NVX CLI. Guest payloads live in `scripts/nvx_tools/benchmark_scripts`; the
 coordinator fills the `.sh.in` templates before use.
 
-| CI performance series | Backend | Host type |
-| --- | --- | --- |
-| `linux-kvm-virtual-machine` | KVM | Virtual machine |
-| `linux-mshv-virtual-machine` | MSHV | Virtual machine |
-| `windows-whp-virtual-machine` | WHP | Virtual machine |
+| CI performance series | Backend | Host type | CPU vendor |
+| --- | --- | --- | --- |
+| `linux-kvm-virtual-machine` | KVM | Virtual machine | Intel |
+| `linux-mshv-virtual-machine` | MSHV | Virtual machine | Intel |
+| `windows-whp-virtual-machine` | WHP | Virtual machine | Intel |
+| `linux-kvm-virtual-machine-amd` | KVM | Virtual machine | AMD |
+| `linux-mshv-virtual-machine-amd` | MSHV | Virtual machine | AMD |
+| `windows-whp-virtual-machine-amd` | WHP | Virtual machine | AMD |
 
-The series names carry no CPU vendor: each pool's benchmark runner alone measures its series, and
-the three benchmark runners are Azure virtual machines with Intel Xeon CPUs, whose models their
-`data/<platform>-host.json` files record, so each series has one vendor's samples. The pools also
-hold AMD virtual machines, with EPYC Genoa or Milan CPUs, but each of them carries `general`, so it
-runs the microVM tests and the other non-benchmark jobs, never a platform job, and no AMD series
-exists yet (see [Job graph and runner capacity](ci.md#job-graph-and-runner-capacity)). An AMD
-benchmark runner needs a built-in AMD [CPU profile](usage.md#cpu-profiles), because no benchmark
-measures a host profile: `benchmark` refuses a CPU that no built-in profile serves, and only Milan,
-Genoa, and Turin CPUs have one so far. Such a runner boots its guests on that profile through AMD-V,
-so its timings would skew an Intel series' baseline.
-[#410](https://github.com/microsoft/nvx/issues/410) tracks AMD benchmark runners. Before an AMD
-runner takes the `benchmark` role, give it series of its own, named with an `-amd` suffix such as
-`linux-kvm-virtual-machine-amd`, in `PLATFORM_NAMES` and `OPENVMM_BACKENDS` in
-`scripts/nvx_tools/performance.py` and in the CI matrix, so their history lives in separate `data/`
-files. A job's `runs-on` can require labels but not exclude them, so each series' platform job also
+Each backend has a series for each CPU vendor, and one benchmark runner of its pool measures each
+series: an Azure virtual machine with an Intel Xeon CPU for the series whose names carry no vendor,
+and one with an AMD EPYC 9V74 (Genoa) CPU for the `-amd` series, which
+[#410](https://github.com/microsoft/nvx/issues/410) added. Each series'
+`data/<platform>-host.json` records its runner's CPU model, so each series has one vendor's
+samples, and its history lives in `data/` files of its own: an AMD runner boots its guests on a
+built-in AMD [CPU profile](usage.md#cpu-profiles) through AMD-V, so its timings would skew an Intel
+series' baseline, and the reverse. An AMD benchmark runner needs such a profile, because no
+benchmark measures a host profile: `benchmark` refuses a CPU that no built-in profile serves, and
+only Milan, Genoa, and Turin CPUs have one so far. The pools' other AMD virtual machines, with EPYC
+Genoa or Milan CPUs, carry `general`, so they run the microVM tests and the other non-benchmark
+jobs, never a platform job (see [Job graph and runner capacity](ci.md#job-graph-and-runner-capacity)).
+A job's `runs-on` can require labels but not exclude them, so each series' platform job also
 requires its vendor's label, which the
 [runner setup scripts](../scripts/setup/README.md#github-actions-runners) give every runner that
-they register from its CPU's vendor: the platform jobs of the three series above require `intel`,
-and an AMD series' job must require `amd`. Otherwise a platform job could take the other vendor's
-benchmark runner, and the job's [expected host](#expected-benchmark-hosts) check would fail it
-before it measures. A benchmark runner registered without its vendor's label, by older setup scripts
-or an Azure package built from them, leaves its series' platform job queued until the runner carries
-the label again, and GitHub fails a job that stays queued for 24 hours. Local measurements on AMD
-hosts can use the names above, because only CI records history.
+they register from its CPU's vendor: the Intel series' platform jobs require `intel`, and the
+`-amd` series' jobs `amd`. Otherwise a platform job could take the other vendor's benchmark runner,
+and the job's [expected host](#expected-benchmark-hosts) check would fail it before it measures. A
+benchmark runner registered without its vendor's label, by older setup scripts or an Azure package
+built from them, leaves its series' platform job queued until the runner carries the label again,
+and GitHub fails a job that stays queued for 24 hours. A new series starts as a warmup: the
+regression gate compares it only once its history on `dev` holds ten points, which `dev` pushes
+record and full runs of `dev` persist. Local measurements can use any of these names, because only
+CI records history.
 
 CI runs the complete acceptance and performance suites and the five device metrics at one vCPU
 under the canonical microVM, and only the 512 MiB shell snapshot restore at `2`,
 `4`, and `8` vCPUs. This produces 37 p50 values per series, 34 at one vCPU and one at each higher
-count, and 111 values across the three-series matrix. Counts run sequentially on each host so
+count, and 222 values across the six-series matrix. Counts run sequentially on each host so
 benchmark workloads never overlap on the same physical host.
 
 ## Running locally
@@ -656,16 +659,18 @@ collection uses `--require-shell-snapshot-restore-512`, which requires exactly
 `shell_snapshot_restore_512_mib` plus canonical one-warmup/five-sample metadata for a 2-, 4-, or
 8-vCPU guest. A `device-io` directory is recognized from metadata and must contain exactly its five
 metrics and every configured attempt. Each backend job publishes its p50 tables and one-vCPU lifecycle diagnostics to
-`$GITHUB_STEP_SUMMARY`. Pull-request and merge-group regression checks compare KVM, MSHV, and
-WHP results with the latest base-branch history.
+`$GITHUB_STEP_SUMMARY`. Pull-request and merge-group regression checks compare the results of
+each backend's Intel and AMD series with the latest base-branch history.
 
-These jobs consume, gate, publish, or persist the KVM benchmark results (#286); MSHV and WHP
-follow the same flow with their own platform jobs:
+These jobs consume, gate, publish, or persist the KVM benchmark results (#286); MSHV and WHP, and
+each backend's `-amd` series, follow the same flow with their own platform jobs:
 - `Platform / Linux / KVM / Virtual machine` (`platform-kvm`) runs the benchmarks and publishes the
   results: the run-scoped `benchmark-linux-kvm-virtual-machine-<run-id>` artifact, the per-attempt
   diagnostics artifact, and the p50 tables in its step summary.
+  `Platform / Linux / KVM / Virtual machine / AMD` (`platform-kvm-amd`) does the same for
+  `linux-kvm-virtual-machine-amd`.
 - `Performance regression gate` (`performance-gate`, pull requests and merge groups only) consumes
-  the three platform artifacts once all three platform jobs succeeded and gates them against the
+  the six platform artifacts once all six platform jobs succeeded and gates them against the
   base
   branch's history. It publishes and persists nothing.
 - `Record performance results` (`performance-record`, `dev` pushes only) consumes them, checks
@@ -677,21 +682,20 @@ follow the same flow with their own platform jobs:
   first-parent order, so that `dev` takes the history once a night rather than after each merge;
   see [Development releases and performance history](ci.md#development-releases-and-performance-history).
 - `Publish development release` (`release`, `dev` pushes only) doesn't read them, but it and
-  `performance-record` run only when both `nvx` builds, both NVX CLI jobs, the three
-  platform jobs, and their three package jobs succeeded and every correctness job,
+  `performance-record` run only when both `nvx` builds, both NVX CLI jobs, the six
+  platform jobs, and the three package jobs succeeded and every correctness job,
   `nvx-microvm-tests-kvm` included, succeeded or was skipped.
 - `Required status check` fails unless every job that the change schedules, including
-  `platform-kvm`, `package-kvm`, `performance-gate`, and `nvx-microvm-tests-kvm`, has its
-  expected result.
+  `platform-kvm`, `platform-kvm-amd`, `package-kvm`, `performance-gate`, and
+  `nvx-microvm-tests-kvm`, has its expected result.
 
-Each platform job runs on its backend's dedicated benchmark runner. The job targets the
-pool's labels plus `benchmark`, which exactly one runner of each pool carries instead of
-`general`, and `intel`, the vendor of the CPUs that its series measures, since `runs-on`
-cannot exclude a label: without it, an AMD runner that takes the `benchmark` role would also
-take the job. Every other backend job requires `general`, so it cannot occupy the
-benchmark runner. Every run therefore measures the series on the same VM without waiting for
-an unrelated build or test, and the gate compares a pull request or merge group with history
-from that VM.
+Each platform job runs on the dedicated benchmark runner of its backend and CPU vendor. The job
+targets the pool's labels plus `benchmark`, which exactly one runner of each vendor in each pool
+carries instead of `general`, and its series' vendor, `intel` or `amd`, since `runs-on` cannot
+exclude a label: without it, the other vendor's benchmark runner could also take the job. Every
+other backend job requires `general`, so it cannot occupy a benchmark runner. Every run
+therefore measures each series on the same VM without waiting for an unrelated build or test,
+and the gate compares a pull request or merge group with history from that VM.
 Platform jobs from overlapping runs still serialize on their one eligible runner. The pools
 mix VMs whose results differ by more than the run-to-run noise: over the same `dev`
 commits, the WHP runners on Emerald Rapids hosts measured about 10% slower than those on Ice
