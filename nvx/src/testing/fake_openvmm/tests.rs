@@ -1,4 +1,5 @@
 use super::*;
+mod recapture;
 #[cfg(all(unix, feature = "cli"))]
 use crate::tests::{NVXC_V1, vector};
 

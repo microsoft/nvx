@@ -11,7 +11,7 @@
 //! On Unix, as OpenVMM does, the fake refuses a control console unless its socket's directory is a
 //! directory, not a link, that belongs to the current user, with exactly the mode 0700, and, if
 //! the command line names a snapshot, the canonical directory that holds it: the one that
-//! `--restore-snapshot` restores, or else the destination of `--snapshot-destination`.
+//! `--restore-snapshot` restores and the destination of `--snapshot-destination`, independently.
 //!
 //! Workloads are `/bin/sh -c SCRIPT`, `/bin/echo ARGS...`, `/bin/pwd`, or a program named `env`
 //! or `printenv` in any directory, which prints its environment. A script is a `;`-separated
@@ -479,11 +479,11 @@ struct Options {
 }
 
 impl Options {
-    /// Returns the operation that OpenVMM reports for a managed VM: `managed` only for the
-    /// lifecycle that `--microvm-lifecycle` selects, and `run` for one whose init owns its
-    /// lifecycle, as the CLI's tokens select it.
+    /// A configured destination takes precedence even when the VM exits without capturing.
     fn managed_operation(&self) -> &'static str {
-        if self.lifecycle_option {
+        if self.capture.is_some() {
+            "capture"
+        } else if self.lifecycle_option {
             "managed"
         } else {
             "run"
@@ -1436,7 +1436,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         "--host-loopback-forward",
     ];
     // The options that only the microVMs of `nvx run` and of captures take.
-    const RUN_VALUED: [&str; 8] = [
+    const RUN_VALUED: [&str; 10] = [
         "--processors",
         "--cpu-profile",
         "--memory-capacity",
@@ -1444,6 +1444,8 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         "--restore-processors",
         "--restore-memory",
         "--restore-ready-path",
+        "--restore-generation-id",
+        "--restore-activation-record",
         "--guest-shutdown-action",
     ];
     // The options that only the VMs of templates' captures take.
@@ -1478,7 +1480,11 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         let name = argument.as_str();
         if name == "--single-process"
             || name == "--microvm-control-auth-stdin"
-            || (run && name == "--restore-network-policy")
+            || ((run || capture)
+                && matches!(
+                    name,
+                    "--restore-network-policy" | "--restore-absent-scratch"
+                ))
         {
             flags.insert(name);
         } else if VALUED.contains(&name)
@@ -1494,7 +1500,9 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         }
     }
     let single = |name: &str| exactly_once(&values, name);
+    let recapture = capture && values.contains_key("--restore-snapshot");
     let live_capture = capture
+        && !recapture
         && values.get("--snapshot-tier").map(Vec::as_slice) == Some(&["workload-start"][..]);
     let cold_sandbox = cold_sandbox || live_capture;
     let expect = |name: &str, expected: &str| -> Result<(), String> {
@@ -1543,7 +1551,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         }
         expect("--guest-shutdown-action", "exit")?;
     }
-    let boot_console = if run && values.contains_key("--guest-shutdown-action") {
+    let boot_console = if run && !recapture && values.contains_key("--guest-shutdown-action") {
         if values.contains_key("--restore-snapshot") {
             return Err("--guest-shutdown-action is only for a cold boot".to_owned());
         }
@@ -1552,6 +1560,14 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
             .strip_prefix("listen=")
             .filter(|endpoint| !endpoint.is_empty())
             .ok_or("--virtio-console must name a listen= endpoint")?;
+        Some(endpoint.to_owned())
+    } else if values.contains_key("--restore-snapshot")
+        && let Some(endpoint) = at_most_once(&values, "--virtio-console")?
+            .and_then(|value| value.strip_prefix("listen="))
+    {
+        if endpoint.is_empty() {
+            return Err("--virtio-console must name a listen= endpoint".to_owned());
+        }
         Some(endpoint.to_owned())
     } else {
         None
@@ -1626,16 +1642,22 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
             ));
         }
         let (anchor, restore) = check_run_boot(&values)?;
-        if capture && restore.is_some() {
-            return Err("a capture boots its VM cold".to_owned());
-        }
         let uid = run_mode.map_or(DEFAULT_WORKLOAD_UID, |(_, uid)| uid);
         (uid, anchor, restore)
     } else {
         let (workload_uid, kernel) = check_boot(&values)?;
         (workload_uid, kernel, None)
     };
-    let capture_options = if capture {
+    let capture_options = if recapture {
+        for option in ["--restore-absent-scratch", "--restore-network-policy"] {
+            if flags.contains(option) {
+                return Err(format!(
+                    "recapturable microVM restore does not support {option}"
+                ));
+            }
+        }
+        Some(check_recapture(&values, &anchor)?)
+    } else if capture {
         if !sandbox {
             return Err("a capture takes sandbox block devices".to_owned());
         }
@@ -1643,14 +1665,18 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
     } else {
         None
     };
-    // OpenVMM checks where a control console listens before it starts the VM, beside the snapshot
-    // that the VM restores, or else captures, if any.
+    // Both listener namespaces matter when the input and successor are present.
     #[cfg(unix)]
-    if matches!(lifecycle, Lifecycle::Managed | Lifecycle::Capture) {
-        let snapshot = ["--restore-snapshot", "--snapshot-destination"]
-            .into_iter()
-            .find_map(|option| values.get(option).and_then(|given| given.first()));
-        check_control_console(&endpoint, snapshot.map(|snapshot| Path::new(*snapshot)))?;
+    for endpoint in std::iter::once(endpoint.as_str())
+        .filter(|endpoint| !endpoint.is_empty())
+        .chain(boot_console.as_deref())
+    {
+        check_control_console(endpoint, None)?;
+        for option in ["--restore-snapshot", "--snapshot-destination"] {
+            if let Some(snapshot) = at_most_once(&values, option)? {
+                check_control_console(endpoint, Some(Path::new(snapshot)))?;
+            }
+        }
     }
     if let Some(report) = &report
         && report.exists()
@@ -1659,7 +1685,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
     }
     // A run passes the kernel command line that its user gives, if any.
     let command_line = match values.get("--cmdline").map(Vec::as_slice) {
-        None if run => "",
+        None if run || recapture => "",
         Some([command_line]) if run => command_line,
         _ => single("--cmdline")?,
     };
@@ -1679,7 +1705,17 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         workload.extend(token_values("nvx_arg=").into_iter().map(str::to_owned));
         Ok(workload)
     };
-    let (maps, children, share_targets, workload, blocks) = if sandbox {
+    let (maps, children, share_targets, workload, blocks) = if recapture {
+        let blocks = if sandbox {
+            check_sandbox_blocks(
+                values.get("--microvm-sandbox-block").into_iter().flatten(),
+                true,
+            )?
+        } else {
+            Vec::new()
+        };
+        (0, Vec::new(), Vec::new(), Vec::new(), blocks)
+    } else if sandbox {
         if !tokens.contains(&"nvx_sandbox=1") {
             return Err("a sandbox block device requires nvx_sandbox=1".to_owned());
         }
@@ -2109,6 +2145,8 @@ fn check_run_boot(
         "--restore-processors",
         "--restore-memory",
         "--restore-ready-path",
+        "--restore-generation-id",
+        "--restore-activation-record",
     ] {
         if values.contains_key(option) {
             return Err(format!("{option} requires --restore-snapshot"));
@@ -2167,24 +2205,185 @@ fn check_capture(
     {
         return Err(format!("invalid --snapshot-generation-id {generation}"));
     }
-    let destination = PathBuf::from(exactly_once(values, "--snapshot-destination")?);
-    if !destination.parent().is_some_and(Path::is_dir) {
-        return Err(format!(
-            "the directory of the snapshot destination {} does not exist",
-            destination.display()
-        ));
-    }
-    if fs::symlink_metadata(&destination).is_ok() {
-        return Err(format!(
-            "the snapshot destination {} exists",
-            destination.display()
-        ));
-    }
+    let destination = capture_destination(values, None)?;
     Ok(CaptureOptions {
         destination,
         memory,
         scenario: kernel.with_file_name(CAPTURE_SCENARIO_NAME),
     })
+}
+
+fn capture_destination(
+    values: &BTreeMap<&str, Vec<&str>>,
+    source: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let destination = PathBuf::from(exactly_once(values, "--snapshot-destination")?);
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if !fs::symlink_metadata(parent).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(format!(
+            "the directory of the snapshot destination {} does not exist",
+            destination.display()
+        ));
+    }
+    if !fs::symlink_metadata(&destination)
+        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    {
+        return Err(format!(
+            "the snapshot destination {} exists",
+            destination.display()
+        ));
+    }
+    if let Some(source) = source {
+        let parent = fs::canonicalize(parent).map_err(|error| error.to_string())?;
+        if parent.starts_with(source) {
+            return Err("recapture destination must be outside its source snapshot".to_owned());
+        }
+    }
+    Ok(destination)
+}
+
+/// Reads only the inherited policy metadata, independently of the host's snapshot decoder.
+fn check_recapture(
+    values: &BTreeMap<&str, Vec<&str>>,
+    snapshot: &Path,
+) -> Result<CaptureOptions, String> {
+    for option in [
+        "--mount",
+        "--mount-aggregate",
+        "--mount-child",
+        "--mount-owner",
+        "--mount-deny",
+        "--mount-allow",
+        "--mount-write",
+    ] {
+        if values.contains_key(option) {
+            return Err("recapturable microVM restore does not support host shares".to_owned());
+        }
+    }
+    for option in [
+        "--restore-memory",
+        "--restore-processors",
+        "--restore-activation-record",
+        "--memory-capacity",
+    ] {
+        if values.contains_key(option) {
+            return Err(format!(
+                "recapturable microVM restore does not support {option}"
+            ));
+        }
+    }
+    let manifest = fs::read(snapshot.join(SNAPSHOT_MANIFEST))
+        .map_err(|error| format!("cannot read recapture source manifest: {error}"))?;
+    let field = |message, number| -> Result<Vec<u8>, String> {
+        Ok(length_delimited(message, number)?
+            .last()
+            .copied()
+            .unwrap_or_default()
+            .to_vec())
+    };
+    let tier = field(&manifest, 13)?;
+    if ![b"".as_slice(), b"workload-start", b"instance-checkpoint"].contains(&tier.as_slice()) {
+        return Err("recapturable microVM restore does not support the snapshot tier".to_owned());
+    }
+    if let Some(requested) = at_most_once(values, "--snapshot-tier")?
+        && (tier.is_empty() || requested.as_bytes() != tier)
+    {
+        return Err("recapturable microVM restore must keep the snapshot tier".to_owned());
+    }
+    let contract = length_delimited(&manifest, 9)?
+        .last()
+        .copied()
+        .ok_or("recapturable microVM restore requires a machine contract")?;
+    if !length_delimited(contract, 15)?.is_empty() {
+        return Err("recapturable microVM restore does not support host shares".to_owned());
+    }
+    let blocks = length_delimited(contract, 16)?;
+    let supplied_blocks = values.get("--microvm-sandbox-block").map_or(0, Vec::len);
+    if supplied_blocks != usize::from(!tier.is_empty()) {
+        return Err("recapturable restore must keep its bound distro".to_owned());
+    }
+    let requested = at_most_once(values, "--snapshot-generation-id")?
+        .map(parse_generation)
+        .transpose()?;
+    if tier.is_empty() {
+        if !blocks.is_empty() || requested.is_some() {
+            return Err(
+                "recapturable untiered restore requires no sandbox blocks or generation".to_owned(),
+            );
+        }
+    } else {
+        let command_line = field(contract, 4)?;
+        let command_line = std::str::from_utf8(&command_line).map_err(|error| error.to_string())?;
+        let ram = ram_overlay_requested(&command_line.split_whitespace().collect::<Vec<_>>())?;
+        let shape = if ram { 1 } else { 2 };
+        if blocks.len() != shape || field(blocks[0], 1)? != b"distro" {
+            return Err("recapturable workload restore has an invalid block shape".to_owned());
+        }
+        let generation = field(blocks[0], 5)?;
+        if generation.len() != 16 || generation.iter().all(|byte| *byte == 0) {
+            return Err("recapturable workload restore requires a storage generation".to_owned());
+        }
+        if !ram && (field(blocks[1], 1)? != b"scratch" || field(blocks[1], 5)? != generation) {
+            return Err("recapturable workload restore has mismatched scratch".to_owned());
+        }
+        let restored = parse_generation(exactly_once(values, "--restore-generation-id")?)?;
+        if restored.as_slice() != generation {
+            return Err("--restore-generation-id must name the source generation".to_owned());
+        }
+        if ram {
+            if requested.is_some_and(|requested| requested.as_slice() != generation) {
+                return Err(
+                    "RAM-upper recapture must keep the snapshot's storage generation".to_owned(),
+                );
+            }
+        } else if requested.is_none_or(|requested| requested.as_slice() == generation) {
+            return Err(
+                "paired-scratch recapture requires a new nonzero storage generation".to_owned(),
+            );
+        }
+    }
+    if let Some(mode) = at_most_once(values, "--snapshot-scratch-restore-mode")? {
+        if blocks.len() != 2 {
+            return Err(
+                "--snapshot-scratch-restore-mode does not apply without scratch".to_owned(),
+            );
+        }
+        if !matches!(mode, "private-copy" | "copy-on-write")
+            && !(tier == b"instance-checkpoint" && mode == "direct-claimed")
+        {
+            return Err("the successor scratch restore mode is invalid for its tier".to_owned());
+        }
+    }
+    let source = fs::canonicalize(snapshot).map_err(|error| error.to_string())?;
+    let destination = capture_destination(values, Some(&source))?;
+    let memory =
+        fs::symlink_metadata(snapshot.join(SNAPSHOT_MEMORY)).map_err(|error| error.to_string())?;
+    if !memory.is_file() || memory.len() == 0 {
+        return Err("the recapture source needs a regular nonempty RAM artifact".to_owned());
+    }
+    Ok(CaptureOptions {
+        destination,
+        memory: memory.len(),
+        scenario: snapshot.with_file_name(CAPTURE_SCENARIO_NAME),
+    })
+}
+
+fn parse_generation(value: &str) -> Result<[u8; 16], String> {
+    let mut generation = [0; 16];
+    if value.len() != 32 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("a storage generation requires 32 hexadecimal digits".to_owned());
+    }
+    for (index, byte) in generation.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)
+            .map_err(|error| error.to_string())?;
+    }
+    if generation == [0; 16] {
+        return Err("a storage generation must be nonzero".to_owned());
+    }
+    Ok(generation)
 }
 
 /// Checks the socket `endpoint` of a control console as OpenVMM checks it on Unix before it
