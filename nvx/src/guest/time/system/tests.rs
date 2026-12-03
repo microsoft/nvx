@@ -1,6 +1,6 @@
 //! A fake of the privileged operations, and checks of the runtime over it.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
@@ -44,6 +44,8 @@ impl Suppression<'_> {
 
 /// Privileged operations that record their requests and replay canned port input.
 pub(crate) struct FakeOps {
+    /// Processor-information results by leaf and subleaf; unconfigured reads fail the test.
+    pub(crate) cpuid: BTreeMap<(u32, u32), x86::CpuidResult>,
     /// The error with which the kernel refuses to grant the port permission, if any.
     pub(crate) grant_error: Option<Errno>,
     /// Per-range grant results used before falling back to `grant_error`.
@@ -95,6 +97,7 @@ impl FakeOps {
     /// Returns a fake whose port reads return `input`.
     pub(crate) fn new(input: impl IntoIterator<Item = u32>) -> Self {
         Self {
+            cpuid: BTreeMap::new(),
             grant_error: None,
             grant_errors: Mutex::new(VecDeque::new()),
             revoke_error: None,
@@ -204,6 +207,13 @@ impl PortBackend for FakeOps {
 }
 
 impl PrivilegedOps for FakeOps {
+    fn cpuid(&self, leaf: u32, subleaf: u32) -> x86::CpuidResult {
+        *self
+            .cpuid
+            .get(&(leaf, subleaf))
+            .unwrap_or_else(|| panic!("unexpected CPUID read: leaf {leaf:#x}, subleaf {subleaf}"))
+    }
+
     fn read_tsc(&self) -> u64 {
         self.tsc.fetch_add(Self::TSC_STEP, Ordering::Relaxed)
     }

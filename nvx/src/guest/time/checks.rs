@@ -343,7 +343,7 @@ pub(crate) fn record_check(
 }
 
 /// Validates the Hyper-V CPUID identity leaves on one CPU, of `possible` possible CPUs.
-fn check_identity(possible: usize, cpu: usize) -> Verdict {
+fn check_identity(runtime: &Runtime<'_>, possible: usize, cpu: usize) -> Verdict {
     let capacity = possible as u32;
     let expected = [
         CpuidResult {
@@ -377,7 +377,7 @@ fn check_identity(possible: usize, cpu: usize) -> Verdict {
         },
     ];
     for (leaf, expected) in (cpuid::LEAF_HYPERVISOR..).zip(expected) {
-        let value = sys::x86::cpuid(leaf, 0);
+        let value = runtime.ops.cpuid(leaf, 0);
         if value != expected {
             return Err(Failure::new(
                 CheckId::C1,
@@ -390,7 +390,7 @@ fn check_identity(possible: usize, cpu: usize) -> Verdict {
         }
     }
     for leaf in ZERO_HYPERV_LEAVES.into_iter().flatten() {
-        let value = sys::x86::cpuid(leaf, 0);
+        let value = runtime.ops.cpuid(leaf, 0);
         if value != cpuid::ZERO {
             return Err(Failure::new(
                 CheckId::C1,
@@ -420,8 +420,8 @@ fn check_bit(cpu: usize, bit: &FeatureBit, value: CpuidResult) -> Verdict {
 }
 
 /// Validates one complete CPUID leaf value.
-fn check_leaf(cpu: usize, leaf: u32, expected: CpuidResult) -> Verdict {
-    let value = sys::x86::cpuid(leaf, 0);
+fn check_leaf(runtime: &Runtime<'_>, cpu: usize, leaf: u32, expected: CpuidResult) -> Verdict {
+    let value = runtime.ops.cpuid(leaf, 0);
     if value == expected {
         return Ok(());
     }
@@ -436,9 +436,9 @@ fn check_leaf(cpu: usize, leaf: u32, expected: CpuidResult) -> Verdict {
 }
 
 /// Validates time-related architectural and Hyper-V feature bits.
-fn check_time_bits(cpu: usize) -> Verdict {
-    let maximum = sys::x86::cpuid(cpuid::LEAF_MAXIMUM, 0).eax;
-    let features = sys::x86::cpuid(cpuid::LEAF_FEATURES, 0);
+fn check_time_bits(runtime: &Runtime<'_>, cpu: usize) -> Verdict {
+    let maximum = runtime.ops.cpuid(cpuid::LEAF_MAXIMUM, 0).eax;
+    let features = runtime.ops.cpuid(cpuid::LEAF_FEATURES, 0);
     for bit in &LEAF1_TIME_BITS {
         check_bit(cpu, bit, features)?;
     }
@@ -455,29 +455,29 @@ fn check_time_bits(cpu: usize) -> Verdict {
         eax: 1 << cpuid::POWER_MANAGEMENT_EAX_ARAT,
         ..cpuid::ZERO
     };
-    check_leaf(cpu, cpuid::LEAF_POWER_MANAGEMENT, arat)?;
+    check_leaf(runtime, cpu, cpuid::LEAF_POWER_MANAGEMENT, arat)?;
     if maximum >= cpuid::LEAF_STRUCTURED_FEATURES {
-        let structured = sys::x86::cpuid(cpuid::LEAF_STRUCTURED_FEATURES, 0);
+        let structured = runtime.ops.cpuid(cpuid::LEAF_STRUCTURED_FEATURES, 0);
         check_bit(cpu, &TSC_ADJUST_BIT, structured)?;
     }
     for leaf in ZERO_BASIC_LEAVES {
         if maximum >= leaf {
-            check_leaf(cpu, leaf, cpuid::ZERO)?;
+            check_leaf(runtime, cpu, leaf, cpuid::ZERO)?;
         }
     }
-    if sys::x86::cpuid(cpuid::LEAF_EXTENDED_MAXIMUM, 0).eax < cpuid::LEAF_ADVANCED_POWER {
+    if runtime.ops.cpuid(cpuid::LEAF_EXTENDED_MAXIMUM, 0).eax < cpuid::LEAF_ADVANCED_POWER {
         return Err(Failure::new(
             CheckId::C2,
             format!("cpu {cpu} lacks leaf {:#x}", cpuid::LEAF_ADVANCED_POWER),
         ));
     }
-    let extended = sys::x86::cpuid(cpuid::LEAF_EXTENDED_FEATURES, 0);
+    let extended = runtime.ops.cpuid(cpuid::LEAF_EXTENDED_FEATURES, 0);
     check_bit(cpu, &RDTSCP_BIT, extended)?;
     let invariant_tsc = CpuidResult {
         edx: 1 << cpuid::ADVANCED_POWER_EDX_INVARIANT_TSC,
         ..cpuid::ZERO
     };
-    check_leaf(cpu, cpuid::LEAF_ADVANCED_POWER, invariant_tsc)
+    check_leaf(runtime, cpu, cpuid::LEAF_ADVANCED_POWER, invariant_tsc)
 }
 
 /// Validates one CPU's VP index MSR, CPU zero's TSC rate MSR, and, with `full`, CPU zero's
@@ -723,8 +723,8 @@ fn check_one_cpu(
         return checks;
     }
     if identity {
-        checks.record(runtime, check_identity(checks.possible, cpu));
-        checks.record(runtime, check_time_bits(cpu));
+        checks.record(runtime, check_identity(runtime, checks.possible, cpu));
+        checks.record(runtime, check_time_bits(runtime, cpu));
     }
     if msrs {
         let verdict = check_msrs(runtime, &mut checks, cpu, true);
