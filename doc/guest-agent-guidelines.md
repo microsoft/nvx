@@ -428,6 +428,17 @@ no token for cancellation, and bare `cancel-capture` is refused. Low-level bare
 `capture` is only a continuation probe; a restore requires a saved preparation
 record, or `begin_restore` fails with `RepairSuppression`.
 
+The raw `snapshot-chain` scenario exercises this handoff without changing the
+managed host's destination planner; see [Raw snapshot chains](run.md#raw-snapshot-chains).
+Its explicit `nvx-time test suppression-barrier` arms are captured in A,
+and its evidence reads `/run/nvx/time-test-*` plus actual detector observations.
+The raw controller stores those observations in its tmpfs before reporting
+usable and reads them later, rather than treating interleaved console text
+as an atomic measurement.
+A release-lock-held test must observe the kernel's blocked FLOCK waiter on the
+suppression-lock inode before releasing the hold. Test barriers are bounded,
+never ordinary boot tokens or a sleep/retry strategy for recapture.
+
 For `Disks::Fresh`, an init captures before it mounts anything from devices that a restore
 replaces: the `distro` image, the scratch and the host filesystem device, and
 any overlay. `capture` refuses while one is mounted, but the decision to

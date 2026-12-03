@@ -90,13 +90,15 @@ running snapshot scenarios; editing the helper alone does not update the
 packed guest. Reuse an existing verified `build/guest-binaries` with
 `NVX_GUEST_BINARIES="$PWD/build/guest-binaries"` when invoking
 `build-initramfs --guest alpine`.
-The raw `ram-upper-snapshot` and `scratch-upper-snapshot` scenarios also need
+The raw `ram-upper-snapshot`, `scratch-upper-snapshot` and `snapshot-chain`
+scenarios also need
 the Ubuntu EROFS lower, `build/ubuntu-distro.erofs`, built with
 `python3 scripts/nvx.py build-distro-layer --guest ubuntu` or installed by
 `download`. The shared preflight also requires the layer manifest and the
 sandbox scratch template (`build-scratch-template` builds it when missing).
 They use that public sandbox preflight, not the default microVM shards; see
-[Raw workload-upper snapshots](run.md#raw-workload-upper-snapshots).
+[Raw workload-upper snapshots](run.md#raw-workload-upper-snapshots) and
+[Raw snapshot chains](run.md#raw-snapshot-chains).
 
 Build the Azure Linux initramfs through Docker:
 

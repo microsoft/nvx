@@ -1372,13 +1372,16 @@ public API of `nvx`; they also read the Ubuntu distro layer, its
 manifest, and the sandbox scratch template, which
 [`download`](#download) installs and the guest-artifact build makes; a run
 that selects one of them fails before its first scenario when one of those
-files is missing. The raw `ram-upper-snapshot` and `scratch-upper-snapshot`
+files is missing. The raw `ram-upper-snapshot`, `scratch-upper-snapshot`
+and `snapshot-chain`
 scenarios use the same preflight; see
-[Raw workload-upper snapshots](run.md#raw-workload-upper-snapshots).
+[Raw workload-upper snapshots](run.md#raw-workload-upper-snapshots) and
+[Raw snapshot chains](run.md#raw-snapshot-chains).
 Alpine remains the default. Ubuntu and Azure Linux cannot act as sandbox
 control, so they reject
 the Alpine-control-only `interrupt-map`, `sandbox-blocks`, `scratch-snapshot`,
-`ram-upper-snapshot`, `scratch-upper-snapshot`, and `virtio-features` scenarios and
+`ram-upper-snapshot`, `scratch-upper-snapshot`, `snapshot-chain`, and
+`virtio-features` scenarios and
 the sandbox-control-dependent `snapshot-core`, `snapshot-tiers`,
 `platform-restore-processors`, `platform-zero-fill`, `platform-filesystem`,
 `platform-aggregate-export`, `platform-network-policy`, `managed-exec-config`,

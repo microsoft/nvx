@@ -1311,6 +1311,81 @@ restore p50. The earlier dormant-scratch probe's 53.7 ms is a reference,
 not a performance gate; scratch uppers include a private copy on restore.
 The shell helper's existing machine-ID hash remains in this raw timing.
 
+### Raw snapshot chains
+
+`snapshot-chain` is currently Linux/KVM-only. It exercises raw OpenVMM
+A → B → C chains with the same Alpine
+control and real Ubuntu lower fixture, not the managed checkpoint CLI.
+It uses the same artifact preflight and stays outside the default raw shards,
+whose jobs do not have the Ubuntu layer. Run it explicitly at one vCPU and
+128 MiB, with the same-host CPU profile:
+
+```bash
+python3 scripts/nvx.py test-microvm --backend kvm --cpu-profile host \
+  --scenario snapshot-chain --processors 1 --memory-mib 128 \
+  --timeout 60 --output-dir build/test-results/snapshot-chain
+```
+
+The timeout bounds each VM phase, not the whole matrix. The scenario requires
+an available `strace` for separate scratch-copy diagnostics and `debugfs` for
+read-only inspection of published ext4 uppers. It starts only one VM at a time.
+If the host's socket path limit is reached, select a shorter output directory
+and a project-local `TMPDIR`.
+
+The guest controller accepts explicit write, capture, clone and check commands;
+only complete guest-generated lines count as completion. The untiered chain
+checks the saved shell counter and time generations 1/2/3. Workload-start
+chains write 8 MiB of deterministic nonzero data before every capture. RAM
+publishes no scratch; its exported B → C allocation must retain that growth,
+allowing 2 MiB of allocator/page-cache noise, without comparing cold A with B.
+Scratch inspection verifies each written payload in the new `scratch.img`.
+Two independently captured B clones diverge while B and the other clone
+remain unchanged. Independent disposable copies permit deleting A before
+restoring B and deleting every B copy before restoring C, after all source
+VMMs have exited. Every simultaneously present artifact has a distinct
+device/inode identity.
+
+Raw instance-checkpoint chains cover RAM, private-copy scratch, and
+direct-claimed paired scratch. Each artifact restores once, then refuses a
+retry with `already been claimed`. Existing external publication-pause
+markers force ordinary rollback; a newly created pause marker permits
+SIGKILL of the exact owned restored VMM before commit. A stays claimed and
+B stays absent and unopenable. Markers are outside snapshot directories and
+removed after use; the scenario never unclaims a checkpoint.
+
+N1 cases arm the time daemon's queued, worker-entered and release-lock-held
+barriers inside A. Preparation, actor, owner, detector and release times
+come from the real guest evidence files. Releasing-first observes a blocked
+FLOCK waiter on the suppression-lock inode before a bounded 80-ms test hold;
+B's preparation must cover the measured contended interval. Taken-over
+publication failures must release the original detectors before reporting
+usable, without waiting for the deferred worker schedule.
+Detector observations are sampled into the controller's tmpfs
+`io/observation-*` files at their named points, before usable is reported,
+and collected later with the evidence. This keeps concurrent daemon console
+diagnostics from corrupting or replacing a measured observation.
+
+`snapshot-chain-summary.json`, per-phase `*.log`, `*.command.json` and
+`*.resources.json` retain capture costs, actual ready/ack and usable
+observations, allocations, device/inode inventories and failure evidence.
+Untiered readiness is explicitly ungated, not an acknowledgement.
+For each reusable A/B/C artifact, two warmups precede ten timed restores
+in recorded randomized order. The report gives usable p50 and min/max,
+without a fixed latency-equality gate. Fingerprints, state checks and
+capture/export work are outside restore timing. Private-copy create-to-close
+cost, including fsync, is traced on separate reusable restores; ordinary
+reusable capture costs and V8 samples are not traced. Single-use scratch-copy
+captures and N1 scratch diagnostics retain their tracing qualification.
+A separate 1-GiB guest writes at least 768 MiB of nonzero RAM and measures
+its recapture/export cost, diagnostically, without a gate.
+
+Successful runs remove their raw fixture roots, keeping evidence. Failed runs
+retain the identified fixture for diagnosis; remove it after archiving the
+evidence and proving the recorded owned processes have exited. Managed
+instance checkpoints, host shares and lineage remain deferred; network
+remains egress-only. This scenario changes neither managed destination
+planning nor the rule that a host crash can lose unpublished successor work.
+
 ### Named snapshots
 
 `nvx snapshot capture` captures a VM that nvx-init runs, before any
