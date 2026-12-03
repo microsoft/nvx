@@ -1859,7 +1859,14 @@ scratch, network, identity and resource overrides are refused before state
 creation. The guest resumes its captured tree after repair and thaw: there is
 no activation, mapping request or new exec. New `sandbox exec` requests work
 after resumed Ready. `run --restore-snapshot` refuses workload artifacts.
-A restored sandbox has no capture plan yet, so checkpoint refuses recapture.
+Every managed workload restore plans a successor before spawn. Its source
+view, `STATE/openvmm`, and output, `STATE/openvmm-capture`, are distinct
+siblings; checkpoint publishes only the latter. It may run immediately
+after resumed Ready, without waiting for deferred time repair. Platform
+restores still have no capture destination and cannot be workload-checkpointed.
+Library callers opt in with `vm::CapturePlan::workload_restore` and consume
+the plan through `vm::create_with_capture`; `vm::create` keeps its ordinary
+cold-launch and restore behavior.
 
 A RAM-upper restore copies nothing. Every paired restore and restart gets a
 fresh private scratch copy, whose allocated-data cost is on the restore
@@ -1868,10 +1875,26 @@ path. It never uses the source's external scratch. The CLI removes validated
 after confirmed exit and release of the VM's inherited log claim, including
 forced stop, natural exit and failed-start recovery; links and unknown
 children fail closed. Store artifacts remain immutable.
+RAM keeps its storage generation through A→B→C; each scratch capture-capable
+launch or restart reserves a fresh nonzero successor generation different
+from its source's. Each artifact gets an independent random ID. Full CoW RAM
+export happens at capture, never by copying RAM at restore, and successors
+share no artifact inodes with ancestors. Capture terminates the current VM;
+it never changes the sandbox's source to its successor. See the executable
+[A→B→C example](../doc/run.md#managed-workload-chains).
+
+Before the non-replacing named-store rename and directory sync, a crash loses
+the unpublished successor and work since its source. Recovery removes only
+owned output, metadata, export temporaries and recorded staging basenames,
+retaining markers on partial cleanup; it never republishes or restarts the
+dead source. A committed named artifact remains immutable.
 Workload networking is egress-only, with captured flows dropped and new
 outbound connections using the original policy. Inbound HTTP stays on
 platform templates. The public KVM scenarios `workload-snapshot-lifecycle`
-and `workload-snapshot-egress` exercise these paths, with no timing gate.
+and `workload-snapshot-egress` exercise these paths. `workload-snapshot-chain`
+adds both managed upper chains, isolated B branches, immediate recapture and
+adopted rollback, and ancestor-independent restores. Restore p50/spread and
+capture cost are recorded separately, with no timing gate.
 
 The state directory is the CLI's own [store](src/host/cli/store/mod.rs) of the
 sandbox, which keeps the runtime records of its VM, and `config.json` is the
@@ -1899,7 +1922,8 @@ provision it again:
 | `openvmm/` | A restored sandbox's view of its snapshot, hard links to the files of the snapshot's `openvmm/`, which a start creates and `deprovision` removes, each under the snapshot's lock |
 | `restore-ready.sock` | On Linux, the endpoint of a restore's restore-ready event, which the next start of a restored sandbox, or its `deprovision`, removes under the snapshot's lock |
 | `activation-record.bin` | The activation record that the last start of a restored sandbox handed its guest in its restore packet, with mode 0600: the workload's identity and the guest-restore record of the start's own settings, which the next start replaces and `deprovision` removes |
-| `capture-plan.json` | Durable output and staging ownership for a capture-capable cold launch, absent for workload restores until recapture is supported |
+| `capture-plan.json` | Format 1: durable output, checked context, log/process identity and staging ownership for a capture-capable cold launch or workload restore; never a recovery publication request |
+| `openvmm-capture/`, `capture/` | The owned successor output and post-exit finished artifact, distinct from the immutable `openvmm/` restore view |
 | `.openvmm-private-scratch-*` | OpenVMM's per-launch paired scratch, validated and removed only after proved exit and claim release |
 
 `provision`, `start`, `stop`, and `deprovision` hold the store's lock for their

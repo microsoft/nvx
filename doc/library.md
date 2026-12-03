@@ -159,6 +159,40 @@ The CLI returns then without sending Start, and subsequent managed execs work.
 After proved exit and release of the VM's log claim, the caller removes its
 private scratch directory, validating the plain private directory and its
 fixed `scratch.img`, never a store artifact or caller's external scratch.
+
+To make a workload restore recapturable, construct
+`vm::CapturePlan::workload_restore(&snapshot)` and pass the consumed plan to
+`vm::create_with_capture(&runtime, &config, &snapshot, &dir, plan)`.
+The checked plan is independent of Boot and tied to the source key. It
+inherits capacities, bound disks and projection, reserves an independent
+random artifact ID, keeps a RAM upper's generation, and reserves a fresh
+nonzero scratch successor generation different from A's. Make a new plan for
+every launch, including a restart; a capture rollback retains the current
+launch's reservation.
+
+Preparation keeps A's hard-linked view at `VM/openvmm` and reserves B's absent
+sibling `VM/openvmm-capture`, with no new kernel tokens, automatic shared-RAM
+file, RAM copy, activation, resource targets or policy replacement. Both
+listeners must belong to their common parent. Retain the checked
+`Prepared::capture_context()` and durable output ownership before spawning.
+`vm::create` remains the ordinary preparation entry point; a platform restore
+never acquires a capture destination.
+
+After resumed Ready, a capture may immediately adopt pending time repair.
+Use the same exit proof and `finish_workload_capture` for the successor,
+requiring the committed output in addition to the report. OpenVMM exports
+the worker's dirty and unchanged CoW RAM at capture, not restore, and a
+scratch upper captures its private copy. Thus B restores without A, then C
+without B. Capture still terminates its source; it does not continue the VM
+or retarget a managed sandbox's source.
+
+The caller's recovery policy must not infer capture from a success report
+alone or roll an unpublished successor forward. The CLI's
+[managed chain](run.md#managed-workload-chains) example and publisher retain
+cleanup-only ownership through partial failure: before named-store rename
+and directory sync, a crash loses B; after that commit, immutable named-store
+rules preserve it. Host shares, managed instance checkpoints, ingress and
+lineage remain outside this path.
 The CLI does so for stop, forced stop, natural exit, failed start and recovery.
 Every paired restart materializes a fresh copy. `instance-checkpoint` is refused
 until the store can transfer its single-use claim safely.

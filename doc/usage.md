@@ -489,7 +489,26 @@ nvx/target/release/nvx snapshot restore baseline \
     --layer distro,/images/distro.erofs,UUID --upper ram --hypervisor kvm
 ```
 
-`snapshot restore` provisions a managed sandbox in `--state-dir` with the
+For a `workload-start` artifact, `snapshot restore` takes the captured bound
+lower, root, hostname, hook, resources and egress policy from its key, without
+hashing the image, activation or a new workload start. Only `--store-dir`,
+`--state-dir`, `--timeout`, `--hypervisor` and an optional same bound `--layer`
+may accompany the name; explicit scratch, upper, share, network, identity and
+resource overrides are refused. It returns after repaired, thawed resumed
+Ready and plans a new capture before spawn, with input `STATE/openvmm` and
+output `STATE/openvmm-capture` as siblings.
+
+`sandbox checkpoint --state-dir STATE --store-dir STORE B` can immediately
+capture that restored sandbox as B, terminating its source. RAM keeps the
+storage generation without copying RAM at restore; scratch gets a fresh
+private copy and reserves a fresh random successor generation per launch,
+including restarts. The source name cannot be overwritten, and the sandbox's
+configured source is not changed to B. See the [A→B→C
+example](run.md#managed-workload-chains), including cleanup-only crash loss
+before the named-store commit. Platform clones still have no workload
+capture plan.
+
+For a platform template, `snapshot restore` provisions a managed sandbox in `--state-dir` with the
 options of [`sandbox provision`](#sandbox), but for those that only an
 execution or a cold boot takes, `--cwd`, `--environment`, `--environment-file`,
 `--inherit-default-environment`, `--exec-timeout-ms`, `--wait`,
@@ -1387,6 +1406,12 @@ the sandbox-control-dependent `snapshot-core`, `snapshot-tiers`,
 `platform-aggregate-export`, `platform-network-policy`, `managed-exec-config`,
 `sandbox-lifecycle`, `sandbox-proxy-only`, `sandbox-ram-upper`,
 `sandbox-gpt-layer`, `vm-lifecycle`, and `untiered-network-policy` scenarios.
+The public `workload-snapshot-lifecycle`, `workload-snapshot-egress` and
+`workload-snapshot-chain` scenarios also need Alpine control and the Ubuntu
+lower. They currently run on Linux/KVM. The managed chain uses fixed
+one-processor, 256-MiB guests for both uppers, checks immediate recapture and
+rollback, records A/B/C restore p50/spread separately from capture time, and
+imposes no timing gate. It needs `debugfs` for read-only scratch inspection.
 Ubuntu also rejects
 the Alpine-prompt-specific `console-snapshot` scenario. `--debug-kernel` boots
 the CI debug kernel, `build/vmlinux-debug`, whose soft-lockup and hung-task

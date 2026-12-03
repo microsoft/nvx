@@ -2026,8 +2026,9 @@ nvx/target/release/nvx sandbox checkpoint \
   --store-dir /var/lib/nvx/snapshots ready-workload
 ```
 
-`sandbox checkpoint` holds the lifecycle lock, then the destination's name
-lock. It refuses a non-opted-in sandbox, a launch without a checked capture
+`sandbox checkpoint` holds the lifecycle lock, probes exec admission without
+waiting, then takes the destination's name lock. It refuses a non-opted-in
+sandbox, a launch without a checked capture
 plan, an existing name, or a state directory inside the store, before asking
 the guest to capture. STATE and `STORE/staging` must share a filesystem:
 publication moves the finished capture by rename, never by copying RAM.
@@ -2106,8 +2107,66 @@ refused, not recursively removed. The store's artifacts stay immutable.
 On Unix, the child must be plain and owned by the caller; the private VM
 parent protects it even when OpenVMM's temporary-directory mode follows a
 less restrictive caller umask.
-A restored sandbox has no capture plan yet: `sandbox checkpoint` refuses it;
-recapture and chains are separate follow-on work.
+A workload restore is capture-capable immediately after resumed Ready. Before
+spawn, NVX persists its successor context and output ownership in
+`capture-plan.json`; platform restores still have no capture destination.
+The source view stays at `STATE/openvmm`, while OpenVMM's planned output is
+the sibling `STATE/openvmm-capture`. Both listeners remain in STATE, the
+parent of both directories. Existing output paths, including links, are
+refused. The input view is never renamed or published as the successor.
+
+#### Managed workload chains
+
+Starting with a fresh, running opted-in source as provisioned above, this
+captures A and continues through independently reusable B and C:
+
+```bash
+nvx/target/release/nvx sandbox checkpoint \
+  --state-dir /var/lib/nvx/states/source --store-dir /var/lib/nvx/snapshots A
+nvx/target/release/nvx snapshot restore A \
+  --store-dir /var/lib/nvx/snapshots --state-dir /var/lib/nvx/states/hop-a
+nvx/target/release/nvx sandbox checkpoint \
+  --state-dir /var/lib/nvx/states/hop-a --store-dir /var/lib/nvx/snapshots B
+nvx/target/release/nvx snapshot restore B \
+  --store-dir /var/lib/nvx/snapshots --state-dir /var/lib/nvx/states/hop-b
+nvx/target/release/nvx sandbox checkpoint \
+  --state-dir /var/lib/nvx/states/hop-b --store-dir /var/lib/nvx/snapshots C
+nvx/target/release/nvx snapshot restore C \
+  --store-dir /var/lib/nvx/snapshots --state-dir /var/lib/nvx/states/hop-c
+```
+
+No sleep or deferred-repair wait belongs between restore and checkpoint.
+Each successful capture publishes and terminates its source; it does not
+retarget that sandbox's configured source to B or C. Continuing from B needs
+a new sandbox restored from B. Overwriting the source's name is refused.
+Source-view removal takes the source name lock under lifecycle, separately
+from successor publication; deprovision source states before removing their
+test-owned store entries.
+
+The tier, CPU profile, resources, root and network policy are inherited, with
+no Boot, activation, mount or resource-target options. RAM keeps A's storage
+generation and maps its RAM copy-on-write without a restore-time RAM copy or
+scratch. Every scratch capture-capable launch, including a restart from the
+same A, reserves a fresh random nonzero successor generation different from
+A's, while restoring with A's generation. OpenVMM privately copies the source
+scratch at restore, then captures the clone's private writes into the next
+artifact. A rolled-back capture keeps that launch's reservation.
+
+At capture, OpenVMM exports the worker's complete CoW RAM into a new artifact;
+B shares no artifact inode with A and needs no ancestor at restore. This
+full export costs proportional to RAM and is outside restore timing.
+An adopted rollback completes the superseded time repair and releases its
+detectors before reporting usable failure and reopening workload admission.
+The host's post-acknowledgement wait is not shortened for this potentially
+long repair.
+
+A crash before NVX's named-store commit intentionally loses the unpublished
+successor and work since A. Recovery proves exit, then removes only owned
+output, partial metadata, export temporaries and the recorded staging
+basename; it never finishes B or restarts the dead source. Partial cleanup
+retains its ownership marker. The commit boundary is the non-replacing store
+rename followed by directory sync, not merely a visible directory. A
+successfully committed named successor is never deleted by this recovery.
 
 New outbound connections use the captured policy unchanged. Connections open
 at capture fail after restore and must reconnect. Ingress, bidirectional
@@ -2119,6 +2178,14 @@ per upper with CLI-to-resumed-Ready p50 evidence. The egress scenario uses a
 bounded test-owned service at the host's routed address with host-loopback
 denied, checks two clones' new outbound connections and reconnects, and
 refuses a policy override before creating state.
+`workload-snapshot-chain` adds managed A→B→C for both uppers, serial isolated
+B branches, ancestor removal, immediate checkpoints and an immediate
+takeover/publication rollback followed by successful capture. It uses one
+processor and 256 MiB, records A/B/C restore p50 and spread separately from
+capture costs, and has no timing gate. Its strict immediate chain does no
+intervening exec; a separate work-bearing chain advances detached actors and
+writes upper payloads between hops. Test-only initramfs instrumentation uses
+the existing bounded time-daemon barriers for the rollback proof.
 
 #### Lifecycle transitions
 
