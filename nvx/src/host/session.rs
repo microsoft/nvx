@@ -575,7 +575,7 @@ fn error_category(payload: &[u8]) -> String {
 }
 
 /// Generates a random nonzero request identifier.
-fn request_id() -> Result<u64, SessionError> {
+pub(crate) fn request_id() -> Result<u64, SessionError> {
     loop {
         let mut bytes = [0u8; 8];
         getrandom::fill(&mut bytes).map_err(|error| SessionError::Io(io::Error::other(error)))?;
