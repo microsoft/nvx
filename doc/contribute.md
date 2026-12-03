@@ -165,7 +165,10 @@ change selects, with the commands of the actions below, and runs them with
 
 check-quality names each shell script that it checks, and a CLI test fails
 unless validate-nvx runs every `scripts/test_*.py` module on both operating
-systems, so add a new script or test module to those lists.
+systems, so add a new script or test module to those lists. On Windows, two
+CI jobs share the unit tests in two halves, so add a new test module at the
+end of the Linux list and of the second half (see
+[Windows CLI test shards](ci.md#windows-cli-test-shards)).
 
 A change to the public API of `nvx` updates its snapshots in
 `nvx/public-api/`, which list it on Linux and on Windows, so that the
