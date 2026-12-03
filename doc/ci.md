@@ -814,9 +814,16 @@ write a global exception or trust other directories.
 The GitHub-hosted ARM guest producer also runs for fork pull requests: it
 uses the read-only job token for the public OpenVMM checkout, and receives
 the deploy key only in trusted repository contexts. The reusable native
-Windows ARM build declares that key and receives it from its guarded caller.
+Windows ARM build declares that key for explicit callers.
 Self-hosted Windows x86 selectors require `X64`, while ARM selectors require
 `ARM64`, so the build and WHP test pools do not overlap.
+No Windows ARM runner pool is currently available, so automatic CI does not
+invoke the native ARM NVX build or CLI checks, OpenVMM build, WHP cold or debug
+scenarios, or ARM release packaging. Their reusable definitions remain
+available. The Linux-hosted ARM guest artifact producer remains selected and
+required, and the independent OpenVMM pinned-revision CI gate still checks
+its ARM requirements. Development release publication requires exactly the
+three automatically produced x86 platform packages, not an absent ARM package.
 The managed lifecycle fixture resolves Windows paths before constructing
 its owned state and image arguments. A correct stale-image refusal therefore
 names the same canonical image even when the service account's temporary

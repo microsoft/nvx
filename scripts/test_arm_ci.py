@@ -16,15 +16,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import Mock, patch
 
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-ARM_JOBS = (
-    "artifacts-arm64",
+ARM_JOBS = ("artifacts-arm64",)
+ABSENT_RUNNER_JOBS = (
     "build-nvx-windows-arm64",
     "nvx-cli-windows-arm64",
     "build-openvmm-windows-arm64",
@@ -89,14 +88,26 @@ class ArmCiTests(unittest.TestCase):
         jobs = self.ci["jobs"]
         self.assertTrue(set(ARM_JOBS).issubset(jobs["required-status-check"]["needs"]))
         self.assertIn("required-status-check", jobs["release"]["needs"])
-        self.assertIn("package-whp-arm64", jobs["release"]["needs"])
+        self.assertTrue(set(ABSENT_RUNNER_JOBS).isdisjoint(jobs))
+        for job in ("required-status-check", "release"):
+            self.assertTrue(set(ABSENT_RUNNER_JOBS).isdisjoint(jobs[job]["needs"]))
         self.assertIn(
             "needs.required-status-check.result == 'success'", jobs["release"]["if"]
         )
-        self.assertIn(
-            "needs.package-whp-arm64.result == 'success'", jobs["release"]["if"]
-        )
+        self.assertNotIn("package-whp-arm64", jobs["release"]["if"])
         self.assertEqual(jobs["required-status-check"]["name"], "Required status check")
+        for job in jobs.values():
+            labels = job.get("runs-on", [])
+            if isinstance(labels, list):
+                self.assertFalse({"self-hosted", "ARM64"}.issubset(labels))
+            self.assertNotEqual(
+                job.get("uses"), "./.github/workflows/build-nvx-windows-arm64.yml"
+            )
+            self.assertNotEqual(
+                job.get("uses"), "./.github/workflows/run-arm64-whp.yml"
+            )
+        self.assertIn("openvmm-ci", jobs["required-status-check"]["needs"])
+        self.assertIn("nvx-microvm-tests-whp", jobs["required-status-check"]["needs"])
 
     def gate_script(self) -> str:
         return step(self.ci, "Verify selected ARM64 jobs", job="required-status-check")[
@@ -167,17 +178,7 @@ class ArmCiTests(unittest.TestCase):
                     {"NEEDS": json.dumps(needs), "SAME_REPOSITORY": "true"},
                 )
 
-    def test_arm_jobs_preserve_same_repository_secret_boundary(self) -> None:
-        for job in ARM_JOBS:
-            if job == "artifacts-arm64":
-                continue
-            with self.subTest(job=job):
-                guard = self.ci["jobs"][job]["if"]
-                self.assertIn(
-                    "github.event.pull_request.head.repo.full_name == github.repository",
-                    guard,
-                )
-                self.assertIn("github.event.pull_request.draft == false", guard)
+    def test_upstream_arm_ci_remains_a_separate_trusted_gate(self) -> None:
         check = step(
             self.ci, "Check OpenVMM's CI of the pinned revision", job="openvmm-ci"
         )
@@ -391,15 +392,8 @@ class ArmCiTests(unittest.TestCase):
         self.assertEqual(
             checkout["with"]["ssh-key"], "${{ secrets.OPENVMM_DEPLOY_KEY }}"
         )
-        caller = self.ci["jobs"]["build-nvx-windows-arm64"]
-        self.assertEqual(
-            caller["secrets"],
-            {"OPENVMM_DEPLOY_KEY": "${{ secrets.OPENVMM_DEPLOY_KEY }}"},
-        )
-        self.assertIn(
-            "github.event.pull_request.head.repo.full_name == github.repository",
-            caller["if"],
-        )
+        self.assertNotIn("build-nvx-windows-arm64", self.ci["jobs"])
+        self.assertTrue(set(ABSENT_RUNNER_JOBS).isdisjoint(self.ci["jobs"]))
 
     def test_windows_runner_pools_do_not_accept_the_other_architecture(self) -> None:
         arm = set(self.cold["jobs"]["test"]["runs-on"])
@@ -751,10 +745,7 @@ class ArmCiTests(unittest.TestCase):
             self.assertLess(
                 build_names.index(build_admission["name"]), build_names.index(upload)
             )
-        self.assertIn(
-            "artifacts-arm64",
-            self.ci["jobs"]["build-openvmm-windows-arm64"]["needs"],
-        )
+        self.assertNotIn("build-openvmm-windows-arm64", self.ci["jobs"])
         steps = self.cold["jobs"]["test"]["steps"]
         names = [item["name"] for item in steps]
         admission = step(self.cold, "Validate native ARM64 runner", job="test")
@@ -770,9 +761,8 @@ class ArmCiTests(unittest.TestCase):
             names.index(admission["name"]), names.index("Run shared ARM cold scenarios")
         )
         for job in ("nvx-microvm-tests-whp-arm64", "nvx-microvm-debug-whp-arm64"):
-            self.assertIn(job, self.ci["jobs"]["required-status-check"]["needs"])
-            self.assertIn("build-openvmm-windows-arm64", self.ci["jobs"][job]["needs"])
-            self.assertIn("artifacts-arm64", self.ci["jobs"][job]["needs"])
+            self.assertNotIn(job, self.ci["jobs"])
+            self.assertNotIn(job, self.ci["jobs"]["required-status-check"]["needs"])
 
     def test_arm_cold_commands_are_explicit_and_never_use_x86_shards(self) -> None:
         with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
@@ -968,30 +958,20 @@ class ArmCiTests(unittest.TestCase):
             for item in action["runs"]["steps"]
             if item.get("uses", "").startswith("actions/download-artifact@")
         ]
-        self.assertIn("release-windows-whp-aarch64", downloads)
+        self.assertCountEqual(
+            downloads,
+            ["release-linux-kvm", "release-linux-mshv", "release-windows-whp"],
+        )
 
-    def test_publisher_cannot_silently_omit_the_arm_package(self) -> None:
-        action = load(".github/actions/publish-development-release/action.yml")
-        script = step(action, "Require ARM64 in the development release inventory")[
-            "run"
-        ]
-        for includes_arm in (False, True):
-            packages = {"linux-kvm": Path("dist/linux.tar.gz")}
-            if includes_arm:
-                packages["windows-whp-aarch64"] = Path("dist/windows-arm64.zip")
+    def test_automatic_publisher_requires_exactly_the_available_platforms(self) -> None:
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            from publish_development_release import release_packages
 
-            module = SimpleNamespace(release_packages=Mock(return_value=packages))
-            with (
-                self.subTest(includes_arm=includes_arm),
-                patch.dict(sys.modules, {"publish_development_release": module}),
-                patch.object(sys, "path", list(sys.path)),
-                patch.object(Path, "read_text", return_value="1.2.3"),
-            ):
-                if includes_arm:
-                    execute(script, {})
-                else:
-                    with self.assertRaises(SystemExit):
-                        execute(script, {})
+            packages = release_packages(Path("dist"), "1.2.3")
+        self.assertCountEqual(packages, ["linux-kvm", "linux-mshv", "windows-whp"])
+        self.assertTrue(
+            all(path.name.startswith("nvx-1.2.3-") for path in packages.values())
+        )
 
 
 if __name__ == "__main__":

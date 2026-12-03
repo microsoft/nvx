@@ -71,15 +71,7 @@ class CiConfigurationTests(unittest.TestCase):
         jobs: dict[str, dict[str, Any]] = load("ci.yml")["jobs"]
         # ARM has one namespaced handoff, checked by test_arm_ci; retain the
         # original independent x86 component/consumer equality below.
-        arm_jobs = {
-            "artifacts-arm64",
-            "build-nvx-windows-arm64",
-            "nvx-cli-windows-arm64",
-            "build-openvmm-windows-arm64",
-            "nvx-microvm-tests-whp-arm64",
-            "nvx-microvm-debug-whp-arm64",
-            "package-whp-arm64",
-        }
+        arm_jobs = {"artifacts-arm64"}
         self.assertTrue(arm_jobs <= jobs.keys())
         jobs = {name: job for name, job in jobs.items() if name not in arm_jobs}
         scratch = UbuntuBuildConstants.SCRATCH_TEMPLATE_NAME
@@ -560,7 +552,7 @@ class CiConfigurationTests(unittest.TestCase):
         }
         self.assertEqual(
             workflow.count("uses: ./.github/workflows/build-openvmm-binary.yml"),
-            len(producers) + 1,
+            len(producers),
         )
         for job_name, (backend, artifact) in producers.items():
             with self.subTest(producer=job_name):
@@ -572,28 +564,19 @@ class CiConfigurationTests(unittest.TestCase):
                 self.assertNotIn("strategy:", job)
                 self.assertNotIn("architecture:", job)
 
-        arm_producer = "build-openvmm-windows-arm64"
-        arm_job = _workflow_job(workflow, arm_producer)
-        self.assertIn("architecture: aarch64", arm_job)
-        self.assertIn("backend: whp", arm_job)
-        self.assertIn("artifact: openvmm-windows-arm64", arm_job)
-        self.assertIn('"ARM64"', arm_job)
-        self.assertIn("artifacts-arm64", arm_job)
         arm_microvm = (
             BuildConstants.REPO_ROOT / ".github" / "workflows" / "run-arm64-whp.yml"
         ).read_text(encoding="utf-8")
-        for job_name in ("nvx-microvm-tests-whp-arm64", "nvx-microvm-debug-whp-arm64"):
-            arm_consumer = _workflow_job(workflow, job_name)
-            self.assertIn(arm_producer, arm_consumer)
-            self.assertIn("build-nvx-windows-arm64", arm_consumer)
-            self.assertIn("uses: ./.github/workflows/run-arm64-whp.yml", arm_consumer)
-            for x86_producer in producers:
-                self.assertNotIn(x86_producer, arm_consumer)
+        for job_name in (
+            "build-openvmm-windows-arm64",
+            "build-nvx-windows-arm64",
+            "nvx-microvm-tests-whp-arm64",
+            "nvx-microvm-debug-whp-arm64",
+            "package-whp-arm64",
+        ):
+            self.assertNotIn(f"  {job_name}:", workflow)
         for suffix in ("executable", "provenance"):
             self.assertIn(f"name: openvmm-windows-arm64-{suffix}", arm_microvm)
-        arm_package = _workflow_job(workflow, "package-whp-arm64")
-        self.assertIn(arm_producer, arm_package)
-        self.assertIn("openvmm-artifact: openvmm-windows-arm64", arm_package)
 
         consumers = {
             "nvx-microvm-tests-kvm": (

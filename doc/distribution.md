@@ -130,7 +130,7 @@ such as another microVM ABI, time ABI, restore packet, or control contract,
 and names each field of its manifest that differs.
 
 CI follows the binary-only path. A package job for each of the `linux-kvm`,
-`linux-mshv`, `windows-whp`, and `windows-whp-aarch64` platforms stages
+`linux-mshv`, and `windows-whp` platforms stages
 `dist/nvx-<version>-<platform>` with `--binary-only`, with the `nvx` and
 provenance that the `nvx` build job of the platform's operating system built
 and its NVX CLI job tested, and archives it as `.tar.gz` on Linux and `.zip` on
@@ -142,6 +142,10 @@ The development release job checks that each package ships OpenVMM and
 [Continuous integration](ci.md) describes the jobs that gate and publish the
 resulting development release.
 
+With no ARM runner available, automatic CI does not invoke ARM Windows
+packaging or require its archive for development publication. Explicit ARM
+packaging and the release library's opt-in four-package inventory remain
+supported; the automatic publisher strictly requires the three packages above.
 The ARM Windows package uses explicit architecture selection, actual ARM64
 PE executables, an `aarch64-pc-windows-msvc` NVX provenance target, and the
 namespaced ARM guest producers. Its guest kernel is `Image`; Alpine and

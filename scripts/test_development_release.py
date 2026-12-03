@@ -662,7 +662,6 @@ class DevelopmentReleaseTests(unittest.TestCase):
             TARGET,
             "1.2.3",
             tuple(packages.values()),
-            include_arm64=True,
         )
 
         self.assertEqual(
@@ -672,9 +671,6 @@ class DevelopmentReleaseTests(unittest.TestCase):
                 "create",
                 "read",
                 "upload",
-                "read",
-                "upload",
-                "read",
                 "read",
                 "upload",
                 "read",
@@ -1441,9 +1437,6 @@ class DevelopmentReleasePackageTests(unittest.TestCase):
                 "linux-kvm": Path("dist") / "nvx-1.2.3-linux-kvm.tar.gz",
                 "linux-mshv": Path("dist") / "nvx-1.2.3-linux-mshv.tar.gz",
                 "windows-whp": Path("dist") / "nvx-1.2.3-windows-whp.zip",
-                "windows-whp-aarch64": (
-                    Path("dist") / "nvx-1.2.3-windows-whp-aarch64.zip"
-                ),
             },
         )
 
@@ -1462,11 +1455,6 @@ class DevelopmentReleasePackageTests(unittest.TestCase):
                 # Windows packages ship Windows executables.
                 (
                     "windows-whp",
-                    {"bin/openvmm.exe": b"openvmm", "bin/nvx": b"nvx"},
-                    "bin/nvx.exe",
-                ),
-                (
-                    "windows-whp-aarch64",
                     {"bin/openvmm.exe": b"openvmm", "bin/nvx": b"nvx"},
                     "bin/nvx.exe",
                 ),
@@ -1511,7 +1499,6 @@ class DevelopmentReleasePackageTests(unittest.TestCase):
                         tuple(
                             Path("dist") / package.name for package in packages.values()
                         ),
-                        include_arm64=True,
                     )
                     publish.reset_mock()
                     _write_package(packages["windows-whp"], {"bin/openvmm.exe": b""})
