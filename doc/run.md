@@ -2169,9 +2169,13 @@ A's, while restoring with A's generation. OpenVMM privately copies the source
 scratch at restore, then captures the clone's private writes into the next
 artifact. A rolled-back capture keeps that launch's reservation.
 
-At capture, OpenVMM exports the worker's complete CoW RAM into a new artifact;
-B shares no artifact inode with A and needs no ancestor at restore. This
-full export costs proportional to RAM and is outside restore timing.
+At capture, OpenVMM materializes the worker's complete CoW RAM into a new
+artifact; B shares no artifact inode with A and needs no ancestor at restore.
+On Linux, this clones or sparsely copies the immutable base and overlays
+private pages. The portable fallback scans all RAM and writes nonzero
+4-KiB pages. Capture cost therefore depends on filesystem clone support,
+allocated base data and private pages, or total RAM for the fallback; it
+remains outside restore timing.
 An adopted rollback completes the superseded time repair and releases its
 detectors before reporting usable failure and reopening workload admission.
 The host's post-acknowledgement wait is not shortened for this potentially
