@@ -199,10 +199,11 @@
 //! namespace, which must be the one where the guest mounts its devices, such as its initial
 //! namespace, and the repair reads the kernel's CPU and memory interfaces in sysfs, and writes
 //! the states of the CPUs that it brings online and its memory interface. They mount nothing and
-//! start no thread, and they start no process and collect no child's status, except a
-//! report-only finish without a running time daemon, which runs the deferred time work itself,
-//! in a child that it waits for. They never power the VM off, so a caller that is not PID 1 keeps
-//! its own reaping, transport, and shutdown. The guest restore needs no privilege, and
+//! start no thread. An adopted rollback and a report-only finish without a running time daemon
+//! run full deferred time work synchronously, with a bounded grace-period helper, and therefore
+//! require a process with no other thread. They collect only their own child. Other paths start
+//! no process and collect no child's status. They never power the VM off, so a caller that is
+//! not PID 1 keeps its own reaping, transport, and shutdown. The guest restore needs no privilege, and
 //! makes no system call and changes no admission fence: a record's application needs the
 //! privileges of the adapter's own space.
 
@@ -220,7 +221,9 @@ use super::GenerationId;
 use super::root::{self, Paths};
 use super::snapshot::DeviceNumber;
 use super::sys;
-use super::time::{CaptureOutcome, CaptureRequest, PreCaptureError, TimeAbi, TimeError};
+use super::time::{
+    CaptureOutcome, CaptureRequest, PreparationResult, PreparationToken, TimeAbi, TimeError,
+};
 
 pub(crate) use self::state::{Applied, ApplyError, RootTemplate, apply};
 pub use self::state::{
@@ -331,10 +334,10 @@ pub(super) trait System: Send {
     fn block_device(&mut self, device: DeviceNumber) -> io::Result<PathBuf>;
 
     /// Prepares strictly by the caller deadline, retaining suppression ownership on failure.
-    fn pre_capture_until(&mut self, deadline: Instant) -> Result<(), (PreCaptureError, bool)>;
+    fn pre_capture_until(&mut self, deadline: Instant) -> PreparationResult;
 
     /// Restores the stall detectors' settings, as [`TimeAbi::cancel_capture`] does.
-    fn cancel_capture(&mut self) -> Result<(), Vec<u8>>;
+    fn cancel_capture(&mut self, token: PreparationToken) -> Result<(), Vec<u8>>;
 
     /// Reads the VM generation ID, as [`TimeAbi::generation_id`] does.
     fn generation_id(&mut self) -> Result<GenerationId, TimeError>;
@@ -410,12 +413,12 @@ impl System for LiveSystem {
         Ok(directory)
     }
 
-    fn pre_capture_until(&mut self, deadline: Instant) -> Result<(), (PreCaptureError, bool)> {
+    fn pre_capture_until(&mut self, deadline: Instant) -> PreparationResult {
         self.abi.pre_capture_until(deadline)
     }
 
-    fn cancel_capture(&mut self) -> Result<(), Vec<u8>> {
-        self.abi.cancel_capture_until(self.deadline)
+    fn cancel_capture(&mut self, token: PreparationToken) -> Result<(), Vec<u8>> {
+        self.abi.cancel_capture_until(token, self.deadline)
     }
 
     fn generation_id(&mut self) -> Result<GenerationId, TimeError> {

@@ -22,7 +22,51 @@ impl Runtime<'_> {
     }
 }
 
+impl PreparationToken {
+    pub(crate) fn fixture() -> Self {
+        Self {
+            owner: SuppressionOwner {
+                time_generation: 0,
+                sequence: 1,
+                phase: SuppressionPhase::Capture,
+            },
+            superseded: None,
+        }
+    }
+
+    pub(crate) fn adopted_fixture() -> Self {
+        Self {
+            owner: SuppressionOwner {
+                time_generation: 1,
+                sequence: 3,
+                phase: SuppressionPhase::Capture,
+            },
+            superseded: Some(RestoreObligation {
+                owner: SuppressionOwner {
+                    time_generation: 1,
+                    sequence: 2,
+                    phase: SuppressionPhase::Running,
+                },
+                new_cpus: CpuMask::EMPTY,
+                readiness_us: 37,
+            }),
+        }
+    }
+}
+
 impl Suppression<'_> {
+    fn save_until(
+        &self,
+        deadline: Option<Instant>,
+        write: impl FnMut(&CStr, i64) -> Result<(), Errno>,
+    ) -> Result<(), SaveError> {
+        match self.save_or_adopt_until(0, deadline, write) {
+            Ok(Preparation::Fresh(_)) => Ok(()),
+            Ok(_) => Err(SaveError::Undone(Errno::EEXIST)),
+            Err((error, _)) => Err(error),
+        }
+    }
+
     /// Runs the shared save without a caller deadline for the legacy cases below.
     fn save(&self) -> Result<(), SaveError> {
         self.save_with(sys::write_number)
@@ -39,6 +83,25 @@ impl Suppression<'_> {
     /// Runs the shared restore without a caller deadline for the legacy cases below.
     fn restore(&self, missing_ok: bool) -> Result<(), Vec<u8>> {
         self.restore_until(missing_ok, None)
+    }
+
+    fn restore_until(&self, missing_ok: bool, deadline: Option<Instant>) -> Result<(), Vec<u8>> {
+        let text = match sys::read_file(self.record) {
+            Ok(text) => text,
+            Err(Errno::ENOENT) if missing_ok => return Ok(()),
+            Err(error) => return Err(describe(b"read /run/nvx/time-suppression: ", error)),
+        };
+        let owner = std::str::from_utf8(&text)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .strip_prefix("owner=")
+            .and_then(SuppressionOwner::parse)
+            .unwrap();
+        self.release_if_owner(owner, deadline, sys::write_number)
+            .map(drop)
+            .map_err(|error| describe(b"restore detectors: ", error))
     }
 }
 
@@ -946,21 +1009,21 @@ fn the_status_directory_holds_no_lock_or_private_record() {
 
 /// Stall detectors in a temporary directory, as files that hold their settings, and the
 /// record and the lock of their suppression beside them.
-struct TestDetectors {
+pub(crate) struct TestDetectors {
     /// The temporary directory, which holds the files until the test ends.
     _directory: tempfile::TempDir,
     /// The detectors' files: RCU's stall warnings, the soft-lockup detector, and the
     /// hung-task detector.
-    paths: [CString; 3],
+    pub(crate) paths: [CString; 3],
     /// The suppression record.
-    record: CString,
+    pub(crate) record: CString,
     /// The suppression lock.
-    lock: CString,
+    pub(crate) lock: CString,
 }
 
 impl TestDetectors {
     /// Returns detectors whose files hold `settings`, and are missing for `None`.
-    fn new(settings: [Option<&str>; 3]) -> Self {
+    pub(crate) fn new(settings: [Option<&str>; 3]) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let path = |name: &str| {
             CString::new(directory.path().join(name).into_os_string().into_vec()).unwrap()
@@ -982,7 +1045,7 @@ impl TestDetectors {
     }
 
     /// Returns the detectors, with the value that suppresses each, as the guest's.
-    fn detectors(&self) -> [(&CStr, i64); 3] {
+    pub(crate) fn detectors(&self) -> [(&CStr, i64); 3] {
         let [rcu, soft_lockup, hung_task] = &self.paths;
         [
             (rcu.as_c_str(), 1),
@@ -992,7 +1055,7 @@ impl TestDetectors {
     }
 
     /// Returns the suppression of `detectors`, with the record and the lock.
-    fn suppression<'a>(&'a self, detectors: &'a [(&'a CStr, i64)]) -> Suppression<'a> {
+    pub(crate) fn suppression<'a>(&'a self, detectors: &'a [(&'a CStr, i64)]) -> Suppression<'a> {
         Suppression {
             detectors,
             record: &self.record,
@@ -1001,7 +1064,7 @@ impl TestDetectors {
     }
 
     /// Returns the first line of each detector's file, or `None` for one that can't be read.
-    fn settings(&self) -> [Option<String>; 3] {
+    pub(crate) fn settings(&self) -> [Option<String>; 3] {
         self.paths.each_ref().map(|path| {
             let text = sys::read_file(path).ok()?;
             let text = String::from_utf8(text).unwrap();
@@ -1029,7 +1092,9 @@ fn a_suppression_saves_the_settings_and_suppresses_the_detectors_until_its_resto
     let suppressed = settings([Some("1"), Some("0"), Some("0")]);
     assert_eq!(test.settings(), suppressed);
     let [rcu, soft_lockup, hung_task] = test.paths.each_ref().map(|path| path.to_str().unwrap());
-    let record = format!("{rcu}=0\n{soft_lockup}=60\n{hung_task}=120\n");
+    let record = format!(
+        "owner=0:1:capture\nrestore=-\nrelease=ready\nqueued=0\n{rcu}=0\n{soft_lockup}=60\n{hung_task}=120\n"
+    );
     assert_eq!(sys::read_file(&test.record).unwrap(), record.as_bytes());
 
     // Another save finds the pending capture's record, and changes nothing.
@@ -1208,6 +1273,312 @@ fn a_deadline_during_suppression_keeps_the_record_when_rollback_cannot_finish() 
     assert!(sys::read_file(&test.record).is_ok());
     assert!(suppression.restore_until(false, Some(deadline)).is_err());
     suppression.restore(false).unwrap();
+    assert_eq!(
+        test.settings(),
+        settings([Some("0"), Some("60"), Some("120")])
+    );
+}
+
+impl Suppression<'_> {
+    pub(crate) fn prepare(&self, generation: u64) -> PreparationToken {
+        match self
+            .save_or_adopt_until(generation, None, sys::write_number)
+            .unwrap()
+        {
+            Preparation::Fresh(token) | Preparation::Adopted(token) => token,
+            Preparation::Pending => panic!("unexpected pending capture"),
+        }
+    }
+
+    pub(crate) fn restored(&self) -> RestoreObligation {
+        self.prepare(0);
+        let restore = self.begin_restore(1, CpuMask::EMPTY, 37).unwrap();
+        self.queue_restore(restore.owner).unwrap();
+        restore
+    }
+}
+
+use crate::guest::time::cpu_mask::CpuMask;
+
+#[test]
+fn pending_restore_suppression_is_adopted_without_changing_original_values() {
+    let test = TestDetectors::new([Some("0"), Some("60"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let restore = suppression.restored();
+    let Preparation::Adopted(token) = suppression
+        .save_or_adopt_until(1, None, |_, _| panic!("adoption wrote a detector"))
+        .unwrap()
+    else {
+        panic!("pending restore was not adopted");
+    };
+    assert_eq!(token.superseded, Some(restore));
+    assert_eq!(test.settings(), settings([Some("1"), Some("0"), Some("0")]));
+    let successor = suppression.begin_restore(2, CpuMask::EMPTY, 0).unwrap();
+    assert_eq!(
+        suppression.release_if_owner(successor.owner, None, sys::write_number),
+        Ok(OwnerResult::Current(()))
+    );
+    assert_eq!(
+        test.settings(),
+        settings([Some("0"), Some("60"), Some("120")])
+    );
+}
+
+#[test]
+fn active_capture_record_is_not_adoptable() {
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let token = suppression.prepare(3);
+    let before = sys::read_file(&test.record).unwrap();
+    assert_eq!(
+        suppression.save_or_adopt_until(3, None, |_, _| panic!("duplicate wrote a detector")),
+        Ok(Preparation::Pending)
+    );
+    assert_eq!(sys::read_file(&test.record).unwrap(), before);
+    suppression
+        .release_if_owner(token.owner, None, sys::write_number)
+        .unwrap();
+    let next = suppression.prepare(3);
+    assert_ne!(
+        next.owner, token.owner,
+        "same-generation owners must not be reused"
+    );
+}
+
+#[test]
+fn stale_owner_never_restores_or_unlinks_detectors() {
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let restore = suppression.restored();
+    let successor = suppression.prepare(1);
+    let before = sys::read_file(&test.record).unwrap();
+    assert_eq!(
+        suppression.release_if_owner(restore.owner, None, |_, _| panic!("stale detector write")),
+        Ok(OwnerResult::Superseded)
+    );
+    assert_eq!(
+        suppression.rollback(
+            PreparationToken {
+                owner: restore.owner,
+                superseded: None
+            },
+            None
+        ),
+        Ok(OwnerResult::Superseded)
+    );
+    assert_eq!(sys::read_file(&test.record).unwrap(), before);
+    assert_eq!(test.settings(), settings([Some("1"), Some("0"), Some("0")]));
+    assert_eq!(successor.superseded, Some(restore));
+}
+
+#[test]
+fn release_holding_lock_finishes_before_capture_saves_fresh() {
+    let test = TestDetectors::new([Some("0"), Some("60"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let restore = suppression.restored();
+    let (entered, entry) = mpsc::channel();
+    let (proceed, release) = mpsc::channel();
+    let (capture_started, started) = mpsc::channel();
+    let (captured, result) = mpsc::channel();
+    thread::scope(|scope| {
+        let suppression = &suppression;
+        let releaser = scope.spawn(move || {
+            let mut first = true;
+            suppression
+                .release_if_owner(restore.owner, None, |path, value| {
+                    if first {
+                        first = false;
+                        entered.send(()).unwrap();
+                        release.recv().unwrap();
+                    }
+                    sys::write_number(path, value)
+                })
+                .unwrap()
+        });
+        entry.recv().unwrap();
+        scope.spawn(move || {
+            capture_started.send(()).unwrap();
+            captured
+                .send(suppression.save_or_adopt_until(1, None, sys::write_number))
+                .unwrap();
+        });
+        started.recv().unwrap();
+        assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        proceed.send(()).unwrap();
+        assert_eq!(releaser.join().unwrap(), OwnerResult::Current(()));
+        let Preparation::Fresh(token) = result.recv().unwrap().unwrap() else {
+            panic!("capture must save restored values after the releasing-first ordering");
+        };
+        assert_eq!(token.superseded, None);
+        suppression
+            .release_if_owner(token.owner, None, sys::write_number)
+            .unwrap();
+    });
+    assert_eq!(
+        test.settings(),
+        settings([Some("0"), Some("60"), Some("120")])
+    );
+}
+
+#[test]
+fn adoption_partial_write_deadline_or_bad_record_keeps_a_recoverable_owner() {
+    let test = TestDetectors::new([Some("0"), Some("60"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let restore = suppression.restored();
+    let before = sys::read_file(&test.record).unwrap();
+    let temporary = CString::new([test.record.as_bytes(), b".tmp"].concat()).unwrap();
+    std::fs::create_dir(std_path(&temporary)).unwrap();
+    assert!(matches!(
+        suppression.save_or_adopt_until(1, None, sys::write_number),
+        Err((SaveError::Undone(_), None))
+    ));
+    assert_eq!(sys::read_file(&test.record).unwrap(), before);
+    std::fs::remove_dir(std_path(&temporary)).unwrap();
+    assert_eq!(
+        suppression.save_or_adopt_until(1, Some(Instant::now()), sys::write_number),
+        Err((SaveError::Undone(Errno::ETIMEDOUT), None))
+    );
+    assert_eq!(sys::read_file(&test.record).unwrap(), before);
+    std::fs::write(
+        std_path(&test.record),
+        [before.as_slice(), b"broken"].concat(),
+    )
+    .unwrap();
+    assert_eq!(
+        suppression.save_or_adopt_until(1, None, sys::write_number),
+        Err((SaveError::Undone(Errno::EINVAL), None))
+    );
+    assert_eq!(test.settings(), settings([Some("1"), Some("0"), Some("0")]));
+    std::fs::write(std_path(&test.record), &before).unwrap();
+    suppression
+        .release_if_owner(restore.owner, None, sys::write_number)
+        .unwrap();
+    assert_eq!(
+        test.settings(),
+        settings([Some("0"), Some("60"), Some("120")])
+    );
+}
+
+#[test]
+fn running_and_stall_timeout_race_model_preserves_the_successor() {
+    for timeout in [false, true] {
+        let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+        let detectors = test.detectors();
+        let suppression = test.suppression(&detectors);
+        let restore = suppression.restored();
+        let (entered, entry) = mpsc::channel();
+        let (proceed, release) = mpsc::channel();
+        thread::scope(|scope| {
+            let suppression = &suppression;
+            let old = scope.spawn(move || {
+                assert!(matches!(
+                    suppression.lock_if_owner(restore.owner, false, None),
+                    Ok(OwnerResult::Current(_))
+                ));
+                entered.send(()).unwrap();
+                release.recv().unwrap();
+                let result = suppression
+                    .release_if_owner(restore.owner, None, |_, _| {
+                        panic!(
+                            "{} released a new capture",
+                            if timeout { "timeout" } else { "worker" }
+                        )
+                    })
+                    .unwrap();
+                let checks = suppression
+                    .lock_if_owner(restore.owner, true, None)
+                    .unwrap();
+                (result, matches!(checks, OwnerResult::Superseded))
+            });
+            entry.recv().unwrap();
+            let token = suppression.prepare(1);
+            proceed.send(()).unwrap();
+            assert_eq!(old.join().unwrap(), (OwnerResult::Superseded, true));
+            let OwnerResult::Current(Some(rollback)) = suppression.rollback(token, None).unwrap()
+            else {
+                panic!("rollback lost its obligation");
+            };
+            assert_ne!(rollback.owner, restore.owner);
+            suppression
+                .release_if_owner(rollback.owner, None, sys::write_number)
+                .unwrap();
+        });
+        assert_eq!(
+            test.settings(),
+            settings([Some("0"), Some("1"), Some("120")])
+        );
+    }
+}
+
+#[test]
+fn a_partial_release_cannot_be_adopted_and_retains_its_original_settings_for_retry() {
+    let test = TestDetectors::new([Some("0"), Some("60"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let restore = suppression.restored();
+    let mut writes = 0;
+    assert_eq!(
+        suppression.release_if_owner(restore.owner, None, |path, value| {
+            writes += 1;
+            sys::write_number(path, value)?;
+            if writes == 2 { Err(Errno::EIO) } else { Ok(()) }
+        }),
+        Err(Errno::EIO)
+    );
+    assert_eq!(
+        suppression.save_or_adopt_until(1, None, |_, _| panic!("adopted a partial release")),
+        Err((SaveError::Unusable(Errno::EIO), None))
+    );
+    suppression
+        .release_if_owner(restore.owner, None, sys::write_number)
+        .unwrap();
+    assert_eq!(
+        test.settings(),
+        settings([Some("0"), Some("60"), Some("120")])
+    );
+}
+
+#[test]
+fn preparation_tokens_are_strict_and_sequence_overflow_preserves_the_restore() {
+    let token = PreparationToken::adopted_fixture();
+    assert_eq!(
+        PreparationToken::parse(token.to_string().as_bytes()),
+        Some(token)
+    );
+    for text in [
+        "1:03:capture;1:2:running/none/37",
+        "1:3:capture;2:2:restore/none/37",
+        "1:3:capture;1:3:running/none/37",
+        "1:3:capture;1:2:running/none/-1",
+        "1:3:capture;1:2:running/none/37;extra",
+        "1:3:capture;1:2:capture/none/37",
+        "1:4294967296:capture;-",
+    ] {
+        assert_eq!(PreparationToken::parse(text.as_bytes()), None, "{text}");
+    }
+    let test = TestDetectors::new([Some("0"), Some("60"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let restore = suppression.restored();
+    let before = sys::read_file(&test.record).unwrap();
+    sys::write_file(
+        &test.lock,
+        format!("{:020}\n{:020}\n", u32::MAX, 0).as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        suppression.save_or_adopt_until(1, None, sys::write_number),
+        Err((SaveError::Undone(Errno::EOVERFLOW), None))
+    );
+    assert_eq!(sys::read_file(&test.record).unwrap(), before);
+    suppression
+        .release_if_owner(restore.owner, None, sys::write_number)
+        .unwrap();
     assert_eq!(
         test.settings(),
         settings([Some("0"), Some("60"), Some("120")])

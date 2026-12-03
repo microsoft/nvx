@@ -16,7 +16,8 @@ struct CaptureSystem {
     /// The calling namespace's mount table.
     table: Vec<u8>,
     /// The next preparation's result and suppression ownership.
-    preparation: Option<Result<(), (PreCaptureError, bool)>>,
+    preparation: Option<crate::guest::time::PreparationResult>,
+    token: PreparationToken,
     /// The next generation read.
     generation: Option<Result<GenerationId, TimeError>>,
     /// The next request's outcome.
@@ -42,7 +43,8 @@ impl CaptureSystem {
             deadline: Some(deadline),
             original_deadline: deadline,
             table: b"1 1 0:2 / / rw - rootfs rootfs rw\n".to_vec(),
-            preparation: Some(Ok(())),
+            preparation: Some(Ok(PreparationToken::fixture())),
+            token: PreparationToken::fixture(),
             generation: Some(Ok(GenerationId::from_bytes([7; GenerationId::LENGTH]))),
             outcome: Some(Ok(CaptureOutcome::Continued)),
             preflight_error: None,
@@ -70,16 +72,21 @@ impl System for CaptureSystem {
         panic!("this fixture has no block-backed mounts");
     }
 
-    fn pre_capture_until(&mut self, deadline: Instant) -> Result<(), (PreCaptureError, bool)> {
+    fn pre_capture_until(&mut self, deadline: Instant) -> crate::guest::time::PreparationResult {
         assert_eq!(self.deadline, Some(deadline));
         self.calls.push("prepare");
         self.preparation.take().expect("preparation runs once")
     }
 
-    fn cancel_capture(&mut self) -> Result<(), Vec<u8>> {
+    fn cancel_capture(&mut self, token: PreparationToken) -> Result<(), Vec<u8>> {
+        assert_eq!(token, self.token);
         self.calls.push("release");
-        sys::FileLock::check_deadline(self.deadline)
-            .map_err(|error| error.desc().as_bytes().to_vec())?;
+        if token.superseded.is_some() {
+            self.calls.push("superseded-step7");
+        } else {
+            sys::FileLock::check_deadline(self.deadline)
+                .map_err(|error| error.desc().as_bytes().to_vec())?;
+        }
         if self.release_fails {
             Err(b"detector restore failed".to_vec())
         } else {
@@ -112,6 +119,7 @@ impl System for CaptureSystem {
                 self.policy,
                 GenerationId::from_bytes([7; GenerationId::LENGTH]),
             )
+            .prepared(self.token)
         );
         self.calls.push("request");
         if self.expire_request {
@@ -269,6 +277,33 @@ fn a_pre_request_failure_resumes_only_after_its_detector_restoration_succeeds() 
 }
 
 #[test]
+fn an_in_process_takeover_rollback_finishes_before_reporting_and_fails_closed() {
+    for failed in [false, true] {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut system = CaptureSystem::new(deadline);
+        system.token = PreparationToken::adopted_fixture();
+        system.preparation = Some(Ok(system.token));
+        system.release_fails = failed;
+        let result = capture_with(&mut system, &capture_devices(), deadline);
+        assert_eq!(
+            &system.calls[system.calls.len() - 2..],
+            ["release", "superseded-step7"]
+        );
+        if failed {
+            assert!(matches!(
+                result,
+                Err(CaptureFailure {
+                    disposition: Disposition::MustEnd { .. },
+                    ..
+                })
+            ));
+        } else {
+            assert_eq!(result.unwrap(), Captured::Continued);
+        }
+    }
+}
+
+#[test]
 fn a_failed_time_preparation_names_its_stage_and_restores_the_detectors_that_it_holds() {
     // Each failure, its stage, the error number of its cause, and whether the time ABI holds the
     // detectors' suppression.
@@ -309,7 +344,7 @@ fn a_failed_time_preparation_names_its_stage_and_restores_the_detectors_that_it_
         let pending = matches!(error, PreCaptureError::Pending);
         let deadline = Instant::now() + Duration::from_secs(1);
         let mut system = CaptureSystem::new(deadline);
-        system.preparation = Some(Err((error, held)));
+        system.preparation = Some(Err((error, held.then(PreparationToken::fixture))));
         let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
         assert_eq!(failure.stage, stage, "{case}");
         match (&failure.cause, errno) {
@@ -389,7 +424,7 @@ fn strict_time_status_is_retained_when_detector_rollback_also_fails() {
         let mut system = CaptureSystem::new(deadline);
         system.preparation = Some(Err((
             PreCaptureError::CaptureChecks(TimeError::Violation(violation)),
-            true,
+            Some(PreparationToken::fixture()),
         )));
         system.release_fails = true;
         let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
@@ -412,11 +447,8 @@ fn port_release_is_fatal_and_keeps_its_cause_at_each_time_stage_despite_rollback
         match stage {
             CaptureStage::CaptureChecks => {
                 system.preparation = Some(Err((
-                    PreCaptureError::PortRelease {
-                        error: port(),
-                        suppressed: true,
-                    },
-                    true,
+                    PreCaptureError::PortRelease(port()),
+                    Some(PreparationToken::fixture()),
                 )));
             }
             CaptureStage::GenerationId => system.generation = Some(Err(port())),
@@ -488,7 +520,7 @@ fn a_fresh_restore_refuses_even_an_otherwise_empty_network_policy() {
 fn a_pending_capture_is_not_released_and_an_unseeded_restore_must_end() {
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut system = CaptureSystem::new(deadline);
-    system.preparation = Some(Err((PreCaptureError::Pending, false)));
+    system.preparation = Some(Err((PreCaptureError::Pending, None)));
     let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
     assert!(matches!(failure.cause, CaptureCause::Pending));
     assert_eq!(failure.disposition, Disposition::Resumed);

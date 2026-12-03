@@ -32,6 +32,7 @@ PACKET_ACK_REQUIRED=4
 container_frozen=false
 scratch_frozen=false
 stall_detectors_suppressed=false
+preparation_owner=
 post_restore_pending=false
 restore_new_cpus=none
 mkdir -p "$runtime"
@@ -55,6 +56,11 @@ cleanup() {
         /sbin/nvx-exit 1 2>/dev/null || true
         exit 1
     fi
+    if [ "$stall_detectors_suppressed" = true ]; then
+        /sbin/nvx-time cancel-capture --owner "$preparation_owner" ||
+            fail_closed "failed to complete time repair before rollback"
+        stall_detectors_suppressed=false
+    fi
     if [ "$scratch_frozen" = true ]; then
         fsfreeze -u "$scratch_mount" >/dev/null 2>&1 ||
             fail_closed "failed to thaw the scratch filesystem"
@@ -64,11 +70,6 @@ cleanup() {
         echo 0 >"$container_cgroup/cgroup.freeze" 2>/dev/null ||
             fail_closed "failed to thaw the workload cgroup"
         container_frozen=false
-    fi
-    if [ "$stall_detectors_suppressed" = true ]; then
-        /sbin/nvx-time cancel-capture ||
-            fail_closed "failed to restore the stall detectors"
-        stall_detectors_suppressed=false
     fi
     exit "$status"
 }
@@ -639,7 +640,7 @@ fi
 # capture checks and the stall-detector suppression. They never wait, though
 # nvx-time first lets pending boot checks finish: they start the daemon that
 # the capture checks require.
-/sbin/nvx-time pre-capture || exit 1
+preparation_owner=$(/sbin/nvx-time pre-capture --owner-output) || exit 1
 stall_detectors_suppressed=true
 
 freeze_workload=false
@@ -690,8 +691,8 @@ fi
 write_back_host_shares || exit 1
 
 # A successful capture terminates the source before nvx-time's request
-# returns. On a rejected capture, the trap thaws every guest-owned barrier
-# and then restores the stall detectors.
+# returns. On rollback, the trap completes any superseded time repair before
+# thawing guest-owned barriers or reporting usability.
 if [ "$scratch_policy" = fresh ]; then
     capture_request=0
 else
@@ -704,6 +705,7 @@ finish_option=
 [ "$snapshot_tier" = legacy ] && finish_option=--finish
 capture_metadata=$(
     /sbin/nvx-time capture "$capture_request" "$generation_id" "$entropy" \
+        --owner "$preparation_owner" \
         ${finish_option:+"$finish_option"}
 ) || fail_closed "failed to request snapshot capture"
 # The metadata is a list of integers and one hexadecimal ID.

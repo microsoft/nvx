@@ -339,6 +339,11 @@ records it there, and a reviewer checks that the hook cannot move. A change
 that removes one runs `--tighten`, which lowers the seams to the hooks that
 the files hold; it never raises an entry or adds one.
 
+The release-binary time-daemon seams, `test_mode::snapshot_barrier` and
+`test_mode::record_preparation`, also count at each qualified call site.
+They are armed only through `nvx-time test`, never ordinary boot tokens;
+their entries are reviewed just like compile-time hooks.
+
 Python unit tests are the `test_*.py` modules of `scripts/`,
 `.github/specula/tests/`, and `.github/skills/*/scripts/`, and the end-to-end
 scenario drivers are the `*_tests.py` modules of `scripts/nvx_tools/`, whose

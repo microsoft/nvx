@@ -146,11 +146,11 @@ impl System for FakeSystem {
             .ok_or_else(|| Errno::ENOENT.into())
     }
 
-    fn pre_capture_until(&mut self, _deadline: Instant) -> Result<(), (PreCaptureError, bool)> {
+    fn pre_capture_until(&mut self, _deadline: Instant) -> PreparationResult {
         unreachable!("the mount checks prepare no capture")
     }
 
-    fn cancel_capture(&mut self) -> Result<(), Vec<u8>> {
+    fn cancel_capture(&mut self, _token: PreparationToken) -> Result<(), Vec<u8>> {
         unreachable!("the mount checks restore no stall detectors")
     }
 

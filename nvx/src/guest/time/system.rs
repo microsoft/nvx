@@ -23,6 +23,12 @@ use crate::guest::sys::{
 };
 use crate::protocol::status;
 
+mod ownership;
+pub(crate) use ownership::{
+    OwnerResult, Preparation, PreparationToken, RestoreObligation, SUPPRESSION, Suppression,
+    SuppressionOwner, SuppressionPhase,
+};
+
 /// Statuses with which a fatal time-ABI failure stops the VM through the control port, which
 /// `nvx::protocol::status` publishes for the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,6 +301,8 @@ pub(crate) struct Runtime<'a> {
     report_lock: Mutex<()>,
     /// One absolute pre-request deadline, absent for legacy calls and capture requests.
     pub(crate) deadline: Option<Instant>,
+    /// A deferred worker's release epoch, fencing its diagnostics and persisted results too.
+    restore_owner: Option<(&'a Suppression<'a>, SuppressionOwner)>,
 }
 
 impl<'a> Runtime<'a> {
@@ -311,6 +319,7 @@ impl<'a> Runtime<'a> {
             async_output: AtomicBool::new(false),
             report_lock: Mutex::new(()),
             deadline: None,
+            restore_owner: None,
         }
     }
 
@@ -321,6 +330,52 @@ impl<'a> Runtime<'a> {
     pub(crate) fn strict(mut self) -> Self {
         self.strict = !self.report_only;
         self
+    }
+
+    /// Fences a worker's diagnostics and check-result commits with its suppression epoch.
+    pub(crate) fn with_restore_owner(
+        mut self,
+        suppression: &'a Suppression<'a>,
+        owner: SuppressionOwner,
+    ) -> Self {
+        self.restore_owner = Some((suppression, owner));
+        self
+    }
+
+    /// Holds the epoch lock through a result write, or rejects a superseded worker.
+    pub(crate) fn guard_restore(&self) -> Result<OwnerResult<Option<FileLock>>, Errno> {
+        match self.restore_owner {
+            None => Ok(OwnerResult::Current(None)),
+            Some((suppression, owner)) => suppression
+                .lock_if_owner(owner, true, self.deadline)
+                .map(|result| match result {
+                    OwnerResult::Current(lock) => OwnerResult::Current(Some(lock)),
+                    OwnerResult::Superseded => OwnerResult::Superseded,
+                }),
+        }
+    }
+
+    /// Suppresses stale diagnostics, but fails closed when the owner cannot be validated.
+    fn report_owner(&self) -> Option<Option<FileLock>> {
+        match self.guard_restore() {
+            Ok(OwnerResult::Current(lock)) => Some(lock),
+            Ok(OwnerResult::Superseded) => None,
+            Err(error) => {
+                let detail = describe(b"cannot validate the restore worker's owner: ", error);
+                self.emit_event(
+                    ViolationCode::RepairSuppression,
+                    EventSource::Repair,
+                    Phase::Restore,
+                    &detail,
+                );
+                self.stop(
+                    PowerOffStatus::Repair,
+                    ViolationCode::RepairSuppression,
+                    &detail,
+                );
+                None
+            }
+        }
     }
 
     /// Returns whether conformance failures are report-only.
@@ -513,6 +568,9 @@ impl<'a> Runtime<'a> {
 
     /// Reports a conformance failure, and powers off unless report-only or strict.
     pub(crate) fn conformance_failure(&self, code: ViolationCode, phase: Phase, detail: &[u8]) {
+        let Some(_owner) = self.report_owner() else {
+            return;
+        };
         match self.lock_reports() {
             Ok(_guard) => {
                 self.emit_event_unlocked(code, EventSource::Conformance, phase, detail);
@@ -532,6 +590,9 @@ impl<'a> Runtime<'a> {
         phase: Phase,
         detail: &[u8],
     ) {
+        let Some(_owner) = self.report_owner() else {
+            return;
+        };
         self.emit_event(code, source, phase, detail);
         self.stop(status, code, detail);
     }
@@ -611,7 +672,21 @@ pub(crate) fn make_runtime_directories() {
 /// Durably writes `text` to `temporary`, and atomically renames it to `path`. A failure after
 /// the file was created removes it.
 pub(crate) fn replace_file(path: &CStr, temporary: &CStr, text: &[u8]) -> Result<(), Errno> {
-    let file = CreatedFile::create(temporary, false, PUBLIC_FILE_MODE)?;
+    replace_file_mode(path, temporary, text, PUBLIC_FILE_MODE)
+}
+
+/// Atomically replaces a daemon-private record with mode `0600`.
+pub(crate) fn replace_private_file(
+    path: &CStr,
+    temporary: &CStr,
+    text: &[u8],
+) -> Result<(), Errno> {
+    replace_file_mode(path, temporary, text, PRIVATE_FILE_MODE)
+}
+
+/// Writes and syncs a complete replacement with its intended privacy before renaming.
+fn replace_file_mode(path: &CStr, temporary: &CStr, text: &[u8], mode: Mode) -> Result<(), Errno> {
+    let file = CreatedFile::create(temporary, false, mode)?;
     file.write_all(text)?;
     file.sync()?;
     file.rename(path)
@@ -672,13 +747,6 @@ pub(crate) fn rates_load() -> Result<(u64, u64), Errno> {
     }
 }
 
-/// Saves suppression with explicitly bounded runtime-lock and detector operations.
-pub(crate) fn suppression_save_until(deadline: Option<Instant>) -> Result<(), SaveError> {
-    FileLock::check_deadline(deadline).map_err(SaveError::Undone)?;
-    make_runtime_directories();
-    SUPPRESSION.save_until(deadline, sys::write_number)
-}
-
 /// Why a save of the stall detectors' settings failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SaveError {
@@ -687,140 +755,16 @@ pub(crate) enum SaveError {
     /// capture, is `EEXIST`, and stays that capture's.
     Undone(Errno),
     /// The save failed to suppress a detector with this error, then to undo every change, so it
-    /// kept its record, from which [`suppression_restore`] restores the settings.
+    /// kept its record and preparation owner for checked rollback.
     Kept(Errno),
+    /// An earlier release started but failed. Its record remains recoverable, but adopting it
+    /// could inherit partially restored detectors and must fail closed instead.
+    Unusable(Errno),
 }
 
 /// Formats a diagnostic: `prefix`, then the description of `error`.
-fn describe(prefix: &[u8], error: Errno) -> Vec<u8> {
+pub(crate) fn describe(prefix: &[u8], error: Errno) -> Vec<u8> {
     [prefix, error.desc().as_bytes()].concat()
-}
-
-/// Restores the stall detectors' settings from the suppression record, and removes the record;
-/// see [`Suppression::restore_until`]. A missing record succeeds when `missing_ok`.
-pub(crate) fn suppression_restore(missing_ok: bool) -> Result<(), Vec<u8>> {
-    suppression_restore_until(missing_ok, None)
-}
-
-/// Restores suppression by an explicit deadline, absent after a capture request.
-pub(crate) fn suppression_restore_until(
-    missing_ok: bool,
-    deadline: Option<Instant>,
-) -> Result<(), Vec<u8>> {
-    FileLock::check_deadline(deadline).map_err(|error| describe(b"restore detectors: ", error))?;
-    make_runtime_directories();
-    SUPPRESSION.restore_until(missing_ok, deadline)
-}
-
-/// The suppression of the stall detectors for a capture: the detectors, the record of their
-/// saved settings, which exists while a capture is pending, and the lock that serializes the
-/// record's saves and restores, so that each restores only the settings that a save recorded.
-struct Suppression<'a> {
-    /// The detectors, of which only the first must exist, and the value that suppresses each.
-    detectors: &'a [(&'a CStr, i64)],
-    /// The record of the detectors' saved settings.
-    record: &'a CStr,
-    /// The lock that serializes the saves and restores of the record.
-    lock: &'a CStr,
-}
-
-/// The guest's suppression of its stall detectors.
-const SUPPRESSION: Suppression<'static> = Suppression {
-    detectors: &SUPPRESSED_DETECTORS,
-    record: SUPPRESSION_PATH,
-    lock: SUPPRESSION_LOCK_PATH,
-};
-
-impl Suppression<'_> {
-    /// Saves with one deadline shared by locking, reads, writes and any rollback.
-    fn save_until(
-        &self,
-        deadline: Option<Instant>,
-        mut write: impl FnMut(&CStr, i64) -> Result<(), Errno>,
-    ) -> Result<(), SaveError> {
-        let _lock =
-            FileLock::acquire(self.lock, PRIVATE_FILE_MODE, deadline).map_err(SaveError::Undone)?;
-        let mut saved = Vec::new();
-        for (index, &(path, suppressed)) in self.detectors.iter().enumerate() {
-            FileLock::check_deadline(deadline).map_err(SaveError::Undone)?;
-            if let Err(error) = sys::check_exists(path) {
-                if index == 0 {
-                    return Err(SaveError::Undone(error));
-                }
-                continue;
-            }
-            let value = sys::read_number::<i64>(path).map_err(SaveError::Undone)?;
-            saved.push((path, value, suppressed));
-        }
-        let mut text = Vec::new();
-        for (path, value, _) in &saved {
-            text.extend_from_slice(path.to_bytes());
-            text.extend_from_slice(format!("={value}\n").as_bytes());
-        }
-        FileLock::check_deadline(deadline).map_err(SaveError::Undone)?;
-        let record =
-            CreatedFile::create(self.record, true, PRIVATE_FILE_MODE).map_err(SaveError::Undone)?;
-        record.write_all(&text).map_err(SaveError::Undone)?;
-        // As in the C program, a record that fails to close stays, and the suppression goes on.
-        let _ = record.keep();
-        for (written, &(path, _, suppressed)) in saved.iter().enumerate() {
-            if let Err(error) =
-                FileLock::check_deadline(deadline).and_then(|()| write(path, suppressed))
-            {
-                // The record stays unless every earlier write is undone, so that a restore can
-                // still restore the settings.
-                let mut undone = true;
-                for &(path, value, _) in &saved[..written] {
-                    undone &= FileLock::check_deadline(deadline)
-                        .and_then(|()| write(path, value))
-                        .is_ok();
-                }
-                if undone
-                    && FileLock::check_deadline(deadline)
-                        .and_then(|()| sys::unlink(self.record))
-                        .is_ok()
-                {
-                    return Err(SaveError::Undone(error));
-                }
-                return Err(SaveError::Kept(error));
-            }
-        }
-        Ok(())
-    }
-
-    /// Restores under the same explicit deadline as the failed preparation.
-    fn restore_until(&self, missing_ok: bool, deadline: Option<Instant>) -> Result<(), Vec<u8>> {
-        let expired = |error| describe(b"restore detectors: ", error);
-        let _lock = FileLock::acquire(self.lock, PRIVATE_FILE_MODE, deadline)
-            .map_err(|error| describe(b"lock /run/nvx/time-suppression.lock: ", error))?;
-        let text = match sys::read_file(self.record) {
-            Ok(text) => text,
-            Err(Errno::ENOENT) if missing_ok => return Ok(()),
-            Err(error) => return Err(describe(b"read /run/nvx/time-suppression: ", error)),
-        };
-        for line in text
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-        {
-            FileLock::check_deadline(deadline).map_err(expired)?;
-            let Some(equal) = line.iter().position(|byte| *byte == b'=') else {
-                break;
-            };
-            let Ok(path) = CString::new(&line[..equal]) else {
-                break;
-            };
-            if let Err(error) = sys::write_file(&path, &line[equal + 1..]) {
-                let quoted = &line[..equal.min(QUOTED_PATH_LIMIT)];
-                return Err(describe(
-                    &[b"restore ".as_slice(), quoted, b": "].concat(),
-                    error,
-                ));
-            }
-        }
-        FileLock::check_deadline(deadline).map_err(expired)?;
-        sys::unlink(self.record)
-            .map_err(|error| describe(b"remove /run/nvx/time-suppression: ", error))
-    }
 }
 
 /// Reads a byte buffer using one scalar four-byte port access per chunk.

@@ -37,6 +37,9 @@ use crate::guest::sys::{
 };
 use crate::hex::{hex, parse_hex};
 
+mod suppression;
+pub(crate) use suppression::{BarrierPoint, record_preparation, snapshot_barrier};
+
 /// How long after its start the `promote` hook's first promoter promotes the threads.
 const PROMOTION_DELAY_NS: i64 = 50 * NSEC_PER_MSEC;
 /// How long after its start the `promote` hook's second promoter would promote the threads,
@@ -74,6 +77,8 @@ pub(super) fn run(arguments: &[&[u8]], out: &mut dyn Write) -> Result<(), Comman
         b"state" => test_state(arguments, out),
         b"status" => test_status(arguments, out),
         b"restore-record" => test_restore_record(arguments, out),
+        b"suppression-barrier" => suppression::command(arguments, out),
+        b"suppression-state" if arguments.is_empty() => suppression::state(out),
         b"deferred-restore-cpu" => test_deferred_restore_cpu(arguments, out),
         b"deferral" if arguments.is_empty() => {
             let _ = writeln!(
@@ -549,7 +554,7 @@ fn test_status(arguments: &[&[u8]], out: &mut dyn Write) -> Result<(), CommandEr
 /// Parses and prints one private restore record, with its CPUs one by one.
 fn test_restore_record(arguments: &[&[u8]], out: &mut dyn Write) -> Result<(), CommandError> {
     let [path] = exactly(arguments)?;
-    let Some((generation, cpus)) = decoders::parse_restore_record(&read_fixture(path)?) else {
+    let Some((owner, cpus)) = decoders::parse_restore_record(&read_fixture(path)?) else {
         let _ = writeln!(out, "error");
         return Ok(());
     };
@@ -563,7 +568,8 @@ fn test_restore_record(arguments: &[&[u8]], out: &mut dyn Write) -> Result<(), C
     };
     let _ = writeln!(
         out,
-        "generation={generation} new_cpus={listed} count={}",
+        "generation={} owner={owner} new_cpus={listed} count={}",
+        owner.time_generation,
         cpus.len()
     );
     Ok(())

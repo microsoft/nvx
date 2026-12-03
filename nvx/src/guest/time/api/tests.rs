@@ -14,6 +14,241 @@ use crate::guest::time::system::PORTB_TIME_WINDOW;
 use crate::guest::time::system::tests::{FakeOps, sample_input, sample_tsc};
 use crate::protocol::status;
 
+struct PreparationProbe {
+    calls: Vec<&'static str>,
+    fail_capture: bool,
+}
+
+impl PreparationChecks for PreparationProbe {
+    fn load(&mut self) -> Result<Checks, Errno> {
+        self.calls.push("load");
+        Ok(Checks::empty(Phase::Capture))
+    }
+
+    fn takeover(&mut self, runtime: &Runtime<'_>, checks: &mut Checks) -> bool {
+        self.calls.push("msr");
+        checks::run_takeover_msr_check(runtime, checks)
+    }
+
+    fn capture(&mut self, _: &Runtime<'_>, _: &mut Checks) -> Result<(), Errno> {
+        self.calls.push("capture");
+        if self.fail_capture {
+            Err(Errno::ETIMEDOUT)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn record(&mut self, _: &Runtime<'_>, checks: &Checks, _: i64, _: i64) -> Result<(), Errno> {
+        assert_eq!(
+            checks.phase,
+            Phase::Capture,
+            "takeover must not complete the old restore suite"
+        );
+        self.calls.push("record");
+        Ok(())
+    }
+}
+
+fn preparation_state() -> TimeState {
+    let mut state = TimeState::default();
+    state.generation = 1;
+    state.tsc_hz = FakeOps::TSC_HZ;
+    state.lapic_hz = 1_000_000_000;
+    state
+}
+
+#[test]
+fn takeover_runs_only_msr_plus_existing_capture_checks() {
+    use crate::guest::time::system::tests::TestDetectors;
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let restore = suppression.restored();
+    let ops = FakeOps::new([]);
+    let runtime = Runtime::new(&ops, false).strict();
+    let mut probe = PreparationProbe {
+        calls: Vec::new(),
+        fail_capture: false,
+    };
+    let token = prepare_with(&runtime, &preparation_state(), &suppression, &mut probe).unwrap();
+    assert_eq!(probe.calls, ["load", "msr", "capture", "record"]);
+    assert_eq!(token.superseded, Some(restore));
+    // The fake implements only the TSC-frequency MSR; full MSR or processor checks would fail.
+    assert!(ops.console.lock().unwrap().is_empty());
+    assert_eq!(
+        test.settings(),
+        [Some("1".into()), Some("0".into()), Some("0".into())]
+    );
+}
+
+#[test]
+fn takeover_failure_keeps_rollback_obligation() {
+    use crate::guest::time::system::tests::TestDetectors;
+    for msr_failure in [true, false] {
+        let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+        let detectors = test.detectors();
+        let suppression = test.suppression(&detectors);
+        let old = suppression.restored();
+        let mut ops = FakeOps::new([]);
+        if msr_failure {
+            ops.tsc_hz = Err(Errno::EIO);
+        }
+        let runtime = Runtime::new(&ops, false).strict();
+        let mut probe = PreparationProbe {
+            calls: Vec::new(),
+            fail_capture: !msr_failure,
+        };
+        let (_, token) =
+            prepare_with(&runtime, &preparation_state(), &suppression, &mut probe).unwrap_err();
+        let token = token.expect("failure lost the rollback obligation");
+        assert_eq!(token.superseded, Some(old));
+        assert_eq!(
+            suppression.release_if_owner(old.owner, None, |_, _| panic!("old worker released")),
+            Ok(OwnerResult::Superseded)
+        );
+        let OwnerResult::Current(Some(work)) = suppression.rollback(token, None).unwrap() else {
+            panic!("no rollback");
+        };
+        assert_eq!(work.new_cpus, old.new_cpus);
+        assert_ne!(work.owner, old.owner);
+        suppression
+            .release_if_owner(work.owner, None, sys::write_number)
+            .unwrap();
+        assert_eq!(
+            test.settings(),
+            [Some("0".into()), Some("1".into()), Some("120".into())]
+        );
+    }
+}
+
+#[test]
+fn ordinary_duplicate_capture_still_reports_pending() {
+    use crate::guest::time::system::tests::TestDetectors;
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let token = suppression.prepare(1);
+    let ops = FakeOps::new([]);
+    let mut probe = PreparationProbe {
+        calls: Vec::new(),
+        fail_capture: false,
+    };
+    let failure = prepare_with(
+        &Runtime::new(&ops, false).strict(),
+        &preparation_state(),
+        &suppression,
+        &mut probe,
+    );
+    assert!(matches!(failure, Err((PreCaptureError::Pending, None))));
+    assert!(probe.calls.is_empty());
+    assert!(matches!(
+        suppression.lock_if_owner(token.owner, false, None),
+        Ok(OwnerResult::Current(_))
+    ));
+}
+
+#[test]
+fn successful_takeover_does_not_wait_for_rcu_or_deferral() {
+    use crate::guest::time::system::tests::TestDetectors;
+    use std::sync::mpsc;
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let old = suppression.restored();
+    let (entered, entry) = mpsc::channel();
+    let (complete, wait) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let suppression = &suppression;
+        let stalled = scope.spawn(move || {
+            entered.send(()).unwrap();
+            wait.recv().unwrap();
+            suppression.release_if_owner(old.owner, None, |_, _| panic!("old release"))
+        });
+        entry.recv().unwrap();
+        let ops = FakeOps::new([]);
+        let mut probe = PreparationProbe {
+            calls: Vec::new(),
+            fail_capture: false,
+        };
+        let token = prepare_with(
+            &Runtime::new(&ops, false).strict(),
+            &preparation_state(),
+            suppression,
+            &mut probe,
+        )
+        .unwrap();
+        assert_eq!(token.superseded, Some(old));
+        assert_eq!(probe.calls, ["load", "msr", "capture", "record"]);
+        complete.send(()).unwrap();
+        assert_eq!(stalled.join().unwrap(), Ok(OwnerResult::Superseded));
+    });
+}
+
+#[test]
+fn a_partial_release_refuses_takeover_with_a_fail_closed_disposition() {
+    use crate::guest::time::system::tests::TestDetectors;
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let old = suppression.restored();
+    assert_eq!(
+        suppression.release_if_owner(old.owner, None, |_, _| Err(Errno::EIO)),
+        Err(Errno::EIO)
+    );
+    let ops = FakeOps::new([]);
+    let runtime = Runtime::new(&ops, false).strict();
+    let mut probe = PreparationProbe {
+        calls: Vec::new(),
+        fail_capture: false,
+    };
+    let (error, token) =
+        prepare_with(&runtime, &preparation_state(), &suppression, &mut probe).unwrap_err();
+    assert_eq!(token, None);
+    assert!(matches!(error,
+        PreCaptureError::CaptureChecks(TimeError::Violation(violation))
+        if violation.status() == status::TIME_REPAIR));
+    assert!(probe.calls.is_empty());
+    assert_eq!(ops.power.load(Ordering::Relaxed), 0);
+    suppression
+        .release_if_owner(old.owner, None, sys::write_number)
+        .unwrap();
+}
+
+#[test]
+fn report_only_capture_check_failure_keeps_the_takeover_rollback_token() {
+    use crate::guest::time::system::tests::TestDetectors;
+    struct FailedChecks;
+    impl PreparationChecks for FailedChecks {
+        fn load(&mut self) -> Result<Checks, Errno> {
+            Ok(Checks::empty(Phase::Capture))
+        }
+        fn takeover(&mut self, _: &Runtime<'_>, _: &mut Checks) -> bool {
+            true
+        }
+        fn capture(&mut self, runtime: &Runtime<'_>, checks: &mut Checks) -> Result<(), Errno> {
+            checks.fail(runtime, CheckId::C7, "forced capture failure");
+            Ok(())
+        }
+        fn record(&mut self, _: &Runtime<'_>, _: &Checks, _: i64, _: i64) -> Result<(), Errno> {
+            panic!("a failed takeover must not be recorded as complete")
+        }
+    }
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let old = suppression.restored();
+    let ops = FakeOps::new([]);
+    let (_, token) = prepare_with(
+        &Runtime::new(&ops, true),
+        &preparation_state(),
+        &suppression,
+        &mut FailedChecks,
+    )
+    .unwrap_err();
+    assert_eq!(token.unwrap().superseded, Some(old));
+}
+
 impl Restore {
     /// Returns an unfinished restore to the new VM generation ID `generation_id`, with nothing to
     /// activate, as a test's fake capture returns one.
@@ -182,7 +417,7 @@ fn an_expired_preparation_deadline_does_not_wait_for_boot_checks() {
         error,
         PreCaptureError::BootChecks(TimeError::Deadline)
     ));
-    assert!(!suppressed);
+    assert!(suppressed.is_none());
     assert_eq!(sys::check_released(), Ok(()));
 }
 
@@ -301,50 +536,53 @@ fn a_failed_revocation_fails_the_call_and_every_later_one_until_a_revocation_suc
 fn a_preparation_that_may_leave_port_permission_fails_with_its_suppression() {
     let revoke = Err(PortError::Revoke(Errno::ENOMEM));
     // A preparation that suppressed the detectors holds their suppression.
-    let error = released_preparation(Ok(()), revoke, None).unwrap_err();
+    let (error, token) =
+        released_preparation(Ok(PreparationToken::fixture()), revoke, None).unwrap_err();
+    assert_eq!(token, Some(PreparationToken::fixture()));
     assert!(
         matches!(
             &error,
-            PreCaptureError::PortRelease {
-                error: TimeError::PortRelease(source),
-                suppressed: true,
-            } if has_errno(source, Errno::ENOMEM)
+            PreCaptureError::PortRelease(TimeError::PortRelease(source))
+                if has_errno(source, Errno::ENOMEM)
         ),
         "{error:?}"
     );
-    assert!(error.holds_suppression());
     // One that kept the record of the settings that it could not restore holds it too.
-    let kept = Err(PreCaptureError::Unrestored(Errno::EIO));
-    let error = released_preparation(kept, revoke, None).unwrap_err();
-    assert!(error.holds_suppression(), "{error:?}");
+    let kept = Err((
+        PreCaptureError::Unrestored(Errno::EIO),
+        Some(PreparationToken::fixture()),
+    ));
+    let (error, token) = released_preparation(kept, revoke, None).unwrap_err();
+    assert_eq!(token, Some(PreparationToken::fixture()));
+    assert!(
+        matches!(error, PreCaptureError::PortRelease(_)),
+        "{error:?}"
+    );
     // One that left the settings as they were holds nothing.
     for failed in [
         PreCaptureError::Pending,
         PreCaptureError::Suppression(Errno::EIO),
     ] {
-        let error = released_preparation(Err(failed), revoke, None).unwrap_err();
+        let (error, token) = released_preparation(Err((failed, None)), revoke, None).unwrap_err();
+        assert_eq!(token, None);
         assert!(
-            matches!(
-                error,
-                PreCaptureError::PortRelease {
-                    suppressed: false,
-                    ..
-                }
-            ),
+            matches!(error, PreCaptureError::PortRelease(_)),
             "{error:?}"
         );
-        assert!(!error.holds_suppression());
     }
     // Without port permission, the preparation's result stands.
-    released_preparation(Ok(()), Ok(()), None).unwrap();
-    let error = released_preparation(Err(PreCaptureError::Pending), Ok(()), None).unwrap_err();
+    released_preparation(Ok(PreparationToken::fixture()), Ok(()), None).unwrap();
+    let (error, token) =
+        released_preparation(Err((PreCaptureError::Pending, None)), Ok(()), None).unwrap_err();
+    assert_eq!(token, None);
     assert!(matches!(error, PreCaptureError::Pending), "{error:?}");
-    assert!(!error.holds_suppression());
-    let kept = Err(PreCaptureError::Unrestored(Errno::EIO));
-    assert!(
-        released_preparation(kept, Ok(()), None)
-            .unwrap_err()
-            .holds_suppression()
+    let kept = Err((
+        PreCaptureError::Unrestored(Errno::EIO),
+        Some(PreparationToken::fixture()),
+    ));
+    assert_eq!(
+        released_preparation(kept, Ok(()), None).unwrap_err().1,
+        Some(PreparationToken::fixture()),
     );
 }
 
@@ -379,15 +617,14 @@ fn strict_preparation_keeps_its_first_diagnostic_revocation_after_a_successful_r
         (violation.status(), violation.code(), violation.detail()),
         (193, "G_CONFORMANCE_C12", "first")
     );
-    let (error, suppressed) = finished_preparation(&runtime, Ok(())).unwrap_err();
-    assert!(suppressed);
+    let (error, suppressed) =
+        finished_preparation(&runtime, Ok(PreparationToken::fixture())).unwrap_err();
+    assert_eq!(suppressed, Some(PreparationToken::fixture()));
     assert!(
         matches!(
             &error,
-            PreCaptureError::PortRelease {
-                error: TimeError::PortRelease(source),
-                suppressed: true,
-            } if has_errno(source, Errno::ENOMEM)
+            PreCaptureError::PortRelease(TimeError::PortRelease(source))
+                if has_errno(source, Errno::ENOMEM)
         ),
         "{error:?}"
     );
@@ -419,15 +656,14 @@ fn strict_preparation_keeps_a_partial_grants_failed_rollback_after_a_successful_
         b"later release",
     );
     assert_eq!(sys::check_released(), Ok(()));
-    let (error, suppressed) = finished_preparation(&runtime, Ok(())).unwrap_err();
-    assert!(suppressed);
+    let (error, suppressed) =
+        finished_preparation(&runtime, Ok(PreparationToken::fixture())).unwrap_err();
+    assert_eq!(suppressed, Some(PreparationToken::fixture()));
     assert!(
         matches!(
             &error,
-            PreCaptureError::PortRelease {
-                error: TimeError::PortRelease(source),
-                suppressed: true,
-            } if has_errno(source, Errno::ENOMEM)
+            PreCaptureError::PortRelease(TimeError::PortRelease(source))
+                if has_errno(source, Errno::ENOMEM)
         ),
         "{error:?}"
     );
@@ -453,15 +689,14 @@ fn strict_preparation_keeps_a_samples_failed_revocation_after_successful_diagnos
         b"sample release",
     );
     assert_eq!(sys::check_released(), Ok(()));
-    let (error, suppressed) = finished_preparation(&runtime, Ok(())).unwrap_err();
-    assert!(suppressed);
+    let (error, suppressed) =
+        finished_preparation(&runtime, Ok(PreparationToken::fixture())).unwrap_err();
+    assert_eq!(suppressed, Some(PreparationToken::fixture()));
     assert!(
         matches!(
             &error,
-            PreCaptureError::PortRelease {
-                error: TimeError::PortRelease(source),
-                suppressed: true,
-            } if has_errno(source, Errno::ENOMEM)
+            PreCaptureError::PortRelease(TimeError::PortRelease(source))
+                if has_errno(source, Errno::ENOMEM)
         ),
         "{error:?}"
     );
@@ -503,28 +738,25 @@ fn a_bounded_capture_keeps_a_dropped_revocation_before_repair_diagnostics() {
 #[test]
 fn strict_preparation_keeps_the_boot_failure_stage_and_suppression_ownership() {
     let violation = Violation::of_missing_daemon();
-    let boot = Err(PreCaptureError::BootChecks(TimeError::Violation(
-        violation.clone(),
-    )));
-    let failure = released_preparation(boot, Ok(()), Some(violation)).unwrap_err();
+    let boot = Err((
+        PreCaptureError::BootChecks(TimeError::Violation(violation.clone())),
+        None,
+    ));
+    let (failure, token) = released_preparation(boot, Ok(()), Some(violation)).unwrap_err();
+    assert_eq!(token, None);
     assert!(
         matches!(failure, PreCaptureError::BootChecks(TimeError::Violation(ref violation))
         if violation.status() == status::TIME_CONFORMANCE)
     );
 
-    let failure = released_preparation(
-        Ok(()),
+    let (failure, token) = released_preparation(
+        Ok(PreparationToken::fixture()),
         Err(PortError::Revoke(Errno::ENOMEM)),
         Some(Violation::of_missing_daemon()),
     )
     .unwrap_err();
-    assert!(matches!(
-        failure,
-        PreCaptureError::PortRelease {
-            suppressed: true,
-            ..
-        }
-    ));
+    assert_eq!(token, Some(PreparationToken::fixture()));
+    assert!(matches!(failure, PreCaptureError::PortRelease(_)));
 }
 
 /// Returns the outcome of a cold boot that accepted no sample.

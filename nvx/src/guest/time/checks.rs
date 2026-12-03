@@ -11,8 +11,8 @@ use super::decoders::{self, CpuInfo, ZERO_HYPERV_LEAVES};
 use super::events::{CheckId, DETAIL_MAX, ViolationCode, escape_text};
 use super::state::{CheckState, CheckStatus, TimeState};
 use super::system::{
-    DAEMON_NAME, DAEMON_PID_PATH, DEFAULT_STALL_TIMEOUT_S, MsrDescriptor, Runtime, msr_error,
-    rates_load, state_apply_until, state_load,
+    DAEMON_NAME, DAEMON_PID_PATH, DEFAULT_STALL_TIMEOUT_S, MsrDescriptor, OwnerResult, Runtime,
+    msr_error, rates_load, state_apply_until, state_load,
 };
 use crate::guest::status::CommandError;
 use crate::guest::sys::x86::cpuid::{self, Register};
@@ -307,6 +307,9 @@ pub(crate) fn record_check(
     tsc_hz: u64,
     lapic_hz: u64,
 ) -> Result<(), Errno> {
+    let OwnerResult::Current(_owner) = runtime.guard_restore()? else {
+        return Ok(());
+    };
     let phase = checks.phase;
     if phase.check_index().is_none() {
         return Err(Errno::EINVAL);
@@ -318,6 +321,9 @@ pub(crate) fn record_check(
         CheckStatus::Ok
     };
     state_apply_until(runtime.deadline, |state| {
+        if phase == Phase::Restore && state.generation != u64::from(runtime.generation()) {
+            return;
+        }
         let generation = if phase == Phase::Boot {
             0
         } else {
@@ -958,6 +964,7 @@ pub(crate) fn run_restore_checks(runtime: &Runtime<'_>, checks: &mut Checks, new
             checks.tsc_hz = tsc;
             checks.lapic_hz = lapic;
         }
+
         Err(_) => {
             checks.fail(runtime, CheckId::C3, "the boot rates are unavailable");
         }
@@ -971,6 +978,13 @@ pub(crate) fn run_restore_checks(runtime: &Runtime<'_>, checks: &mut Checks, new
     checks.record(runtime, verdict);
     checks.record(runtime, check_clocksource());
     checks.record(runtime, check_daemon());
+}
+
+/// N1's only extra inline restore check. Capture already checks C7, the clocksource and daemon;
+/// a workload recapture changes no processors and leaves grace/release to its successor.
+pub(crate) fn run_takeover_msr_check(runtime: &Runtime<'_>, checks: &mut Checks) -> bool {
+    let verdict = check_msrs(runtime, checks, 0, false);
+    checks.record(runtime, verdict)
 }
 
 /// Waits for boot-only or all persisted checks and returns completion state.

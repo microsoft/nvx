@@ -664,6 +664,28 @@ class RustRuleTests(unittest.TestCase):
         self.assertEqual(rules(tree), [("demo/src/lib.rs", 1, "rust-syntax")])
 
 
+class RuntimeSeamTests(unittest.TestCase):
+    def test_release_binary_time_hooks_require_explicit_seams(self) -> None:
+        for hook in ("snapshot_barrier", "record_preparation"):
+            source = f"fn f() {{ super::test_mode::{hook}(value); }}\n"
+            with self.subTest(hook=hook):
+                tree = crate({"src/lib.rs": source})
+                self.assertIn(("demo/src/lib.rs", 0, "test-hooks"), rules(tree))
+                permitted = crate(
+                    {"src/lib.rs": source},
+                    allowlist({"demo/src/lib.rs": 1}),
+                )
+                self.assertEqual(rules(permitted), [])
+
+    def test_strings_comments_and_command_dispatch_are_not_runtime_seams(self) -> None:
+        source = (
+            'fn f() { let _ = "test_mode::snapshot_barrier(x)"; '
+            "test_mode::run(args); }\n"
+            "// test_mode::record_preparation(x)\n"
+        )
+        self.assertEqual(rules(crate({"src/lib.rs": source})), [])
+
+
 class AllowlistTests(unittest.TestCase):
     def test_entries_must_name_production_files(self) -> None:
         files = {

@@ -1294,17 +1294,20 @@ pub(crate) fn check_clocksource(current: &[u8], available: &[u8]) -> Result<(), 
     }
 }
 
-/// Parses the private restore record that `restore-finish` writes: a `generation=N` line, and
-/// optionally a `new_cpus=` line with the CPUs that the restore brought online, as
-/// `--new-cpus` gives them.
-pub(crate) fn parse_restore_record(text: &[u8]) -> Option<(u64, CpuMask)> {
-    let mut lines = std::str::from_utf8(text).ok()?.lines();
+/// Parses the private record in place: time generation, exact pending owner and newly online CPUs.
+pub(crate) fn parse_restore_record(
+    text: &[u8],
+) -> Option<(super::system::SuppressionOwner, CpuMask)> {
+    let text = std::str::from_utf8(text).ok()?;
+    let mut lines = text.lines();
     let generation = parse_decimal(lines.next()?.strip_prefix("generation=")?.as_bytes())?;
-    let new_cpus = match lines.next() {
-        Some(line) => CpuMask::parse_new(line.strip_prefix("new_cpus=")?.as_bytes())?,
-        None => CpuMask::EMPTY,
-    };
-    lines.next().is_none().then_some((generation, new_cpus))
+    let owner = super::system::SuppressionOwner::parse(lines.next()?.strip_prefix("owner=")?)?;
+    let new_cpus = CpuMask::parse_new(lines.next()?.strip_prefix("new_cpus=")?.as_bytes())?;
+    (lines.next().is_none()
+        && generation == u64::from(owner.time_generation)
+        && owner.phase == super::system::SuppressionPhase::Restore
+        && format!("generation={generation}\nowner={owner}\nnew_cpus={new_cpus}\n") == text)
+        .then_some((owner, new_cpus))
 }
 
 #[cfg(test)]

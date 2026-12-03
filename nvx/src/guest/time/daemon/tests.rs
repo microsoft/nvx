@@ -177,11 +177,25 @@ fn a_restore_whose_acknowledgement_cannot_take_the_ports_stays_unfinished() {
 
 #[test]
 fn a_finished_restore_is_acknowledged_before_its_handoff() {
+    use crate::guest::time::system::tests::TestDetectors;
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    suppression.prepare(0);
     let ops = FakeOps::new([]);
     let runtime = Runtime::new(&ops, true);
     // The handoff to a process that does not exist fails check C10 after the
     // acknowledgement, and the restore still counts as finished.
-    assert!(finish_restore(&runtime, absent_process(), true, 0));
+    assert!(finish_restore_with(
+        &runtime,
+        &suppression,
+        absent_process(),
+        true,
+        || {
+            assert!(ops.output.lock().unwrap().is_empty());
+            suppression.begin_restore(1, super::super::cpu_mask::CpuMask::EMPTY, 0)
+        }
+    ));
     assert_eq!(
         ops.output.lock().unwrap().first(),
         Some(&(Port::Snapshot, SNAPSHOT_ACKNOWLEDGE))
@@ -191,12 +205,15 @@ fn a_finished_restore_is_acknowledged_before_its_handoff() {
     assert_eq!(sys::check_released(), Ok(()));
 
     // Without an acknowledgement, the call takes no port transaction of its own.
+    let token = suppression.prepare(1);
+    assert!(token.superseded.is_some());
     let ops = FakeOps::new([]);
-    assert!(finish_restore(
+    assert!(finish_restore_with(
         &Runtime::new(&ops, true),
+        &suppression,
         absent_process(),
         false,
-        0
+        || suppression.begin_restore(2, super::super::cpu_mask::CpuMask::EMPTY, 0),
     ));
     assert!(
         !ops.output
@@ -204,6 +221,400 @@ fn a_finished_restore_is_acknowledged_before_its_handoff() {
             .unwrap()
             .contains(&(Port::Snapshot, SNAPSHOT_ACKNOWLEDGE))
     );
+}
+
+#[test]
+fn capture_finish_transfers_owner_before_ack_without_a_restore_record() {
+    use crate::guest::time::cpu_mask::CpuMask;
+    use crate::guest::time::system::{SuppressionPhase, tests::TestDetectors};
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let capture = suppression.prepare(0);
+    let ops = FakeOps::new([]);
+    assert!(finish_restore_with(
+        &Runtime::new(&ops, true),
+        &suppression,
+        absent_process(),
+        true,
+        || {
+            assert!(
+                ops.output.lock().unwrap().is_empty(),
+                "ack preceded owner transfer"
+            );
+            let restore = suppression.begin_restore(1, CpuMask::EMPTY, 13)?;
+            assert_ne!(restore.owner, capture.owner);
+            assert_eq!(restore.owner.phase, SuppressionPhase::Restore);
+            Ok(restore)
+        }
+    ));
+    let next = suppression.prepare(1);
+    assert_eq!(next.superseded.unwrap().readiness_us, 13);
+    assert_eq!(
+        ops.output.lock().unwrap().first(),
+        Some(&(Port::Snapshot, SNAPSHOT_ACKNOWLEDGE))
+    );
+}
+
+use crate::guest::time::cpu_mask::CpuMask;
+use crate::guest::time::system::{Suppression, SuppressionPhase, tests::TestDetectors};
+use lifecycle::RestoreOps;
+use std::collections::HashMap;
+
+struct FakeRestoreOps<'a> {
+    suppression: &'a Suppression<'a>,
+    now: i64,
+    starts: Vec<RestoreObligation>,
+    promotions: Vec<ProcessId>,
+    waits: Vec<ProcessId>,
+    ended: HashMap<i32, ChildStatus>,
+    releases: Vec<SuppressionOwner>,
+    failures: Vec<Vec<u8>>,
+    cleanup: Vec<SuppressionOwner>,
+    corrupt_on_reap: bool,
+}
+
+impl<'a> FakeRestoreOps<'a> {
+    fn new(suppression: &'a Suppression<'a>) -> Self {
+        Self {
+            suppression,
+            now: 0,
+            starts: Vec::new(),
+            promotions: Vec::new(),
+            waits: Vec::new(),
+            ended: HashMap::new(),
+            releases: Vec::new(),
+            failures: Vec::new(),
+            cleanup: Vec::new(),
+            corrupt_on_reap: false,
+        }
+    }
+}
+
+impl RestoreOps for FakeRestoreOps<'_> {
+    fn suppression(&self) -> &Suppression<'_> {
+        self.suppression
+    }
+    fn now_ns(&self) -> i64 {
+        self.now
+    }
+    fn timeout_ns(&self) -> i64 {
+        NSEC_PER_SEC
+    }
+    fn start(&mut self, work: RestoreObligation, _: i64) -> Result<ProcessId, Vec<u8>> {
+        self.starts.push(work);
+        Ok(ProcessId::from_positive(1000 + self.starts.len() as i64).unwrap())
+    }
+    fn promote(&mut self, process: ProcessId) {
+        self.promotions.push(process);
+    }
+    fn reap(&mut self, process: ProcessId) -> Result<Option<ChildStatus>, Errno> {
+        self.waits.push(process);
+        let status = self.ended.remove(&process.raw());
+        if status.is_some() && self.corrupt_on_reap {
+            sys::write_file(self.suppression.record, b"broken-owner\n").unwrap();
+        }
+        Ok(status)
+    }
+    fn release(&mut self, owner: SuppressionOwner) -> Result<OwnerResult, Errno> {
+        self.releases.push(owner);
+        self.suppression
+            .release_if_owner(owner, None, sys::write_number)
+    }
+    fn cleanup_temporary(&mut self, owner: SuppressionOwner) {
+        self.cleanup.push(owner);
+    }
+    fn failure(&mut self, _: SuppressionOwner, detail: &[u8]) {
+        self.failures.push(detail.to_vec());
+    }
+}
+
+fn queued(work: RestoreObligation) -> RestoreJobs {
+    RestoreJobs {
+        pending: Some(PendingRestore { work, due_ns: 0 }),
+        ..RestoreJobs::default()
+    }
+}
+
+fn running<'a>(suppression: &'a Suppression<'a>, ops: &mut FakeRestoreOps<'a>) -> RestoreJobs {
+    let mut jobs = queued(suppression.restored());
+    assert!(!jobs.advance(ops));
+    assert_eq!(ops.starts.len(), 1);
+    assert_eq!(
+        jobs.worker.unwrap().work.owner.phase,
+        SuppressionPhase::Running
+    );
+    jobs
+}
+
+#[test]
+fn superseded_pending_restore_never_forks() {
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let mut jobs = queued(suppression.restored());
+    let token = suppression.prepare(1);
+    let mut ops = FakeRestoreOps::new(&suppression);
+    jobs.advance(&mut ops);
+    assert!(jobs.pending.is_none() && jobs.worker.is_none());
+    assert!(ops.starts.is_empty() && ops.releases.is_empty() && ops.failures.is_empty());
+    assert!(token.superseded.is_some());
+}
+
+#[test]
+fn a_stale_signal_cannot_start_a_successors_pre_acknowledgement_work() {
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let old = suppression.restored();
+    suppression.prepare(1);
+    let next = suppression.begin_restore(2, CpuMask::EMPTY, 0).unwrap();
+    assert_eq!(
+        suppression.pending_restore(old.owner.sequence).unwrap(),
+        None
+    );
+    assert_eq!(
+        suppression.queue_restore(old.owner),
+        Ok(OwnerResult::Superseded)
+    );
+    suppression.queue_restore(next.owner).unwrap();
+    assert_eq!(
+        suppression.pending_restore(old.owner.sequence).unwrap(),
+        Some(next),
+        "a coalesced old signal must wake the successor once its acknowledgement is published"
+    );
+    assert_eq!(
+        suppression.pending_restore(next.owner.sequence).unwrap(),
+        Some(next)
+    );
+    let OwnerResult::Current(next) = suppression.claim_restore(next).unwrap() else {
+        panic!("no claim");
+    };
+    assert_eq!(
+        suppression.pending_restore(next.owner.sequence).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn running_worker_loses_release_right_after_takeover() {
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let mut ops = FakeRestoreOps::new(&suppression);
+    let mut jobs = running(&suppression, &mut ops);
+    let old = jobs.worker.unwrap();
+    let token = suppression.prepare(1);
+    assert_eq!(ops.release(old.work.owner), Ok(OwnerResult::Superseded));
+    jobs.advance(&mut ops);
+    assert!(jobs.worker.is_none());
+    assert_eq!(jobs.retired, [old.process]);
+    assert_eq!(
+        test.settings(),
+        [Some("1".into()), Some("0".into()), Some("0".into())]
+    );
+    assert_eq!(token.superseded, Some(old.work));
+    assert!(ops.failures.is_empty());
+}
+
+#[test]
+fn stall_timeout_cannot_release_new_capture() {
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let mut ops = FakeRestoreOps::new(&suppression);
+    let mut jobs = running(&suppression, &mut ops);
+    let old = jobs.worker.unwrap().work.owner;
+    suppression.prepare(1);
+    ops.now = 2 * NSEC_PER_SEC;
+    jobs.advance(&mut ops);
+    assert!(ops.releases.is_empty());
+    assert_eq!(
+        ops.release(old),
+        Ok(OwnerResult::Superseded),
+        "a timeout already selected before takeover is fenced too"
+    );
+    assert_eq!(
+        test.settings(),
+        [Some("1".into()), Some("0".into()), Some("0".into())]
+    );
+}
+
+#[test]
+fn abnormal_old_child_cannot_release_new_capture() {
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let mut ops = FakeRestoreOps::new(&suppression);
+    let mut jobs = running(&suppression, &mut ops);
+    let worker = jobs.worker.unwrap();
+    ops.ended
+        .insert(worker.process.raw(), ChildStatus::Signaled(9));
+    ops.ended.insert(9876, ChildStatus::Exited(0));
+    suppression.prepare(1);
+    jobs.advance(&mut ops);
+    assert!(ops.releases.is_empty() && ops.failures.is_empty());
+    assert!(jobs.worker.is_none() && jobs.retired.is_empty());
+    assert!(
+        ops.ended.contains_key(&9876),
+        "only known worker PIDs may be reaped"
+    );
+}
+
+#[test]
+fn superseded_worker_cannot_overwrite_new_restore_checks() {
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let mut lifecycle = FakeRestoreOps::new(&suppression);
+    let mut jobs = running(&suppression, &mut lifecycle);
+    let old = jobs.worker.unwrap();
+    suppression.prepare(1);
+    let next = suppression.begin_restore(2, CpuMask::EMPTY, 0).unwrap();
+    jobs.pending = Some(PendingRestore {
+        work: next,
+        due_ns: 0,
+    });
+    jobs.advance(&mut lifecycle);
+    assert_eq!(
+        lifecycle.starts.len(),
+        2,
+        "the unreaped old worker blocked a new one"
+    );
+    assert_eq!(jobs.worker.unwrap().work.owner.time_generation, 2);
+    assert_eq!(jobs.retired, [old.process]);
+    let before = sys::read_file(&test.record).unwrap();
+    let ops = FakeOps::new([]);
+    let runtime = Runtime::new(&ops, false).with_restore_owner(&suppression, old.work.owner);
+    runtime.conformance_failure(
+        ViolationCode::Conformance(CheckId::C3),
+        Phase::Restore,
+        b"stale",
+    );
+    checks::record_check(&runtime, &Checks::empty(Phase::Restore), 99, 99, 0, 0).unwrap();
+    assert!(ops.console.lock().unwrap().is_empty());
+    assert_eq!(ops.power.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(sys::read_file(&test.record).unwrap(), before);
+}
+
+#[test]
+fn an_unreadable_owner_during_child_collection_is_failure_not_supersession() {
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let mut ops = FakeRestoreOps::new(&suppression);
+    let mut jobs = running(&suppression, &mut ops);
+    let worker = jobs.worker.unwrap();
+    ops.ended
+        .insert(worker.process.raw(), ChildStatus::Signaled(9));
+    ops.corrupt_on_reap = true;
+    jobs.advance(&mut ops);
+    assert_eq!(ops.failures.len(), 1);
+    assert!(ops.failures[0].starts_with(b"read completed restore owner: "));
+    assert!(ops.releases.is_empty());
+    assert!(sys::path_exists(&test.record));
+}
+
+#[test]
+fn rollback_restarts_superseded_work_immediately_at_normal_priority() {
+    use std::cell::RefCell;
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let old = suppression.restored();
+    let token = suppression.prepare(1);
+    let OwnerResult::Current(Some(work)) = suppression.rollback(token, None).unwrap() else {
+        panic!("no rollback");
+    };
+    assert_ne!(work.owner, old.owner);
+    assert_eq!(work.owner.phase, SuppressionPhase::Running);
+    let calls = RefCell::new(Vec::new());
+    let success = rollback_restore_with(
+        work,
+        || calls.borrow_mut().push("normal"),
+        |restore| {
+            assert_eq!(calls.borrow().as_slice(), ["normal"]);
+            assert_eq!(restore.new_cpus, old.new_cpus);
+            assert_eq!(
+                suppression.pending_restore(work.owner.sequence).unwrap(),
+                None,
+                "rollback must not be queued a second time"
+            );
+            suppression
+                .release_if_owner(restore.owner, None, sys::write_number)
+                .unwrap();
+            calls.borrow_mut().push("completed");
+            RestoreWork::Completed
+        },
+    );
+    calls.borrow_mut().push("reported");
+    assert!(success);
+    assert_eq!(calls.into_inner(), ["normal", "completed", "reported"]);
+    assert_eq!(
+        test.settings(),
+        [Some("0".into()), Some("1".into()), Some("120".into())]
+    );
+    assert!(!rollback_restore_with(work, || {}, |_| RestoreWork::Failed));
+}
+
+#[test]
+fn next_restore_releases_original_settings_once() {
+    let test = TestDetectors::new([Some("0"), Some("60"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let old = suppression.restored();
+    suppression.prepare(1);
+    let next = suppression.begin_restore(2, CpuMask::EMPTY, 0).unwrap();
+    let OwnerResult::Current(next) = suppression.claim_restore(next).unwrap() else {
+        panic!("superseded");
+    };
+    let mut writes = 0;
+    for owner in [old.owner, next.owner, old.owner, next.owner] {
+        suppression
+            .release_if_owner(owner, None, |path, value| {
+                writes += 1;
+                sys::write_number(path, value)
+            })
+            .unwrap();
+    }
+    assert_eq!(writes, 3);
+    assert_eq!(
+        test.settings(),
+        [Some("0".into()), Some("60".into()), Some("120".into())]
+    );
+}
+
+#[test]
+fn old_grace_cleanup_cannot_undo_a_successors_temporary_rcu_policy() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let directory = tempfile::tempdir().unwrap();
+    let path = |name| CString::new(directory.path().join(name).as_os_str().as_bytes()).unwrap();
+    let (setting, record, lock) = (path("normal"), path("lease"), path("lock"));
+    std::fs::write(directory.path().join("normal"), "0\n").unwrap();
+    let policy = rcu_setting::RcuSetting {
+        path: &setting,
+        record: &record,
+        lock: &lock,
+    };
+    let old = SuppressionOwner {
+        time_generation: 1,
+        sequence: 2,
+        phase: SuppressionPhase::Running,
+    };
+    let new = SuppressionOwner {
+        time_generation: 2,
+        sequence: 4,
+        phase: SuppressionPhase::Running,
+    };
+    policy.force(old).unwrap();
+    policy.force(new).unwrap();
+    policy.restore(old).unwrap();
+    assert_eq!(sys::read_number::<i64>(&setting), Ok(1));
+    policy.restore(new).unwrap();
+    assert_eq!(sys::read_number::<i64>(&setting), Ok(0));
+    policy.restore(old).unwrap();
+    assert_eq!(sys::read_number::<i64>(&setting), Ok(0));
 }
 
 /// Work for [`run_with_deadline`] that succeeds.

@@ -34,10 +34,7 @@ fn a_failed_preparation_reports_why_the_detectors_stay_unsuppressed() {
         ),
         // `run` reports the permission once, when the command ends.
         (
-            PreCaptureError::PortRelease {
-                error: PortError::Revoke(Errno::ENOMEM).into(),
-                suppressed: true,
-            },
+            PreCaptureError::PortRelease(PortError::Revoke(Errno::ENOMEM).into()),
             String::new(),
         ),
     ];
@@ -92,5 +89,41 @@ fn capture_keeps_the_file_mode_and_its_entropy_file() {
         &[b"0", id],
     ] {
         assert_eq!(capture_request(arguments), None, "{arguments:?}");
+    }
+}
+
+#[test]
+fn capture_owner_input_retains_the_exact_preparation_and_rejects_malformed_tokens() {
+    let id = b"000102030405060708090a0b0c0d0e0f";
+    let token = PreparationToken::fixture();
+    let text = token.to_string();
+    let request = capture_request(&[
+        b"0",
+        id,
+        b"/run/nvx/entropy",
+        b"--owner",
+        text.as_bytes(),
+        b"--finish",
+    ])
+    .unwrap();
+    assert_eq!(
+        request,
+        CaptureRequest::new(
+            ScratchPolicy::Fresh,
+            GenerationId::from_bytes(std::array::from_fn(|i| i as u8)),
+            PathBuf::from("/run/nvx/entropy")
+        )
+        .finish()
+        .prepared(token)
+    );
+    for options in [
+        vec![b"--owner".as_slice()],
+        vec![b"--owner", b"0:0:capture;-"],
+        vec![b"--owner", b"0:1:restore;-"],
+        vec![b"--owner", text.as_bytes(), b"--owner", text.as_bytes()],
+    ] {
+        let mut arguments = vec![b"0".as_slice(), id, b"/run/nvx/entropy"];
+        arguments.extend(options);
+        assert_eq!(capture_request(&arguments), None, "{arguments:?}");
     }
 }

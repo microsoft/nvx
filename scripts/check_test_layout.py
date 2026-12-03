@@ -1501,6 +1501,20 @@ def analyze_rust(path: str, crate: str, text: str) -> RustAnalysis:
     for index, cfg in parsed.cfg_macros:
         if mentions_test(cfg):
             analysis.hooks.append(tokens[index].line)
+    # These release-binary hooks are enabled only by `nvx-time test`, not cfg(test).
+    # Count their qualified call sites just like compile-time seams.
+    for index, token in enumerate(tokens):
+        if (
+            token.kind == IDENT
+            and token.text == "test_mode"
+            and is_token(tokens, index + 1, PUNCT, ":")
+            and is_token(tokens, index + 2, PUNCT, ":")
+            and is_token(
+                tokens, index + 3, IDENT, "snapshot_barrier", "record_preparation"
+            )
+            and is_token(tokens, index + 4, PUNCT, "(")
+        ):
+            analysis.hooks.append(token.line)
     analysis.hooks.sort()
     return analysis
 

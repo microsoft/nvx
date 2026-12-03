@@ -15,10 +15,11 @@ use super::decoders::{self, PACKET_HEADER_SIZE, PacketError, PacketHeader, Resto
 use super::events::{CheckId, ViolationCode};
 use super::state::{CheckState, CheckStatus, Discontinuity, DowntimeSource, TimeState};
 use super::system::{
-    self, BestSample, PORTB_GENERATION_ID_AVAILABLE, PORTB_PACKET_AVAILABLE, PRIVATE_FILE_MODE,
-    PowerOffStatus, RESTORE_PATH, RESTORE_TEMP_PATH, RealOps, Runtime, SAMPLE_ATTEMPTS,
-    SAMPLE_BOUND_NS, SELECT_GENERATION_ID, SELECT_PACKET, SampleError, SampleResult, SaveError,
-    SpawnError, clock_ns, cpu_time_ns, current_frequency, fork_process, initial_sample, portb_read,
+    self, BestSample, OwnerResult, PORTB_GENERATION_ID_AVAILABLE, PORTB_PACKET_AVAILABLE,
+    PRIVATE_FILE_MODE, PowerOffStatus, Preparation, PreparationToken, RESTORE_PATH,
+    RESTORE_TEMP_PATH, RealOps, Runtime, SAMPLE_ATTEMPTS, SAMPLE_BOUND_NS, SELECT_GENERATION_ID,
+    SELECT_PACKET, SUPPRESSION, SampleError, SampleResult, SaveError, SpawnError, Suppression,
+    clock_ns, cpu_time_ns, current_frequency, fork_process, initial_sample, portb_read,
     state_apply, state_load, state_store,
 };
 use super::{NSEC_PER_USEC, Phase};
@@ -254,49 +255,67 @@ impl TimeAbi {
     }
 
     /// Prepares the guest for a capture, as `nvx-time pre-capture` does: waits until the boot
-    /// checks have completed, for 30 seconds at most, since they start the time daemon that the
-    /// capture checks require, runs the capture checks, saves the stall detectors' settings and
-    /// suppresses the detectors, and records the capture checks.
+    /// checks have completed, for 30 seconds at most, then acquires a preparation owner. A
+    /// same-generation restore that has not released its detectors is adopted without changing
+    /// their original settings. Only its MSR check runs inline, followed by the ordinary capture
+    /// checks once; neither the deferral nor an RCU grace period is on this path.
     ///
-    /// A capture check that fails reports a violation, which stops the VM in enforcing mode, and
-    /// in strict mode too, in which the preparation enforces the ABI, as `nvx-time pre-capture`
-    /// does; a report-only call goes on, as `nvx-time` does. A call that fails leaves the
-    /// detectors as they were, and never touches those of a capture that is pending already,
-    /// [`PreCaptureError::Pending`], unless it
-    /// [holds their suppression](PreCaptureError::holds_suppression), which the caller then
-    /// releases with [`cancel_capture`](Self::cancel_capture), as after a call that succeeded.
+    /// Success returns the sole cancellation right, a [`PreparationToken`]. Failure returns
+    /// that token too if ownership changed. The caller must pass it to
+    /// [`cancel_capture`](Self::cancel_capture) before reporting rollback or reopening admission;
+    /// an adopted token synchronously completes the superseded step 7 at normal priority.
+    /// Failed repair is terminal. A duplicate active capture remains [`PreCaptureError::Pending`].
+    /// Preparation retains strict failures until this cleanup, rather than powering off midway.
+    /// Full adopted rollback uses a bounded grace helper and needs a single-threaded caller;
+    /// it never collects a child that it did not start.
     /// Like the other calls, it fails with [`TimeError::PortRelease`], as
     /// [`PreCaptureError::PortRelease`], if the thread may still hold some of the permission for
     /// the ports.
-    pub(crate) fn pre_capture(&self) -> Result<(), PreCaptureError> {
-        released_preparation(
-            pre_capture(&self.enforcing_runtime()),
-            sys::check_released(),
-            None,
-        )
+    pub(crate) fn pre_capture(&self) -> PreparationResult {
+        let runtime = self.runtime().strict();
+        finished_preparation(&runtime, pre_capture(&runtime))
     }
 
     /// Prepares strictly by one deadline and retains suppression ownership on every failure.
-    pub(crate) fn pre_capture_until(
-        &self,
-        deadline: Instant,
-    ) -> Result<(), (PreCaptureError, bool)> {
-        let mut runtime = self.runtime();
+    pub(crate) fn pre_capture_until(&self, deadline: Instant) -> PreparationResult {
+        let mut runtime = self.runtime().strict();
         runtime.deadline = Some(deadline);
         finished_preparation(&runtime, pre_capture(&runtime))
     }
 
-    /// Restores the stall detectors' settings that [`pre_capture`](Self::pre_capture) saved, and
-    /// removes their record, as `nvx-time cancel-capture` does, or fails with its diagnostic,
-    /// such as `read /run/nvx/time-suppression: No such file or directory`. It takes no
-    /// permission for the ports.
-    pub(crate) fn cancel_capture(&self) -> Result<(), Vec<u8>> {
-        system::suppression_restore(false)
+    /// Cancels only `token`'s preparation. A stale token touches nothing. An adopted token
+    /// completes its superseded restore at once, before this call reports a usable guest.
+    pub(crate) fn cancel_capture(&self, token: PreparationToken) -> Result<(), Vec<u8>> {
+        self.cancel_capture_until(token, None)
     }
 
-    /// Restores detectors with a deadline only before the capture request.
-    pub(crate) fn cancel_capture_until(&self, deadline: Option<Instant>) -> Result<(), Vec<u8>> {
-        system::suppression_restore_until(false, deadline)
+    /// Bounds fresh rollback before the request. Adopted rollback instead uses the full
+    /// restore-repair budget so an expired preparation can never reopen admission early.
+    pub(crate) fn cancel_capture_until(
+        &self,
+        token: PreparationToken,
+        deadline: Option<Instant>,
+    ) -> Result<(), Vec<u8>> {
+        let failure = |error| system::describe(b"cancel capture: ", error);
+        let deadline = if token.superseded.is_some() {
+            None
+        } else {
+            deadline
+        };
+        match SUPPRESSION.rollback(token, deadline).map_err(failure)? {
+            OwnerResult::Current(Some(restore)) => {
+                if !daemon::rollback_restore(&self.runtime().strict(), restore) {
+                    return Err(b"the superseded restore did not complete".to_vec());
+                }
+            }
+            OwnerResult::Superseded => {}
+            OwnerResult::Current(None) => {
+                SUPPRESSION
+                    .release_if_owner(token.owner, deadline, sys::write_number)
+                    .map_err(failure)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -351,40 +370,34 @@ fn finished_capture(
 }
 
 /// Ends bounded preparation with its original revocation cause and suppression ownership.
-fn finished_preparation(
-    runtime: &Runtime<'_>,
-    result: Result<(), PreCaptureError>,
-) -> Result<(), (PreCaptureError, bool)> {
-    let suppressed = result
-        .as_ref()
-        .map_or_else(PreCaptureError::holds_suppression, |()| true);
+fn finished_preparation(runtime: &Runtime<'_>, result: PreparationResult) -> PreparationResult {
     released_preparation(result, runtime.check_released(), runtime.take_violation())
-        .map_err(|error| (error, suppressed))
 }
 
 /// Ends a preparation of a capture with `result`, unless the calling thread may still hold port
 /// permission, as `released` tells, which the preparation reports instead, with whether it holds
 /// the stall detectors' suppression.
 fn released_preparation(
-    result: Result<(), PreCaptureError>,
+    result: PreparationResult,
     released: Result<(), PortError>,
     violation: Option<Violation>,
-) -> Result<(), PreCaptureError> {
+) -> PreparationResult {
+    let token = match &result {
+        Ok(token) => Some(*token),
+        Err((_, token)) => *token,
+    };
     let Err(error) = released else {
         return match violation {
-            Some(violation) if !matches!(result, Err(PreCaptureError::BootChecks(_))) => Err(
-                PreCaptureError::CaptureChecks(TimeError::Violation(violation)),
-            ),
+            Some(violation) if !matches!(result, Err((PreCaptureError::BootChecks(_), _))) => {
+                Err((
+                    PreCaptureError::CaptureChecks(TimeError::Violation(violation)),
+                    token,
+                ))
+            }
             _ => result,
         };
     };
-    let suppressed = result
-        .as_ref()
-        .map_or_else(PreCaptureError::holds_suppression, |()| true);
-    Err(PreCaptureError::PortRelease {
-        error: error.into(),
-        suppressed,
-    })
+    Err((PreCaptureError::PortRelease(error.into()), token))
 }
 
 /// The outcome of the cold-boot time step, from which [`TimeAbi::start_daemon`] starts the time
@@ -481,87 +494,175 @@ pub(crate) enum PreCaptureError {
     /// this error. The call left the settings as they were.
     Suppression(Errno),
     /// The stall detectors could not be suppressed, with this error, nor the ones that the call
-    /// suppressed restored, so it kept the record of their settings: the call
-    /// [holds their suppression](PreCaptureError::holds_suppression).
+    /// suppressed restored, so it kept the record of their settings and returns its token.
     Unrestored(Errno),
     /// The thread may still hold some of the permission for the ports, a
     /// [`TimeError::PortRelease`], after which it must start neither a thread nor a process.
-    PortRelease {
-        /// The error.
-        error: TimeError,
-        /// Whether the call [holds the suppression](PreCaptureError::holds_suppression) of the
-        /// stall detectors, as one that succeeded does.
-        suppressed: bool,
-    },
+    PortRelease(TimeError),
 }
 
-impl PreCaptureError {
-    /// Returns whether the call that failed holds the suppression of the stall detectors, as a
-    /// call that succeeded does: their record stays, and the caller restores their settings with
-    /// [`TimeAbi::cancel_capture`].
-    pub(crate) fn holds_suppression(&self) -> bool {
-        matches!(
-            self,
-            Self::Unrestored(_)
-                | Self::PortRelease {
-                    suppressed: true,
-                    ..
-                }
-        )
-    }
-}
+/// A preparation's owner, or its failure together with any owner that still needs rollback.
+pub(crate) type PreparationResult =
+    Result<PreparationToken, (PreCaptureError, Option<PreparationToken>)>;
 
 /// The preparation of [`TimeAbi::pre_capture`].
-fn pre_capture(runtime: &Runtime<'_>) -> Result<(), PreCaptureError> {
+fn pre_capture(runtime: &Runtime<'_>) -> PreparationResult {
     sys::FileLock::check_deadline(runtime.deadline)
-        .map_err(|_| PreCaptureError::BootChecks(TimeError::Deadline))?;
+        .map_err(|_| (PreCaptureError::BootChecks(TimeError::Deadline), None))?;
     let (state, completed) = checks::wait_for_checks_until(true, runtime.deadline);
     if !completed {
         if sys::FileLock::check_deadline(runtime.deadline).is_err() {
-            return Err(PreCaptureError::BootChecks(TimeError::Deadline));
+            return Err((PreCaptureError::BootChecks(TimeError::Deadline), None));
         }
-        return Err(PreCaptureError::BootChecks(check_failed(
-            runtime,
-            Phase::Capture,
-            CheckId::C10,
-            "the boot checks are still pending",
-        )));
+        return Err((
+            PreCaptureError::BootChecks(check_failed(
+                runtime,
+                Phase::Capture,
+                CheckId::C10,
+                "the boot checks are still pending",
+            )),
+            None,
+        ));
     }
     sys::FileLock::check_deadline(runtime.deadline)
-        .map_err(|_| PreCaptureError::BootChecks(TimeError::Deadline))?;
+        .map_err(|_| (PreCaptureError::BootChecks(TimeError::Deadline), None))?;
+    prepare_with(runtime, &state, &SUPPRESSION, &mut LivePreparationChecks)
+}
+
+/// Capture-check operations separated from owner transactions for deterministic race tests.
+trait PreparationChecks {
+    /// Loads the online CPU set.
+    fn load(&mut self) -> Result<Checks, Errno>;
+    /// Runs only the takeover's extra MSR check.
+    fn takeover(&mut self, runtime: &Runtime<'_>, checks: &mut Checks) -> bool;
+    /// Runs ordinary capture checks once, under the preparation deadline.
+    fn capture(&mut self, runtime: &Runtime<'_>, checks: &mut Checks) -> Result<(), Errno>;
+    /// Records capture evidence, never completion of the superseded restore.
+    fn record(
+        &mut self,
+        runtime: &Runtime<'_>,
+        checks: &Checks,
+        elapsed: i64,
+        cpu: i64,
+    ) -> Result<(), Errno>;
+}
+
+/// The real CPU, clocksource, timer and daemon checks.
+struct LivePreparationChecks;
+
+impl PreparationChecks for LivePreparationChecks {
+    fn load(&mut self) -> Result<Checks, Errno> {
+        Checks::load(Phase::Capture)
+    }
+
+    fn takeover(&mut self, runtime: &Runtime<'_>, checks: &mut Checks) -> bool {
+        checks::run_takeover_msr_check(runtime, checks)
+    }
+
+    fn capture(&mut self, runtime: &Runtime<'_>, checks: &mut Checks) -> Result<(), Errno> {
+        checks::run_capture_checks_until(runtime, checks, runtime.deadline)
+    }
+
+    fn record(
+        &mut self,
+        runtime: &Runtime<'_>,
+        checks: &Checks,
+        elapsed: i64,
+        cpu: i64,
+    ) -> Result<(), Errno> {
+        checks::record_check(runtime, checks, elapsed, cpu, 0, 0)
+    }
+}
+
+/// Acquires ownership before any fallible check and carries it through every failure.
+fn prepare_with(
+    runtime: &Runtime<'_>,
+    state: &TimeState,
+    suppression: &Suppression<'_>,
+    operations: &mut impl PreparationChecks,
+) -> PreparationResult {
     let start = clock_ns(sys::Clock::Monotonic);
     let cpu_start = cpu_time_ns();
     runtime.set_generation(state.generation as u32);
-    let mut checks = Checks::load(Phase::Capture).map_err(|_| {
-        PreCaptureError::CaptureChecks(check_failed(
-            runtime,
-            Phase::Capture,
-            CheckId::C6,
-            "cannot read the CPU sets",
-        ))
+    let token = match suppression.save_or_adopt_until(
+        state.generation,
+        runtime.deadline,
+        sys::write_number,
+    ) {
+        Ok(Preparation::Fresh(token) | Preparation::Adopted(token)) => token,
+        Ok(Preparation::Pending) => return Err((PreCaptureError::Pending, None)),
+        Err((SaveError::Undone(error), token)) => {
+            return Err((PreCaptureError::Suppression(error), token));
+        }
+        Err((SaveError::Kept(error), token)) => {
+            return Err((PreCaptureError::Unrestored(error), token));
+        }
+        Err((SaveError::Unusable(error), _)) => {
+            return Err((
+                PreCaptureError::CaptureChecks(repair_failed(
+                    runtime,
+                    ViolationCode::RepairSuppression,
+                    system::describe(b"a previous detector release failed: ", error),
+                )),
+                None,
+            ));
+        }
+    };
+    let mut checks = operations.load().map_err(|_| {
+        (
+            PreCaptureError::CaptureChecks(check_failed(
+                runtime,
+                Phase::Capture,
+                CheckId::C6,
+                "cannot read the CPU sets",
+            )),
+            Some(token),
+        )
     })?;
-    checks::run_capture_checks_until(runtime, &mut checks, runtime.deadline)
-        .map_err(|_| PreCaptureError::CaptureChecks(TimeError::Deadline))?;
+    checks.tsc_hz = state.tsc_hz;
+    checks.lapic_hz = state.lapic_hz;
+    if token.superseded.is_some() && !operations.takeover(runtime, &mut checks) {
+        let violation = runtime.take_violation().unwrap_or_else(|| {
+            Violation::new(
+                PowerOffStatus::Conformance,
+                ViolationCode::Conformance(CheckId::C3),
+                b"the takeover MSR check failed",
+            )
+        });
+        return Err((
+            PreCaptureError::CaptureChecks(TimeError::Violation(violation)),
+            Some(token),
+        ));
+    }
+    operations.capture(runtime, &mut checks).map_err(|_| {
+        (
+            PreCaptureError::CaptureChecks(TimeError::Deadline),
+            Some(token),
+        )
+    })?;
+    if token.superseded.is_some() && checks.failures != 0 && runtime.report_only() {
+        return Err((
+            PreCaptureError::CaptureChecks(TimeError::Violation(Violation::new(
+                PowerOffStatus::Conformance,
+                ViolationCode::Conformance(CheckId::C10),
+                b"the takeover capture checks failed",
+            ))),
+            Some(token),
+        ));
+    }
     if let Some(violation) = runtime.take_violation() {
-        return Err(PreCaptureError::CaptureChecks(TimeError::Violation(
-            violation,
-        )));
+        return Err((
+            PreCaptureError::CaptureChecks(TimeError::Violation(violation)),
+            Some(token),
+        ));
     }
     let elapsed = clock_ns(sys::Clock::Monotonic).wrapping_sub(start);
     let cpu = cpu_time_ns().wrapping_sub(cpu_start);
-    match system::suppression_save_until(runtime.deadline) {
-        Ok(()) => {}
-        Err(SaveError::Undone(Errno::EEXIST)) => return Err(PreCaptureError::Pending),
-        Err(SaveError::Undone(error)) => return Err(PreCaptureError::Suppression(error)),
-        Err(SaveError::Kept(error)) => return Err(PreCaptureError::Unrestored(error)),
-    }
-    if let Err(error) = checks::record_check(
+    if let Err(error) = operations.record(
         runtime,
         &checks,
         elapsed / NSEC_PER_USEC,
         cpu / NSEC_PER_USEC,
-        0,
-        0,
     ) && (error != Errno::ETIMEDOUT || sys::FileLock::check_deadline(runtime.deadline).is_ok())
     {
         checks.fail(
@@ -570,8 +671,14 @@ fn pre_capture(runtime: &Runtime<'_>) -> Result<(), PreCaptureError> {
             format!("cannot record the capture check: {}", error.desc()),
         );
     }
-    sys::FileLock::check_deadline(runtime.deadline).map_err(PreCaptureError::Unrestored)?;
-    Ok(())
+    sys::FileLock::check_deadline(runtime.deadline)
+        .map_err(|error| (PreCaptureError::Unrestored(error), Some(token)))?;
+    super::test_mode::record_preparation(
+        token,
+        clock_ns(sys::Clock::Monotonic).wrapping_sub(start) / NSEC_PER_USEC,
+        cpu_time_ns().wrapping_sub(cpu_start) / NSEC_PER_USEC,
+    );
+    Ok(token)
 }
 
 /// How a snapshot treats the guest's scratch disk, which the capture request selects.
@@ -609,6 +716,8 @@ pub(crate) struct CaptureRequest {
     entropy: EntropyMode,
     /// Whether to finish a restore that has nothing to activate.
     finish: bool,
+    /// The exact preparation owner, when the caller prepared this capture.
+    preparation: Option<PreparationToken>,
 }
 
 /// How a restore hands over the fresh entropy of its restore packet: the mode of a
@@ -637,6 +746,7 @@ impl CaptureRequest {
             generation_id,
             entropy: EntropyMode::File(entropy_path),
             finish: false,
+            preparation: None,
         }
     }
 
@@ -651,7 +761,14 @@ impl CaptureRequest {
             generation_id,
             entropy: EntropyMode::InMemory,
             finish: false,
+            preparation: None,
         }
+    }
+
+    /// Binds the request to the exact preparation that its caller retains for rollback.
+    pub(crate) fn prepared(mut self, token: PreparationToken) -> Self {
+        self.preparation = Some(token);
+        self
     }
 
     /// Also finishes a restore that has no processors or memory to activate, when the time
@@ -855,7 +972,16 @@ fn capture(
         generation_id,
         entropy,
         finish,
+        preparation,
     } = request;
+    if let Some(token) = preparation
+        && !matches!(
+            SUPPRESSION.lock_if_owner(token.owner, false, runtime.deadline),
+            Ok(OwnerResult::Current(_))
+        )
+    {
+        return Err(TimeError::StateUnavailable);
+    }
     let path = match entropy {
         EntropyMode::File(entropy_path) => {
             let Ok(path) = CString::new(entropy_path.as_os_str().as_bytes()) else {
@@ -1315,14 +1441,6 @@ fn restore_finish(runtime: &Runtime<'_>, request: RestoreFinish) -> Result<(), T
         ));
     };
     runtime.set_generation(state.generation as u32);
-    let record = format!("generation={}\nnew_cpus={new_cpus}\n", state.generation);
-    if let Err(error) = system::replace_file(RESTORE_PATH, RESTORE_TEMP_PATH, record.as_bytes()) {
-        return Err(repair_failed(
-            runtime,
-            ViolationCode::RepairClock,
-            format!("record the restore: {}", error.desc()),
-        ));
-    }
     let ports = if acknowledge {
         Some(runtime.open_ports()?)
     } else {
@@ -1347,15 +1465,51 @@ fn restore_finish(runtime: &Runtime<'_>, request: RestoreFinish) -> Result<(), T
             "the time daemon is not running",
         ));
     }
+    let readiness_us = clock_ns(sys::Clock::Monotonic).wrapping_sub(start) / NSEC_PER_USEC;
+    let restore = match SUPPRESSION.begin_restore(state.generation, new_cpus, readiness_us) {
+        Ok(restore) => restore,
+        Err(error) => {
+            drop(ports);
+            return Err(repair_failed(
+                runtime,
+                ViolationCode::RepairSuppression,
+                system::describe(b"begin restore suppression: ", error),
+            ));
+        }
+    };
+    let record = format!(
+        "generation={}\nowner={}\nnew_cpus={new_cpus}\n",
+        state.generation, restore.owner,
+    );
+    if let Err(error) =
+        system::replace_private_file(RESTORE_PATH, RESTORE_TEMP_PATH, record.as_bytes())
+    {
+        drop(ports);
+        return Err(repair_failed(
+            runtime,
+            ViolationCode::RepairClock,
+            format!("record the restore: {}", error.desc()),
+        ));
+    }
     if let Some(ports) = ports {
         daemon::acknowledge_restore(ports);
     }
     let Some(daemon) = daemon else {
         let timing = daemon::inline_restore_timing(start);
-        let _ = daemon::restore_work(runtime, new_cpus, true, &timing);
+        if let OwnerResult::Current(restore) =
+            SUPPRESSION.claim_restore(restore).map_err(|error| {
+                repair_failed(
+                    runtime,
+                    ViolationCode::RepairSuppression,
+                    system::describe(b"claim inline restore: ", error),
+                )
+            })?
+        {
+            let _ = daemon::restore_work(runtime, restore, true, &timing);
+        }
         return Ok(());
     };
-    daemon::queue_restore(daemon, start).map_err(|_| {
+    daemon::queue_restore(&SUPPRESSION, daemon, restore.owner).map_err(|_| {
         check_failed(
             runtime,
             Phase::Restore,

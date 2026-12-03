@@ -8635,6 +8635,7 @@ class MicrovmTests(unittest.TestCase):
         hook: bool = True,
         restored: bool = False,
         thaw_failure: bool = False,
+        cancel_failure: bool = False,
     ) -> tuple[int, str, list[str], str | None]:
         shell = _posix_shell()
         if shell is None:
@@ -8688,10 +8689,19 @@ nsenter() { record identity; }
 nvx_time() {
     case "$1" in
         generation-id) printf '00112233445566778899aabbccddeeff\n' ;;
-        pre-capture) record pre-capture ;;
-        cancel-capture) record cancel ;;
+        pre-capture)
+            [ "$2" = --owner-output ] || return 1
+            record pre-capture
+            printf '0:1:capture;-\n'
+            ;;
+        cancel-capture)
+            [ "$2:$3" = '--owner:0:1:capture;-' ] || return 1
+            record cancel
+            [ "$NVX_FIXTURE_CANCEL_FAILURE" = false ]
+            ;;
         restore-finish) record acknowledge ;;
         capture)
+            [ "$5:$6" = '--owner:0:1:capture;-' ] || return 1
             record capture
             printf 'entropy\n' >"$root/runtime/restore-entropy"
             echo $$ >"$root/runtime/container.pid"
@@ -8736,6 +8746,7 @@ nvx_time() {
                     "NVX_FIXTURE_MOUNTED": str(scratch and mounted).lower(),
                     "NVX_FIXTURE_TIMEOUT": str(timeout).lower(),
                     "NVX_FIXTURE_THAW_FAILURE": str(thaw_failure).lower(),
+                    "NVX_FIXTURE_CANCEL_FAILURE": str(cancel_failure).lower(),
                     "NVX_FIXTURE_METADATA": (
                         "1 4 0 0 112233445566778899aabbccddeeff00 - 0"
                         if restored
@@ -8764,7 +8775,7 @@ nvx_time() {
                         "frozen freeze=1",
                         "shares freeze=1",
                         "capture freeze=1",
-                        "cancel freeze=0",
+                        "cancel freeze=1",
                     ],
                 )
                 status, stderr, calls, _ = self._run_workload_snapshot(
@@ -8782,7 +8793,7 @@ nvx_time() {
         self.assertIn("timed out freezing the workload cgroup", stderr)
         self.assertNotIn("capture freeze=1", calls)
         self.assertLess(len(calls), 600)
-        self.assertEqual(calls[-1], "cancel freeze=0")
+        self.assertEqual(calls[-1], "cancel freeze=1")
 
     def test_scratch_workload_snapshot_freezes_in_order_and_unwinds(self):
         for restored in (False, True):
@@ -8812,7 +8823,7 @@ nvx_time() {
                     self.assertNotIn("cancel freeze=0", calls)
                 else:
                     self.assertEqual(
-                        calls[-2:], ["fsfreeze -u freeze=1", "cancel freeze=0"]
+                        calls[-2:], ["cancel freeze=1", "fsfreeze -u freeze=1"]
                     )
         status, stderr, calls, freeze = self._run_workload_snapshot(
             "workload-start", scratch=True, thaw_failure=True
@@ -8823,6 +8834,15 @@ nvx_time() {
         )
         self.assertEqual(calls[-1], "terminate freeze=1")
         self.assertNotIn("cancel freeze=0", calls)
+
+    def test_takeover_rollback_failure_never_thaws_or_reports_usable(self):
+        status, stderr, calls, freeze = self._run_workload_snapshot(
+            "workload-start", scratch=True, cancel_failure=True
+        )
+        self.assertEqual((status, freeze), (1, "1"))
+        self.assertIn("failed to complete time repair before rollback", stderr)
+        self.assertEqual(calls[-2:], ["cancel freeze=1", "terminate freeze=1"])
+        self.assertNotIn("fsfreeze -u freeze=1", calls)
 
     def test_workload_snapshot_requires_runtime_hook_with_either_upper(self):
         for scratch in (False, True):
@@ -8914,17 +8934,18 @@ nvx_time() {
         )
         # Guest preparation steps 1 and 2 (doc/design/5.3-snapshot-protocol.md)
         # precede the barriers and the request.
-        pre_capture = snapshot.index("/sbin/nvx-time pre-capture || exit 1")
+        pre_capture = snapshot.index(
+            "preparation_owner=$(/sbin/nvx-time pre-capture --owner-output) || exit 1"
+        )
         freeze = snapshot.index('echo 1 >"$container_cgroup/cgroup.freeze"')
         capture = snapshot.index("/sbin/nvx-time capture")
         self.assertLess(pre_capture, freeze)
         self.assertLess(freeze, capture)
-        # A rejected capture thaws the barriers before it restores the stall
-        # detectors.
+        # A takeover rollback completes time repair before it thaws either barrier.
         cleanup_start = snapshot.index("cleanup() {")
         cleanup = snapshot[cleanup_start : snapshot.index("\n}\n", cleanup_start)]
         self.assertLess(
-            cleanup.index("cgroup.freeze"), cleanup.index("nvx-time cancel-capture")
+            cleanup.index("nvx-time cancel-capture"), cleanup.index("cgroup.freeze")
         )
 
     def test_snapshot_console_diagnostics_are_nonfatal_and_ordered(self):
@@ -9545,6 +9566,7 @@ nvx_time() {
                 "container_frozen=true\n"
                 "scratch_frozen=true\n"
                 "stall_detectors_suppressed=true\n"
+                "preparation_owner='0:1:capture;-'\n"
                 "post_restore_pending=false\n"
                 "fsfreeze() {\n"
                 '    printf \'%s\\n\' "fsfreeze $1" >>"$root/calls"\n'
@@ -9564,8 +9586,7 @@ nvx_time() {
                 "nvx_time capture\n"
             ),
         )
-        # The guest requests no capture, thaws the scratch filesystem and then
-        # the workload, and only then restores the stall detectors.
+        # The guest requests no capture and repairs time before thawing scratch/workload.
         self.assertEqual(
             (status, stderr),
             (1, "nvx-snapshot: cannot read the writeback lists of the host shares\n"),
@@ -9574,8 +9595,8 @@ nvx_time() {
             calls,
             [
                 f"stats {_ONE_SHARE_STATS}",
+                "nvx-time cancel-capture --owner 0:1:capture;- freeze=1",
                 "fsfreeze -u",
-                "nvx-time cancel-capture freeze=0",
             ],
         )
 

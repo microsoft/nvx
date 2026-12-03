@@ -6,6 +6,8 @@
     "nvx/src/guest/reseed.rs": 1,
     "nvx/src/guest/sys/process.rs": 1,
     "nvx/src/guest/sys/spawn.rs": 5,
+    "nvx/src/guest/time/api.rs": 1,
+    "nvx/src/guest/time/daemon.rs": 3,
     "nvx/src/guest/time/system.rs": 3,
     "nvx/src/host/network/address.rs": 2,
     "nvx/src/host/platform/linux/mod.rs": 3,

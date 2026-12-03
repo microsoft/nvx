@@ -1470,9 +1470,9 @@ fn time_test_mode_preserves_parser_and_usage_failures() {
         "usage: nvx-time [--report-only] COMMAND\n",
         "  boot\n",
         "  check --phase capture|restore [--new-cpus LIST]\n",
-        "  pre-capture\n",
-        "  capture 0|1 GENERATION_ID ENTROPY_FILE [--finish]\n",
-        "  cancel-capture\n",
+        "  pre-capture [--owner-output]\n",
+        "  capture 0|1 GENERATION_ID ENTROPY_FILE [--finish] [--owner TOKEN]\n",
+        "  cancel-capture --owner TOKEN\n",
         "  restore-finish [--ack] [--new-cpus LIST]\n",
         "  status\n",
         "  sample\n",
@@ -2127,19 +2127,15 @@ fn time_test_mode_covers_remaining_events_records_and_workers() {
     for (name, record, expected) in [
         (
             "restore-cpus",
-            "generation=3\nnew_cpus=4-6,9\n",
-            "generation=3 new_cpus=4,5,6,9 count=4\n",
+            "generation=3\nowner=3:7:restore\nnew_cpus=4-6,9\n",
+            "generation=3 owner=3:7:restore new_cpus=4,5,6,9 count=4\n",
         ),
         (
             "restore-none",
-            "generation=3\nnew_cpus=none\n",
-            "generation=3 new_cpus=none count=0\n",
+            "generation=3\nowner=3:7:restore\nnew_cpus=none\n",
+            "generation=3 owner=3:7:restore new_cpus=none count=0\n",
         ),
-        (
-            "restore-absent",
-            "generation=3\n",
-            "generation=3 new_cpus=none count=0\n",
-        ),
+        ("restore-absent", "generation=3\n", "error\n"),
     ] {
         let record = time_fixture(directory.path(), name, record);
         assert_eq!(
@@ -2291,7 +2287,9 @@ fn time_test_mode_covers_remaining_events_records_and_workers() {
 #[cfg(target_arch = "x86_64")]
 fn time_reads_a_plain_capture_request() {
     let previous = "ffffffffffffffffffffffffffffffff";
-    let usage = b"usage: nvx-time capture 0|1 GENERATION_ID ENTROPY_FILE [--finish]\n".to_vec();
+    let usage =
+        b"usage: nvx-time capture 0|1 GENERATION_ID ENTROPY_FILE [--finish] [--owner TOKEN]\n"
+            .to_vec();
     for request in ["", "+1", "-0", " 1", "2", "0x1"] {
         assert_eq!(
             run("nvx-time", ["capture", request, previous, "/nonexistent"]),

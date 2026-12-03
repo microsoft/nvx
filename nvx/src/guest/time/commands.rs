@@ -14,7 +14,7 @@ use super::checks::{self, Checks};
 use super::cpu_mask::CpuMask;
 use super::decoders::{self, GENERATION_ID_SIZE};
 use super::events::CheckId;
-use super::system::{self, PORTB_TIME_WINDOW, Runtime, clock_ns, cpu_time_ns};
+use super::system::{self, PORTB_TIME_WINDOW, PreparationToken, Runtime, clock_ns, cpu_time_ns};
 use super::{NSEC_PER_USEC, Phase, USAGE};
 use crate::guest::GenerationId;
 use crate::guest::parse::parse_decimal;
@@ -147,13 +147,58 @@ fn cmd_check(
 /// requires, runs the capture checks, and suppresses the stall detectors before the snapshot.
 /// A preparation that fails leaves the detectors as they were, as far as it can: the snapshot
 /// script cancels only a capture whose preparation succeeded.
-fn cmd_pre_capture(abi: TimeAbi, err: &mut dyn Write) -> Result<(), CommandError> {
-    abi.pre_capture().map_err(|error| {
-        if error.holds_suppression() {
-            let _ = abi.cancel_capture();
+fn cmd_pre_capture(
+    abi: TimeAbi,
+    arguments: &[&[u8]],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), CommandError> {
+    let owner_output = match arguments {
+        [] => false,
+        [b"--owner-output"] => true,
+        _ => return usage(err, b"usage: nvx-time pre-capture [--owner-output]\n"),
+    };
+    match abi.pre_capture() {
+        Ok(token) => {
+            if owner_output && writeln!(out, "{token}").is_err() {
+                cancel_preparation(abi, token, err)?;
+                return Err(CommandError::Operation);
+            }
+            Ok(())
         }
-        pre_capture_failure(err, error)
-    })
+        Err((error, token)) => {
+            if let Some(token) = token {
+                cancel_preparation(abi, token, err)?;
+            }
+            if !abi.is_report_only() {
+                let status = match &error {
+                    PreCaptureError::BootChecks(TimeError::Violation(violation))
+                    | PreCaptureError::CaptureChecks(TimeError::Violation(violation)) => {
+                        Some(violation.status())
+                    }
+                    PreCaptureError::PortRelease(_) => Some(crate::protocol::status::TIME_REPAIR),
+                    _ => None,
+                };
+                if let Some(status) = status {
+                    sys::power_off(status);
+                }
+            }
+            Err(pre_capture_failure(err, error))
+        }
+    }
+}
+
+/// Completes failed command preparation before returning; failed rollback never resumes the VM.
+fn cancel_preparation(
+    abi: TimeAbi,
+    token: PreparationToken,
+    err: &mut dyn Write,
+) -> Result<(), CommandError> {
+    abi.cancel_capture(token).unwrap_or_else(|detail| {
+        report(err, &[b"nvx-time: ", &detail, b"\n"]);
+        sys::power_off(crate::protocol::status::TIME_REPAIR)
+    });
+    Ok(())
 }
 
 /// Reports why the preparation of a capture failed, such as `nvx-time: cannot suppress the stall
@@ -163,7 +208,7 @@ fn pre_capture_failure(err: &mut dyn Write, error: PreCaptureError) -> CommandEr
     let reason = match error {
         PreCaptureError::BootChecks(_)
         | PreCaptureError::CaptureChecks(_)
-        | PreCaptureError::PortRelease { .. } => {
+        | PreCaptureError::PortRelease(_) => {
             return CommandError::Operation;
         }
         PreCaptureError::Pending => "a capture is already pending",
@@ -181,8 +226,18 @@ fn pre_capture_failure(err: &mut dyn Write, error: PreCaptureError) -> CommandEr
 }
 
 /// Cancels capture by restoring saved stall-detector settings.
-fn cmd_cancel_capture(abi: TimeAbi, err: &mut dyn Write) -> Result<(), CommandError> {
-    abi.cancel_capture().map_err(|detail| {
+fn cmd_cancel_capture(
+    abi: TimeAbi,
+    arguments: &[&[u8]],
+    err: &mut dyn Write,
+) -> Result<(), CommandError> {
+    let [b"--owner", token] = arguments else {
+        return usage(err, b"usage: nvx-time cancel-capture --owner TOKEN\n");
+    };
+    let Some(token) = PreparationToken::parse(token) else {
+        return usage(err, b"usage: nvx-time cancel-capture --owner TOKEN\n");
+    };
+    abi.cancel_capture(token).map_err(|detail| {
         report(err, &[b"nvx-time: ", &detail, b"\n"]);
         CommandError::Operation
     })
@@ -199,11 +254,22 @@ fn parse_capture_request(text: &[u8]) -> Option<u8> {
 /// in which the restore's entropy goes to `ENTROPY_FILE`, or returns `None` for an invalid
 /// command line.
 fn capture_request(arguments: &[&[u8]]) -> Option<CaptureRequest> {
-    let (request, previous_id, entropy_path, finish) = match arguments {
-        [request, id, path] => (request, id, path, false),
-        [request, id, path, b"--finish"] => (request, id, path, true),
+    let (request, previous_id, entropy_path, options) = match arguments {
+        [request, id, path, options @ ..] => (request, id, path, options),
         _ => return None,
     };
+    let mut finish = false;
+    let mut owner = None;
+    let mut options = options.iter().copied();
+    while let Some(option) = options.next() {
+        match option {
+            b"--finish" if !finish => finish = true,
+            b"--owner" if owner.is_none() => {
+                owner = Some(PreparationToken::parse(options.next()?)?)
+            }
+            _ => return None,
+        }
+    }
     let scratch = match parse_capture_request(request)? {
         0 => ScratchPolicy::Fresh,
         _ => ScratchPolicy::Paired,
@@ -217,7 +283,11 @@ fn capture_request(arguments: &[&[u8]]) -> Option<CaptureRequest> {
         GenerationId::from_bytes(previous_id),
         PathBuf::from(OsStr::from_bytes(entropy_path)),
     );
-    Some(if finish { request.finish() } else { request })
+    let request = if finish { request.finish() } else { request };
+    Some(match owner {
+        Some(owner) => request.prepared(owner),
+        None => request,
+    })
 }
 
 /// Requests a capture, and repairs a restore, which it prints: `0` when the VM continued, or
@@ -231,7 +301,8 @@ fn cmd_capture(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), CommandError> {
-    const LINE: &[u8] = b"usage: nvx-time capture 0|1 GENERATION_ID ENTROPY_FILE [--finish]\n";
+    const LINE: &[u8] =
+        b"usage: nvx-time capture 0|1 GENERATION_ID ENTROPY_FILE [--finish] [--owner TOKEN]\n";
     let Some(request) = capture_request(arguments) else {
         return usage(err, LINE);
     };
@@ -412,9 +483,9 @@ pub(super) fn run(
     let result = match (command, rest) {
         (b"boot", []) => cmd_boot(abi, &runtime, err),
         (b"check", arguments) => cmd_check(&runtime, arguments, err),
-        (b"pre-capture", []) => cmd_pre_capture(abi, err),
+        (b"pre-capture", arguments) => cmd_pre_capture(abi, arguments, out, err),
         (b"capture", arguments) => cmd_capture(abi, arguments, out, err),
-        (b"cancel-capture", []) => cmd_cancel_capture(abi, err),
+        (b"cancel-capture", arguments) => cmd_cancel_capture(abi, arguments, err),
         (b"restore-finish", arguments) => cmd_restore_finish(abi, arguments, err),
         (b"status", []) => cmd_status(&runtime, out),
         (b"sample", []) => cmd_sample(&runtime, out, err),

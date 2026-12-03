@@ -1017,20 +1017,23 @@ fn cpuinfo_rates_round_down_to_khz() {
 }
 
 #[test]
-fn restore_record_has_a_generation_and_optional_new_cpus() {
+fn restore_record_has_an_exact_generation_owner_and_new_cpus() {
+    use crate::guest::time::system::{SuppressionOwner, SuppressionPhase};
+    let owner = |time_generation| SuppressionOwner {
+        time_generation,
+        sequence: 7,
+        phase: SuppressionPhase::Restore,
+    };
     let cpus = CpuMask::parse(b"4-6,9").unwrap();
     assert_eq!(
-        parse_restore_record(b"generation=3\nnew_cpus=4-6,9\n"),
-        Some((3, cpus))
+        parse_restore_record(b"generation=3\nowner=3:7:restore\nnew_cpus=4-6,9\n"),
+        Some((owner(3), cpus))
     );
     assert_eq!(
-        parse_restore_record(b"generation=18446744073709551615\nnew_cpus=none\n"),
-        Some((u64::MAX, CpuMask::EMPTY))
+        parse_restore_record(b"generation=4294967295\nowner=4294967295:7:restore\nnew_cpus=none\n"),
+        Some((owner(u32::MAX), CpuMask::EMPTY))
     );
-    assert_eq!(
-        parse_restore_record(b"generation=3\n"),
-        Some((3, CpuMask::EMPTY))
-    );
+    assert_eq!(parse_restore_record(b"generation=3\n"), None);
     for record in [
         &b""[..],
         &b"new_cpus=4\ngeneration=3\n"[..],
@@ -1039,6 +1042,11 @@ fn restore_record_has_a_generation_and_optional_new_cpus() {
         b"generation=3\nnew_cpus= 1-2\n",
         b"generation=3\nnew_cpus=64\n",
         b"generation=3\nnew_cpus=\ntrailing=value\n",
+        b"generation=3\nowner=4:7:restore\nnew_cpus=none\n",
+        b"generation=3\nowner=3:0:restore\nnew_cpus=none\n",
+        b"generation=3\nowner=3:7:capture\nnew_cpus=none\n",
+        b"generation=3\nowner=3:7:restore\nnew_cpus=7-4\n",
+        b"generation=4294967296\nowner=4294967296:7:restore\nnew_cpus=none\n",
     ] {
         assert_eq!(parse_restore_record(record), None, "{record:?}");
     }

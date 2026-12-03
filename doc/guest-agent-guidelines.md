@@ -374,9 +374,11 @@ with a separate bounded rollback budget. Thaw attempts its write even after
 the caller's deadline, but reopens admission only after `frozen 0` is
 confirmed before expiry. The coordinator uses the 30-second preparation
 deadline only before the request, and gives cleanup a fresh bounded thaw
-budget after capture or repair. On rollback it returns to the workload root,
-FITHAWs scratch and thaws the cgroup, in that order; only confirmed usability
-reopens admission. A failed cleanup ends the running source or just-repaired
+budget after capture or repair. A capture that took over pending time repair
+completes that superseded work synchronously at normal priority, still in the
+initramfs, before rollback returns from `snapshot::capture`. Only then does the
+coordinator return to the workload root, FITHAW scratch and thaw the cgroup;
+only confirmed usability reopens admission. A failed cleanup ends the running source or just-repaired
 clone with status 125 and never reports a usable sandbox. Its
 `NVX-INIT-CAPTURE:` console line distinguishes this cleanup failure from other
 125s. A successful capture still publishes and terminates the source.
@@ -387,6 +389,35 @@ snapshot helper. It exercises both uppers, detached counters and a setsid
 descendant, two clones, entropy and identity repair, empty and checked hooks,
 publication rollback and disabled admission. Its checked hook reads stable
 counters while frozen and writes its marker only on `/dev/shm` tmpfs.
+
+`snapshot::capture` retains a private preparation token on success and on any
+failure after acquiring suppression ownership. A capture immediately after a restore
+acknowledgement adopts that restore's saved detector settings without waiting for
+deferred work or an RCU grace period. Only the restore's MSR check runs inline in
+addition to the ordinary capture checks. The successor restore releases the original
+settings. Stale workers and cancellation tokens cannot release a newer preparation.
+An already-releasing worker finishes under the lock first; capture then saves fresh
+settings. A failed adopted rollback is terminal, never a reason to thaw or reopen
+admission.
+
+Adopted rollback runs the full time repair inline with a bounded grace-period
+helper. Like report-only repair without a daemon, it requires a single-threaded
+calling process and collects only its own child. nvx-init's coordinator is
+single-threaded; inability to complete this repair is terminal, not a reason to thaw.
+
+The shell helper preserves the same token across its separate time-tool processes:
+
+```sh
+owner=$(/sbin/nvx-time pre-capture --owner-output)
+/sbin/nvx-time capture 1 "$generation_id" "$entropy" --owner "$owner"
+# Only on rollback, before thawing or reporting usability:
+/sbin/nvx-time cancel-capture --owner "$owner"
+```
+
+Untiered capture may add `--finish`; rooted repair uses the in-process finish.
+Plain `pre-capture` stays silent, and duplicate active captures still report
+`a capture is already pending`. Treat the token as opaque; never cancel whichever
+record happens to be current or retry after sleeping out the deferred-work delay.
 
 For `Disks::Fresh`, an init captures before it mounts anything from devices that a restore
 replaces: the `distro` image, the scratch and the host filesystem device, and

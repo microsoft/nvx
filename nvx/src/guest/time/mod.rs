@@ -59,10 +59,11 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 pub(crate) use api::{
-    CaptureOutcome, CaptureRequest, CpuSet, MemoryRange, PreCaptureError, Restore, RestoreFinish,
-    ScratchPolicy,
+    CaptureOutcome, CaptureRequest, CpuSet, MemoryRange, PreCaptureError, PreparationResult,
+    Restore, RestoreFinish, ScratchPolicy,
 };
 pub use api::{ColdBoot, TimeAbi, TimeError, Violation};
+pub(crate) use system::PreparationToken;
 
 use super::status::{CommandError, run_main};
 use super::sys;
@@ -120,9 +121,9 @@ impl Phase {
 const USAGE: &[u8] = br#"usage: nvx-time [--report-only] COMMAND
   boot
   check --phase capture|restore [--new-cpus LIST]
-  pre-capture
-  capture 0|1 GENERATION_ID ENTROPY_FILE [--finish]
-  cancel-capture
+  pre-capture [--owner-output]
+  capture 0|1 GENERATION_ID ENTROPY_FILE [--finish] [--owner TOKEN]
+  cancel-capture --owner TOKEN
   restore-finish [--ack] [--new-cpus LIST]
   status
   sample
