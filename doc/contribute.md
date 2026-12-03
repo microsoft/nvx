@@ -317,12 +317,14 @@ The microVM harness tests are grouped by responsibility:
 - [Public sandbox lifecycle, networking, and storage](../scripts/test_microvm_public_sandbox.py).
 - [Public VM lifecycle and failure cleanup](../scripts/test_microvm_public_vm_lifecycle.py).
 - [Public snapshot capture and restoration](../scripts/test_microvm_public_snapshot.py).
+- [Guest identity, file ownership, and symbolic links](../scripts/test_microvm_filesystem_identity.py).
+- [Shared folders, write policies, and unusual paths](../scripts/test_microvm_filesystem_shares.py).
 
 Run each module independently with, for example,
 `python -m unittest scripts.test_microvm_snapshot`. Dedicated helpers stay
 with their tests; shared helpers live in
 [microvm_testing.py](../scripts/microvm_testing.py). The remaining
-filesystem, identity, duration, and shard tests stay in
+duration and shard tests stay in
 [test_microvm_tests.py](../scripts/test_microvm_tests.py).
 
 ## Test layout
