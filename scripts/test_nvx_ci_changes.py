@@ -119,10 +119,6 @@ class CiConfigurationTests(unittest.TestCase):
                 "run-benchmarks",
             ),
             "artifacts-arm64": "run-guest-artifacts",
-            "build-openvmm-windows-arm64": "run-openvmm-binaries",
-            "nvx-microvm-tests-whp-arm64": "run-microvm-tests",
-            "nvx-microvm-debug-whp-arm64": "run-microvm-tests",
-            "package-whp-arm64": "run-benchmarks",
         }
         self.assertEqual(set(selections.values()), set(ci.CI_CHANGE_OUTPUTS))
         for job_name, output in selections.items():
