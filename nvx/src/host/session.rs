@@ -587,4 +587,4 @@ fn request_id() -> Result<u64, SessionError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
