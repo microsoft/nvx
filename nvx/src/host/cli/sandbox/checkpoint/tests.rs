@@ -486,6 +486,117 @@ fn checkpoint_needs_capture_outcome_and_proved_exit_before_publish() {
 }
 
 #[test]
+fn checkpoint_of_restored_sandbox_publishes_output_not_source_view() {
+    use crate::host::cli::sandbox::state::{Source, SourceMode};
+
+    for ram in [true, false] {
+        let fixture = Fixture::new(ram, "publish");
+        let state = fixture.saved.vm_dir.path();
+        let store_path = fixture.root.path().join("store");
+        let store = Store::create(&store_path).unwrap();
+        let name = Name::try_from("A".to_owned()).unwrap();
+        let named = store.lock(&name, Deadline::after(1.0)).unwrap();
+        let staged = named.stage().unwrap();
+        for entry in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
+            fs::rename(fixture._snapshot.dir.join(entry), staged.dir().join(entry)).unwrap();
+        }
+        let parent = named.publish(staged).unwrap();
+        let source = Source {
+            snapshot: name.clone(),
+            store: store_path,
+            mode: SourceMode::Workload {
+                snapshot_id: parent.key().workload().unwrap().artifact_id,
+            },
+        };
+        let config = Config::restored_workload(&parent, &source, "kvm").unwrap();
+        platform::write_private(
+            &state.join(StateFile::Config.name()),
+            config.serialize().unwrap().as_bytes(),
+        )
+        .unwrap();
+        let view = state.join(OPENVMM_DIR);
+        vm::create_private_dir(&view).unwrap();
+        let mut identities = Vec::new();
+        for artifact in [MANIFEST_NAME, "memory.bin", "state.bin", "scratch.img"] {
+            let path = parent.dir.join(OPENVMM_DIR).join(artifact);
+            if path.exists() {
+                fs::hard_link(&path, view.join(artifact)).unwrap();
+                identities.push((artifact, platform::file_id(&path).unwrap()));
+            }
+        }
+        let key = fs::read(parent.dir.join(KEY_FILE)).unwrap();
+        drop(named);
+        let error = fixture.checkpoint("A", 2.0).unwrap_err();
+        assert_eq!(error.code(), Some(ErrorCode::Unsupported));
+        assert!(fixture.requests().is_empty());
+        fixture.checkpoint("B", 2.0).unwrap();
+        let successor = store
+            .lock(
+                &Name::try_from("B".to_owned()).unwrap(),
+                Deadline::after(1.0),
+            )
+            .unwrap()
+            .open()
+            .unwrap();
+        assert_eq!(fs::read(parent.dir.join(KEY_FILE)).unwrap(), key);
+        for (artifact, identity) in identities {
+            assert_eq!(platform::file_id(&view.join(artifact)).unwrap(), identity);
+            assert_ne!(
+                platform::file_id(&successor.dir.join(OPENVMM_DIR).join(artifact)).unwrap(),
+                identity,
+                "{artifact}"
+            );
+        }
+        let config =
+            Config::new(read_config(&state.join(StateFile::Config.name())).unwrap()).unwrap();
+        assert_eq!(config.source().unwrap(), Some(source));
+        assert!(!state.join(StateFile::Runtime.name()).exists());
+    }
+}
+
+#[test]
+fn successful_capture_report_without_output_is_not_capture_proof() {
+    let fixture = Fixture::new(true, "no-output");
+    let source = StateDir::create(&fixture.root.path().join("A-openvmm")).unwrap();
+    let view = StateDir::create(&fixture.saved.vm_dir.path().join(OPENVMM_DIR)).unwrap();
+    let bytes = fs::read(fixture.root.path().join("manifest.bin")).unwrap();
+    let manifest = crate::host::snapshot::SnapshotManifest::parse(&bytes).unwrap();
+    for artifact in manifest.artifacts() {
+        let path = source.dir().join(artifact.name);
+        if artifact.name == MANIFEST_NAME {
+            platform::write_private(&path, &bytes).unwrap();
+        } else {
+            platform::create_new(&path)
+                .unwrap()
+                .set_len(artifact.length.unwrap())
+                .unwrap();
+        }
+        fs::hard_link(&path, view.dir().join(artifact.name)).unwrap();
+    }
+    let source_memory = platform::file_id(&source.dir().join("memory.bin")).unwrap();
+    let error = fixture.checkpoint("B", 2.0).unwrap_err();
+    assert!(error.message().unwrap().contains("source has ended"));
+    assert!(error.message().unwrap().contains("was not published"));
+    assert!(!fixture.live());
+    assert_eq!(
+        platform::file_id(&view.dir().join("memory.bin")).unwrap(),
+        source_memory,
+        "a successful report must never substitute the hard-linked input view"
+    );
+    let store = Store::open(&fixture.root.path().join("store")).unwrap();
+    assert!(
+        store
+            .lock(
+                &Name::try_from("B".to_owned()).unwrap(),
+                Deadline::after(1.0)
+            )
+            .unwrap()
+            .open()
+            .is_err()
+    );
+}
+
+#[test]
 fn proven_late_exit_publishes_unless_the_guest_conclusively_reported_failure() {
     for conclusive in [false, true] {
         let fixture = Fixture::new(true, "publish");
@@ -833,16 +944,18 @@ fn checkpoint_helper() {
         }
         let manifest_bytes = fs::read(recipe["manifest"].as_str().unwrap()).unwrap();
         let manifest = crate::host::snapshot::SnapshotManifest::parse(&manifest_bytes).unwrap();
-        let output = StateDir::create(&state.join("openvmm-capture")).unwrap();
-        for artifact in manifest.artifacts() {
-            let path = output.dir().join(artifact.name);
-            if artifact.name == MANIFEST_NAME {
-                platform::write_private(&path, &manifest_bytes).unwrap();
-            } else {
-                platform::create_new(&path)
-                    .unwrap()
-                    .set_len(artifact.length.unwrap())
-                    .unwrap();
+        if behavior != "no-output" {
+            let output = StateDir::create(&state.join("openvmm-capture")).unwrap();
+            for artifact in manifest.artifacts() {
+                let path = output.dir().join(artifact.name);
+                if artifact.name == MANIFEST_NAME {
+                    platform::write_private(&path, &manifest_bytes).unwrap();
+                } else {
+                    platform::create_new(&path)
+                        .unwrap()
+                        .set_len(artifact.length.unwrap())
+                        .unwrap();
+                }
             }
         }
         let operation = if behavior == "wrong-outcome" {

@@ -146,6 +146,77 @@ fn unpublished_capture_is_cleaned_not_rolled_forward() {
 }
 
 #[test]
+fn crashed_successor_cleanup_preserves_the_hard_linked_source_view_and_retries_safely() {
+    let (root, state) = state();
+    let source = StateDir::create(&root.path().join("A")).unwrap();
+    let view = StateDir::create(&state.dir().join(OPENVMM_DIR)).unwrap();
+    file(&source.dir().join("memory.bin"));
+    fs::hard_link(
+        source.dir().join("memory.bin"),
+        view.dir().join("memory.bin"),
+    )
+    .unwrap();
+    let identity = platform::file_id(&source.dir().join("memory.bin")).unwrap();
+    let output = StateDir::create(&state.dir().join("openvmm-capture")).unwrap();
+    file(&output.dir().join("memory.bin"));
+    file(&output.dir().join("foreign"));
+    assert!(LifecycleLock::acquire(state.dir(), 1.0, false).is_err());
+    assert!(state.path(StateFile::CapturePlan).exists());
+    assert!(output.dir().join("memory.bin").exists());
+    fs::remove_file(output.dir().join("foreign")).unwrap();
+    drop(LifecycleLock::acquire(state.dir(), 1.0, false).unwrap());
+    assert!(!output.dir().exists());
+    assert!(!state.path(StateFile::CapturePlan).exists());
+    assert_eq!(
+        platform::file_id(&view.dir().join("memory.bin")).unwrap(),
+        identity
+    );
+    assert_eq!(
+        fs::read(source.dir().join("memory.bin")).unwrap(),
+        b"private capture content"
+    );
+}
+
+#[test]
+fn cleanup_after_the_named_commit_preserves_the_committed_successor() {
+    use crate::host::snapshot::tests::SnapshotFixture;
+
+    let (root, state) = state();
+    let store_path = root.path().join("store");
+    let store = Store::create(&store_path).unwrap();
+    let name = crate::host::cli::snapshots::Name::try_from("B".to_owned()).unwrap();
+    let named = store.lock(&name, Deadline::after(1.0)).unwrap();
+    let reserved = named.reserve_staging().unwrap();
+    let staged = named.stage_reserved(&reserved).unwrap();
+    let (snapshot, _) = SnapshotFixture::workload(true);
+    for entry in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
+        fs::rename(snapshot.dir.join(entry), staged.dir().join(entry)).unwrap();
+    }
+    let locked = state.lock(Deadline::after(1.0)).unwrap();
+    let mut plan = locked.capture_plan().unwrap().unwrap();
+    plan.publication = Some(crate::host::cli::store::CapturePublication {
+        store: store_path,
+        name: name.clone(),
+        staging: reserved,
+    });
+    locked.write_capture_plan(&plan).unwrap();
+    let committed = named.publish(staged).unwrap();
+    let identity = platform::file_id(&committed.dir.join(OPENVMM_DIR).join("memory.bin")).unwrap();
+    drop((locked, named));
+    drop(LifecycleLock::acquire(state.dir(), 1.0, false).unwrap());
+    let retained = store
+        .lock(&name, Deadline::after(1.0))
+        .unwrap()
+        .open()
+        .unwrap();
+    assert_eq!(
+        platform::file_id(&retained.dir.join(OPENVMM_DIR).join("memory.bin")).unwrap(),
+        identity
+    );
+    assert!(!state.path(StateFile::CapturePlan).exists());
+}
+
+#[test]
 fn cleanup_preserves_foreign_or_linked_entries_and_keeps_its_plan() {
     let (root, state) = state();
     let output = StateDir::create(&state.dir().join("openvmm-capture")).unwrap();

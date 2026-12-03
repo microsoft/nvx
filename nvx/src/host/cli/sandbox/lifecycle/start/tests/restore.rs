@@ -190,6 +190,15 @@ impl Fixture {
         prepared: Prepared,
         behavior: &str,
     ) -> crate::Result<Launched> {
+        if let Some(context) = prepared.capture_context() {
+            let plan: Value = serde_json::from_slice(
+                &fs::read(state_dir.join(StateFile::CapturePlan.name())).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(plan["context"], serde_json::to_value(context).unwrap());
+            assert!(plan["process"].is_null());
+            assert!(!state_dir.join(StateFile::Runtime.name()).exists());
+        }
         let arguments = prepared.arguments().to_vec();
         let option = |name: &str| {
             arguments
@@ -324,9 +333,23 @@ fn workload_restore_projects_the_key_and_waits_for_resumed_ready_without_start()
             [PING]
         );
         assert!(!state.join(StateFile::ActivationRecord.name()).exists());
-        assert!(!state.join(StateFile::CapturePlan.name()).exists());
+        let plan: Value =
+            serde_json::from_slice(&fs::read(state.join(StateFile::CapturePlan.name())).unwrap())
+                .unwrap();
+        assert_eq!(
+            plan["process"],
+            serde_json::to_value(&fixture.spawned()[0].0).unwrap()
+        );
+        let generation = plan["context"]["capture"]["disks"]["Live"]["generation_id"].clone();
+        assert_eq!(
+            generation == serde_json::to_value(record.workload().unwrap().generation_id).unwrap(),
+            ram
+        );
+        assert!(!state.join("openvmm-capture").exists());
+        let unchanged_config = fs::read(state.join(CONFIG_NAME)).unwrap();
         let arguments = &fixture.spawned()[0].1;
         assert!(arguments.iter().any(|arg| arg == "--restore-generation-id"));
+        assert!(arguments.iter().any(|arg| arg == "--snapshot-destination"));
         for forbidden in [
             "--restore-activation-record",
             "--restore-network-policy",
@@ -364,6 +387,14 @@ fn workload_restore_projects_the_key_and_waits_for_resumed_ready_without_start()
             .start("state", record.vm_config().unwrap(), "ready", 10.0)
             .unwrap();
         assert_eq!(fixture.spawned().len(), 2);
+        let restarted: Value =
+            serde_json::from_slice(&fs::read(state.join(StateFile::CapturePlan.name())).unwrap())
+                .unwrap();
+        assert_eq!(
+            restarted["context"]["capture"]["disks"]["Live"]["generation_id"] == generation,
+            ram
+        );
+        assert_eq!(fs::read(state.join(CONFIG_NAME)).unwrap(), unchanged_config);
     }
 }
 

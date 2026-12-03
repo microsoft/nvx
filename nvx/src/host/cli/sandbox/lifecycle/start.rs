@@ -193,9 +193,8 @@ struct Restore<'a> {
 /// its VM ended leaves the journal to the next command's recovery as well, and its lock goes with
 /// the command.
 ///
-/// A restore's guest accepts only a fresh upper, so a restore with a scratch image refuses to
-/// start once an earlier start left its view, which each start creates before its guest can use
-/// the image, even if that start failed before its guest did.
+/// A platform restore needs a fresh supplied scratch, so it refuses a restart after an earlier
+/// view. A workload restart instead gets OpenVMM's fresh private copy and a new successor plan.
 fn launch_locked(
     lock: &mut LifecycleLock,
     runtime: &Runtime,
@@ -258,8 +257,17 @@ fn launch_locked(
         }
     }
     lock.clear_outputs()?;
-    let mut prepared =
-        vm::create(runtime, &config, snapshot.as_ref(), &dir).map_err(error_with_cause)?;
+    let mut prepared = match snapshot
+        .as_ref()
+        .filter(|snapshot| snapshot.key().workload().is_some())
+    {
+        Some(snapshot) => {
+            let capture = vm::CapturePlan::workload_restore(snapshot).map_err(error_with_cause)?;
+            vm::create_with_capture(runtime, &config, snapshot, &dir, capture)
+        }
+        None => vm::create(runtime, &config, snapshot.as_ref(), &dir),
+    }
+    .map_err(error_with_cause)?;
     let activation = match (&snapshot, &restore) {
         (Some(_), Some(restore)) if !restore.source.is_workload() => {
             let record = prepared
