@@ -33,6 +33,7 @@ from nvx_tools.build import (
     materialize_kernel_provenance_inputs,
     record_openvmm_provenance,
     verify_guest_determinism,
+    verify_kernel_determinism,
 )
 from nvx_tools.build_config import (
     BuildConfig,
@@ -175,6 +176,12 @@ def command_build_kernel(args: argparse.Namespace) -> None:
         KernelBuildConfig.debug_variant()
         if getattr(args, "debug", False)
         else KernelBuildConfig()
+    )
+
+
+def command_verify_kernel_determinism(args: argparse.Namespace) -> None:
+    verify_kernel_determinism(
+        KernelBuildConfig.debug_variant() if args.debug else KernelBuildConfig()
     )
 
 
@@ -473,6 +480,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     kernel.set_defaults(handler=command_build_kernel)
+
+    kernel_determinism = subparsers.add_parser(
+        "verify-kernel-determinism",
+        help="compare a built kernel with a clean build and an incremental rebuild",
+    )
+    kernel_determinism.add_argument(
+        "--debug", action="store_true", help="check the CI debug kernel instead"
+    )
+    kernel_determinism.set_defaults(handler=command_verify_kernel_determinism)
 
     kernel_config = subparsers.add_parser(
         "kernel-config",

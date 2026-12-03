@@ -58,6 +58,12 @@ RUN python3 scripts/nvx.py build-kernel
 FROM base AS kernel-debug
 RUN python3 scripts/nvx.py build-kernel --debug
 
+FROM kernel AS kernel-determinism
+RUN python3 scripts/nvx.py verify-kernel-determinism
+
+FROM kernel-debug AS kernel-debug-determinism
+RUN python3 scripts/nvx.py verify-kernel-determinism --debug
+
 # The kernel configuration and its derived record, generated from the feature
 # inventory with the toolchain that builds the kernel (doc/build.md).
 FROM base AS kernel-config
@@ -256,6 +262,12 @@ FROM scratch AS kernel-debug-artifacts
 COPY --from=kernel-debug /repo/build/vmlinux-debug /vmlinux-debug
 COPY --from=kernel-debug /repo/build/vmlinux-debug.config /vmlinux-debug.config
 COPY --from=kernel-debug /repo/build/vmlinux-debug.provenance.json /vmlinux-debug.provenance.json
+
+FROM scratch AS kernel-artifacts-verified
+COPY --from=kernel-determinism /repo/build/vmlinux /repo/build/vmlinux.config /repo/build/vmlinux.provenance.json /
+
+FROM scratch AS kernel-debug-artifacts-verified
+COPY --from=kernel-debug-determinism /repo/build/vmlinux-debug /repo/build/vmlinux-debug.config /repo/build/vmlinux-debug.provenance.json /
 
 FROM scratch AS kernel-config-artifacts
 COPY --from=kernel-config /repo/kernel/config-microvm /config-microvm

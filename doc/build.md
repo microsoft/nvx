@@ -491,6 +491,19 @@ build number, including when a native build reuses an object directory. They
 do not depend on the NVX commit. Switching from an unpinned build changes the
 kernel hash once; a snapshot made with the old kernel still needs that kernel.
 
+To run CI's check for either variant:
+
+```bash
+docker build --file docker/Dockerfile --target kernel-artifacts-verified --output build .
+docker build --file docker/Dockerfile --target kernel-debug-artifacts-verified --output build .
+```
+
+Each target uses the kernel from its normal build stage as the reference. It
+compares SHA-256 after a second build in a fresh object directory and again
+after forcing a relink in that same directory without deleting the objects or
+resetting the build count. CI runs the matching check when it
+builds the kernel, before caching the artifacts, not when it restores them.
+
 ## CI debug kernel
 
 CI proves that snapshot restores never trip the kernel watchdogs with a debug

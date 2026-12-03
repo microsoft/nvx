@@ -682,6 +682,7 @@ is authorized for the organization when it enforces single sign-on.
 | `build-distro-layer` | Build a deterministic Ubuntu EROFS distro layer. |
 | `build-scratch-template` | Format the reproducible ext4 sandbox scratch template. |
 | `verify-guest-determinism` | Rebuild Ubuntu guest artifacts twice and compare SHA-256 values. |
+| `verify-kernel-determinism` | Compare a built guest kernel with clean and incremental builds. |
 | `build-openvmm` | Build the OpenVMM release binary. |
 | `record-openvmm-provenance` | Bind an existing OpenVMM binary to the pinned source revision. |
 | `record-nvx-provenance` | Bind an existing `nvx` executable to its sources, Rust release, target, and features. |
@@ -1147,6 +1148,19 @@ Both variants pin the build timestamp to the Unix epoch (UTC), the user and
 host to `root@buildkitsandbox`, and the build number to `1`. Rebuilding with
 the same kernel inputs and toolchain must not change the kernel's SHA-256;
 see [Reproducible guest kernels](build.md#reproducible-guest-kernels).
+
+### `verify-kernel-determinism`
+
+```console
+python3 scripts/nvx.py verify-kernel-determinism [--debug]
+```
+
+On Linux, first run `build-kernel` (with `--debug` for the debug variant).
+The check uses that kernel as its reference and leaves it untouched. It
+builds the same variant in a temporary object directory, relinks there, and
+fails if either SHA-256 differs from the reference. The error names the build
+and both digests. The [Docker targets](build.md#reproducible-guest-kernels)
+build the reference and run the same check in CI's toolchain.
 
 ### `kernel-config`
 
