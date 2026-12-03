@@ -313,11 +313,15 @@ The microVM harness tests are grouped by responsibility:
 - [Console input/output and process cleanup](../scripts/test_microvm_console.py).
 - [Guest command-line limits](../scripts/test_microvm_command_line.py).
 - [Scenario selection, orchestration, and progress](../scripts/test_microvm_runner.py).
+- [Public managed execution and workload configuration](../scripts/test_microvm_public_managed_exec.py).
+- [Public sandbox lifecycle, networking, and storage](../scripts/test_microvm_public_sandbox.py).
+- [Public VM lifecycle and failure cleanup](../scripts/test_microvm_public_vm_lifecycle.py).
+- [Public snapshot capture and restoration](../scripts/test_microvm_public_snapshot.py).
 
 Run each module independently with, for example,
 `python -m unittest scripts.test_microvm_snapshot`. Dedicated helpers stay
 with their tests; shared helpers live in
-[microvm_testing.py](../scripts/microvm_testing.py). The remaining public-command,
+[microvm_testing.py](../scripts/microvm_testing.py). The remaining
 filesystem, identity, duration, and shard tests stay in
 [test_microvm_tests.py](../scripts/test_microvm_tests.py).
 
