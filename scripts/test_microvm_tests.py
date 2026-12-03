@@ -9959,6 +9959,7 @@ nvx_time() {
             function(name)
             for name in (
                 "console_status",
+                "fail_closed_status",
                 "fail_closed",
                 "cmdline_value",
                 "apply_restore_network",
