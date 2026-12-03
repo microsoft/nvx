@@ -6,15 +6,16 @@
   The v9.0 reorganization moved the chain from `2df58398b634dc67ec0106cc35776953d69592d3`, the fork base of v8.1.
 - Mapped fork tip: `2fe7c87e1f25f41448dfb6859b1bc609455fc759`, position 126. The graph, PR summary, and exact mapping
   cover positions 001-126.
-- NVX's pinned OpenVMM revision: `e10461f266e405f9ca4f992d96abdbb277866c33`, position 408, the head
-  of microsoft/openvmm#5355 and of `feature/microvm/dev`, to which microsoft/openvmm#5349-#5355
-  fast-forwarded positions 399-408 from position 398, `1a3bebc85`, the head of
-  microsoft/openvmm#5344, which had fast-forwarded its commit, position 398, from position 397,
-  `7546c09ca`, the head to which microsoft/openvmm#5327 had fast-forwarded positions 395-397 from
-  position 394, `78536a30a`, the head of `feature/microvm/release/v9.0`.
+- NVX's pinned OpenVMM revision: `7ce90ae350c1b0a60e5e941d73e48f170a5821ee`, position 409, the head
+  of microsoft/openvmm#5379, whose commit, position 409, follows position 408, `e10461f26`, the head
+  of `feature/microvm/dev`, to which microsoft/openvmm#5349-#5355 fast-forwarded positions 399-408
+  from position 398, `1a3bebc85`, the head of microsoft/openvmm#5344, which had fast-forwarded its
+  commit, position 398, from position 397, `7546c09ca`, the head to which microsoft/openvmm#5327 had
+  fast-forwarded positions 395-397 from position 394, `78536a30a`, the head of
+  `feature/microvm/release/v9.0`.
   Positions 001-394 reorganize the v8.1 line through its last NVX pin,
   `8a41259cf5222fa61a0b3cf36b925e702b683bf3`, with its nine fixups folded into the commits that
-  they fix. The pin is 282 commits past the mapped tip. Positions 127-408 remain unassigned, and
+  they fix. The pin is 283 commits past the mapped tip. Positions 127-409 remain unassigned, and
   position 397 backports upstream's microsoft/openvmm#5324, which the next rebase drops; see
   [Commits after the mapped tip](#commits-after-the-mapped-tip).
 - Upstream main: `c47844ce83f6b2e0f0270326568afdb2445e180e` (2026-11-30), 21 commits past the
@@ -1988,7 +1989,8 @@ de11aa1b6
   -> ReadMemory ranges checked before their buffers are allocated [404]
   -> VPCI buses kept open while their channels are revoked [405-406]
   -> faults outside trycopy's recovery regions passed on and reported [407-408]
-  -> e10461f26 (NVX pin)
+  -> Windows share entries that record their creator [409]
+  -> 7ce90ae35 (NVX pin)
 ```
 
 For upstream review, PR01-PR03, PR05, PR06, and PR14 can be rebased independently onto current
@@ -2013,7 +2015,7 @@ see [The v6.0 reorganization](#the-v60-reorganization),
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past position 126 without merges, by 282 commits, none of which is
+The NVX pin extends the chain past position 126 without merges, by 283 commits, none of which is
 assigned to a PR yet, and position 397 backports upstream's microsoft/openvmm#5324, which the next
 rebase drops. Each of positions 127-181 combines the v2.4 commits that the table lists, as
 v3.0 positions 145-160 and 162-200 did, which developed one concept; "(part)" marks a v2.4 fixup
@@ -2023,19 +2025,19 @@ followed the v5.0 reorganization, positions 214 and 215 followed the v5.1 rebase
 followed the v6.0 reorganization, positions 254-296 followed the v6.1 rebase, positions 297-314
 followed the v7.0 reorganization, positions 315-331 followed the v7.1 rebase, positions 332-355
 followed the v7.2 rebase, positions 356-393 followed the v8.0 reorganization, position 394
-followed the v8.1 rebase, and positions 395-408 followed the v9.0 reorganization, so they
+followed the v8.1 rebase, and positions 395-409 followed the v9.0 reorganization, so they
 combine none, apart from position 215, which combines v5.1
 positions 222 and 223, and the commits that the v7.0, v8.0, and v9.0 reorganizations folded into
 them. The v8.1 column counts the old chain through `8a41259cf`, so through position 374 a commit's
 v8.1 position is its own, and the v8.0 column counts the old chain through `ee66d2311`. The table
 also gives each commit's v7.2 position, which through position 301 is its own, since the v8.0
 reorganization folded v7.2 positions 302, 316, 333, 335-340, 342, 345, 347, 349, 351, and 365, and
-which positions 356-408 lack. Each commit through v7.2 position 316 has the position that it had in
+which positions 356-409 lack. Each commit through v7.2 position 316 has the position that it had in
 v7.0 and v7.1, and each of v7.2 positions 317-334 is its v7.1 position less one, since the v7.2
 rebase dropped v7.1 position 317, upstream's microsoft/openvmm#5160, which v7.1 had backported. Each
 commit's v6.1 position is its v6.0 position less seven, the number of commits that the v6.1 rebase
 dropped before it, and its v6.0 position is its v5.1 position through 147 and one less from v5.1
-position 149 on, and positions 297-408 have no position before v7.0; see [The v9.0
+position 149 on, and positions 297-409 have no position before v7.0; see [The v9.0
 reorganization](#the-v90-reorganization), [The v8.0 reorganization](#the-v80-reorganization),
 [Conflicts of the v7.2 rebase](#conflicts-of-the-v72-rebase), [The v7.0
 reorganization](#the-v70-reorganization), [Conflicts of the v6.1
@@ -2333,6 +2335,7 @@ whose first 220 commits are those of `feature/microvm/release/v6.0`, and a v4.0 
 | 406 | `242c527cf` | - | - | - | - | - | - | - | - | - | vmm_core: keep a removed VPCI bus open while its channel is revoked (microsoft/openvmm#5354) |
 | 407 | `367c28c5b` | - | - | - | - | - | - | - | - | - | trycopy: pass faults outside recovery regions to the previous handler (microsoft/openvmm#5355) |
 | 408 | `e10461f26` | - | - | - | - | - | - | - | - | - | trycopy: report faults outside recovery regions on stderr (microsoft/openvmm#5355) |
+| 409 | `7ce90ae35` | - | - | - | - | - | - | - | - | - | virtiofs: retain the creator of Windows microVM share entries (microsoft/openvmm#5379) |
 
 The remarks below retain the historical SHAs and review evidence of their original mappings.
 The remarks that say whether commits apply to upstream main record what was found on upstream main
@@ -2349,7 +2352,7 @@ v8.0, for positions 327-355, `b50d0c979`, upstream main later on 2026-11-23, for
 still, for positions 369-374, `8d4e03132`, upstream main on 2026-11-24, for positions
 375-393, `de11aa1b6`, upstream main on 2026-11-26 and the fork base of v9.0, for positions
 394-396, `c0e957917`, upstream main on 2026-12-01, for position 397, and `c47844ce8`, the upstream
-main of the Scope, for positions 398-408.
+main of the Scope, for positions 398-409.
 They name the positions that the commits have now, but neither the v9.0 reorganization on
 `de11aa1b6`, the v8.1 rebase on `2df58398b`,
 the v8.0 reorganization and the v7.2 rebase, both on `bf353460f`, the v7.1 rebase on `9a875b563`,
@@ -6547,6 +6550,35 @@ which replaces microsoft/openvmm#4980. Replayed alone on upstream main, `c47844c
 `lib.rs`, which lacks position 407; the two together merge cleanly there, and
 `cargo check --locked -p trycopy -p sparse_mmap -p guestmem --all-targets` passes on the merged tree
 on Linux, so it can go upstream only together with position 407.
+
+Position 409 has a microVM share on a Windows host record the creator of each entry that the guest
+creates (microsoft/nvx#2318). A microVM share opens its volume without lxutil's Linux metadata, so
+every entry that lacks such metadata reports `default_uid` and `default_gid`, 0, and a non-root
+workload's `chmod` of a file that it has just created fails with `EPERM`; `git init` and
+`git clone` into a share therefore fail when they set `core.filemode`. Position 158's
+`--mount-owner caller` needs a per-request POSIX identity, which Windows lacks. The commit adds
+lxutil's `LxVolumeOptions::record_creation_owner`, with which a Windows volume on a file system that
+supports Linux metadata, such as NTFS, passes the creator's UID and GID, without a mode, as metadata
+EAs to the create of a file, directory, or symbolic link, which applies them only to an entry that
+it creates, so opening an existing entry never makes the opener its owner, and has
+`open_microvm_volume` set the option on Windows. Unlike `metadata`, the option stores no mode and
+leaves `chmod` and `chown` as they were, and a volume drops it, as it does `metadata`, on a file
+system without Linux metadata. The owner IDs are the metadata EAs that WSL uses, so they persist on
+the host, where WSL mounts that use metadata show them. In lxutil's `lib.rs`, which PR27's position
+125 and positions 158, 344, 351, 371, 387, 388, 389, and 390 also change, it adds the option's field
+and setter after upstream's `metadata` field and method, which no chain commit changes. In lxutil's
+Windows `mod.rs`, which PR27's position 125 and positions 344, 351, 388, and 390 also change, it
+drops the option where upstream's `LxVolume::new` drops `metadata`, adds the creator's EAs after
+upstream's metadata EAs in `create_file`, which no chain commit changes, and adds the test
+`creation_owner_does_not_change_on_reopen_or_set_posix_mode` after upstream's
+`metadata_query_does_not_open_a_synchronous_handle` test. In the microVM's `fs.rs`, which PR18's
+position 081 adds, it sets the option after the volume options that position 164 builds there, and
+in the Guide's `virtio-fs.md` it adds a paragraph on the default `vmm` owner on Windows after the
+warning that ends position 158's description of `--mount-owner`. It changes no line that a mapped
+PR adds, so it is no fixup, and it follows position 408, which changes none of its files; of
+positions 365-408, only 371 and 387-390 change them. Replayed on upstream main, `c47844ce8`, it
+conflicts in `microvm/fs.rs` and `virtio-fs.md`, whose microVM profile and sections upstream main
+lacks, so it cannot go upstream on its own.
 
 ## PR summary
 
