@@ -826,8 +826,9 @@ request, or merge group and selects every suite for a full run (see
 [Change classification](#change-classification)). A merge group also starts
 `cancel-superseded-merge-groups` on a GitHub-hosted runner, which nothing waits
 for (see [Superseded merge groups](#superseded-merge-groups)). Each NVX CLI
-job, `nvx-cli-linux` or `nvx-cli-windows`, starts on a GitHub-hosted runner
-when the `nvx` build of its operating system ends. When
+job, `nvx-cli-linux` or each of the two shards of `nvx-cli-windows` (see
+[Windows CLI test shards](#windows-cli-test-shards)), starts on a GitHub-hosted
+runner when the `nvx` build of its operating system ends. When
 `openvmm-changes` finishes, the jobs that it selects start: `artifacts`,
 `distro-artifacts`, and `debug-kernel` restore or build the guest artifacts on
 GitHub-hosted runners (see
@@ -1142,6 +1143,48 @@ renames a default scenario fails them until it plans the shards again:
    the run-to-run noise leave the shards as they are. To change a backend's
    number of shards, pass `--shards BACKEND=COUNT` and change the matrix of its
    default-suite job in `ci.yml` to list the shards from 1 to COUNT.
+
+## Windows CLI test shards
+
+`nvx-cli-windows` is a matrix of two shards, `NVX CLI / Windows / Shard 1 of
+2` and `Shard 2 of 2`, which pass their `matrix.shard` to
+[validate-nvx](../.github/actions/validate-nvx/action.yml) as `windows-shard`.
+Its Windows step runs the unit tests of the Linux step, in the same order, in
+two halves: shard 1 runs the modules up to `test_test_layout.py`, and shard 2
+the others, then the adversarial tests and the help checks, and the job's
+comparisons of OpenVMM's data. Both shards install the requirements and
+compile `scripts/`, and without `windows-shard`, as in `local_gates.py`, the
+step runs both halves. A shard that fails does not cancel the other
+(`fail-fast: false`), and the job's result, which `Required status check`,
+`Publish development release`, and `Record performance results` read,
+succeeds only when both shards do. Tests check that the halves hold the
+modules of the Linux step, each once and in its order, and that each shard
+runs only its own.
+
+The single job had outgrown its 15-minute limit
+([#2582](https://github.com/microsoft/nvx/issues/2582)). The unit tests start
+thousands of processes, mostly `git`, which a Windows runner starts several
+times more slowly than a Linux one: in the 52 runs from December 2, 14:16, to
+December 3, 19:46 UTC, 2026, they took a median 683 seconds on Windows, while
+the whole step took 3.4 minutes on Linux. Runners also differ by region: those
+of `eastus` and `westus` took a median 802 and 806 seconds, and those of
+`centralus` 599. The job's setup and other steps left the unit tests about 820
+seconds, so from December 1, 18:19 UTC, when
+[#2487](https://github.com/microsoft/nvx/pull/2487) added
+`test_reproduction_check.py`, to December 3, the latest attempt of 7 of 139
+runs reached the limit and failed `Required status check`, 5 of them among the
+52 merge groups, whose pull requests left the queue, against 1 of 818 runs
+from November 23. No test had slowed: the tests added since December 1 took
+about 75 seconds, 64 of them those of #2487, and 55 those of
+`test_reproduction_check.py`, which start 1,044 `git` and 27 Python processes.
+In the same 52 runs, the first half took a median 357 seconds and at most 444,
+and the second 341 and at most 406, so a shard ends well within the limit even
+on the slowest runners.
+
+Add a new test module at the end of the Linux list and of the second half on
+Windows. Move the cut between the halves when their durations drift apart,
+which the logs of recent runs show: GitHub stamps each line that `unittest -v`
+prints with the time at which its test ended.
 
 ## Guest artifact handoff
 

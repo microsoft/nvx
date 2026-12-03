@@ -471,6 +471,65 @@ class CiConfigurationTests(unittest.TestCase):
                             f"        needs.{cli}.result == 'success' &&\n", job
                         )
 
+    def test_ci_splits_the_windows_cli_tests_between_two_shards(self):
+        # A Windows runner takes several times longer than a Linux one to run
+        # the CLI tests, too long for one job (#2582), so two shards share
+        # them: each passes its shard to validate-nvx, which runs its half of
+        # the unit tests, and only the second compares OpenVMM's data. A
+        # failed shard does not cancel the other, and GitHub expands the
+        # matrix only once the job's condition holds, so the shards run
+        # together or not at all. Without a shard, as in the local gates,
+        # validate-nvx runs every test, as it does on Linux.
+        github = BuildConstants.REPO_ROOT / ".github"
+        jobs = yaml.safe_load(
+            (github / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        )["jobs"]
+        windows = jobs["nvx-cli-windows"]
+        self.assertEqual(
+            windows["name"],
+            "NVX CLI / Windows / Shard ${{ matrix.shard }} of "
+            "${{ strategy.job-total }}",
+        )
+        self.assertEqual(
+            windows["strategy"], {"fail-fast": False, "matrix": {"shard": [1, 2]}}
+        )
+        self.assertNotIn("matrix.", windows["if"])
+        conditions = {step["name"]: step.get("if") for step in windows["steps"]}
+        self.assertEqual(
+            {name: condition for name, condition in conditions.items() if condition},
+            {
+                "Compare OpenVMM's protocol vectors": "matrix.shard == 2",
+                "Compare OpenVMM's CPU profiles": "matrix.shard == 2",
+            },
+        )
+        [validate] = [
+            step
+            for step in windows["steps"]
+            if step.get("uses") == "./.github/actions/validate-nvx"
+        ]
+        self.assertEqual(validate["with"], {"windows-shard": "${{ matrix.shard }}"})
+        linux = jobs["nvx-cli-linux"]
+        self.assertNotIn("strategy", linux)
+        [validate] = [
+            step
+            for step in linux["steps"]
+            if step.get("uses") == "./.github/actions/validate-nvx"
+        ]
+        self.assertNotIn("with", validate)
+
+        action = yaml.safe_load(
+            (github / "actions" / "validate-nvx" / "action.yml").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(action["inputs"]["windows-shard"]["default"], "")
+        steps = {step["name"]: step for step in action["runs"]["steps"]}
+        self.assertEqual(
+            steps["Validate NVX CLI on Windows"]["env"],
+            {"VALIDATE_NVX_SHARD": "${{ inputs.windows-shard }}"},
+        )
+        self.assertNotIn("env", steps["Validate NVX CLI on Linux"])
+
     def test_runner_setup_pins_and_validates_sccache(self):
         workflow = (
             BuildConstants.REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -1422,9 +1481,14 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
             / "action.yml"
         ).read_text(encoding="utf-8")
         script = _composite_action_script(action, "Validate NVX CLI on Windows")
-        command_count = sum(line.startswith("python ") for line in script.splitlines())
+        command_count = sum(
+            line.lstrip().startswith("python ") for line in script.splitlines()
+        )
         self.assertGreater(command_count, 0)
+        # Without a shard, which the CI job that runs this test sets, the step
+        # runs every command.
         stub = """
+$env:VALIDATE_NVX_SHARD = ""
 $CommandCount = 0
 function python {
     $script:CommandCount += 1
@@ -1456,6 +1520,55 @@ function python {
                         for index in range(1, (failure_at or command_count) + 1)
                     ],
                 )
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows PowerShell")
+    def test_windows_cli_validation_runs_each_command_in_one_shard(self):
+        # Each shard installs the requirements and compiles scripts/, then
+        # runs the commands that no other shard runs: the first its half of
+        # the unit tests, and the second the other half and what follows it.
+        # Without a shard, the step runs every command in its order.
+        action = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "validate-nvx"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+        script = _composite_action_script(action, "Validate NVX CLI on Windows")
+        commands = [
+            line.strip()
+            for line in script.splitlines()
+            if line.lstrip().startswith("python ")
+        ]
+        stub = """
+function python {
+    Write-Output "python $args"
+    $global:LASTEXITCODE = 0
+}
+"""
+        ran: dict[str, list[str]] = {}
+        for shard in ("", "1", "2"):
+            result = run_powershell(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    f'$env:VALIDATE_NVX_SHARD = "{shard}"\n{stub}\n{script}',
+                ]
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            ran[shard] = result.stdout.splitlines()
+        setup = [
+            "python -m pip install --requirement scripts/setup/azure/requirements.txt",
+            "python -m compileall -q scripts",
+        ]
+        self.assertEqual(ran[""], commands)
+        for shard in ("1", "2"):
+            with self.subTest(shard=shard):
+                self.assertEqual(ran[shard][:2], setup)
+                self.assertTrue(ran[shard][2].startswith("python -m unittest scripts/"))
+        self.assertEqual(ran["1"][2:] + ran["2"][2:], commands[2:])
 
 
 if __name__ == "__main__":

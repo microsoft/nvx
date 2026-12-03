@@ -369,8 +369,12 @@ jobs:
           cargo test --locked --manifest-path nvx/Cargo.toml
           --no-default-features --test openvmm_cpu_profiles -- --ignored
 
+  # The Windows CLI tests run in two shards, which split the unit tests in two
+  # halves that take about as long as each other, as validate-nvx defines them
+  # (doc/ci.md#windows-cli-test-shards). A shard that fails does not cancel
+  # the other, and the job's result succeeds only when both shards do.
   nvx-cli-windows:
-    name: NVX CLI / Windows
+    name: NVX CLI / Windows / Shard ${{ matrix.shard }} of ${{ strategy.job-total }}
     needs: [build-nvx-windows-msvc]
     if: >-
       ${{
@@ -385,6 +389,10 @@ jobs:
       }}
     runs-on: windows-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     # As on Linux.
     env:
       NVX: ${{ github.workspace }}\nvx\target\release\nvx.exe
@@ -436,9 +444,13 @@ jobs:
 
       - name: Validate NVX CLI
         uses: ./.github/actions/validate-nvx
+        with:
+          windows-shard: ${{ matrix.shard }}
 
-      # As on Linux.
+      # As on Linux, in the second shard, whose half of the unit tests takes a
+      # little less time than the first's.
       - name: Compare OpenVMM's protocol vectors
+        if: matrix.shard == 2
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
@@ -446,8 +458,9 @@ jobs:
             --test openvmm_vectors -- --ignored
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # As on Linux.
+      # As on Linux, in the second shard.
       - name: Compare OpenVMM's CPU profiles
+        if: matrix.shard == 2
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"

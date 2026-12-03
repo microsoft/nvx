@@ -240,7 +240,8 @@ class CommandTests(unittest.TestCase):
         ]
         for arguments in commands:
             self.assertIn("python3 " + " ".join(arguments), linux)
-        # The Windows step runs the same tests.
+        # The Windows step runs the same tests in the same order, but splits the
+        # unit tests in two commands, one for each shard of its CI job.
         windows = [
             tuple(argument.replace("\\", "/") for argument in line.split()[1:])
             for line in map(
@@ -248,7 +249,16 @@ class CommandTests(unittest.TestCase):
             )
             if re.fullmatch(r"python (-m unittest )?(\S+\.py )+-v", line)
         ]
-        self.assertEqual(windows, commands)
+
+        def ordered_modules(commands: list[tuple[str, ...]]) -> list[str]:
+            return [
+                argument
+                for command in commands
+                for argument in command
+                if argument.endswith(".py")
+            ]
+
+        self.assertEqual(ordered_modules(windows), ordered_modules(commands))
         # Every unit test of scripts/ runs, and this module's too.
         modules = {argument for command in commands for argument in command}
         unit_tests = {
