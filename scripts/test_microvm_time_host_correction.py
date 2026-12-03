@@ -17,6 +17,7 @@ from microvm_testing import (
     posix_shell as _posix_shell,
 )
 from nvx_tools import (  # noqa: E402
+    common,
     microvm_tests,
 )
 

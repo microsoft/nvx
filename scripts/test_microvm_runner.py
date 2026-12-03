@@ -4,6 +4,7 @@
 import argparse
 import io
 import itertools
+import json
 import sys
 import tempfile
 import unittest
