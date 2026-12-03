@@ -73,7 +73,9 @@ Runner options:
     --runner-name NAME      Register a runner with this unique name
     --benchmark-runner      Use the backend's dedicated benchmark role instead
                             of the general role; requires --runner-name
-    --extra-runner-labels LABELS  Add labels to the required platform labels
+    --extra-runner-labels LABELS  Add labels to the required platform labels;
+                            the host CPU's vendor label, intel or amd, is
+                            always added
     --repository-url URL    Runner repository URL (default: ${repository_url})
     --runner-directory PATH Runner installation path (default: ${runner_directory})
     --runner-token-stdin    Read a short-lived registration token from stdin
@@ -284,9 +286,34 @@ set_expected_runner_labels() {
     fi
 }
 
+# Appends the label of the CPU vendor that cpuinfo file $1 names, intel or amd,
+# unless the additional labels name it already, so that every registration
+# keeps the label that selects a vendor's runners. An additional label that
+# names the other vendor is a configuration error.
+append_cpu_vendor_label() {
+    cpu_vendor=$(sed -n \
+        's/^vendor_id[[:space:]]*:[[:space:]]*\([^[:space:]]*\).*/\1/p' "$1" |
+        head -n 1)
+    case "$cpu_vendor" in
+        GenuineIntel) vendor_label=intel other_vendor_label=amd ;;
+        AuthenticAMD) vendor_label=amd other_vendor_label=intel ;;
+        *) die "unsupported CPU vendor: ${cpu_vendor:-unknown}" ;;
+    esac
+    lowercase_labels=$(printf '%s' "$expected_runner_labels" |
+        tr '[:upper:]' '[:lower:]')
+    case ",${lowercase_labels}," in
+        *,"${other_vendor_label}",*)
+            die "runner label ${other_vendor_label} does not match the ${cpu_vendor} host CPU"
+            ;;
+        *,"${vendor_label}",*) ;;
+        *) expected_runner_labels=${expected_runner_labels},${vendor_label} ;;
+    esac
+}
+
 # Rejects options that the selected mode doesn't take, and invalid values,
 # before anything reads the manifest or inspects the host. In runner mode, it
-# also sets the runner's labels.
+# also sets the runner's labels, but for the CPU vendor's, which runner mode
+# appends once it inspects the host.
 validate_options() {
     case "$backend" in
         kvm | mshv) ;;
@@ -1362,6 +1389,7 @@ read_tool_versions
 
 if [ "$runner_only" = true ]; then
     report_invariant_tsc /proc/cpuinfo
+    append_cpu_vendor_label /proc/cpuinfo
     [ "$(id -u)" -ne 0 ] || die "run this script as the SSH administrator, not root"
     require_command sudo
     sudo -n true || die "passwordless sudo is required"

@@ -160,6 +160,33 @@ function Get-ExpectedRunnerLabels {
     return $labels -join ','
 }
 
+# Appends the label of the CPU vendor that the manufacturer names, intel or amd,
+# unless the labels name it already, so that every registration keeps the
+# label that selects a vendor's runners. A label that names the other vendor
+# is a configuration error.
+function Add-CpuVendorLabel {
+    param(
+        [Parameter(Mandatory = $true)][string]$Labels,
+        [string]$Manufacturer
+    )
+
+    $name = "$Manufacturer".Trim()
+    switch -CaseSensitive ($name) {
+        "GenuineIntel" { $vendor = "intel"; $otherVendor = "amd" }
+        "AuthenticAMD" { $vendor = "amd"; $otherVendor = "intel" }
+        "" { throw "unsupported CPU vendor: unknown" }
+        default { throw "unsupported CPU vendor: $name" }
+    }
+    $existing = $Labels.Split(',')
+    if ($existing -contains $otherVendor) {
+        throw "runner label $otherVendor does not match the $name host CPU"
+    }
+    if ($existing -contains $vendor) {
+        return $Labels
+    }
+    return "$Labels,$vendor"
+}
+
 # The versions, artifacts, and checksums of the tools that this script
 # installs; stage the manifest next to the script.
 $ToolPlatform = "windows-x86_64"
@@ -1755,6 +1782,11 @@ if ($BenchmarkRunner -and
 }
 
 Assert-SupportedHost -SkipWorkspace:$RunnerOnly
+if ($RunnerOnly) {
+    $ExpectedRunnerLabels = Add-CpuVendorLabel -Labels $ExpectedRunnerLabels `
+        -Manufacturer (Get-CimInstance -ClassName Win32_Processor |
+            Select-Object -First 1 -ExpandProperty Manufacturer)
+}
 Assert-ActionsRunnerWritablePaths
 if ($CheckOnly) {
     if (-not $RunnerOnly -and

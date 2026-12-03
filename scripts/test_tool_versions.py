@@ -1465,6 +1465,31 @@ class LinuxSetupTests(unittest.TestCase):
                         self.assertEqual(result.stderr, f"error: {error}\n")
 
 
+# Labels after the platform labels, the CPU vendor, and the labels that runner
+# mode registers and checks, or its error. The vendor's label keeps the place
+# of an additional label that names it, so a runner registered with one keeps
+# its labels.
+CPU_VENDOR_CASES = (
+    ("general", "GenuineIntel", "general,intel"),
+    ("benchmark", "AuthenticAMD", "benchmark,amd"),
+    ("general,pool", "GenuineIntel", "general,pool,intel"),
+    ("general,amd,pool", "AuthenticAMD", "general,amd,pool"),
+    ("benchmark,Intel", "GenuineIntel", "benchmark,Intel"),
+    (
+        "general,amd",
+        "GenuineIntel",
+        "error: runner label amd does not match the GenuineIntel host CPU",
+    ),
+    (
+        "benchmark,pool,INTEL",
+        "AuthenticAMD",
+        "error: runner label intel does not match the AuthenticAMD host CPU",
+    ),
+    ("general", "HygonGenuine", "error: unsupported CPU vendor: HygonGenuine"),
+    ("general", "", "error: unsupported CPU vendor: unknown"),
+)
+
+
 class RunnerSetupTests(unittest.TestCase):
     def test_linux_extra_labels_keep_required_labels(self):
         shells = _posix_shells()
@@ -1625,6 +1650,129 @@ catch {
                     else:
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(result.stdout.strip(), expected)
+
+    def test_linux_runner_labels_name_the_host_cpu_vendor(self):
+        shells = _posix_shells()
+        if not shells:
+            self.skipTest("a POSIX shell is unavailable")
+        source = LINUX.read_text(encoding="utf-8")
+        # Runner mode reads the vendor with the invariant TSC, after the
+        # manifest, and before it registers or checks the runner.
+        self.assertIn(
+            "\n    report_invariant_tsc /proc/cpuinfo\n"
+            "    append_cpu_vendor_label /proc/cpuinfo\n",
+            source,
+        )
+        script = (
+            "set -eu\n"
+            + "".join(
+                _shell_function(source, name)
+                for name in ("die", "append_cpu_vendor_label")
+            )
+            + "expected_runner_labels=$1\n"
+            + 'append_cpu_vendor_label "$2"\n'
+            + 'printf "%s\\n" "$expected_runner_labels"\n'
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            for shell in shells:
+                for labels, vendor, expected in CPU_VENDOR_CASES:
+                    with self.subTest(shell=shell, labels=labels, vendor=vendor):
+                        processor = "cpu family\t: 25\nflags\t\t: fpu nonstop_tsc\n"
+                        if vendor:
+                            processor = f"vendor_id\t: {vendor}\n{processor}"
+                        cpuinfo = Path(temporary) / f"cpuinfo-{vendor or 'none'}"
+                        cpuinfo.write_bytes(
+                            "".join(
+                                f"processor\t: {index}\n{processor}\n"
+                                for index in range(2)
+                            ).encode()
+                        )
+                        result = subprocess.run(
+                            [
+                                *shell,
+                                "-c",
+                                script,
+                                "labels",
+                                f"linux,kvm,virtual-machine,{labels}",
+                                cpuinfo.as_posix(),
+                            ],
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                            check=False,
+                        )
+                        if expected.startswith("error: "):
+                            self.assertEqual(result.returncode, 1, result.stderr)
+                            self.assertEqual(result.stderr, f"{expected}\n")
+                        else:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            self.assertEqual(
+                                result.stdout,
+                                f"linux,kvm,virtual-machine,{expected}\n",
+                            )
+
+    def test_windows_runner_labels_name_the_host_cpu_vendor(self):
+        powershells = _powershells()
+        if not powershells:
+            self.skipTest("PowerShell is unavailable")
+        source = WINDOWS.read_text(encoding="utf-8")
+        # Runner mode reads the vendor once it checks the host, before it
+        # checks or registers the runner.
+        vendor = source.index(
+            "\nif ($RunnerOnly) {\n"
+            "    $ExpectedRunnerLabels = Add-CpuVendorLabel -Labels $ExpectedRunnerLabels `\n"
+            "        -Manufacturer (Get-CimInstance -ClassName Win32_Processor |\n"
+        )
+        self.assertLess(
+            source.index("\nAssert-SupportedHost -SkipWorkspace:$RunnerOnly\n"), vendor
+        )
+        self.assertLess(vendor, source.index("\nif ($CheckOnly) {\n"))
+        self.assertLess(vendor, source.index("\n        Install-ActionsRunner -Token"))
+        script = """
+$ErrorActionPreference = 'Stop'
+$tokens = $null
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile(
+    $env:NVX_TEST_SETUP_SCRIPT, [ref]$tokens, [ref]$errors)
+if ($errors.Count -ne 0) { throw 'Windows setup has parse errors' }
+$definition = $ast.Find({
+    param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+    $node.Name -eq 'Add-CpuVendorLabel'
+}, $true)
+. ([scriptblock]::Create($definition.Extent.Text))
+try {
+    [Console]::Out.WriteLine((Add-CpuVendorLabel `
+        -Labels $env:NVX_TEST_LABELS -Manufacturer $env:NVX_TEST_MANUFACTURER))
+}
+catch {
+    [Console]::Out.WriteLine("error: " + $_.Exception.Message)
+    exit 1
+}
+"""
+        for powershell in powershells:
+            for labels, manufacturer, expected in CPU_VENDOR_CASES:
+                with self.subTest(
+                    powershell=powershell, labels=labels, manufacturer=manufacturer
+                ):
+                    result = _run_powershell(
+                        powershell,
+                        script,
+                        {
+                            "NVX_TEST_SETUP_SCRIPT": str(WINDOWS),
+                            "NVX_TEST_LABELS": f"windows,whp,virtual-machine,{labels}",
+                            "NVX_TEST_MANUFACTURER": manufacturer,
+                        },
+                    )
+                    if expected.startswith("error: "):
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertEqual(result.stdout.strip(), expected)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(
+                            result.stdout.strip(),
+                            f"windows,whp,virtual-machine,{expected}",
+                        )
 
     def test_windows_runner_accepts_only_a_prepared_work_directory(self):
         powershells = _powershells()

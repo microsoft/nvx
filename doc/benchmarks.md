@@ -67,11 +67,11 @@ runner takes the `benchmark` role, give it series of its own, named with an `-am
 `linux-kvm-virtual-machine-amd`, in `PLATFORM_NAMES` and `OPENVMM_BACKENDS` in
 `scripts/nvx_tools/performance.py` and in the CI matrix, so their history lives in separate `data/`
 files. A job's `runs-on` can require labels but not exclude them, so each series' platform job must
-also require a label of its vendor's benchmark runner: `amd`, which the AMD runners carry, for an
-AMD series, and for an Intel series a label that the AMD runners lack, such as `intel`, which the
-[runner setup scripts](../scripts/setup/README.md#github-actions-runners) add with
-`--extra-runner-labels` or `-ExtraRunnerLabels`; add it to the Intel benchmark runners before a
-workflow requires it. Otherwise a platform job could take the other vendor's benchmark runner, and
+also require its vendor's label, `amd` for an AMD series and `intel` for an Intel one, which the
+[runner setup scripts](../scripts/setup/README.md#github-actions-runners) give every runner that
+they register from its CPU's vendor. A runner registered before they did carries it only once it is
+registered again, so check that the benchmark runners carry it before a workflow requires it.
+Otherwise a platform job could take the other vendor's benchmark runner, and
 the job's [expected host](#expected-benchmark-hosts) check would fail it before it measures. Local
 measurements on AMD hosts can use the names above, because only CI records history.
 
