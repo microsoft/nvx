@@ -115,14 +115,21 @@ runner changes the series; see
 [CI collection](../../doc/benchmarks.md#ci-collection). Provision the benchmark
 runner with the switch, and pass it when checking that runner: a label that was
 only added through the API is lost when provisioning replaces the registration.
+Runner mode also adds the label of the host CPU's vendor, `intel` or `amd`,
+which it reads from `/proc/cpuinfo` on Linux and from `Win32_Processor` on
+Windows, so that a job can select one vendor's runners and provisioning never
+drops the label; it stops on a CPU of another vendor.
 Runner names remain unique identities but are not registered as labels. Use
 `--extra-runner-labels LABELS` on Linux or `-ExtraRunnerLabels LABELS` on
 Windows to add comma-separated pool labels without removing the required
-labels. `general` and `benchmark` are reserved for the role switch. Other
-labels may contain letters, digits, underscores, periods, and hyphens, and must
-not duplicate another label case-insensitively. Changing a configured runner's
+labels. `general` and `benchmark` are reserved for the role switch. An
+additional `intel` or `amd` must name the host CPU's vendor, whose label then
+keeps that place; the other vendor's label stops setup. Other labels may
+contain letters, digits, underscores, periods, and hyphens, and must not
+duplicate another label case-insensitively. Changing a configured runner's
 labels requires a fresh registration token; check mode requires the same role
-and additional labels.
+and additional labels, so a runner that was registered without its vendor's
+label fails check mode until it is registered again.
 
 Roll out the `general` selector to an existing fleet before merging a workflow
 that requires it:

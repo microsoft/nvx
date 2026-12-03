@@ -113,7 +113,10 @@ replace another runner's registration.
 `runnerLabels` must start with the generic CI labels. For Linux, use
 `["linux", "<kvm|mshv>", "virtual-machine"]`; for Windows, use
 `["windows", "whp", "virtual-machine"]`. Append optional pool labels after
-these three. With no role label, the generic setup assigns `general`; an
+these three. The generic setup adds the label of the VM's CPU vendor, `intel`
+or `amd`, itself, so a configuration needs neither, and one that lists either
+must name the vendor of its VM size's CPU. With no role label, the generic
+setup assigns `general`; an
 explicit `general` has the same result. Append `benchmark` instead for the one
 dedicated benchmark runner in each backend pool. The two role labels are
 mutually exclusive. The adapter removes the role from the optional labels and

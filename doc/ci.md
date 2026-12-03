@@ -923,8 +923,10 @@ overlapping runs queue.
 
 The KVM, MSHV, and WHP pools have eight runners each. The pools mix Intel and
 AMD virtual machines: four runners of each pool are AMD VMs, three with an
-EPYC 9V74 (Genoa) and one with an EPYC 7763 (Milan), and they also carry `amd`,
-which no job requires. In each pool, one runner, an Intel VM, carries
+EPYC 9V74 (Genoa) and one with an EPYC 7763 (Milan). Every runner also carries
+the label of its CPU's vendor, `amd` or `intel`, which the
+[runner setup scripts](../scripts/setup/README.md#github-actions-runners) add
+and no job requires. In each pool, one runner, an Intel VM, carries
 `benchmark` and runs only the platform job, and the others carry `general` and
 run all non-benchmark backend jobs. A microVM job therefore boots the Genoa or
 Milan [CPU profile](usage.md#cpu-profiles) when it lands on an AMD runner and
