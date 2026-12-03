@@ -246,7 +246,7 @@ impl From<ConnectionError> for Error {
 }
 
 /// Classifies a transport failure of an open connection.
-fn io_kind(error: &io::Error) -> ConnectionErrorKind {
+pub(crate) fn io_kind(error: &io::Error) -> ConnectionErrorKind {
     match error.kind() {
         io::ErrorKind::TimedOut => ConnectionErrorKind::TimedOut,
         io::ErrorKind::BrokenPipe

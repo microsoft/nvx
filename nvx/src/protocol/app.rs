@@ -55,7 +55,7 @@ pub(crate) mod workload {
 }
 
 #[cfg(any(
-    feature = "cli",
+    feature = "agent",
     feature = "testing",
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]
@@ -63,7 +63,7 @@ pub(crate) mod v2;
 
 /// Length of an application frame header.
 #[cfg(any(
-    feature = "cli",
+    feature = "agent",
     feature = "testing",
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]
@@ -182,7 +182,7 @@ pub(crate) const MAPPINGS_INCOMPLETE: &str = "mappings-incomplete";
 /// Error category with which a guest agent reports a host mapping that it could not apply. The
 /// status is the guest's error number.
 #[cfg(any(
-    feature = "cli",
+    feature = "agent",
     feature = "testing",
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]

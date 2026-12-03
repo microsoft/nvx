@@ -5,6 +5,14 @@
 //! session sends no `FEATURES`, which version 2 does not have. An execution streams: the host
 //! sends its standard input under the window of [`STDIN_WINDOW`] bytes that the guest agent has
 //! not acknowledged, ends it explicitly, and receives its output without a total cap.
+// The agent client takes up the session's calls as it grows; the CLI uses all of them already.
+#![cfg_attr(
+    not(feature = "cli"),
+    allow(
+        dead_code,
+        reason = "the agent client takes up the calls of the session in later changes"
+    )
+)]
 
 use std::fmt;
 use std::io;
@@ -36,6 +44,7 @@ pub(crate) enum SessionError {
     Protocol(String),
     /// A restored guest refused the request for its Ready as an unsupported operation, as a guest
     /// that takes its guest-restore record otherwise than from its restore packet does.
+    #[cfg(feature = "cli")]
     IncompatibleGuest,
     /// An I/O error occurred.
     Io(io::Error),
@@ -53,6 +62,7 @@ impl fmt::Display for SessionError {
             }
             Self::Refused(error) => write!(formatter, "the control endpoint was refused: {error}"),
             Self::Protocol(message) => formatter.write_str(message),
+            #[cfg(feature = "cli")]
             Self::IncompatibleGuest => formatter.write_str(
                 "the restored guest refused the request for its Ready, as a guest that takes its \
                  guest-restore record otherwise than from its restore packet does: use a guest \
@@ -194,6 +204,7 @@ impl ControlSession {
 
     /// Asks nvx-init to capture the VM, killing its executions first when requested, and returns
     /// the request's ID, which [`capture_report`](Self::capture_report) takes.
+    #[cfg(feature = "cli")]
     pub(crate) fn capture(
         &mut self,
         kill_executions: bool,
@@ -209,6 +220,7 @@ impl ControlSession {
     /// The guest agent reports on this session when OpenVMM refused or rolled back the capture,
     /// and the guest runs on. A capture that took its snapshot ends the VM, and so the session,
     /// without a report. Returns once `deadline` passes without one.
+    #[cfg(feature = "cli")]
     pub(crate) fn capture_report(
         &mut self,
         request_id: u64,
@@ -233,6 +245,7 @@ impl ControlSession {
     /// A guest that refuses the request as an unsupported operation takes its guest-restore record
     /// otherwise than from its restore packet, as a guest that awaits an activate request does,
     /// which fails with [`SessionError::IncompatibleGuest`].
+    #[cfg(feature = "cli")]
     pub(crate) fn ready(
         &mut self,
         deadline: Instant,

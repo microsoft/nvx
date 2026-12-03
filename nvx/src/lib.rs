@@ -152,8 +152,10 @@
 //! - `host` (default): the [`host`] module. It enables `serde`.
 //! - `testing`: NVX's own `nvx-fake-openvmm` binary, a fake OpenVMM that serves the control
 //!   console without running a VM. It adds no API.
+//! - `agent`: the failures of the host's calls to the guest agent that a layered root runs, in
+//!   `host::agent`. It enables `host`.
 //! - `cli`: NVX's own `nvx` binary, the command-line interface that runs NVX's microVMs and
-//!   sandboxes. It adds no API, and enables `host`.
+//!   sandboxes. It adds no API of its own, and enables `host` and `agent`.
 //! - `serde`: the serde form of [`net::Ipv4Cidr`].
 //! - `guest`: the `guest` module and the guest binaries, which the `guest` profile builds as
 //!   static `x86_64-unknown-linux-musl` executables.
