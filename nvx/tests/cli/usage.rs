@@ -942,3 +942,14 @@ fn help_prints_the_usage_and_the_options_and_exits_0() {
         }
     }
 }
+
+#[test]
+fn workload_restore_help_describes_per_start_successors_and_terminal_checkpoint() {
+    let root = Root::new();
+    let outcome = root.nvx(&["snapshot", "restore", "--help"]);
+    outcome.assert_success();
+    let help = outcome.stdout();
+    assert!(help.contains("planning a successor"));
+    assert!(help.contains("sandbox checkpoint captures that successor and ends the source VM"));
+    assert!(!help.contains("Recapture is not yet supported"));
+}

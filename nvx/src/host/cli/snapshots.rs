@@ -67,7 +67,8 @@ thaw, without activation or a new workload. Settings come only from its key;
 only --timeout, --hypervisor and an optional --layer naming the same bound
 lower accompany the store and state paths. No scratch, root, identity, hook,
 share, network or resource overrides are allowed. Each start restores it
-again, privately copying a paired scratch. Recapture is not yet supported.
+again, privately copying a paired scratch and planning a successor.
+sandbox checkpoint captures that successor and ends the source VM.
 
 A platform snapshot takes the options of sandbox provision and runs its workload, the
 entrypoint and its arguments, which must exit with status 0 within the
