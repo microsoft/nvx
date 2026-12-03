@@ -140,6 +140,8 @@ pub(crate) const DEFAULT_STALL_TIMEOUT_S: i64 = 21;
 pub(crate) trait PrivilegedOps: Sync {
     /// Reads one processor-information leaf and subleaf on the calling CPU.
     fn cpuid(&self, leaf: u32, subleaf: u32) -> x86::CpuidResult;
+    /// Reads the whole of one kernel file.
+    fn read_file(&self, path: &CStr) -> Result<Vec<u8>, Errno>;
     /// Reads the time-stamp counter after the instructions before it.
     fn read_tsc(&self) -> u64;
     /// Reads the realtime clock, in nanoseconds since the Unix epoch.
@@ -183,6 +185,10 @@ pub(crate) struct RealOps;
 impl PrivilegedOps for RealOps {
     fn cpuid(&self, leaf: u32, subleaf: u32) -> x86::CpuidResult {
         x86::cpuid(leaf, subleaf)
+    }
+
+    fn read_file(&self, path: &CStr) -> Result<Vec<u8>, Errno> {
+        sys::read_file(path)
     }
 
     fn read_tsc(&self) -> u64 {

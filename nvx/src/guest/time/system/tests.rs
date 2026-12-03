@@ -46,6 +46,8 @@ impl Suppression<'_> {
 pub(crate) struct FakeOps {
     /// Processor-information results by leaf and subleaf; unconfigured reads fail the test.
     pub(crate) cpuid: BTreeMap<(u32, u32), x86::CpuidResult>,
+    /// Kernel-file contents or read errors; unconfigured reads fail the test.
+    pub(crate) files: BTreeMap<CString, Result<Vec<u8>, Errno>>,
     /// The error with which the kernel refuses to grant the port permission, if any.
     pub(crate) grant_error: Option<Errno>,
     /// Per-range grant results used before falling back to `grant_error`.
@@ -98,6 +100,7 @@ impl FakeOps {
     pub(crate) fn new(input: impl IntoIterator<Item = u32>) -> Self {
         Self {
             cpuid: BTreeMap::new(),
+            files: BTreeMap::new(),
             grant_error: None,
             grant_errors: Mutex::new(VecDeque::new()),
             revoke_error: None,
@@ -207,6 +210,13 @@ impl PortBackend for FakeOps {
 }
 
 impl PrivilegedOps for FakeOps {
+    fn read_file(&self, path: &CStr) -> Result<Vec<u8>, Errno> {
+        self.files
+            .get(path)
+            .unwrap_or_else(|| panic!("unexpected kernel-file read: {path:?}"))
+            .clone()
+    }
+
     fn cpuid(&self, leaf: u32, subleaf: u32) -> x86::CpuidResult {
         *self
             .cpuid

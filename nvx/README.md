@@ -2313,6 +2313,9 @@ tests, only the test hooks that
 On Linux, the unit tests of `nvx::guest::time` check the C1 processor identity
 and C2 time-feature checks with synthetic CPUID responses, against Tables 3.5
 and 3.8 of [the time ABI](../doc/design/3.2-clock-and-time.md).
+The C5 processor-information, C6 clocksource, and C9 command-line checks use
+synthetic kernel files to check accepted configurations, invalid settings, and
+read failures without depending on the host's configuration.
 
 On Linux, the relative-path VM launch test links its stand-in to an installed
 executable. The parallel test process never opens the executable for writing,
