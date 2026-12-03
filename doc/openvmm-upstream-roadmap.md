@@ -4,14 +4,16 @@
 
 - OpenVMM fork base: `adf1669546b223a394c11237b907bacbd154e4a6`, upstream main on 2026-12-03.
   The v9.1 rebase moved the chain from `de11aa1b6efb34256630c8417fb03f81440099e7`, the fork base of v9.0.
-- Mapped fork tip: `283627522f67dc6c09493f8a313827aac23d43ae`, position 126. The graph, PR summary, and exact mapping
-  cover positions 001-126.
+- Mapped fork tip: `9168435413a791af32be680b8ce28b1d798e4010`, position 424, NVX's pin. The graph,
+  PR summary, and exact mapping cover positions 001-424: positions 001-126 keep their PRs, and
+  the v9.1 mapping assigned positions 127-424, which followed the earlier mapped tip,
+  `283627522f67dc6c09493f8a313827aac23d43ae`, position 126, to PRs; see [How positions 127-424 were
+  assigned](#how-positions-127-424-were-assigned).
 - NVX's pinned OpenVMM revision: `9168435413a791af32be680b8ce28b1d798e4010`, position 424, the head
   of `feature/microvm/release/v9.1`. Positions 001-406 rebase the v9.0 line through its last NVX
   pin, `7ce90ae350c1b0a60e5e941d73e48f170a5821ee`, without the three commits that upstream landed,
-  and positions 407-424 are the rebase's fixups. The pin is 298 commits past the mapped tip.
-  Positions 127-424 remain unassigned; see [Commits after the mapped
-  tip](#commits-after-the-mapped-tip).
+  and positions 407-424 are the rebase's fixups. The pin is the mapped tip, so no position is
+  unassigned; see [Commits after the mapped tip](#commits-after-the-mapped-tip).
 - Upstream main: `66aa5ddd7b3ebf61ec546e46155b505441c0c3ef` (2026-12-03), one commit past the fork
   base; see [Upstream main past the fork base](#upstream-main-past-the-fork-base).
 
@@ -377,7 +379,7 @@ microsoft/openvmm#4622, and microsoft/openvmm#4623, which proposed the fallible 
 start, and VM resume of v3.0 positions 026-028, were closed in favor of microsoft/nvx#1232: position
 011 now only rolls back a partial start, v3.0 position 027 is retired, and position 012's resume
 stays fallible; see [The v4.0 reorganization](#the-v40-reorganization) and [The device restore
-contract](#the-device-restore-contract). PR10-PR13 and PR15-PR27 have no upstream pull requests yet.
+contract](#the-device-restore-contract). PR10-PR13 and PR15-PR33 have no upstream pull requests yet.
 
 On 2026-11-04, microsoft/nvx#1260 withdrew v4.0 position 021 from PR09, since the deadline of the
 snapshot quiesce added no safety: microsoft/openvmm#4625, which proposed its bounded quiesce
@@ -428,7 +430,7 @@ chain's staged publication, and keeps microVMs out of RestoreVM; see [Conflicts 
 rebase](#conflicts-of-the-v61-rebase). NVX's pin of the rebase has `nvx`'s reader of a template's
 manifest, which refuses fields that it does not know, accept field 18. Positions 313 and 314 record
 the field map that the two manifests share, and refuse a field 18 that is not a GUID of 16 bytes by
-its field; see [Commits after the mapped tip](#commits-after-the-mapped-tip).
+its field; see [Remarks on positions 127-424](#remarks-on-positions-127-424).
 
 | Roadmap PR | Positions | Upstream pull requests, closed on 2026-12-02, in position order |
 | --- | ---: | --- |
@@ -1413,9 +1415,8 @@ v6.0, position 175 in v6.1, and position 177 in v7.0.
 A v4.0 position in this section and in
 [Conflicts of the v5.0 rebase](#conflicts-of-the-v50-rebase) counts in `feature/microvm/dev` at
 `e1ca353eb`, whose first 210 commits are those of `feature/microvm/release/v4.0`;
-[Exact commit-to-PR mapping](#exact-commit-to-pr-mapping) and
-[Commits after the mapped tip](#commits-after-the-mapped-tip) name the v4.0 position of each
-commit. A position without a release counts in v5.0, as in v5.1; see
+[Exact commit-to-PR mapping](#exact-commit-to-pr-mapping) names the v4.0 position of each commit. A
+position without a release counts in v5.0, as in v5.1; see
 [The v6.0 reorganization](#the-v60-reorganization) for the positions from 149 on.
 
 Besides the rebase, the v5.0 reorganization retired PR09's bounded quiesce transactions and folded
@@ -1553,9 +1554,8 @@ fix into the commit that it fixes:
 
 This section and [Conflicts of the v4.0 rebase](#conflicts-of-the-v40-rebase) number positions,
 and name commits, as `feature/microvm/release/v4.0` did;
-[Exact commit-to-PR mapping](#exact-commit-to-pr-mapping) and
-[Commits after the mapped tip](#commits-after-the-mapped-tip) name the current position of each
-v4.0 position.
+[Exact commit-to-PR mapping](#exact-commit-to-pr-mapping) names the current position of each v4.0
+position.
 
 The v4.0 reorganization made three changes besides the rebase: it moved microsoft/nvx#1232's
 awaited device restoration into the chain in place of the fallible-start design, it added 14
@@ -1667,8 +1667,7 @@ management RPC server with the fields that position 128 adds.
 This section and
 [Conflicts of the v2.4 rebase](#conflicts-of-the-v24-rebase) number positions, and name
 commits, as `feature/microvm/release/v3.0` did; [Exact commit-to-PR mapping](#exact-commit-to-pr-mapping)
-and [Commits after the mapped tip](#commits-after-the-mapped-tip) name the current position of
-each v3.0 position.
+names the current position of each v3.0 position.
 
 The reorganization regrouped the chain without changing what it adds to upstream. Fixups fold into
 the commits that they fix, apart from the few that the list after the table names. A fixup that
@@ -1750,11 +1749,11 @@ Some changes stay apart from the commits that they fix, or moved:
   tail as position 141.
 
 The v2.4 commits after the mapped tip, apart from the fixes that folded into earlier commits,
-became the 56 commits that [Commits after the mapped tip](#commits-after-the-mapped-tip) lists, by
-concept: the time ABI v1 series and its CPU profiles, the later CPU profiles, VM time, the time ABI
-checks, time ABI 2, and the host filesystem, storage, network, device DMA, and command-line
-features. Each combines a series of commits that revised one another. Combining a series kept
-apart the commits that can go upstream on their own: positions 171, 191, and
+became 56 commits, which the [exact mapping](#exact-commit-to-pr-mapping) names by their v3.0
+positions, by concept: the time ABI v1 series and its CPU profiles, the later CPU profiles, VM time,
+the time ABI checks, time ABI 2, and the host filesystem, storage, network, device DMA, and
+command-line features. Each combines a series of commits that revised one another. Combining a
+series kept apart the commits that can go upstream on their own: positions 171, 191, and
 196.
 
 Upstream's backend contract test fixture, which microsoft/openvmm#4705 added after position
@@ -1909,39 +1908,49 @@ flowchart TB
 
     subgraph Independent["Parallel foundation PRs"]
         direction LR
-        P01["PR01<br/>Build/test infrastructure<br/>U - 3 commits"]
+        P01["PR01<br/>Build/test infrastructure<br/>U - 4 commits"]
         P02["PR02<br/>Mesh + sparse_mmap<br/>U - 2 commits"]
         P03["PR03<br/>PAL on Unix<br/>U - 1 commit"]
         P05["PR05<br/>Hypervisor fixes<br/>U - 3 commits"]
         P06["PR06<br/>Device hardening<br/>U - 1 commit"]
         P14["PR14<br/>Direct-boot loader<br/>U - 1 commit"]
+        P32["PR32<br/>Chipset + device-model fixes<br/>U - 12 commits"]
+        P33["PR33<br/>Host + backend fixes<br/>U - 18 commits"]
     end
 
     subgraph Generic["Generic snapshot and persistence chain"]
         direction LR
-        P09["PR09<br/>Fallible VM lifecycle<br/>U - 4 commits"]
-        P10["PR10<br/>CPU/clock state<br/>U - 13 commits"]
-        P11["PR11<br/>Snapshot publication<br/>U - 4 commits"]
+        P09["PR09<br/>Fallible VM lifecycle<br/>U - 7 commits"]
+        P10["PR10<br/>CPU/clock state<br/>U - 15 commits"]
+        P11["PR11<br/>Snapshot publication<br/>U - 5 commits"]
         P12["PR12<br/>Private-CoW restore<br/>U - 5 commits"]
-        P13["PR13<br/>Virtio persistence<br/>U - 12 commits"]
+        P13["PR13<br/>Virtio persistence<br/>U - 23 commits"]
+        P31["PR31<br/>FUSE + virtio-fs fixes<br/>U - 31 commits"]
     end
 
     subgraph Product["Ordered microVM product stack"]
         direction LR
-        P15["PR15<br/>Machine profile<br/>P - 11 commits"]
-        P16["PR16<br/>Fixed virtio-MMIO ABI<br/>P - 4 commits"]
-        P17["PR17<br/>Capture + authoritative restore<br/>P - 11 commits"]
-        P18["PR18<br/>Host attachments<br/>P - 10 commits"]
-        P19["PR19<br/>Block roles + tiers<br/>N/P - 3 commits"]
-        P20["PR20<br/>Restore activation<br/>P - 7 commits"]
-        P21["PR21<br/>Network egress policy<br/>P/N - 6 commits"]
-        P22["PR22<br/>Filesystem deny policy<br/>P - 2 commits"]
-        P23["PR23<br/>Authenticated control console<br/>N - 10 commits"]
-        P24["PR24<br/>Managed workload/reporting<br/>N - 5 commits"]
-        P25["PR25<br/>Management plane<br/>P - 2 commits"]
+        P15["PR15<br/>Machine profile<br/>P - 13 commits"]
+        P16["PR16<br/>Fixed virtio-MMIO ABI<br/>P - 7 commits"]
+        P17["PR17<br/>Capture + authoritative restore<br/>P - 16 commits"]
+        P18["PR18<br/>Host attachments<br/>P - 18 commits"]
+        P19["PR19<br/>Block roles + tiers<br/>N/P - 18 commits"]
+        P20["PR20<br/>Restore activation<br/>P - 11 commits"]
+        P21["PR21<br/>Network policy + listeners<br/>P/N - 13 commits"]
+        P22["PR22<br/>Filesystem policy + aggregates<br/>P - 34 commits"]
+        P23["PR23<br/>Authenticated control console<br/>N - 13 commits"]
+        P24["PR24<br/>Managed workload/reporting<br/>N - 7 commits"]
+        P25["PR25<br/>Management plane<br/>P - 9 commits"]
         P26["PR26<br/>Profiling benchmark<br/>U - 1 commit"]
-        P27["PR27<br/>Safe writable-share symlinks<br/>U/P - 2 commits"]
-        Z["Fork-only tail<br/>F - 3 commits"]
+        P27["PR27<br/>Safe writable-share symlinks<br/>U/P - 3 commits"]
+    end
+
+    subgraph Time["Time ABI and VP state stack"]
+        direction LR
+        P28["PR28<br/>NVX time ABI + CPU profiles<br/>P - 43 commits"]
+        P29["PR29<br/>Pinned CPU profiles<br/>P - 17 commits"]
+        P30["PR30<br/>VP state save/restore<br/>U - 68 commits"]
+        Z["Fork-only tail<br/>F - 5 commits"]
     end
 
     LB --> B
@@ -1953,20 +1962,25 @@ flowchart TB
     B --> P06
     B --> P09
     B --> P14
+    B --> P32
+    B --> P33
 
     P09 --> P10
     P10 --> P11
     P10 --> P12
     P11 --> P13
     P12 --> P13
+    P13 --> P31
 
     P01 --> F
     P02 --> F
     P03 --> F
     P05 --> F
     P06 --> F
-    P13 --> F
+    P31 --> F
     P14 --> F
+    P32 --> F
+    P33 --> F
 
     F --> P15
     P15 --> P16
@@ -1981,10 +1995,14 @@ flowchart TB
     P23 --> P24
     P24 --> P25
     P25 --> P26
-    P26 --> Z
+    P26 --> P28
+    P28 --> P29
+    P29 --> P30
+    P30 --> Z
 
     P13 -. "PR21 core can start early" .-> P21
     P13 -. "PR23 protocol/broker can start early" .-> P23
+    B -. "247, 258, 262, and 264 can start early" .-> P30
 
     classDef upstream fill:#dbeafe,stroke:#2563eb,color:#111827;
     classDef profile fill:#dcfce7,stroke:#16a34a,color:#111827;
@@ -1995,8 +2013,8 @@ flowchart TB
 
     class B,F gate;
     class LB,LPART landed;
-    class P01,P02,P03,P05,P06,P09,P10,P11,P12,P13,P14,P26 upstream;
-    class P15,P16,P17,P18,P20,P22,P25,P27 profile;
+    class P01,P02,P03,P05,P06,P09,P10,P11,P12,P13,P14,P26,P30,P31,P32,P33 upstream;
+    class P15,P16,P17,P18,P20,P22,P25,P27,P28,P29 profile;
     class P19,P21,P23,P24 product;
     class Z fork;
 ```
@@ -2016,203 +2034,53 @@ adf166954
   -> PR21 [096-101] -> PR22 [102-103] -> PR23 [104-113]
   -> PR24 [114-118] -> PR25 [119-120] -> PR26 [121]
   -> fork tail [122-124] -> PR27 [125-126]
-  -> 283627522 (mapped tip)
-  -> time ABI v1 and CPU profiles [127-143] -> CPU profiles [144-149]
-  -> VM time [150-152] -> time ABI checks [153-154]
-  -> time ABI 2 [155] -> management and test profiles [156-157]
-  -> host filesystem [158-160] -> storage [161-162]
-  -> network [163] -> host filesystem [164-168]
-  -> network [169] -> storage [170-172]
-  -> network [173-174] -> host filesystem [175]
-  -> network [176] -> device DMA [177-178]
-  -> command lines [179] -> KVP test [180-181]
-  -> sandbox block roles [182] -> virtio feature masks [183-184]
-  -> IOAPIC interrupt lines [185-186] -> ABI restart [187-200]
-  -> boot console exit drain [201] -> portb without host input [202-203]
-  -> long Windows paths [204] -> state change wait logging [205]
-  -> port forward bind code [206] -> virtio queue starts after restore [207-209]
-  -> storage generation block identity [210-211]
-  -> device start confirmation [212-213] -> long Windows report paths [214]
-  -> guest TSC offset within its bound [215]
-  -> Granite Rapids CPU profile [216-218]
-  -> second Turin CPU profile [219]
-  -> microVM consoles without TCP [220]
-  -> undelivered portb output kept [221]
-  -> restore listener of a disconnected boot console [222]
-  -> management RPC with the command line's microVM settings [223]
-  -> staged manifest removed before a failed capture resumes [224]
-  -> earlier snapshot formats refused before decoding [225]
-  -> manifest fields reserved for upstream [226]
-  -> unknown paired-scratch restore mode refused [227]
-  -> clone's activation record carried in the restore packet [228]
-  -> no-replace snapshot publication on every target [229]
-  -> kernel tuning admitted on platform command lines [230]
-  -> memory-expansion ranges placed without overflow [231]
-  -> FIFO artifacts refused without waiting for a writer [232]
-  -> device input gated without closing devices to the vCPUs [233]
-  -> quiesced microVM run again only through its rollback [234-235]
-  -> state changes failed rather than panicking on a lost unit [236-237]
-  -> PCI restore tests before the first start [238]
-  -> direct-claimed scratch attached in place [239]
-  -> clock tokens split at Linux's whitespace [240]
-  -> 365-day maximum snapshot downtime [241]
-  -> restored VM time run from the TSCs' restart [242-243]
-  -> LAPIC timer restores without drift or a downtime refire [244-246]
-  -> LAPIC timer captures that keep a taken timer from refiring [247-248]
-  -> restore phase logs through a host clock step back [249]
-  -> PIT low/high counts without a control word [250]
-  -> PIT time below 100 ns counted once [251]
-  -> PIT restore rejecting a control word with RW = 0 [252]
-  -> RTC port reads wider than a byte zero-extended [253]
-  -> microVM RPC options parsed on a big stack [254]
-  -> IOAPIC MMIO reads wider than 4 bytes zero-extended [255]
-  -> restored IOAPIC id checked against the ID register's 4 bits [256]
-  -> restored host CPU profile checked against the derivation policy [257]
-  -> XSAVE lengths that overflow saturated [258]
-  -> KVM's XSAVE buffer checked against a restored profile's layout [259]
-  -> restored EFER's SVME checked against the guest's CPUID [260]
-  -> SYSENTER MSRs held in the fields that name them [261]
-  -> restored XSAVE component checked against the caps [262]
-  -> restored APIC timer's delivery mode checked to be Fixed [263]
-  -> save refused for a state that the elements cannot hold [264]
-  -> KVM save refused for a vCPU whose GIF is clear [265]
-  -> contract test that a new KVM VP can be saved [266]
-  -> injected #BP or #OF refused on restore [267]
-  -> INIT or SIPI that a stopped VP has not accepted reported [268]
-  -> capture refused while a VP holds an INIT or a SIPI [269]
-  -> ICMP echo replies relayed to the guest on Linux hosts [270]
-  -> queued connections to a published port accepted without another wakeup [271]
-  -> guest's IA32_SPEC_CTRL saved and restored [272]
-  -> contract test that a restore keeps the guest's SPEC_CTRL controls [273]
-  -> WHP hardware test of the SPEC_CTRL state under a host profile [274]
-  -> SPEC_CTRL profile test built only for x86-64 guests [275]
-  -> AMD's legacy PMU registers hidden from a time ABI guest [276]
-  -> guest's user-wait, debug, and feature MSRs saved and restored [277]
-  -> guest's machine-check state saved and restored [278]
-  -> Guide's description of the VP state elements that hold a guest's MSRs [279]
-  -> AMD's HWCR refused under an Intel CPU profile [280]
-  -> VP thread's PKRU of 0 raised so that saves keep the guest's [281]
-  -> XSAVE area's init components restored as init [282]
-  -> short or malformed XSAVE area refused on restore [283]
-  -> reserved remote-read MSI delivery mode dropped before KVM [284]
-  -> KVM save refused for a vCPU in SMM or with an SMI pending [285]
-  -> vCPU taken out of SMM when its activity is set [286]
-  -> two pending NMIs saved and restored on KVM [287]
-  -> backends that hold one pending NMI refuse a count of them [288]
-  -> queued exception saved once and a pending one that KVM would drop refused on KVM [289]
-  -> restore check that accepts what KVM documents it keeps [290]
-  -> saved activity that holds the kind of its interrupt shadow [291]
-  -> kind of an interrupt shadow saved and restored on KVM [292]
-  -> backends that cannot hold the kind of an interrupt shadow refuse it [293]
-  -> comments and Guide that say what an STI shadow restored as a MOV SS shadow loses [294]
-  -> restore that refuses an element that the partition lacks before it sets any state [295]
-  -> contract tests that each backend refuses an element that its partition lacks [296]
-  -> restored halted or idle VP kept suspended on WHP, with contract tests [297]
-  -> fixture accessor of those contract tests built on Windows only [298]
-  -> restored VP's suspending instruction checked through the page tables in guest memory [299]
-  -> restored VP with a pending NMI left to take it [300]
-  -> RAM of a KVM VM mapped into its SMM address space [301]
-  -> IA32_UMWAIT_CONTROL saved and restored on WHP and MSHV [302]
-  -> IA32_BNDCFGS saved and restored where the guest's CPUID has MPX [303]
-  -> AMD's VM_CR, VM_HSAVE_PA, and OSVW MSRs saved and restored on KVM [304]
-  -> MSHV and WHP save refused for a VP that delivers a software interrupt [305]
-  -> restored NIC's queue lifecycle kept through a failed start [306]
-  -> restored MSI-X vectors programmed without delivering [307]
-  -> restored virtio interrupt lines held until the device starts [308]
-  -> restore and start failure tests of virtio-fs and remote devices [309-310]
-  -> the queue progress that a failed start keeps documented [311]
-  -> microVM snapshot rollback refused outside a snapshot boundary [312]
-  -> snapshot manifest's field map with upstream recorded in the Guide [313]
-  -> malformed snapshot ID refused by its field before the rest of the manifest decodes [314]
-  -> offsets found in I/O regions that end at the top of their address space [315]
-  -> chipset devices wired only once their state unit spawns [316]
-  -> empty buffers skipped in virtio-fs descriptor chains [317]
-  -> FUSE data sizes checked before their data is allocated [318]
-  -> FUSE request lengths too short for their header refused [319]
-  -> virtio-fs SETATTR times with out-of-range nanoseconds refused [320]
-  -> FUSE ioctl replies that carry the file system's output [321]
-  -> FUSE replies whose length counts their data [322]
-  -> EIO replies for out-of-range FUSE error codes [323]
-  -> FUSE replies longer than their header can describe refused [324]
-  -> one reply checked for each FUSE session test request [325]
-  -> EIO replies for FUSE data longer than its request allows [326]
-  -> EIO replies for FUSE write and copy counts beyond u32 [327]
-  -> FUSE_INIT failed for file systems that want flags that the guest did not offer [328]
-  -> virtio-fs inodes keyed by device and inode number [329]
-  -> virtio-fs guest inode numbers keyed by host device [330]
-  -> virtio-fs lookup counts saturated rather than wrapped to zero [331]
-  -> virtio-fs aggregate root reads bounded at 1 MiB [332]
-  -> microVM file children whose names hold `\` or `:` refused [333]
-  -> microVM creates of existing names held to the write rule of opens [334]
-  -> microVM handles served only for their held nodes [335]
-  -> unmapped host groups no longer taken for a caller's overflow GID [336]
-  -> virtio-fs aggregate root reads too small for their next entry refused [337]
-  -> virtio-fs links refused for nodes whose names are all gone [338]
-  -> microVM file children attached through relative paths and symbolic links [339]
-  -> virtio-fs aggregate root link counts that leave out file children [340]
-  -> caller requests refused while host groups may be unmapped [341]
-  -> virtio-fs aggregate root syncs acknowledged through the root's handle [342]
-  -> virtio-fs renames refused when they would move a denied path [343]
-  -> Windows virtio-fs names reach entries only by their stored names [344-349]
-  -> virtio-fs handle and node IDs kept below u64::MAX [350]
-  -> writes through virtio-fs handles not open for writing refused [351-352]
-  -> virtio-fs nodes whose names are all gone reached only through their handles [353]
-  -> microVM READDIRPLUS listings of btrfs placeholders and same-device mount points [354]
-  -> microVM READDIRPLUS names of the listed node listed without a node [355]
-  -> FUSE_INIT negotiations adopted only once their reply is sent [356]
-  -> PCI slots of chipset devices claimed only once their state unit spawns [357]
-  -> virtio-fs inodes documented to deduplicate only within a volume [358]
-  -> offsets found in test and fuzzing chipset regions that end at the top [359-360]
-  -> virtio-fs nodes of LINK replies kept until the guest forgets them [361]
-  -> microVM saves refused while the guest holds a replaced virtio-fs object [362-364]
-  -> FUSE_COPY_FILE_RANGE_64 requests failed with ENOSYS rather than EINVAL [365]
-  -> FUSE_INIT negotiations that the session discards destroyed before the next one [366-368]
-  -> missing-device claims of full-width and empty ranges registered without overflow [369]
-  -> microVM directory listings read to their end on Windows hosts [370]
-  -> debugger breaks into a paused VM kept out of its saved state [371]
-  -> KVM paravirtual kicks cleared when a VP's activity is set, or its halt refused [372]
-  -> post-restore input gates armed by petri [373]
-  -> host VPs per socket outside the topology builder's range refused [374]
-  -> idle VPs refused by restores with WHP's user-mode APIC [375]
-  -> KVM partitions refused more enlightened VPs than they have SynIC routes for [376]
-  -> saves of KVM vCPUs in an SEV-ES AP reset hold refused rather than panicking [377]
-  -> Intel L3 sharing counts saturated above 4096 VPs per socket rather than panicking [378]
-  -> WHP user-mode APIC activity written without the internal activity state [379]
-  -> failed io-uring set-ups reported with their error rather than as no support [380]
-  -> microVM listing bounds that count only the entries that the policy shows [381]
-  -> gdb stub sessions that detach the debugger from the VM however they end [382-384]
-  -> microVM restores of handles opened with access mode 3 [385]
-  -> Windows virtio-fs xattr names longer than an NTFS EA name holds refused [386]
-  -> Windows symbolic links to an empty target refused with ENOENT [387]
-  -> Windows hard links to names of one UTF-16 unit [388]
-  -> Windows directory reads and writes at negative offsets refused with EINVAL [389]
-  -> microVM listings that leave out the entries that lookups refuse [390]
-  -> microVM aggregate restores that refuse the synthetic root's node as the next node [391]
-  -> IA32_FEATURE_CONTROL written only where KVM runs on VMX [392]
-  -> tied CPU profile derivation votes settled by the previous revision [393]
-  -> Alder Lake's profile with 39 address bits and without TAA_NO and FB_CLEAR [394]
-  -> NXDOMAIN answers for names that the Windows DNS resolver rejects [395]
-  -> state units that check their references and refuse dependency cycles when added [396-397]
-  -> VM time sources built while VM time runs [398]
-  -> VM time keeper stops that are cancel safe [399]
-  -> KVM resets and restores that clear a pending NMI and the interrupt shadow [400]
-  -> ReadMemory ranges checked before their buffers are allocated [401]
-  -> VPCI buses kept open while their channels are revoked [402-403]
-  -> faults outside trycopy's recovery regions passed on and reported [404-405]
-  -> Windows share entries that record their creator [406]
-  -> v9.1 rebase fixups [407-424]
-  -> 916843541 (NVX pin)
+  -> PR28 [127-143] -> PR29 [144-149] -> PR30 [150] -> PR28 [151] -> PR33 [152] -> PR28 [153-155]
+  -> PR29 [156-157] -> PR18 [158-159] -> PR22 [160] -> PR19 [161-162] -> PR21 [163]
+  -> PR22 [164-165] -> PR18 [166-167] -> PR22 [168] -> PR21 [169] -> PR33 [170] -> PR19 [171]
+  -> PR33 [172] -> PR21 [173-174] -> PR22 [175] -> PR28 [176] -> PR33 [177] -> PR16 [178]
+  -> PR24 [179] -> fork tail [180-181] -> PR19 [182-184] -> PR15 [185] -> PR19 [186-187]
+  -> PR28 [188-190] -> PR23 [191] -> PR21 [192-193] -> PR22 [194] -> PR10 [195] -> PR28 [196]
+  -> PR22 [197] -> PR25 [198] -> PR19 [199] -> PR28 [200] -> PR24 [201] -> PR15 [202] -> PR20 [203]
+  -> PR33 [204] -> PR09 [205] -> PR28 [206] -> PR13 [207-209] -> PR19 [210-211] -> PR13 [212-213]
+  -> PR33 [214] -> PR28 [215] -> PR29 [216-219] -> PR18 [220] -> PR20 [221] -> PR25 [222-223]
+  -> PR17 [224] -> PR28 [225-226] -> PR19 [227] -> PR28 [228] -> PR11 [229] -> PR19 [230]
+  -> PR20 [231] -> PR19 [232] -> PR13 [233] -> PR17 [234-235] -> PR09 [236] -> PR10 [237]
+  -> PR13 [238] -> PR19 [239] -> PR28 [240-243] -> PR30 [244-248] -> PR28 [249] -> PR32 [250-253]
+  -> PR25 [254] -> PR32 [255-256] -> PR29 [257] -> PR30 [258-269] -> PR33 [270] -> PR21 [271]
+  -> PR30 [272-274] -> PR30 fixup [275] -> PR29 [276] -> PR30 [277-279] -> PR29 [280]
+  -> PR30 [281-297] -> PR30 fixup [298-300] -> PR30 [301] -> PR30 fixup [302] -> PR30 [303-305]
+  -> PR13 fixup [306] -> PR13 [307] -> PR16 [308] -> PR18 [309] -> PR13 [310] -> PR16 fixup [311]
+  -> PR17 [312] -> PR28 [313-314] -> PR32 [315-316] -> PR31 [317-329] -> PR22 [330] -> PR31 [331]
+  -> PR22 [332] -> PR22 fixup [333-334] -> PR22 [335] -> PR18 fixup [336] -> PR31 [337-338]
+  -> PR22 fixup [339-340] -> PR18 [341] -> PR31 [342] -> PR22 [343] -> PR31 [344] -> PR22 [345-346]
+  -> PR22 fixup [347-349] -> PR22 [350] -> PR31 [351-352] -> PR27 [353] -> PR22 [354-355]
+  -> PR31 [356] -> PR32 [357] -> PR31 [358] -> PR32 [359-360] -> PR31 [361] -> PR22 [362-364]
+  -> PR31 [365-368] -> PR32 [369] -> PR22 [370] -> PR30 [371-372] -> PR20 [373] -> PR33 [374]
+  -> PR30 [375-377] -> PR28 [378] -> PR30 [379] -> PR33 [380] -> PR22 [381] -> PR30 [382-384]
+  -> PR22 [385] -> PR31 [386-389] -> PR22 [390] -> PR22 fixup [391] -> PR30 [392] -> PR28 [393]
+  -> PR29 [394] -> PR33 [395-398] -> PR28 [399] -> PR30 [400] -> PR33 [401-405] -> PR22 [406]
+  -> PR29 fixup [407] -> PR17 fixup [408] -> PR28 fixup [409] -> PR30 fixup [410]
+  -> PR23 fixup [411] -> PR25 fixup [412] -> PR30 fixup [413] -> PR25 fixup [414]
+  -> PR09 fixup [415] -> PR30 fixup [416] -> PR23 fixup [417] -> PR30 fixup [418-421]
+  -> PR13 fixup [422] -> PR01 fixup [423] -> PR25 fixup [424]
+  -> 916843541 (mapped tip)
+   = 916843541 (NVX pin)
 ```
 
-For upstream review, PR01-PR03, PR05, PR06, and PR14 can be rebased independently onto current
-upstream main; most of their commits were in upstream pull requests until 2026-12-02, when those
-were closed; see [Open upstream pull requests](#open-upstream-pull-requests). PR04, PR07, and PR08
-have landed. PR09-PR13 form the generic dependency chain shown above. The recommended product queue
+For upstream review, PR01-PR03, PR05, PR06, PR14, PR32, and PR33 can be rebased independently onto
+current upstream main; most of the commits of PR01-PR03, PR05, and PR06 were in upstream pull
+requests until 2026-12-02, when those were closed; see [Open upstream pull
+requests](#open-upstream-pull-requests). PR04, PR07, and PR08 have landed. PR09-PR13 form the
+generic dependency chain shown above, and PR31's fixes of upstream's FUSE, virtio-fs, and lxutil
+code follow PR13, whose FUSE session tests several of them extend. The recommended product queue
 then fans those foundations into PR15 and keeps PR15-PR26 ordered. PR21's generic enforcement
 commits can be prepared after PR13, and PR23's protocol and broker commits too, since the peer
-credentials and user SIDs that they take from PR03 and PR04 have landed upstream. The fork tail,
-positions 122-124, remains outside the upstream queue. PR27 can be prepared once PR22 lands; its
-generic confinement commit can be submitted independently if preferred. The v6.0 reorganization
+credentials and user SIDs that they take from PR03 and PR04 have landed upstream. PR27 can be
+prepared once PR22 lands; its generic confinement commit can be submitted independently if
+preferred. PR28's time ABI and CPU profiles follow the product stack, whose code from PR10 to PR26
+they change, PR29's pinned CPU profiles follow PR28, and PR30's VP state fixes follow PR29, though
+positions 247, 258, 262, and 264 can go upstream on their own. The fork tail, positions 122-124,
+180, and 181, remains outside the upstream queue. The v6.0 reorganization
 folded the PR20 and PR12 fixups into the commits that they fix, the v7.0 reorganization folded the
 fixups of PR09, PR10, PR13, and PR18-PR20, of two later commits, and of the v6.1 rebase, and moved
 the two periodic timer commits that PR10's RTC commit builds on into PR10, as positions 016 and 017,
@@ -2225,348 +2093,74 @@ reorganization](#the-v90-reorganization). The v9.1 rebase's fixups at positions 
 commits that the next reorganization folds them into; see [Conflicts of the v9.1
 rebase](#conflicts-of-the-v91-rebase).
 
+### How positions 127-424 were assigned
+
+The v9.1 mapping assigned the 298 positions after the old mapped tip, position 126, to PRs. It
+blamed the lines that each commit removes or changes, on its parent and within the chain, or, for a
+commit that only adds lines, the lines beside each addition, to find the chain commits whose code it
+changes, and it took from the [remarks on positions 127-424](#remarks-on-positions-127-424) what
+each commit needs and whether it can go upstream on its own:
+
+- A commit of a series that adds a subsystem joins the series' new PR. PR28 holds the NVX time ABI
+  and the CPU profile mechanism, positions 127-143, and the later commits that change mainly their
+  code, such as the restarts of the time ABI and the snapshot manifest; PR29 the pinned CPU
+  profiles; PR30 the VP state fixes of `virt`, `vmm_core`, and the hypervisor backends, with the
+  debugger's; PR31 the fixes of upstream's `fuse`, `virtiofs`, and `lxutil` code; PR32 those of its
+  chipset and device model; and PR33 those of its other host crates.
+- Any other commit that changes code that a PR adds folds into that PR: into the PR, latest in
+  landing order, that holds at least two and 15% of the chain lines that it changes, or that holds
+  any of them when none holds that many, but never into one that lands before code that its remark
+  says that it needs, which moved positions 334, 354, 355, 362-364, 370, 381, 385, and 391, whose
+  tests or fixes need PR22's positions 160, 164, and 335, from PR18 to PR22. So PR01 and PR09-PR27
+  gain 107 commits, and the topics of PR21 and PR22 now name the published listeners and aggregate
+  shares that they gain.
+- Topic decides where the blame names no PR or follows a file that a commit shares with another
+  PR: positions 163, 169, 173, and 174 join PR21, though they change the microVM options that
+  PR24's position 115 restructures; position 158 joins PR18 with the second share of position 159,
+  which changes it; 185 joins PR15, and 202 PR15 too, ahead of position 203, which removes the
+  portb input that it stops using; 205 joins PR09, 209 and 213 PR13, 307 PR13 too, since its
+  virtio test needs the start confirmation of 213, and 167 PR18; and position 198, which gives the
+  management RPC's microVM fields upstream's numbers, and so changes 107 of the 125 lines of the
+  fork tail's position 124, joins PR25, which adds those fields.
+- A commit that a remark names as the fix of another commit folds into it, as each of the v9.1
+  rebase's fixups folds into the commits that it names. These fixups are positions 275, 298-300,
+  302, 306, 311, 333, 334, 336, 339, 340, 347-349, 391, and 407-424, whose DAG steps say `fixup`.
+- Positions 180 and 181, which keep upstream's flaky KVP test running in the fork's CI since
+  microsoft/openvmm#4803 was closed without merging, join the fork-only tail.
+
+A commit that changes lines of commits of later PRs names them in its [mapping
+entry](#exact-commit-to-pr-mapping): when the next reorganization moves it into its PR, its changes
+to those lines move into those commits. Position 223, for example, restructures the management
+RPC's microVM module after positions 142 and 156 change it, so moving it into PR25 moves its
+changes of their lines into PR28 and PR29. Likewise, tests of PR31's positions 352 and 387 and of
+PR32's position 256 need code of later PRs, so they move into those PRs, as the [PR
+summary](#pr-summary) says.
+
+Position 142, which makes the time ABI the only microVM time path, changes or removes 1,812 of the
+2,280 lines that PR10's positions 021-027 add, all those of position 021 among them, and 400 of the
+402 lines of PR17's position 070. Submitted as they are, PR10 and PR17 would propose the legacy
+microVM clock and CPU contracts that PR28 deletes; a reorganization that moves PR28's time ABI ahead
+of PR17 can drop them from those positions instead.
+
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past position 126 without merges, by 298 commits, none of which is
-assigned to a PR yet. Each of positions 127-181 combines the v2.4 commits that the table lists, as
-v3.0 positions 145-160 and 162-200 did, which developed one concept; "(part)" marks a v2.4 fixup
-that split across commits. Positions 182-186 followed the v3.0 reorganization, positions 187-200 are
-the ABI restart of the v4.0 reorganization, positions 201-206 followed it, positions 207-213
-followed the v5.0 reorganization, positions 214 and 215 followed the v5.1 rebase, positions 216-253
-followed the v6.0 reorganization, positions 254-296 followed the v6.1 rebase, positions 297-314
-followed the v7.0 reorganization, positions 315-331 followed the v7.1 rebase, positions 332-355
-followed the v7.2 rebase, positions 356-391 followed the v8.0 reorganization, position 392 followed
-the v8.1 rebase, positions 393-406 followed the v9.0 reorganization, and positions 407-424 are the
-v9.1 rebase's fixups, so they combine none, apart from position 215, which combines v5.1 positions
-222 and 223, and the commits that the v7.0, v8.0, and v9.0 reorganizations folded into them. The
-v9.0 column counts the old chain through `7ce90ae35`, so through position 368 a commit's v9.0
-position is its own, and each of positions 369-406 is its v9.0 position less the number of v9.0
-positions 369, 393, and 397 before it, which the v9.1 rebase dropped. The v8.1 column counts the old
-chain through `8a41259cf`, so through position 368 a commit's v8.1 position is its own too, and the
-v8.0 column counts the old chain through `ee66d2311`. The table also gives each commit's v7.2
-position, which through position 301 is its own, since the v8.0 reorganization folded v7.2 positions
-302, 316, 333, 335-340, 342, 345, 347, 349, 351, and 365, and which positions 356-424 lack. Each
-commit through v7.2 position 316 has the position that it had in v7.0 and v7.1, and each of v7.2
-positions 317-334 is its v7.1 position less one, since the v7.2 rebase dropped v7.1 position 317,
-upstream's microsoft/openvmm#5160, which v7.1 had backported. Each commit's v6.1 position is its
-v6.0 position less seven, the number of commits that the v6.1 rebase dropped before it, and its v6.0
-position is its v5.1 position through 147 and one less from v5.1 position 149 on, and positions
-297-424 have no position before v7.0; see [Conflicts of the v9.1
-rebase](#conflicts-of-the-v91-rebase), [The v9.0 reorganization](#the-v90-reorganization), [The v8.0
-reorganization](#the-v80-reorganization), [Conflicts of the v7.2
-rebase](#conflicts-of-the-v72-rebase), [The v7.0 reorganization](#the-v70-reorganization),
-[Conflicts of the v6.1 rebase](#conflicts-of-the-v61-rebase), and [The v6.0
-reorganization](#the-v60-reorganization). A v9.0 position counts in `feature/microvm/dev` at
-`7ce90ae35`, whose first 394 commits are those of `feature/microvm/release/v9.0`, a v8.1 position
-counts in `feature/microvm/dev` at `8a41259cf`, whose first 401 commits are those of
-`feature/microvm/release/v8.1`, a v7.2 position counts in `feature/microvm/dev` at `09524b79c`,
-whose first 339 commits are those of `feature/microvm/release/v7.2`, a v6.1 position counts in
-`feature/microvm/dev` at `fe61f9cbf`, whose first 269 commits are those of
-`feature/microvm/release/v6.1`, a v6.0 position counts in `feature/microvm/dev` at `5ca20ee08`,
-whose first 220 commits are those of `feature/microvm/release/v6.0`, and a v4.0 position counts in
-`feature/microvm/dev` at `e1ca353eb`, whose first 210 commits are those of
-`feature/microvm/release/v4.0`.
+The mapped tip is NVX's pin, so no commit follows it. A later pin's commits go in the table below,
+unassigned to PRs unless they fix a commit that a PR maps, and this paragraph counts them. Positions
+127-424 were here until the v9.1 mapping assigned them to PRs: the [exact
+mapping](#exact-commit-to-pr-mapping) gives each of them the earlier positions that this table gave,
+and [Remarks on positions 127-424](#remarks-on-positions-127-424) say what each needs.
 
-| Position | Commit | v9.0 position | v8.1 position | v8.0 position | v7.2 position | v6.1 position | v6.0 position | v5.1 position | v4.0 position | v3.0 position | v2.4 positions | Topic |
-| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| 127 | `ed825f867` | 127 | 127 | 127 | 127 | 125 | 132 | 132 | 136 | 145 | 149, 150, 382 (part), 317 (part) | virt: add the NVX time ABI v1 scaffolding |
-| 128 | `497da5ffa` | 128 | 128 | 128 | 128 | 126 | 133 | 133 | 137 | 146 | 151, 152 | virt_kvm: implement the NVX time ABI backend |
-| 129 | `dded68553` | 129 | 129 | 129 | 129 | 127 | 134 | 134 | 138 | 147 | 153, 325 (part), 373 (part) | virt_mshv: implement the NVX time ABI backend |
-| 130 | `3167c2d96` | 130 | 130 | 130 | 130 | 128 | 135 | 135 | 139 | 148 | 154, 157, 159, 160 | openvmm_core: add the time ABI platform behind --x-time-abi-v1 |
-| 131 | `212fac92e` | 131 | 131 | 131 | 131 | 129 | 136 | 136 | 140 | 149 | 155, 158 | openvmm_helpers: add snapshot manifest version 6 for the time ABI |
-| 132 | `19be22c6a` | 132 | 132 | 132 | 132 | 130 | 137 | 137 | 141 | 150 | 156 | chipset: serve restore packet v4 and time samples on portb |
-| 133 | `9da62f835` | 133 | 133 | 133 | 133 | 131 | 138 | 138 | 142 | 151 | 161, 162, 163, 164, 166, 167, 179 | cpu_profile: fingerprint backend CPU surfaces and pin CPU profiles |
-| 134 | `5e1dc52d5` | 134 | 134 | 134 | 134 | 132 | 139 | 139 | 143 | 152 | 165, 314 (part), 168, 169, 170, 171, 173, 174, 175, 176, 180, 319 | openvmm: preflight, capture, and restore the time ABI clocks |
-| 135 | `75e135626` | 135 | 135 | 135 | 135 | 133 | 140 | 140 | 144 | 153 | 172 | virt_whp: implement the NVX time ABI backend |
-| 136 | `26aab1c47` | 136 | 136 | 136 | 136 | 134 | 141 | 141 | 145 | 154 | 177 | openvmm_entry: add the --cpu-fingerprint tool |
-| 137 | `0f14c7494` | 137 | 137 | 137 | 137 | 135 | 142 | 142 | 146 | 155 | 178, 181, 182, 183, 184, 185 | openvmm: carry the selected CPU profile in the time ABI configuration |
-| 138 | `30acc1918` | 138 | 138 | 138 | 138 | 136 | 143 | 143 | 147 | 156 | 186, 187, 325 (part), 196 | virt_mshv, virt_whp: deliver LAPIC vectors written to a halted VP's IRR |
-| 139 | `6f14442cc` | 139 | 139 | 139 | 139 | 137 | 144 | 144 | 148 | 157 | 188, 189, 190, 191, 192, 193, 373 (part), 194, 195, 197, 198, 199 | openvmm: program the complete effective CPUID of time ABI CPU profiles |
-| 140 | `459620231` | 140 | 140 | 140 | 140 | 138 | 145 | 145 | 149 | 158 | 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212 | virt: make the CPUID entries that a CPU profile omits read zero |
-| 141 | `4f67a2183` | 141 | 141 | 141 | 141 | 139 | 146 | 146 | 150 | 159 | 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235 | virt: complete the time ABI's topology leaves and VP 0's CPUID view |
-| 142 | `e442f0434` | 142 | 142 | 142 | 142 | 140 | 147 | 147 | 151 | 160 | 236, 237, 238, 373 (part), 239, 240, 241, 242, 243, 244, 324 (part) | openvmm: make the NVX time ABI the only microVM time path |
-| 143 | `22cb64b9d` | 143 | 143 | 143 | 143 | 141 | 148 | 149 | 153 | 162 | 245, 246, 247, 248, 249, 250, 318, 251, 252, 253, 254, 255, 256, 257, 258, 259 | virt: build the time ABI effective CPUID in one place |
-| 144 | `65ff47415` | 144 | 144 | 144 | 144 | 142 | 149 | 150 | 154 | 163 | 262, 263, 264 | openvmm: pin an Alder Lake CPU profile and add opt-in host profiles |
-| 145 | `241b864fd` | 145 | 145 | 145 | 145 | 143 | 150 | 151 | 155 | 164 | 267, 268, 269, 270, 271, 373 (part), 272 | cpu_profile: pin AMD Milan, Genoa, and Turin CPU profiles |
-| 146 | `d8a338afa` | 146 | 146 | 146 | 146 | 144 | 151 | 152 | 156 | 165 | 274 | virt_whp: let WHP answer CPUID leaves 0 and 1 without exits |
-| 147 | `f2dd737ad` | 147 | 147 | 147 | 147 | 145 | 152 | 153 | 157 | 166 | 278 | openvmm_core: fall back from --cpu-profile auto to a host profile |
-| 148 | `51cd9656b` | 148 | 148 | 148 | 148 | 146 | 153 | 154 | 158 | 167 | 338, 339 | cpu_profile: pin amd.genoa.v2 for Genoa hosts without the TSA immunities |
-| 149 | `f0aca53e9` | 149 | 149 | 149 | 149 | 147 | 154 | 155 | 159 | 168 | 350, 351 | cpu_profile: verify pinned profiles, including their CPU time bits |
-| 150 | `8ac5c873e` | 150 | 150 | 150 | 150 | 148 | 155 | 156 | 160 | 169 | 290 | vmm_core: preserve halt state across snapshots |
-| 151 | `4ed2723db` | 151 | 151 | 151 | 151 | 149 | 156 | 157 | 161 | 170 | 291, 292 | openvmm: preserve snapshot VM clock cut across save/restore |
-| 152 | `d65e26dc8` | 152 | 152 | 152 | 152 | 150 | 157 | 158 | 162 | 171 | 358, 359 | vmcore: map VM times beyond the host clock to its latest time |
-| 153 | `4c17e2c06` | 153 | 153 | 153 | 153 | 151 | 158 | 159 | 163 | 172 | 299, 314 (part) | openvmm: make the time ABI documentation standalone |
-| 154 | `1ced809b0` | 154 | 154 | 154 | 154 | 152 | 159 | 160 | 164 | 173 | 352, 353, 354, 355, 356, 357 | openvmm_core: name every CPUID difference in E_CPU_SURFACE errors |
-| 155 | `755744a24` | 155 | 155 | 155 | 155 | 153 | 160 | 161 | 165 | 174 | 363, 364, 365, 366, 367, 368 | virt: publish host UTC and its clock correction in time ABI 2 |
-| 156 | `fb92f712d` | 156 | 156 | 156 | 156 | 154 | 161 | 162 | 166 | 175 | 322, 377 (part) | vmservice: select the microVM CPU profile over the management RPC |
-| 157 | `12299b087` | 157 | 157 | 157 | 157 | 155 | 162 | 163 | 167 | 176 | 323 | petri, vmm_tests: fall back to the host CPU profile where auto's is unsupported |
-| 158 | `f2c1ad158` | 158 | 158 | 158 | 158 | 156 | 163 | 164 | 168 | 177 | 260, 261, 320 (part) | virtiofs: perform microVM share requests as the guest caller |
-| 159 | `fec39e1bc` | 159 | 159 | 159 | 159 | 157 | 164 | 165 | 169 | 178 | 265, 266 | microVM: attach a second virtio-fs share with its own slot |
-| 160 | `8b6bd0979` | 160 | 160 | 160 | 160 | 158 | 165 | 166 | 170 | 179 | 273, 320 (part) | virtiofs: add a per-subtree access policy to microVM shares |
-| 161 | `f399a8833` | 161 | 161 | 161 | 161 | 159 | 166 | 167 | 171 | 180 | 275, 276, 277, 317 (part), 320 (part), 329 (part) | openvmm_entry: bind microVM snapshots to their generation and scratch |
-| 162 | `3f41353bf` | 162 | 162 | 162 | 162 | 160 | 167 | 168 | 172 | 181 | 279, 320 (part) | openvmm_entry: permit RAM-backed microVM overlays without scratch |
-| 163 | `cc7b6fb54` | 163 | 163 | 163 | 163 | 161 | 168 | 169 | 173 | 182 | 280, 320 (part), 281, 282 | microVM: select egress rules by protocol and port range, and add IPv6 |
-| 164 | `4670d9db7` | 164 | 164 | 164 | 164 | 162 | 169 | 170 | 174 | 183 | 283, 320 (part), 284, 285, 286 | microVM: share several host directories through one virtio-fs slot |
-| 165 | `53f9d847e` | 165 | 165 | 165 | 165 | 163 | 170 | 171 | 175 | 184 | 287, 320 (part), 288, 289 | microVM: export single host files as aggregate virtio-fs children |
-| 166 | `ad86c84a0` | 166 | 166 | 166 | 166 | 164 | 171 | 172 | 176 | 185 | 293 | virtiofs: test RENAME_EXCHANGE node names and snapshots |
-| 167 | `86b79ee86` | 167 | 167 | 167 | 167 | 165 | 172 | 173 | 177 | 186 | 334, 335 (part) | virtiofs: test microVM queues that start or stop with host input gated |
-| 168 | `98d77f848` | 168 | 168 | 168 | 168 | 166 | 173 | 174 | 178 | 187 | 294, 320 (part), 295 | microVM: accept host paths with commas in --mount |
-| 169 | `800f7a019` | 169 | 169 | 169 | 169 | 167 | 174 | 175 | 179 | 188 | 296, 320 (part), 297, 379 (part), 298, 300 | microVM: publish guest listeners to private networks and host loopback |
-| 170 | `ed38e04bd` | 170 | 170 | 170 | 170 | 168 | 175 | 176 | 180 | 189 | 331 | disk_zerofill: present a fixed geometry over a shorter or absent disk |
-| 171 | `e8c0eb824` | 171 | 171 | 171 | 171 | 169 | 176 | 177 | 181 | 190 | 332, 333 | microVM: let a platform restore present a shorter distro and no scratch |
-| 172 | `6da3754dc` | 172 | 172 | 172 | 172 | 170 | 177 | 178 | 182 | 191 | 340, 341, 342 | disk_blob: bound, retry, and inspect HTTP blob requests |
-| 173 | `ad8ca53ea` | 173 | 173 | 173 | 173 | 171 | 178 | 179 | 183 | 192 | 336, 337 | microVM: let a platform restore install a new policy on a NIC template |
-| 174 | `52494f0d6` | 174 | 174 | 174 | 174 | 172 | 179 | 180 | 184 | 193 | 360 | microVM: reject explicit host-loopback access on a /30 IPv4 network |
-| 175 | `8b72df382` | 175 | 175 | 175 | 175 | 173 | 180 | 181 | 185 | 194 | 343, 344 | microVM: let a platform restore attach an aggregate to a dormant slot |
-| 176 | `e74b7c8d6` | 176 | 176 | 176 | 176 | 174 | 181 | 182 | 186 | 195 | 369, 370 | microVM: install a new network policy at an untiered restore |
-| 177 | `a7cb9c5c7` | 177 | 177 | 177 | 177 | 175 | 182 | 183 | 187 | 196 | 345, 346 | guestmem, virtio: admit only a set of ranges to a device's memory |
-| 178 | `ce8b410c5` | 178 | 178 | 178 | 178 | 176 | 183 | 184 | 188 | 197 | 347, 348, 349 | microVM: restrict virtio device DMA to the RAM ranges of the e820 map |
-| 179 | `e2d3969ec` | 179 | 179 | 179 | 179 | 177 | 184 | 185 | 189 | 198 | 302, 303, 304, 305, 306, 307 | microVM: refuse command lines that the guest kernel would truncate |
-| 180 | `ce5703c40` | 180 | 180 | 180 | 180 | 178 | 185 | 186 | 190 | 199 | 361 | vmm_tests: Fix kvp test flakiness by updating windows version |
-| 181 | `47157a30a` | 181 | 181 | 181 | 181 | 179 | 186 | 187 | 191 | 200 | 362 | ci: run the Windows Server 2025 KVP test on Linux KVM |
-| 182 | `37a002b69` | 182 | 182 | 182 | 182 | 180 | 187 | 188 | 192 | 201 | - | microVM: remove the runtime and custom sandbox block roles (microsoft/openvmm#4839) |
-| 183 | `1ceff10c1` | 183 | 183 | 183 | 183 | 181 | 188 | 189 | 193 | 202 | - | microVM: give every virtio device class an exact feature mask (microsoft/openvmm#4840) |
-| 184 | `2b5db242c` | 184 | 184 | 184 | 184 | 182 | 189 | 190 | 194 | 203 | - | microVM: drop access-platform and the console size in microVM ABI 3 (microsoft/openvmm#4840) |
-| 185 | `1556891a4` | 185 | 185 | 185 | 185 | 183 | 190 | 191 | 195 | 204 | - | microVM: route every IOAPIC input in the MP table (microsoft/openvmm#4842) |
-| 186 | `85d00de7d` | 186 | 186 | 186 | 186 | 184 | 191 | 192 | 196 | 205 | - | microVM: give each virtio slot its own IOAPIC input in ABI 3 (microsoft/openvmm#4842) |
-| 187 | `9c99a6474` | 187 | 187 | 187 | 187 | 185 | 192 | 193 | 197 | - | - | microVM: restart the microVM ABI and boot layout at version 1 |
-| 188 | `e91c3435c` | 188 | 188 | 188 | 188 | 186 | 193 | 194 | 198 | - | - | microVM: restart the time ABI, time sample, and restore packet at version 1 |
-| 189 | `f60a20c63` | 189 | 189 | 189 | 189 | 187 | 194 | 195 | 199 | - | - | openvmm_entry: remove the no-op --restore-entropy switch |
-| 190 | `ad234945a` | 190 | 190 | 190 | 190 | 188 | 195 | 196 | 200 | - | - | openvmm_helpers: make the snapshot manifest version 2 |
-| 191 | `ce13f5dc4` | 191 | 191 | 191 | 191 | 189 | 196 | 197 | 201 | - | - | virtio_console: give the saved state a single schema version |
-| 192 | `33551a761` | 192 | 192 | 192 | 192 | 190 | 197 | 198 | 202 | - | - | net_backend_resources: give the egress policy digest a single encoding |
-| 193 | `e24d4ee34` | 193 | 193 | 193 | 193 | 191 | 198 | 199 | 203 | - | - | microVM: give every NIC an IPv6 identity |
-| 194 | `99a090a52` | 194 | 194 | 194 | 194 | 192 | 199 | 200 | 204 | - | - | virtiofs: restart the microVM saved-state schema at 1 |
-| 195 | `c2f9be73f` | 195 | 195 | 195 | 195 | 193 | 200 | 201 | 205 | - | - | chipset: drop the retired RTC transaction state |
-| 196 | `23e4940f4` | 196 | 196 | 196 | 196 | 194 | 201 | 202 | 206 | - | - | openvmm: require the snapshot's VM-time cut |
-| 197 | `cdc2f2653` | 197 | 197 | 197 | 197 | 195 | 202 | 203 | 207 | - | - | microVM: always reserve the virtio-fs slot |
-| 198 | `60f6b7dae` | 198 | 198 | 198 | 198 | 196 | 203 | 204 | 208 | - | - | vmservice: give the microVM fields upstream-compatible numbers |
-| 199 | `1ccc217cf` | 199 | 199 | 199 | 199 | 197 | 204 | 205 | 209 | - | - | microVM: drop the history from the layout and snapshot helpers |
-| 200 | `ed6352bae` | 200 | 200 | 200 | 200 | 198 | 205 | 206 | 210 | - | - | openvmm_helpers: number the snapshot's fields without gaps |
-| 201 | `dd7a96cbf` | 201 | 201 | 201 | 201 | 199 | 206 | 207 | 211 | - | - | microVM: drain the boot console's terminal output at guest exit (microsoft/openvmm#4894) |
-| 202 | `dc1328b31` | 202 | 202 | 202 | 202 | 200 | 207 | 208 | 212 | - | - | vmm_tests: drive the microVM guests without portb input (microsoft/openvmm#4886) |
-| 203 | `aa6286c5c` | 203 | 203 | 203 | 203 | 201 | 208 | 209 | 213 | - | - | microVM: remove portb's host input (microsoft/openvmm#4887) |
-| 204 | `0ff0cdecf` | 204 | 204 | 204 | 204 | 202 | 209 | 210 | 214 | - | - | pal: support long paths in secure file and directory creation (microsoft/openvmm#4916) |
-| 205 | `06c2e525a` | 205 | 205 | 205 | 205 | 203 | 210 | 211 | 215 | - | - | state_unit: log the units that a state change waits for (microsoft/openvmm#4921) |
-| 206 | `15c44e135` | 206 | 206 | 206 | 206 | 204 | 211 | 212 | 220 | - | - | net_consomme: give a port forward that cannot bind a stable code (microsoft/openvmm#4951) |
-| 207 | `20a06606b` | 207 | 207 | 207 | 207 | 205 | 212 | 213 | - | - | - | virtio_net: fail the queue start when the endpoint cannot create queues (microsoft/openvmm#4953) |
-| 208 | `b89e33573` | 208 | 208 | 208 | 208 | 206 | 213 | 214 | - | - | - | virtio: test removal before start and stop/start queue progress (microsoft/openvmm#4954) |
-| 209 | `472f9da51` | 209 | 209 | 209 | 209 | 207 | 214 | 215 | - | - | - | virtio: document how a queue that fails to start after restore is reported (microsoft/openvmm#4955) |
-| 210 | `70728b2d2` | 210 | 210 | 210 | 210 | 208 | 215 | 216 | - | - | - | microVM: identify snapshot blocks only by storage generation (microsoft/openvmm#4970) |
-| 211 | `29ebea857` | 211 | 211 | 211 | 211 | 209 | 216 | 217 | - | - | - | microVM: check the storage generation of a restore's sandbox blocks (microsoft/openvmm#4970) |
-| 212 | `c7aba993f` | 212 | 212 | 212 | 212 | 210 | 217 | 218 | - | - | - | virtio: keep the progress of queues that a failed start stops (microsoft/openvmm#4968) |
-| 213 | `ef8a544be` | 213 | 213 | 213 | 213 | 211 | 218 | 219 | - | - | - | vmcore: confirm device starts before the VM runs (microsoft/openvmm#4969) |
-| 214 | `81a8bfcff` | 214 | 214 | 214 | 214 | 212 | 219 | 220 | - | - | - | microVM: publish the outcome report below long Windows paths (microsoft/openvmm#4981) |
-| 215 | `be26d28fa` | 215 | 215 | 215 | 215 | 213 | 220 | 222, 223 | - | - | - | virt: read the guest TSC offset until it is within its bound (microsoft/openvmm#4984) |
-| 216 | `30a7eecdc` | 216 | 216 | 216 | 216 | 214 | 221 | - | - | - | - | cpu_profile: clear AMX's features without its XSAVE state (microsoft/openvmm#4986) |
-| 217 | `aee7edd53` | 217 | 217 | 217 | 217 | 215 | 222 | - | - | - | - | cpu_profile: clear AVX10, whose leaf 0x24 keeps no data (microsoft/openvmm#4986) |
-| 218 | `0523a34c7` | 218 | 218 | 218 | 218 | 216 | 223 | - | - | - | - | cpu_profile: pin intel.graniterapids.v1 for Granite Rapids (microsoft/openvmm#4986) |
-| 219 | `bcc1a461f` | 219 | 219 | 219 | 219 | 217 | 224 | - | - | - | - | cpu_profile: pin amd.turin.v2 for Turin hosts without the TSA immunities (microsoft/openvmm#4987) |
-| 220 | `4aa53b4c0` | 220 | 220 | 220 | 220 | 218 | 225 | - | - | - | - | openvmm_entry: refuse TCP endpoints for microVM consoles (microsoft/openvmm#4988) |
-| 221 | `cf0067074` | 221 | 221 | 221 | 221 | 219 | 226 | - | - | - | - | chipset: keep undelivered microVM portb output (microsoft/openvmm#4989) |
-| 222 | `1cc4b9662` | 222 | 222 | 222 | 222 | 220 | 227 | - | - | - | - | microvm: let a restore attach a listener to a disconnected boot console (microsoft/openvmm#4991) |
-| 223 | `03f960f1c` | 223 | 223 | 223 | 223 | 221 | 228 | - | - | - | - | vmservice: carry microVM blocks, network, RAM file, and share policy (microsoft/openvmm#4992) |
-| 224 | `6e0162ef8` | 224 | 224 | 224 | 224 | 222 | 229 | - | - | - | - | openvmm_helpers: don't resume beside a restorable staged snapshot (microsoft/openvmm#4993) |
-| 225 | `5d1bddcf4` | 225 | 225 | 225 | 225 | 223 | 230 | - | - | - | - | openvmm_helpers: refuse earlier snapshot formats before decoding them (microsoft/openvmm#4994) |
-| 226 | `fe60a6c17` | 226 | 226 | 226 | 226 | 224 | 231 | - | - | - | - | openvmm_helpers: reserve the manifest fields that upstream assigns (microsoft/openvmm#4994) |
-| 227 | `f9821d031` | 227 | 227 | 227 | 227 | 225 | 232 | - | - | - | - | openvmm_helpers: refuse an unknown paired-scratch restore mode (microsoft/openvmm#4995) |
-| 228 | `febf3ec26` | 228 | 228 | 228 | 228 | 226 | 233 | - | - | - | - | microvm: carry a clone's activation record in the restore packet (microsoft/openvmm#4996) |
-| 229 | `12a24d7d2` | 229 | 229 | 229 | 229 | 227 | 234 | - | - | - | - | openvmm_helpers: don't publish a snapshot over an empty directory (microsoft/openvmm#4997) |
-| 230 | `66d344c34` | 230 | 230 | 230 | 230 | 228 | 235 | - | - | - | - | openvmm_helpers: admit kernel tuning on platform command lines (microsoft/openvmm#5001) |
-| 231 | `4129f28ef` | 231 | 231 | 231 | 231 | 229 | 236 | - | - | - | - | openvmm_helpers: compute memory-expansion ranges without overflow (microsoft/openvmm#5003) |
-| 232 | `3c5e1c71a` | 232 | 232 | 232 | 232 | 230 | 237 | - | - | - | - | openvmm_helpers: refuse a FIFO artifact without waiting for a writer (microsoft/openvmm#5004) |
-| 233 | `b43c9d67f` | 233 | 233 | 233 | 233 | 231 | 238 | - | - | - | - | vmotherboard: gate a device's input without closing it to the vCPUs (microsoft/openvmm#5005) |
-| 234 | `f93428e69` | 234 | 234 | 234 | 234 | 232 | 239 | - | - | - | - | petri: let a microVM test be its snapshot controller (microsoft/openvmm#5010) |
-| 235 | `1cba99d89` | 235 | 235 | 235 | 235 | 233 | 240 | - | - | - | - | openvmm_core: run a quiesced microVM again only through its rollback (microsoft/openvmm#5010) |
-| 236 | `9690bdd18` | 236 | 236 | 236 | 236 | 237 | 244 | - | - | - | - | state_unit: fail a stop instead of panicking when a unit is lost (microsoft/openvmm#5013) |
-| 237 | `c6d107ff3` | 237 | 237 | 237 | 237 | 238 | 245 | - | - | - | - | state_unit: fail a reset, save, restore, or time advance on a lost unit (microsoft/openvmm#5013) |
-| 238 | `bd96ca323` | 238 | 238 | 238 | 238 | 239 | 246 | - | - | - | - | virtio: test PCI re-save before start and missing queue progress (microsoft/openvmm#5016) |
-| 239 | `db18aa9b1` | 239 | 239 | 239 | 239 | 244 | 251 | - | - | - | - | microVM: attach direct-claimed scratch in place instead of linking it (microsoft/openvmm#5042) |
-| 240 | `c6d756d05` | 240 | 240 | 240 | 240 | 245 | 252 | - | - | - | - | virt: split clock-token command lines at every Linux whitespace byte (microsoft/openvmm#5044) |
-| 241 | `15c99c007` | 241 | 241 | 241 | 241 | 246 | 253 | - | - | - | - | virt: accept a snapshot downtime of up to 365 days (microsoft/openvmm#5046) |
-| 242 | `19754b361` | 242 | 242 | 242 | 242 | 247 | 254 | - | - | - | - | virt: report when the synchronized TSC set lets the TSCs run (microsoft/openvmm#5052) |
-| 243 | `4bb524e3b` | 243 | 243 | 243 | 243 | 248 | 255 | - | - | - | - | openvmm: run restored VM time from the instant the TSCs resume (microsoft/openvmm#5052) |
-| 244 | `96df62ced` | 244 | 244 | 244 | 244 | 249 | 256 | - | - | - | - | virt_kvm: share the guest RAM of the real-mode KVM tests (microsoft/openvmm#5053) |
-| 245 | `362cb0623` | 245 | 245 | 245 | 245 | 250 | 257 | - | - | - | - | virt_kvm: do not fire an expired LAPIC timer whose interrupt is pending (microsoft/openvmm#5053) |
-| 246 | `0f08905c3` | 246 | 246 | 246 | 246 | 251 | 258 | - | - | - | - | vmm_core, virt: run a restored LAPIC timer from the time ABI anchors (microsoft/openvmm#5053) |
-| 247 | `701c17c15` | 247 | 247 | 247 | 247 | 252 | 259 | - | - | - | - | kvm: deliver the interrupts that KVM holds without running the VP (microsoft/openvmm#5055) |
-| 248 | `c7959388b` | 248 | 248 | 248 | 248 | 253 | 260 | - | - | - | - | virt_kvm: keep a restore from firing a taken one-shot LAPIC timer again (microsoft/openvmm#5055) |
-| 249 | `058737c89` | 249 | 249 | 249 | 249 | 255 | 262 | - | - | - | - | microVM: saturate the time ABI restore's logged phase durations (microsoft/openvmm#5056) |
-| 250 | `96841bf0a` | 250 | 250 | 250 | 250 | 256 | 263 | - | - | - | - | chipset: start each PIT low/high count with its low byte (microsoft/openvmm#5061) |
-| 251 | `4ddff40f2` | 251 | 251 | 251 | 251 | 257 | 264 | - | - | - | - | chipset: keep the sub-100 ns part of the PIT's last tick time (microsoft/openvmm#5065) |
-| 252 | `0d13241f5` | 252 | 252 | 252 | 252 | 258 | 265 | - | - | - | - | chipset: reject a saved PIT control word with RW = 0 (microsoft/openvmm#5067) |
-| 253 | `bf7f7d3bf` | 253 | 253 | 253 | 253 | 260 | 267 | - | - | - | - | chipset: zero-extend wide reads of the RTC's ports (microsoft/openvmm#5072) |
-| 254 | `f1097da10` | 254 | 254 | 254 | 254 | 272 | - | - | - | - | - | openvmm_entry: parse the microVM options on a big stack on every host (microsoft/openvmm#5077) |
-| 255 | `4f2ed4340` | 255 | 255 | 255 | 255 | 274 | - | - | - | - | - | chipset: zero-extend wide IOAPIC MMIO reads (microsoft/openvmm#5084) |
-| 256 | `561dea8a1` | 256 | 256 | 256 | 256 | 275 | - | - | - | - | - | chipset: reject a restored IOAPIC id that the ID register cannot hold (microsoft/openvmm#5087) |
-| 257 | `0468d9d4f` | 257 | 257 | 257 | 257 | 276 | - | - | - | - | - | cpu_profile: refuse a restored host profile outside the derivation policy (microsoft/openvmm#5094) |
-| 258 | `fb8d725f8` | 258 | 258 | 258 | 258 | 277 | - | - | - | - | - | virt: saturate the XSAVE lengths that overflow (microsoft/openvmm#5095) |
-| 259 | `a38821acc` | 259 | 259 | 259 | 259 | 278 | - | - | - | - | - | virt_kvm: refuse an XSAVE layout that KVM cannot hold (microsoft/openvmm#5095) |
-| 260 | `3cebc1e5b` | 260 | 260 | 260 | 260 | 279 | - | - | - | - | - | virt_kvm: refuse a restored EFER.SVME for a guest whose CPUID has no SVM (microsoft/openvmm#5097) |
-| 261 | `aadf54880` | 261 | 261 | 261 | 261 | 280 | - | - | - | - | - | virt: hold each SYSENTER MSR in the field that names it (microsoft/openvmm#5100) |
-| 262 | `94f488097` | 262 | 262 | 262 | 262 | 281 | - | - | - | - | - | virt_kvm: refuse a restored XSAVE component outside the caps (microsoft/openvmm#5101) |
-| 263 | `7e4f238b2` | 263 | 263 | 263 | 263 | 282 | - | - | - | - | - | virt_kvm: reject a restored APIC timer whose delivery mode is not Fixed (microsoft/openvmm#5102) |
-| 264 | `e5b6887b9` | 264 | 264 | 264 | 264 | 283 | - | - | - | - | - | virt: let a backend refuse to save a state that it cannot hold (microsoft/openvmm#5105) |
-| 265 | `0893d802d` | 265 | 265 | 265 | 265 | 284 | - | - | - | - | - | virt_kvm: refuse to save a vCPU whose GIF is clear (microsoft/openvmm#5105) |
-| 266 | `a563844a8` | 266 | 266 | 266 | 266 | 285 | - | - | - | - | - | vmm_tests: check that a new KVM VP can be saved (microsoft/openvmm#5105) |
-| 267 | `fc181bdca` | 267 | 267 | 267 | 267 | 286 | - | - | - | - | - | virt_kvm: refuse to restore an injected #BP or #OF (microsoft/openvmm#5106) |
-| 268 | `e7f09115d` | 268 | 268 | 268 | 268 | 287 | - | - | - | - | - | virt_kvm: report an INIT or a SIPI that a stopped VP has not accepted (microsoft/openvmm#5107) |
-| 269 | `fcb047016` | 269 | 269 | 269 | 269 | 288 | - | - | - | - | - | vmm_core: refuse a snapshot capture while a VP holds an INIT or a SIPI (microsoft/openvmm#5107) |
-| 270 | `58e14ad5a` | 270 | 270 | 270 | 270 | 289 | - | - | - | - | - | consomme: relay ICMP echo replies on Linux hosts (microsoft/openvmm#5108) |
-| 271 | `e45814f0d` | 271 | 271 | 271 | 271 | 290 | - | - | - | - | - | consomme: poll a TCP listener again after it accepts a connection (microsoft/openvmm#5109) |
-| 272 | `a20a7b5bc` | 272 | 272 | 272 | 272 | 291 | - | - | - | - | - | virt: save and restore a guest's IA32_SPEC_CTRL (microsoft/openvmm#5110) |
-| 273 | `80a7bbfa9` | 273 | 273 | 273 | 273 | 292 | - | - | - | - | - | vmm_tests: check that a restore keeps a guest's SPEC_CTRL controls (microsoft/openvmm#5110) |
-| 274 | `715865f72` | 274 | 274 | 274 | 274 | 293 | - | - | - | - | - | virt_whp: check that WHP takes SPEC_CTRL under a host profile (microsoft/openvmm#5110) |
-| 275 | `0445c3a92` | 275 | 275 | 275 | 275 | 294 | - | - | - | - | - | virt: build the SPEC_CTRL profile test only for x86-64 guests (microsoft/openvmm#5110) |
-| 276 | `ff1093441` | 276 | 276 | 276 | 276 | 295 | - | - | - | - | - | virt_kvm: hide AMD's legacy PMU from a time ABI guest (microsoft/openvmm#5114) |
-| 277 | `f69ca724e` | 277 | 277 | 277 | 277 | 296 | - | - | - | - | - | virt: save a guest's user-wait, debug, and feature MSRs (microsoft/openvmm#5114) |
-| 278 | `6246dd131` | 278 | 278 | 278 | 278 | 297 | - | - | - | - | - | virt_kvm: save the machine-check state of a VP (microsoft/openvmm#5114) |
-| 279 | `d22bf16d2` | 279 | 279 | 279 | 279 | 298 | - | - | - | - | - | Guide: describe the VP state elements that hold a guest's MSRs (microsoft/openvmm#5114) |
-| 280 | `a3d2f5f81` | 280 | 280 | 280 | 280 | 299 | - | - | - | - | - | virt_kvm: raise #GP for AMD's HWCR under an Intel CPU profile (microsoft/openvmm#5115) |
-| 281 | `ad3443e0c` | 281 | 281 | 281 | 281 | 300 | - | - | - | - | - | virt_kvm: raise a VP thread's PKRU of 0 so that saves keep the guest's (microsoft/openvmm#5117) |
-| 282 | `cc6e4a486` | 282 | 282 | 282 | 282 | 301 | - | - | - | - | - | virt_kvm: restore the init components of an XSAVE area as init (microsoft/openvmm#5118) |
-| 283 | `42f2408f6` | 283 | 283 | 283 | 283 | 302 | - | - | - | - | - | virt_kvm: refuse to restore a short or malformed XSAVE area (microsoft/openvmm#5119) |
-| 284 | `55038b78b` | 284 | 284 | 284 | 284 | 303 | - | - | - | - | - | virt_kvm: drop interrupts in the reserved remote-read delivery mode (microsoft/openvmm#5120) |
-| 285 | `6fc79049a` | 285 | 285 | 285 | 285 | 304 | - | - | - | - | - | virt_kvm: refuse to save a vCPU in SMM or with an SMI pending (microsoft/openvmm#5121) |
-| 286 | `ff7e421a3` | 286 | 286 | 286 | 286 | 305 | - | - | - | - | - | virt_kvm: take a vCPU out of SMM when its activity is set (microsoft/openvmm#5121) |
-| 287 | `2e85b5a47` | 287 | 287 | 287 | 287 | 306 | - | - | - | - | - | virt_kvm: save and restore two pending NMIs (microsoft/openvmm#5122) |
-| 288 | `aee0194b8` | 288 | 288 | 288 | 288 | 307 | - | - | - | - | - | virt: refuse a pending NMI count that a backend cannot hold (microsoft/openvmm#5122) |
-| 289 | `6fdf97cf6` | 289 | 289 | 289 | 289 | 308 | - | - | - | - | - | virt_kvm: save a queued exception once and refuse one KVM would drop (microsoft/openvmm#5123) |
-| 290 | `dcef688b1` | 290 | 290 | 290 | 290 | 309 | - | - | - | - | - | virt: let a restore's check accept what a hypervisor documents it keeps (microsoft/openvmm#5123) |
-| 291 | `8eb0007e4` | 291 | 291 | 291 | 291 | 310 | - | - | - | - | - | virt: let a saved activity hold the kind of its interrupt shadow (microsoft/openvmm#5125) |
-| 292 | `42d3ca74d` | 292 | 292 | 292 | 292 | 311 | - | - | - | - | - | virt_kvm: keep the kind of an interrupt shadow across a save and restore (microsoft/openvmm#5125) |
-| 293 | `f1cf719c3` | 293 | 293 | 293 | 293 | 312 | - | - | - | - | - | virt: refuse an interrupt shadow kind that a backend cannot hold (microsoft/openvmm#5125) |
-| 294 | `3d6bd74c0` | 294 | 294 | 294 | 294 | 313 | - | - | - | - | - | virt: say what an STI shadow restored as a MOV SS shadow loses (microsoft/openvmm#5125) |
-| 295 | `1e601bdd1` | 295 | 295 | 295 | 295 | 314 | - | - | - | - | - | virt: refuse to restore an element that the partition lacks (microsoft/openvmm#5126) |
-| 296 | `f95ff4a0a` | 296 | 296 | 296 | 296 | 315 | - | - | - | - | - | vmm_tests: check that each backend refuses unsupported restore state (microsoft/openvmm#5126) |
-| 297 | `2ca611b90` | 297 | 297 | 297 | 297 | - | - | - | - | - | - | virt_whp: keep a restored halted VP halted (microsoft/openvmm#5129) |
-| 298 | `1c5992d7a` | 298 | 298 | 298 | 298 | - | - | - | - | - | - | vmm_tests: build the fixture's memory accessor on Windows only (microsoft/openvmm#5129) |
-| 299 | `0a5625709` | 299 | 299 | 299 | 299 | - | - | - | - | - | - | virt_whp: resuspend a restored VP without the hypervisor's translation (microsoft/openvmm#5129) |
-| 300 | `318a5c7de` | 300 | 300 | 300 | 300 | - | - | - | - | - | - | virt_whp: let a restored VP with a pending NMI take it (microsoft/openvmm#5129) |
-| 301 | `a13d376c7` | 301 | 301 | 301 | 301 | - | - | - | - | - | - | virt_kvm: map RAM into KVM's SMM address space (microsoft/openvmm#5131) |
-| 302 | `634fd2b37` | 302 | 302 | 302 | 303 | - | - | - | - | - | - | virt_whp, virt_mshv: save and restore a guest's IA32_UMWAIT_CONTROL (microsoft/openvmm#5134) |
-| 303 | `3eec26150` | 303 | 303 | 303 | 304 | - | - | - | - | - | - | virt: save and restore a guest's IA32_BNDCFGS (microsoft/openvmm#5134) |
-| 304 | `8640654f7` | 304 | 304 | 304 | 305 | - | - | - | - | - | - | virt, virt_kvm: save and restore AMD's VM_CR, VM_HSAVE_PA, and OSVW (microsoft/openvmm#5134) |
-| 305 | `ee30b0a74` | 305 | 305 | 305 | 306 | - | - | - | - | - | - | virt_mshv, virt_whp: refuse to save a pending software interrupt (microsoft/openvmm#5134) |
-| 306 | `b15daa960` | 306 | 306 | 306 | 307 | - | - | - | - | - | - | virtio_net: keep the saved queue lifecycle through a failed start (microsoft/openvmm#5136) |
-| 307 | `8d1812bf0` | 307 | 307 | 307 | 308 | - | - | - | - | - | - | pci_core: program the delivery of restored MSI-X vectors (microsoft/openvmm#5136) |
-| 308 | `a429eccbb` | 308 | 308 | 308 | 309 | - | - | - | - | - | - | virtio: hold restored interrupt lines until the device starts (microsoft/openvmm#5136) |
-| 309 | `e6bb0eadb` | 309 | 309 | 309 | 310 | - | - | - | - | - | - | virtiofs: test a transport restore of a file gone from the host (microsoft/openvmm#5136) |
-| 310 | `b070aa372` | 310 | 310 | 310 | 311 | - | - | - | - | - | - | chipset_device_worker: test requests to an ended device worker (microsoft/openvmm#5136) |
-| 311 | `293b4cd2b` | 311 | 311 | 311 | 312 | - | - | - | - | - | - | vmcore, virtio: say that a failed start keeps its queues' progress (microsoft/openvmm#5136) |
-| 312 | `a88605019` | 312 | 312 | 312 | 313 | - | - | - | - | - | - | openvmm_core: roll back a microVM snapshot only at its boundary (microsoft/openvmm#5140) |
-| 313 | `b357586d6` | 313 | 313 | 313 | 314 | - | - | - | - | - | - | Guide: record the snapshot manifest's field map with upstream (microsoft/openvmm#5141) |
-| 314 | `9c58136fe` | 314 | 314 | 314 | 315 | - | - | - | - | - | - | openvmm_helpers: refuse a malformed snapshot ID by its field (microsoft/openvmm#5141) |
-| 315 | `0ca50a22e` | 315 | 315 | 315 | 317 | - | - | - | - | - | - | vmotherboard: find offsets in an I/O region that ends at the top (microsoft/openvmm#5168) |
-| 316 | `c7102b3ec` | 316 | 316 | 316 | 318 | - | - | - | - | - | - | vmotherboard: wire a chipset device only once its unit spawns (microsoft/openvmm#5170) |
-| 317 | `b4f22016c` | 317 | 317 | 317 | 319 | - | - | - | - | - | - | virtiofs: skip empty buffers in a request's descriptor chain (microsoft/openvmm#5171) |
-| 318 | `90133985e` | 318 | 318 | 318 | 320 | - | - | - | - | - | - | fuse: check a request's data size before allocating its data (microsoft/openvmm#5172) |
-| 319 | `a36d98249` | 319 | 319 | 319 | 321 | - | - | - | - | - | - | fuse: refuse a request whose length cannot hold its header (microsoft/openvmm#5173) |
-| 320 | `62cadd7ce` | 320 | 320 | 320 | 322 | - | - | - | - | - | - | virtiofs: refuse SETATTR times with out-of-range nanoseconds (microsoft/openvmm#5175) |
-| 321 | `46b9f1b95` | 321 | 321 | 321 | 323 | - | - | - | - | - | - | fuse: reply to FUSE_IOCTL with the file system's output (microsoft/openvmm#5176) |
-| 322 | `a7d05249d` | 322 | 322 | 322 | 324 | - | - | - | - | - | - | fuse: count the data in the length of an argument-and-data reply (microsoft/openvmm#5177) |
-| 323 | `2ea76d6dd` | 323 | 323 | 323 | 325 | - | - | - | - | - | - | fuse: reply EIO for an error code that a reply cannot carry (microsoft/openvmm#5180) |
-| 324 | `2fbf7f600` | 324 | 324 | 324 | 326 | - | - | - | - | - | - | fuse: refuse a reply longer than its header can describe (microsoft/openvmm#5194) |
-| 325 | `0c2605e3a` | 325 | 325 | 325 | 327 | - | - | - | - | - | - | fuse: check that a session sends one reply to each test request (microsoft/openvmm#5195) |
-| 326 | `7e8d7b6e7` | 326 | 326 | 326 | 328 | - | - | - | - | - | - | fuse: fail a reply longer than the request allows with EIO (microsoft/openvmm#5195) |
-| 327 | `0336ab0ce` | 327 | 327 | 327 | 329 | - | - | - | - | - | - | fuse: reply EIO when a write or copy count overflows u32 (microsoft/openvmm#5198) |
-| 328 | `fcc6aaea8` | 328 | 328 | 328 | 330 | - | - | - | - | - | - | fuse: fail FUSE_INIT when init wants flags the client did not offer (microsoft/openvmm#5200) |
-| 329 | `4a1bd2558` | 329 | 329 | 329 | 331 | - | - | - | - | - | - | virtiofs: deduplicate inodes by device and inode number (microsoft/openvmm#5201) |
-| 330 | `1244aee79` | 330 | 330 | 330 | 332 | - | - | - | - | - | - | virtiofs: key guest inode numbers by host device (microsoft/openvmm#5202) |
-| 331 | `ddf561b26` | 331 | 331 | 331 | 334 | - | - | - | - | - | - | virtiofs: saturate lookup counts rather than wrap them to zero (microsoft/openvmm#5205) |
-| 332 | `bbb8d6f79` | 332 | 332 | 332 | 341 | - | - | - | - | - | - | virtiofs: bound the buffer of an aggregate root's directory read (microsoft/openvmm#5207) |
-| 333 | `d13f300e0` | 333 | 333 | 333 | 343 | - | - | - | - | - | - | virtiofs: refuse a microVM file child that its volume cannot name (microsoft/openvmm#5209) |
-| 334 | `a51fc2b78` | 334 | 334 | 334 | 344 | - | - | - | - | - | - | virtiofs: apply open's write rule to a create of an existing name (microsoft/openvmm#5210) |
-| 335 | `472f99f3c` | 335 | 335 | 335 | 346 | - | - | - | - | - | - | virtiofs: serve a handle only for its node while the guest holds it (microsoft/openvmm#5212) |
-| 336 | `fe6127b65` | 336 | 336 | 336 | 348 | - | - | - | - | - | - | lxutil: do not mistake unmapped groups for the overflow GID (microsoft/openvmm#5214) |
-| 337 | `3ad20f625` | 337 | 337 | 337 | 350 | - | - | - | - | - | - | virtiofs: fail a synthetic root read too small for its next entry (microsoft/openvmm#5216) |
-| 338 | `a4e970ab1` | 338 | 338 | 338 | 352 | - | - | - | - | - | - | virtiofs: refuse to link a node whose last name is gone (microsoft/openvmm#5218) |
-| 339 | `27f2c7631` | 339 | 339 | 339 | 353 | - | - | - | - | - | - | virtiofs: resolve a microVM file child's path as its identity does (microsoft/openvmm#5219) |
-| 340 | `e6651f51c` | 340 | 340 | 340 | 354 | - | - | - | - | - | - | virtiofs: count only child directories in the synthetic root's nlink (microsoft/openvmm#5220) |
-| 341 | `79eff2b81` | 341 | 341 | 341 | 355 | - | - | - | - | - | - | lxutil: fail closed before dropping groups it cannot restore (microsoft/openvmm#5221) |
-| 342 | `0ad838934` | 342 | 342 | 342 | 356 | - | - | - | - | - | - | virtiofs: accept FSYNCDIR through the synthetic root's handle (microsoft/openvmm#5222) |
-| 343 | `1b19f0ced` | 343 | 343 | 343 | 357 | - | - | - | - | - | - | virtiofs: refuse renames of directories that hold denied paths (microsoft/openvmm#5223) |
-| 344 | `1e706716d` | 344 | 344 | 344 | 358 | - | - | - | - | - | - | lxutil: report the names under which Windows stores an entry (microsoft/openvmm#5224) |
-| 345 | `b3a177e92` | 345 | 345 | 345 | 359 | - | - | - | - | - | - | virtiofs: hide a microVM policy path in another case on Windows (microsoft/openvmm#5224) |
-| 346 | `68095d96f` | 346 | 346 | 346 | 360 | - | - | - | - | - | - | virtiofs: reach a Windows entry only by its own name in a microVM (microsoft/openvmm#5224) |
-| 347 | `5f44bba6c` | 347 | 347 | 347 | 361 | - | - | - | - | - | - | virtiofs: let a Windows file child name its file by any of its names (microsoft/openvmm#5224) |
-| 348 | `c69f08bee` | 348 | 348 | 348 | 362 | - | - | - | - | - | - | virtiofs: fail a Windows rename without a source before the host (microsoft/openvmm#5224) |
-| 349 | `5aa87b8bd` | 349 | 349 | 349 | 363 | - | - | - | - | - | - | virtiofs: skip a Windows READDIRPLUS name whose case has changed (microsoft/openvmm#5224) |
-| 350 | `08a738249` | 350 | 350 | 350 | 364 | - | - | - | - | - | - | virtiofs: never hand out u64::MAX, the synthetic root's handle (microsoft/openvmm#5225) |
-| 351 | `8fc89af74` | 351 | 351 | 351 | 366 | - | - | - | - | - | - | lxutil: keep O_TRUNC from making a Windows handle writable (microsoft/openvmm#5226) |
-| 352 | `ec9b23350` | 352 | 352 | 352 | 367 | - | - | - | - | - | - | virtiofs: refuse a write through a handle not open for writing (microsoft/openvmm#5226) |
-| 353 | `62a49da5a` | 353 | 353 | 353 | 368 | - | - | - | - | - | - | virtiofs: reach a node whose last name is gone only through its handles (microsoft/openvmm#5227) |
-| 354 | `09ae50277` | 354 | 354 | 354 | 369 | - | - | - | - | - | - | virtiofs: list btrfs placeholders and bind mounts in microVM READDIRPLUS (microsoft/openvmm#5228) |
-| 355 | `929b181c1` | 355 | 355 | 355 | 370 | - | - | - | - | - | - | virtiofs: stop microVM READDIRPLUS from aliasing the listed node (microsoft/openvmm#5229) |
-| 356 | `f91821ef4` | 356 | 356 | 356 | - | - | - | - | - | - | - | fuse: adopt a FUSE_INIT negotiation only once its reply is sent (microsoft/openvmm#5248) |
-| 357 | `906f7baea` | 357 | 357 | 357 | - | - | - | - | - | - | - | vmotherboard: claim a device's PCI slot only once its unit spawns (microsoft/openvmm#5249) |
-| 358 | `2f64e45b3` | 358 | 358 | 358 | - | - | - | - | - | - | - | virtiofs: say that inodes deduplicate only within a volume (microsoft/openvmm#5251) |
-| 359 | `7ef8e57f4` | 359 | 359 | 359 | - | - | - | - | - | - | - | chipset_arc_mutex_device: find offsets in a region that ends at the top (microsoft/openvmm#5252) |
-| 360 | `d01566ef9` | 360 | 360 | 360 | - | - | - | - | - | - | - | chipset_device_fuzz: find offsets in an I/O region that ends at the top (microsoft/openvmm#5252) |
-| 361 | `a30764dc4` | 361 | 361 | 361 | - | - | - | - | - | - | - | virtiofs: keep the node that a LINK returns until the guest forgets it (microsoft/openvmm#5253) |
-| 362 | `9ad7ef089` | 362 | 362 | 362 | - | - | - | - | - | - | - | virtiofs: fail a microVM save while the guest holds a replaced object (microsoft/openvmm#5254) |
-| 363 | `e823f1cfa` | 363 | 363 | 363 | - | - | - | - | - | - | - | virtiofs: fail a microVM save of nodes or handles that a restore rejects (microsoft/openvmm#5254) |
-| 364 | `4ff262a94` | 364 | 364 | 364 | - | - | - | - | - | - | - | virtiofs: say which nodes a microVM save keeps apart (microsoft/openvmm#5254) |
-| 365 | `4a7c9d0ca` | 365 | 365 | 365 | - | - | - | - | - | - | - | fuse: fail FUSE_COPY_FILE_RANGE_64 with ENOSYS, not EINVAL (microsoft/openvmm#5255) |
-| 366 | `d75ba91d2` | 366 | 366 | 366 | - | - | - | - | - | - | - | fuse: let FUSE_INIT negotiate only once a session has ended (microsoft/openvmm#5257) |
-| 367 | `ff9f2f8ea` | 367 | 367 | 367 | - | - | - | - | - | - | - | fuse: call destroy after an init that the session does not adopt (microsoft/openvmm#5257) |
-| 368 | `44db9880d` | 368 | 368 | 368 | - | - | - | - | - | - | - | fuse: say which FUSE_INIT waits for the end of a session (microsoft/openvmm#5257) |
-| 369 | `ae3c41d86` | 370 | 370 | 370 | - | - | - | - | - | - | - | missing_dev: claim a full-width or empty range without overflow (microsoft/openvmm#5261) |
-| 370 | `84353b179` | 371 | 371 | 371 | - | - | - | - | - | - | - | virtiofs: read microVM directory listings to the end on Windows (microsoft/openvmm#5262) |
-| 371 | `d1f8d61df` | 372 | 372 | 372 | - | - | - | - | - | - | - | vmm_core: keep a debugger break into a paused VM out of its saved state (microsoft/openvmm#5263) |
-| 372 | `1cb756f3a` | 373 | 373 | 373 | - | - | - | - | - | - | - | virt_kvm: clear a vCPU's paravirtual kick when its activity is set (microsoft/openvmm#5264) |
-| 373 | `ef112b9d1` | 374 | 374 | 374 | - | - | - | - | - | - | - | petri: let a microVM test arm the post-restore input gate (microsoft/openvmm#5265) |
-| 374 | `e3bfba8e2` | 375 | 378 | 378 | - | - | - | - | - | - | - | vm_topology: refuse host VPs per socket outside the builder's range (microsoft/openvmm#5271) |
-| 375 | `fb5acb225` | 376 | 379 | 379 | - | - | - | - | - | - | - | virt_whp: refuse to restore an idle VP with the user-mode APIC (microsoft/openvmm#5272) |
-| 376 | `eb3a7e730` | 377 | 380 | 380 | - | - | - | - | - | - | - | virt_kvm: refuse more enlightened VPs than the GSI routing table holds (microsoft/openvmm#5273) |
-| 377 | `0e4ad8f11` | 378 | 381 | 381 | - | - | - | - | - | - | - | virt_kvm: refuse to save a vCPU in an SEV-ES AP reset hold (microsoft/openvmm#5275) |
-| 378 | `3f26c0e77` | 379 | 382 | 382 | - | - | - | - | - | - | - | virt: saturate Intel's L3 sharing count above 4096 VPs per socket (microsoft/openvmm#5276) |
-| 379 | `c1971ea68` | 380 | 383 | 383 | - | - | - | - | - | - | - | virt_whp: write no internal activity state with the user-mode APIC (microsoft/openvmm#5277) |
-| 380 | `47ffccfce` | 381 | 384 | 384 | - | - | - | - | - | - | - | pal_async: report why a driver cannot set up its io-uring (microsoft/openvmm#5278) |
-| 381 | `223b62a68` | 382 | 385 | 385 | - | - | - | - | - | - | - | virtiofs: count only shown entries toward a microVM listing's bound (microsoft/openvmm#5279) |
-| 382 | `49008395a` | 383 | 386 | 386 | - | - | - | - | - | - | - | vmm_core: forget a debugger's halt reports when it detaches (microsoft/openvmm#5280) |
-| 383 | `9b0626b4f` | 384 | 387 | 387 | - | - | - | - | - | - | - | vmm_core: clear VP debug state on detach only if the debugger set it (microsoft/openvmm#5280) |
-| 384 | `ae05eb426` | 385 | 388 | 388 | - | - | - | - | - | - | - | debug_worker: detach the debugger when its session ends (microsoft/openvmm#5280) |
-| 385 | `e3f04f11a` | 386 | 390 | 390 | - | - | - | - | - | - | - | virtiofs: restore microVM handles opened with access mode 3 (microsoft/openvmm#5282) |
-| 386 | `e2b930b92` | 387 | 391 | 391 | - | - | - | - | - | - | - | lxutil: reject xattr names longer than an NTFS EA name allows (microsoft/openvmm#5283) |
-| 387 | `56955ee8d` | 388 | 392 | 392 | - | - | - | - | - | - | - | lxutil: fail an empty symlink target with ENOENT on Windows (microsoft/openvmm#5284) |
-| 388 | `de033ac85` | 389 | 394 | 394 | - | - | - | - | - | - | - | lxutil: hard-link to one-character names on Windows (microsoft/openvmm#5286) |
-| 389 | `1852802f3` | 390 | 395 | 395 | - | - | - | - | - | - | - | lxutil: refuse negative read_dir and pwrite offsets on Windows (microsoft/openvmm#5287) |
-| 390 | `91b835ebb` | 391 | 397 | 397 | - | - | - | - | - | - | - | virtiofs: leave entries that lookups refuse out of microVM listings (microsoft/openvmm#5289) |
-| 391 | `c2984f7af` | 392 | 398 | 398 | - | - | - | - | - | - | - | virtiofs: refuse a microVM aggregate state whose next node ID is 1 (microsoft/openvmm#5290) |
-| 392 | `4ccbafa01` | 394 | 402 | - | - | - | - | - | - | - | - | virt_kvm: set IA32_FEATURE_CONTROL only where KVM runs on VMX (microsoft/openvmm#5307) |
-| 393 | `787bb1846` | 395 | - | - | - | - | - | - | - | - | - | cpu_profile: settle a tied derivation vote with the previous revision (microsoft/openvmm#5327) |
-| 394 | `e187dfb82` | 396 | - | - | - | - | - | - | - | - | - | cpu_profile: pin intel.alderlake.v2 with 39 address bits and no TAA_NO (microsoft/openvmm#5327) |
-| 395 | `80116d8bd` | 398 | - | - | - | - | - | - | - | - | - | consomme: answer NXDOMAIN for names the Windows resolver rejects (microsoft/openvmm#5344) |
-| 396 | `b26b25914` | 399 | - | - | - | - | - | - | - | - | - | state_unit: check a new unit's references before registering it (microsoft/openvmm#5349) |
-| 397 | `e31379035` | 400 | - | - | - | - | - | - | - | - | - | state_unit: reject dependency cycles when a unit is added (microsoft/openvmm#5349) |
-| 398 | `3d85399d3` | 401 | - | - | - | - | - | - | - | - | - | vmcore: join the running clock when building a VM time source (microsoft/openvmm#5350) |
-| 399 | `8330c7147` | 402 | - | - | - | - | - | - | - | - | - | vmcore: make the VM time keeper's stop cancel safe (microsoft/openvmm#5351) |
-| 400 | `4bf337aa8` | 403 | - | - | - | - | - | - | - | - | - | virt_kvm: clear a pending NMI and the interrupt shadow on reset and restore (microsoft/openvmm#5352) |
-| 401 | `ad9eac2ff` | 404 | - | - | - | - | - | - | - | - | - | openvmm_core: check a ReadMemory range before allocating its buffer (microsoft/openvmm#5353) |
-| 402 | `18986dc61` | 405 | - | - | - | - | - | - | - | - | - | vpci: revoke a bus's channel without borrowing the bus (microsoft/openvmm#5354) |
-| 403 | `6cf6ad106` | 406 | - | - | - | - | - | - | - | - | - | vmm_core: keep a removed VPCI bus open while its channel is revoked (microsoft/openvmm#5354) |
-| 404 | `eb69edb1a` | 407 | - | - | - | - | - | - | - | - | - | trycopy: pass faults outside recovery regions to the previous handler (microsoft/openvmm#5355) |
-| 405 | `a5b7298ef` | 408 | - | - | - | - | - | - | - | - | - | trycopy: report faults outside recovery regions on stderr (microsoft/openvmm#5355) |
-| 406 | `5a7bbaf49` | 409 | - | - | - | - | - | - | - | - | - | virtiofs: retain the creator of Windows microVM share entries (microsoft/openvmm#5379) |
-| 407 | `af8adf373` | - | - | - | - | - | - | - | - | - | - | microVM: give upstream's lockless-memory configuration and tests the chain's fields (v9.1 rebase fixup for microsoft/openvmm#4768); fold into 045, 046, 078, 100, 119, 157, 163, 169, and 223 |
-| 408 | `20bb087bc` | - | - | - | - | - | - | - | - | - | - | openvmm_entry: pass the microVM restore to upstream's MANA instance ID test (v9.1 rebase fixup for microsoft/openvmm#5147); fold into 074 |
-| 409 | `b390d3cb9` | - | - | - | - | - | - | - | - | - | - | virt_support_x86emu: convert the injected vector with u16::from in upstream's test (v9.1 rebase fixup for microsoft/openvmm#5239); fold into 143 |
-| 410 | `968a90365` | - | - | - | - | - | - | - | - | - | - | virt_kvm, vmm_tests: request decoded APIC interrupts in the chain's tests (v9.1 rebase fixup for microsoft/openvmm#5321); fold into 284, 285, 297, 301, 379, and 400 |
-| 411 | `c15f1df5e` | - | - | - | - | - | - | - | - | - | - | chipset, virtio_console: pass resolved serial backends directly (v9.1 rebase fixup for microsoft/openvmm#5335); fold into 055 and 108 |
-| 412 | `f18ece6ff` | - | - | - | - | - | - | - | - | - | - | openvmm_entry, openvmm_helpers, vmm_tests: take pipes from std and flags through fcntl (v9.1 rebase fixup for microsoft/openvmm#5336); fold into 112, 223, and 232 |
-| 413 | `eb3b8dfd2` | - | - | - | - | - | - | - | - | - | - | virt, virt_kvm, virt_whp, vmm_tests: read x86 register bits through the bitfield types (v9.1 rebase fixup for microsoft/openvmm#5342); fold into 260, 262, 282, 283, 297, 299, and 304 |
-| 414 | `a33a16ce5` | - | - | - | - | - | - | - | - | - | - | openvmm_core, openvmm_entry: map restored microVM RAM through GuestRamSource (v9.1 rebase fixup for microsoft/openvmm#5366); fold into 093 and 223 |
-| 415 | `e8f39b0b4` | - | - | - | - | - | - | - | - | - | - | underhill_core: log a failed stop before tearing the VM down (v9.1 rebase fixup for microsoft/openvmm#5020); fold into 236 |
-| 416 | `e668dbb1c` | - | - | - | - | - | - | - | - | - | - | vmm_tests: request decoded APIC interrupts in the chain's KVM backend tests (v9.1 rebase fixup for microsoft/openvmm#5321); fold into 268, 285, 286, and 301 |
-| 417 | `0e16ac085` | - | - | - | - | - | - | - | - | - | - | openvmm_entry: set the control capability pipe nonblocking through nix (v9.1 rebase fixup for microsoft/openvmm#5336); fold into 112 |
-| 418 | `028fe3875` | - | - | - | - | - | - | - | - | - | - | vmm_tests: set EFER.SVME through Efer in the chain's KVM register test (v9.1 rebase fixup for microsoft/openvmm#5342); fold into 260 |
-| 419 | `4d7bc2817` | - | - | - | - | - | - | - | - | - | - | vmm_tests: finish the KVM backend tests' move to decoded APIC interrupts (v9.1 rebase fixup for microsoft/openvmm#5321); fold into 284 and 287 |
-| 420 | `f734a9188` | - | - | - | - | - | - | - | - | - | - | vmm_tests: mask the legacy XSAVE components through XsaveFeatures (v9.1 rebase fixup for microsoft/openvmm#5342); fold into 283 |
-| 421 | `b1e6cbef8` | - | - | - | - | - | - | - | - | - | - | vmm_tests: name XsaveFeatures without its path in the KVM XSAVE test (v9.1 rebase fixup for microsoft/openvmm#5342); fold into 283 |
-| 422 | `6759958ec` | - | - | - | - | - | - | - | - | - | - | virtio_net: compare save support with lockable memory in upstream's test (v9.1 rebase fixup for microsoft/openvmm#4768); fold into 046 |
-| 423 | `141e54fdf` | - | - | - | - | - | - | - | - | - | - | petri: enable UEFI vPCI boot for PCIe NVMe only where UEFI boots (v9.1 rebase fixup for microsoft/openvmm#5369); fold into 003 |
-| 424 | `916843541` | - | - | - | - | - | - | - | - | - | - | openvmm_entry: gate the ttrpc tests' console re-exports on their features (v9.1 rebase fixup for microsoft/openvmm#5368); fold into 119 |
+| Position | Commit | Topic |
+| ---: | --- | --- |
+
+## Remarks on positions 127-424
+
+These remarks were written as each of positions 127-424 reached the chain, while the mapped tip was
+position 126, and the v9.1 mapping assigned those positions to PRs from them; see [How positions
+127-424 were assigned](#how-positions-127-424-were-assigned). Where they say that no PR has or maps
+a position yet, or that a position is not yet assigned to a PR, the [exact
+mapping](#exact-commit-to-pr-mapping) now gives its PR, and a fix that they fold into a commit once
+that commit goes into a PR is now a fixup of the commit's PR.
 
 The remarks below retain the historical SHAs and review evidence of their original mappings.
 The remarks that say whether commits apply to upstream main record what was found on upstream main
@@ -6762,7 +6356,9 @@ lacks, so it cannot go upstream on its own.
 ## PR summary
 
 Each count is of v9.1 commits, which include the fixups that the v3.0, v4.0, v5.0, v6.0, v7.0,
-v8.0, and v9.0 reorganizations folded into them; see
+v8.0, and v9.0 reorganizations folded into them, and the commits after position 126 that the v9.1
+mapping assigned to the PR, fixups among them; see
+[How positions 127-424 were assigned](#how-positions-127-424-were-assigned),
 [The v9.0 reorganization](#the-v90-reorganization),
 [The v8.0 reorganization](#the-v80-reorganization),
 [The v7.0 reorganization](#the-v70-reorganization),
@@ -6773,7 +6369,7 @@ v8.0, and v9.0 reorganizations folded into them; see
 
 | PR | Class | Topic | Actual positions | Actual commit range(s) | Count | Recommended direct dependency |
 | --- | --- | --- | ---: | --- | ---: | --- |
-| PR01 | U | Build and test infrastructure | 001-003 | `701d97454..bbed09f23` | 3 | Current upstream |
+| PR01 | U | Build and test infrastructure | 001-003, 423 | `701d97454..bbed09f23`, `141e54fdf` | 4 | Current upstream |
 | PR02 | U | Host primitives: mesh and sparse_mmap | 004-005 | `d81e506fe..064fc44c7` | 2 | Current upstream |
 | PR03 | U | Host primitives: PAL on Unix | 006 | `0cf29182c` | 1 | Current upstream |
 | PR04 | U | Host primitives: PAL and PAL async on Windows | - | all landed upstream | 0 | Current upstream |
@@ -6781,36 +6377,74 @@ v8.0, and v9.0 reorganizations folded into them; see
 | PR06 | U | Device fixes and hardening | 010 | `aa8a65595` | 1 | Current upstream |
 | PR07 | U | Consomme resource bounding | - | all landed upstream | 0 | Current upstream |
 | PR08 | U | Preparatory refactors | - | all landed upstream | 0 | Current upstream |
-| PR09 | U | Fallible VM lifecycle | 011-014 | `4ffbfc24e..d99aac1c7` | 4 | Current upstream |
-| PR10 | U | Portable CPU and clock state | 015-027 | `23334b931..5a3ca457b` | 13 | PR09 |
-| PR11 | U | Snapshot publication protocol | 028-031 | `8d2177451..29fe9c7f8` | 4 | PR10 |
+| PR09 | U | Fallible VM lifecycle | 011-014, 205, 236, 415 | `4ffbfc24e..d99aac1c7`, `06c2e525a`, `9690bdd18`, `e8f39b0b4` | 7 | Current upstream |
+| PR10 | U | Portable CPU and clock state | 015-027, 195, 237 | `23334b931..5a3ca457b`, `c2f9be73f`, `c6d107ff3` | 15 | PR09 |
+| PR11 | U | Snapshot publication protocol | 028-031, 229 | `8d2177451..29fe9c7f8`, `12a24d7d2` | 5 | PR10 |
 | PR12 | U | Immutable private-CoW restore | 032-036 | `256f17e8d..f950462c4` | 5 | PR10 |
-| PR13 | U | Generic virtio persistence | 037-048 | `6b403acb7..25a40460d` | 12 | PR11 + PR12 |
+| PR13 | U | Generic virtio persistence | 037-048, 207-209, 212-213, 233, 238, 306-307, 310, 422 | `6b403acb7..25a40460d`, `20a06606b..472f9da51`, `c7aba993f..ef8a544be`, `b43c9d67f`, `bd96ca323`, `b15daa960..8d1812bf0`, `b070aa372`, `6759958ec` | 23 | PR11 + PR12 |
 | PR14 | U | Firmware-less direct boot, loader half | 049 | `70d2e2699` | 1 | Current upstream |
-| PR15 | P | microVM machine profile and minimal chipset | 050-060 | `4b29cd30e..d81e48c4d` | 11 | Foundation fan-in |
-| PR16 | P | Fixed virtio-MMIO ABI and shared interrupt status | 061-064 | `70ae3ac12..9695507eb` | 4 | PR15 |
-| PR17 | P | microVM snapshot capture and authoritative restore | 065-075 | `65822344b..113638a69` | 11 | PR16 |
-| PR18 | P | microVM host attachments and device persistence | 076-085 | `ebde9ba72..ac10bbd8c` | 10 | PR17 |
-| PR19 | N/P | Sandbox block roles and snapshot tiers | 086-088 | `776f10b90..31485283c` | 3 | PR18 |
-| PR20 | P | Restore-time processor and memory activation | 089-095 | `2ce1c1a2f..9f83211df` | 7 | PR19 |
-| PR21 | P/N | Network egress policy | 096-101 | `707a188ab..5bebad2f0` | 6 | PR20; core can start after PR13 |
-| PR22 | P | Filesystem deny policy | 102-103 | `f1ef6d4eb..b87c53c5b` | 2 | PR21 |
-| PR23 | N | Authenticated control console | 104-113 | `b967286ee..9e2b5ff68` | 10 | PR22; protocol/broker can start after PR13 |
-| PR24 | N | Managed workload and outcome reporting | 114-118 | `bac8cfe66..8219e52d8` | 5 | PR23 |
-| PR25 | P | Management plane | 119-120 | `76c07514d..d532e1d74` | 2 | PR24 |
+| PR15 | P | microVM machine profile and minimal chipset | 050-060, 185, 202 | `4b29cd30e..d81e48c4d`, `1556891a4`, `dc1328b31` | 13 | Foundation fan-in |
+| PR16 | P | Fixed virtio-MMIO ABI and shared interrupt status | 061-064, 178, 308, 311 | `70ae3ac12..9695507eb`, `ce8b410c5`, `a429eccbb`, `293b4cd2b` | 7 | PR15 |
+| PR17 | P | microVM snapshot capture and authoritative restore | 065-075, 224, 234-235, 312, 408 | `65822344b..113638a69`, `6e0162ef8`, `f93428e69..1cba99d89`, `a88605019`, `20bb087bc` | 16 | PR16 |
+| PR18 | P | microVM host attachments and device persistence | 076-085, 158-159, 166-167, 220, 309, 336, 341 | `ebde9ba72..ac10bbd8c`, `f2c1ad158..fec39e1bc`, `ad86c84a0..86b79ee86`, `4aa53b4c0`, `e6bb0eadb`, `fe6127b65`, `79eff2b81` | 18 | PR17 |
+| PR19 | N/P | Sandbox block roles and snapshot tiers | 086-088, 161-162, 171, 182-184, 186-187, 199, 210-211, 227, 230, 232, 239 | `776f10b90..31485283c`, `f399a8833..3f41353bf`, `e8c0eb824`, `37a002b69..2b5db242c`, `85d00de7d..9c99a6474`, `1ccc217cf`, `70728b2d2..29ebea857`, `f9821d031`, `66d344c34`, `3c5e1c71a`, `db18aa9b1` | 18 | PR18 |
+| PR20 | P | Restore-time processor and memory activation | 089-095, 203, 221, 231, 373 | `2ce1c1a2f..9f83211df`, `aa6286c5c`, `cf0067074`, `4129f28ef`, `ef112b9d1` | 11 | PR19 |
+| PR21 | P/N | Network egress policy and published listeners | 096-101, 163, 169, 173-174, 192-193, 271 | `707a188ab..5bebad2f0`, `cc7b6fb54`, `800f7a019`, `ad8ca53ea..52494f0d6`, `33551a761..e24d4ee34`, `e45814f0d` | 13 | PR20; core can start after PR13 |
+| PR22 | P | Filesystem access policy and aggregate shares | 102-103, 160, 164-165, 168, 175, 194, 197, 330, 332-335, 339-340, 343, 345-350, 354-355, 362-364, 370, 381, 385, 390-391, 406 | `f1ef6d4eb..b87c53c5b`, `8b6bd0979`, `4670d9db7..53f9d847e`, `98d77f848`, `8b72df382`, `99a090a52`, `cdc2f2653`, `1244aee79`, `bbb8d6f79..472f99f3c`, `27f2c7631..e6651f51c`, `1b19f0ced`, `b3a177e92..08a738249`, `09ae50277..929b181c1`, `9ad7ef089..4ff262a94`, `84353b179`, `223b62a68`, `e3f04f11a`, `91b835ebb..c2984f7af`, `5a7bbaf49` | 34 | PR21 |
+| PR23 | N | Authenticated control console | 104-113, 191, 411, 417 | `b967286ee..9e2b5ff68`, `ce13f5dc4`, `c15f1df5e`, `0e16ac085` | 13 | PR22; protocol/broker can start after PR13 |
+| PR24 | N | Managed workload and outcome reporting | 114-118, 179, 201 | `bac8cfe66..8219e52d8`, `e2d3969ec`, `dd7a96cbf` | 7 | PR23 |
+| PR25 | P | Management plane | 119-120, 198, 222-223, 254, 412, 414, 424 | `76c07514d..d532e1d74`, `60f6b7dae`, `1cc4b9662..03f960f1c`, `f1097da10`, `f18ece6ff`, `a33a16ce5`, `916843541` | 9 | PR24 |
 | PR26 | U | Profiling benchmark | 121 | `5d07997d5` | 1 | PR25 in the current stack |
-| PR27 | U/P | Safe symlinks for writable microVM shares | 125-126 | `f0dc28e2c..283627522` | 2 | PR22; position 125 can land independently |
-| Fork tail | F | CI guards and NVX wire compatibility | 122-124 | `2365ebbda..b548adee3` | 3 | PR26; do not submit upstream |
+| PR27 | U/P | Safe symlinks for writable microVM shares | 125-126, 353 | `f0dc28e2c..283627522`, `62a49da5a` | 3 | PR22; position 125 can land independently |
+| PR28 | P | NVX time ABI and CPU profiles | 127-143, 151, 153-155, 176, 188-190, 196, 200, 206, 215, 225-226, 228, 240-243, 249, 313-314, 378, 393, 399, 409 | `ed825f867..22cb64b9d`, `4ed2723db`, `4c17e2c06..755744a24`, `e74b7c8d6`, `e91c3435c..ad234945a`, `23e4940f4`, `ed6352bae`, `15c44e135`, `be26d28fa`, `5d1bddcf4..fe60a6c17`, `febf3ec26`, `c6d756d05..4bb524e3b`, `058737c89`, `b357586d6..9c58136fe`, `3f26c0e77`, `787bb1846`, `8330c7147`, `b390d3cb9` | 43 | PR26 in the current stack |
+| PR29 | P | Pinned CPU profiles | 144-149, 156-157, 216-219, 257, 276, 280, 394, 407 | `65ff47415..f0aca53e9`, `fb92f712d..12299b087`, `30a7eecdc..bcc1a461f`, `0468d9d4f`, `ff1093441`, `a3d2f5f81`, `e187dfb82`, `af8adf373` | 17 | PR28 |
+| PR30 | U | VP state save and restore | 150, 244-248, 258-269, 272-275, 277-279, 281-305, 371-372, 375-377, 379, 382-384, 392, 400, 410, 413, 416, 418-421 | `8ac5c873e`, `96df62ced..c7959388b`, `fb8d725f8..fcb047016`, `a20a7b5bc..0445c3a92`, `f69ca724e..d22bf16d2`, `ad3443e0c..ee30b0a74`, `d1f8d61df..1cb756f3a`, `fb5acb225..0e4ad8f11`, `c1971ea68`, `49008395a..ae05eb426`, `4ccbafa01`, `4bf337aa8`, `968a90365`, `eb3b8dfd2`, `e668dbb1c`, `028fe3875..b1e6cbef8` | 68 | PR29; positions 247, 258, 262, and 264 can land independently |
+| PR31 | U | FUSE, virtio-fs, and lxutil fixes | 317-329, 331, 337-338, 342, 344, 351-352, 356, 358, 361, 365-368, 386-389 | `b4f22016c..4a1bd2558`, `ddf561b26`, `3ad20f625..a4e970ab1`, `0ad838934`, `1e706716d`, `8fc89af74..ec9b23350`, `f91821ef4`, `2f64e45b3`, `a30764dc4`, `4a7c9d0ca..44db9880d`, `e2b930b92..1852802f3` | 31 | PR13 in the current stack; positions 317-319, 337, 342, 351, 386, 388, and 389 can land independently, and the tests of 352 and 387, which need PR22's 160 and PR27's 125, move into those PRs |
+| PR32 | U | Chipset and device-model fixes | 250-253, 255-256, 315-316, 357, 359-360, 369 | `96841bf0a..bf7f7d3bf`, `4f2ed4340..561dea8a1`, `0ca50a22e..c7102b3ec`, `906f7baea`, `7ef8e57f4..d01566ef9`, `ae3c41d86` | 12 | Current upstream; the first test of 256, which needs PR15's 185, moves into PR15, and the tests of 251 and 252 meet a test of PR28's 134 only in their file |
+| PR33 | U | Host and backend fixes | 152, 170, 172, 177, 204, 214, 270, 374, 380, 395-398, 401-405 | `d65e26dc8`, `ed38e04bd`, `6da3754dc`, `a7cb9c5c7`, `0ff0cdecf`, `81a8bfcff`, `58e14ad5a`, `e3bfba8e2`, `47ffccfce`, `80116d8bd..3d85399d3`, `ad9eac2ff..a5b7298ef` | 18 | Current upstream; the changes of 214 to PR24's 117 and of 396 to a test of PR32's 316 move into those commits, and 396-398, 401, and 403 otherwise meet chain commits only beside the lines that they change |
+| Fork tail | F | CI guards, NVX wire compatibility, and the KVP test | 122-124, 180-181 | `2365ebbda..b548adee3`, `ce5703c40..47157a30a` | 5 | PR30; do not submit upstream |
 
 ## Exact commit-to-PR mapping
 
-Each entry retains its v8.0, v8.1, and v9.0 position. Each mapped foundation entry names the v6.1
-position of the commit, its v6.0 position, which it had in v5.0 and v5.1 too, the v4.0 position, the
-v3.0 and v2.4 positions that v4.0 recorded, and the v2.4, v5.1, v6.1, v7.2, and v8.1 fixups that it
-folds; "(part)" marks a fixup that split across commits. Positions 016 and 017, which followed the
-v6.0 reorganization and the v6.1 rebase, name their OpenVMM pull request instead of earlier
-positions. A v8.1 position counts in `feature/microvm/dev` at `8a41259cf`, whose first 401 commits
-are those of `feature/microvm/release/v8.1`. A v7.2 position counts in `feature/microvm/dev` at
+Each entry names its v9.0, v8.1, v8.0, and v7.2 positions only where they differ from its own. Each
+mapped foundation entry names the v6.1 position of the commit, its v6.0 position, which it had in
+v5.0 and v5.1 too, the v4.0 position, the v3.0 and v2.4 positions that v4.0 recorded, and the v2.4,
+v5.1, v6.1, v7.2, and v8.1 fixups that it folds; "(part)" marks a fixup that split across commits.
+Positions 016 and 017, which followed the v6.0 reorganization and the v6.1 rebase, name their
+OpenVMM pull request instead of earlier positions.
+
+The entries of positions 127-424, which the v9.1 mapping assigned, also name the v6.1, v6.0, v5.1,
+v4.0, v3.0, and v2.4 positions that their commits had. Each of positions 127-181 combines the v2.4
+commits that it names, as v3.0 positions 145-160 and 162-200 did, which developed one concept, and
+position 215 combines v5.1 positions 222 and 223. Positions 182-186 followed the v3.0
+reorganization, positions 187-200 are the ABI restart of the v4.0 reorganization, positions 201-206
+followed it, positions 207-213 followed the v5.0 reorganization, positions 214 and 215 the v5.1
+rebase, positions 216-253 the v6.0 reorganization, positions 254-296 the v6.1 rebase, positions
+297-314 the v7.0 reorganization, positions 315-331 the v7.1 rebase, positions 332-355 the v7.2
+rebase, positions 356-391 the v8.0 reorganization, position 392 the v8.1 rebase, and positions
+393-406 the v9.0 reorganization, and positions 407-424 are the v9.1 rebase's fixups. Through
+position 368, a commit's v9.0 and v8.1 positions are its own, and each of positions 369-406 is its
+v9.0 position less the number of v9.0 positions 369, 393, and 397 before it, which the v9.1 rebase
+dropped. Through position 301, a commit's v7.2 position is its own, since the v8.0 reorganization
+folded v7.2 positions 302, 316, 333, 335-340, 342, 345, 347, 349, 351, and 365, and positions
+356-424 have none. Each commit through v7.2 position 316 has the position that it had in v7.0 and
+v7.1, and each of v7.2 positions 317-334 is its v7.1 position less one, since the v7.2 rebase
+dropped v7.1 position 317. Each commit's v6.1 position is its v6.0 position less seven, the number
+of commits that the v6.1 rebase dropped before it, its v6.0 position is its v5.1 position through
+147 and one less from v5.1 position 149 on, and positions 297-424 have no position before v7.0.
+
+From position 182 on, an entry names the pull request through which its commit reached
+`feature/microvm/dev`, and an entry of the v9.1 rebase's fixups the upstream pull request that it
+adapts the chain to. An entry that says `fold into` is a fixup of the commits that it names. Another
+entry that joins PR01-PR27 or the fork tail names the earlier commits whose lines its commit
+changes, and an entry whose commit changes lines of commits of later PRs names those commits, into
+which those changes move; see [How positions 127-424 were
+assigned](#how-positions-127-424-were-assigned).
+
+A v9.0 position counts in `feature/microvm/dev` at `7ce90ae35`, whose first 394 commits are those of
+`feature/microvm/release/v9.0`. A v8.1 position counts in `feature/microvm/dev` at `8a41259cf`,
+whose first 401 commits are those of `feature/microvm/release/v8.1`, and a v8.0 position in
+`feature/microvm/release/v8.0`, at `ee66d2311`. A v7.2 position counts in `feature/microvm/dev` at
 `09524b79c`, whose first 339 commits are those of `feature/microvm/release/v7.2`. A v6.1 position
 counts in `feature/microvm/dev` at `fe61f9cbf`, whose first 269 commits are those of
 `feature/microvm/release/v6.1`, a v6.0 position in `feature/microvm/dev` at `5ca20ee08`, whose first
@@ -6824,11 +6458,12 @@ overlap is called out without striking the remaining fork work, and **not upstre
 upstream pull request that carried a commit and was closed without merging.
 
 <details>
-<summary><strong>PR01 - Build and test infrastructure (U)</strong> - 3 commits + 5 landed upstream</summary>
+<summary><strong>PR01 - Build and test infrastructure (U)</strong> - 4 commits + 5 landed upstream</summary>
 
 - 001 `701d97454` - build: keep Winsock eagerly imported on Windows (v6.1 001, v6.0 001, v4.0 001, v3.0 001, v2.4 001; **not upstream**: microsoft/openvmm#4451 was closed without merging)
 - 002 `51b324ddb` - flowey: keep caller temp directories for native local VMM-test runs (v6.1 002, v6.0 003, v4.0 003, v3.0 003, v2.4 003; **not upstream**: microsoft/openvmm#4618 was closed without merging)
 - 003 `bbed09f23` - virt_whp, petri: enable native PCIe NVMe boot on WHP (v6.1 003, v6.0 004, v4.0 005, v3.0 005, v2.4 005; **not upstream**: microsoft/openvmm#4615 was closed, since a Windows servicing release fixes the WHP behavior that it works around)
+- 423 `141e54fdf` - petri: enable UEFI vPCI boot for PCIe NVMe only where UEFI boots (v9.1 rebase fixup for microsoft/openvmm#5369; fold into 003)
 
 Landed upstream and dropped from the chain:
 
@@ -6979,12 +6614,15 @@ Landed upstream and dropped from the chain:
 </details>
 
 <details>
-<summary><strong>PR09 - Fallible VM lifecycle (U)</strong> - 4 commits + 1 landed upstream + 2 retired</summary>
+<summary><strong>PR09 - Fallible VM lifecycle (U)</strong> - 7 commits + 1 landed upstream + 2 retired</summary>
 
 - 011 `4ffbfc24e` - state_unit: roll back a partial start instead of panicking (v6.1 011, v6.0 015, v4.0 018, v3.0 026, v2.4 027; **not upstream**: microsoft/openvmm#4872, which had review changes that the chain lacks, apart from those of the v6.1 commits that it folds, was closed without merging; microsoft/openvmm#4619 proposed the fallible unit start that the v4.0 reorganization retired, in favor of microsoft/nvx#1232; see [The v4.0 reorganization](#the-v40-reorganization); folds v6.1 234 (part), 235, and 236 (part), and v8.1 401 (part))
 - 012 `7f255a2d8` - openvmm: make VM resume fallible (v6.1 012, v6.0 016, v4.0 019, v3.0 028, v2.4 029; **closed upstream**: microsoft/openvmm#4623 was closed in favor of microsoft/nvx#1232, but the resume stays fallible: the post-restore input gate, the restore readiness event, and the time ABI's TSC offset measurement fail it)
 - 013 `66383f065` - state_unit: record the exact unit inventory in saved state (v6.1 013, v6.0 017, v4.0 020, v3.0 029, v2.4 030; **not upstream**: microsoft/openvmm#4624 was closed without merging)
 - 014 `d99aac1c7` - vmcore: add device input quiesce and resume (v6.1 014, v6.0 018, v4.0 022, v3.0 031, v2.4 032; **not upstream**: microsoft/openvmm#4626, stacked on microsoft/openvmm#4872 and without the input gate's deadline, which the v5.0 reorganization removed here too, by folding v4.0 position 216, was closed without merging; folds v6.1 240 (part))
+- 205 `06c2e525a` - state_unit: log the units that a state change waits for (v6.1 203, v6.0 210, v5.1 211, v4.0 215; microsoft/openvmm#4921; changes 014; its changes to the lines of 071 and 120 move into those commits)
+- 236 `9690bdd18` - state_unit: fail a stop instead of panicking when a unit is lost (v6.1 237, v6.0 244; microsoft/openvmm#5013; changes 011 and 205; its changes to the lines of 015, 035, 067-068, and 090 move into those commits)
+- 415 `e8f39b0b4` - underhill_core: log a failed stop before tearing the VM down (v9.1 rebase fixup for microsoft/openvmm#5020; fold into 236)
 
 Landed upstream and dropped from the chain:
 
@@ -7001,7 +6639,7 @@ Retired by the v4.0 and v5.0 reorganizations:
 </details>
 
 <details>
-<summary><strong>PR10 - Portable CPU and clock state (U)</strong> - 13 commits</summary>
+<summary><strong>PR10 - Portable CPU and clock state (U)</strong> - 15 commits</summary>
 
 - 015 `23334b931` - vmcore, state_unit: advance guest time across stopped downtime (v6.1 015, v6.0 019, v4.0 024, v3.0 033, v2.4 033; folds v2.4 213 (part) and 371 (part), and v6.1 234 (part))
 - 016 `58be2bf45` - vmcore: skip a periodic timer's missed periods at once (v6.1 261, microsoft/openvmm#5073; moved here by the v7.0 reorganization, ahead of position 018, whose RTC restarts its periodic timer at its saved deadline; can go upstream on its own)
@@ -7016,16 +6654,19 @@ Retired by the v4.0 and v5.0 reorganizations:
 - 025 `5c65e4ad9` - virt_mshv: synchronize restored vCPU clocks and expose the exact TSC frequency (v6.1 023, v6.0 027, v4.0 032, v3.0 041, v2.4 041; folds v2.4 373 (part))
 - 026 `0c9ba8f2f` - virt_whp: synchronize restored vCPU clocks and keep SMP TSC reads coherent (v6.1 024, v6.0 028, v4.0 033, v3.0 042, v2.4 042; folds v2.4 312 and 324 (part))
 - 027 `5a3ca457b` - vmm_core: advance VP TSC and APIC timers across downtime (v6.1 025, v6.0 029, v4.0 034, v3.0 043, v2.4 043)
+- 195 `c2f9be73f` - chipset: drop the retired RTC transaction state (v6.1 193, v6.0 200, v5.1 201, v4.0 205; changes 018-019)
+- 237 `c6d107ff3` - state_unit: fail a reset, save, restore, or time advance on a lost unit (v6.1 238, v6.0 245; microsoft/openvmm#5013; changes 011, 015, and 236)
 
 </details>
 
 <details>
-<summary><strong>PR11 - Snapshot publication protocol (U)</strong> - 4 commits</summary>
+<summary><strong>PR11 - Snapshot publication protocol (U)</strong> - 5 commits</summary>
 
 - 028 `8d2177451` - openvmm_defs: add opt-in snapshot lifecycle profiling (v6.1 026, v6.0 030, v4.0 035, v3.0 044, v2.4 044)
 - 029 `11fdfee43` - openvmm_helpers: version the snapshot manifest format and bound its decoding (v6.1 027, v6.0 031, v4.0 036, v3.0 045, v2.4 045)
 - 030 `9e466bfd4` - openvmm_helpers: publish snapshots atomically through durable staging (v6.1 028, v6.0 032, v4.0 037, v3.0 046, v2.4 046; folds v6.1 267 (part) and 269)
 - 031 `29fe9c7f8` - openvmm: publish the exact file-backed RAM handle (v6.1 029, v6.0 033, v4.0 038, v3.0 047, v2.4 047; folds v2.4 317 (part))
+- 229 `12a24d7d2` - openvmm_helpers: don't publish a snapshot over an empty directory (v6.1 227, v6.0 234; microsoft/openvmm#4997; changes 030; its changes to the lines of 071 move into that commit)
 
 </details>
 
@@ -7041,7 +6682,7 @@ Retired by the v4.0 and v5.0 reorganizations:
 </details>
 
 <details>
-<summary><strong>PR13 - Generic virtio persistence (U)</strong> - 12 commits</summary>
+<summary><strong>PR13 - Generic virtio persistence (U)</strong> - 23 commits</summary>
 
 - 037 `6b403acb7` - virtio: add device-private saved state and restore it while the device is stopped (v6.1 035, v6.0 039, v4.0 044, v3.0 053, v2.4 053; folds v2.4 372; rewritten by the v4.0 reorganization to restore device-private state into the stopped device, for microsoft/nvx#1232)
 - 038 `cbf93a3ab` - virtio: forward input quiesce and resume through transports (v6.1 036, v6.0 040, v4.0 045, v3.0 054, v2.4 054; folds v6.1 240 (part))
@@ -7055,6 +6696,17 @@ Retired by the v4.0 and v5.0 reorganizations:
 - 046 `9d1b56160` - virtio_net: persist drained queue state for static-identity NICs (v6.1 044, v6.0 048, v4.0 052, v3.0 061, v2.4 061; folds v6.1 240 (part) and 268)
 - 047 `19d405213` - fuse: save and restore negotiated session state (v6.1 045, v6.0 049, v4.0 053, v3.0 062, v2.4 062)
 - 048 `25a40460d` - virtiofs: track inode aliases through link, rename, and unlink (v6.1 046, v6.0 050, v4.0 054, v3.0 063, v2.4 063; folds v7.2 340 (part) and 349 (part))
+- 207 `20a06606b` - virtio_net: fail the queue start when the endpoint cannot create queues (v6.1 205, v6.0 212, v5.1 213; microsoft/openvmm#4953)
+- 208 `b89e33573` - virtio: test removal before start and stop/start queue progress (v6.1 206, v6.0 213, v5.1 214; microsoft/openvmm#4954; changes 037)
+- 209 `472f9da51` - virtio: document how a queue that fails to start after restore is reported (v6.1 207, v6.0 214, v5.1 215; microsoft/openvmm#4955; its changes to the lines of 084 and 119 move into those commits)
+- 212 `c7aba993f` - virtio: keep the progress of queues that a failed start stops (v6.1 210, v6.0 217, v5.1 218; microsoft/openvmm#4968; changes 037)
+- 213 `ef8a544be` - vmcore: confirm device starts before the VM runs (v6.1 211, v6.0 218, v5.1 219; microsoft/openvmm#4969; changes 011, 015, 037, 209, and 212; its changes to the lines of 178 move into that commit)
+- 233 `b43c9d67f` - vmotherboard: gate a device's input without closing it to the vCPUs (v6.1 231, v6.0 238; microsoft/openvmm#5005; changes 014 and 038)
+- 238 `bd96ca323` - virtio: test PCI re-save before start and missing queue progress (v6.1 239, v6.0 246; microsoft/openvmm#5016; changes 046)
+- 306 `b15daa960` - virtio_net: keep the saved queue lifecycle through a failed start (v7.2 307; microsoft/openvmm#5136; fold into 212 and 213)
+- 307 `8d1812bf0` - pci_core: program the delivery of restored MSI-X vectors (v7.2 308; microsoft/openvmm#5136)
+- 310 `b070aa372` - chipset_device_worker: test requests to an ended device worker (v7.2 311; microsoft/openvmm#5136)
+- 422 `6759958ec` - virtio_net: compare save support with lockable memory in upstream's test (v9.1 rebase fixup for microsoft/openvmm#4768; fold into 046)
 
 </details>
 
@@ -7077,7 +6729,7 @@ Landed upstream and dropped from the chain:
 </details>
 
 <details>
-<summary><strong>PR15 - microVM machine profile and minimal chipset (P)</strong> - 11 commits</summary>
+<summary><strong>PR15 - microVM machine profile and minimal chipset (P)</strong> - 13 commits</summary>
 
 - 050 `4b29cd30e` - openvmm_defs: add machine-profile selection (v6.1 048, v6.0 055, v4.0 059, v3.0 068, v2.4 068)
 - 051 `092cf1d66` - virt: describe the deterministic microVM topology (v6.1 049, v6.0 056, v4.0 060, v3.0 069, v2.4 069)
@@ -7090,21 +6742,26 @@ Landed upstream and dropped from the chain:
 - 058 `6481b6a41` - openvmm_core: reject host save, pulse save/restore, and worker restart for microVMs (v6.1 056, v6.0 063, v4.0 067, v3.0 076, v2.4 076; folds v2.4 314 (part))
 - 059 `0f76dbaf9` - openvmm_entry: expose `--machine microvm` (v6.1 057, v6.0 064, v4.0 068, v3.0 077, v2.4 077; folds v2.4 316 (part), 317 (part), and 320 (part))
 - 060 `d81e48c4d` - petri, vmm_tests: add a microVM builder, portb harness, and cold-boot test (v6.1 058, v6.0 065, v4.0 069, v3.0 078, v2.4 078; folds v2.4 380 (part))
+- 185 `1556891a4` - microVM: route every IOAPIC input in the MP table (v6.1 183, v6.0 190, v5.1 191, v4.0 195, v3.0 204; microsoft/openvmm#4842; changes 059; its changes to the lines of 184 move into that commit)
+- 202 `dc1328b31` - vmm_tests: drive the microVM guests without portb input (v6.1 200, v6.0 207, v5.1 208, v4.0 212; microsoft/openvmm#4886; changes 060; its changes to the lines of 075 and 119 move into those commits)
 
 </details>
 
 <details>
-<summary><strong>PR16 - Fixed virtio-MMIO ABI and shared interrupt status (P)</strong> - 4 commits</summary>
+<summary><strong>PR16 - Fixed virtio-MMIO ABI and shared interrupt status (P)</strong> - 7 commits</summary>
 
 - 061 `70ae3ac12` - virtio: allow feature masking for virtio-MMIO devices (v6.1 059, v6.0 066, v4.0 070, v3.0 079, v2.4 079)
 - 062 `1f57ab945` - openvmm: place virtio devices at fixed microVM MMIO slots (v6.1 060, v6.0 067, v4.0 071, v3.0 080, v2.4 080; folds v2.4 314 (part))
 - 063 `1c2833150` - virtio: add shared MMIO interrupt status and ACK doorbells (v6.1 061, v6.0 068, v4.0 072, v3.0 081, v2.4 081)
 - 064 `9695507eb` - openvmm: use shared interrupt status for fixed microVM slots (v6.1 062, v6.0 069, v4.0 073, v3.0 082, v2.4 082)
+- 178 `ce8b410c5` - microVM: restrict virtio device DMA to the RAM ranges of the e820 map (v6.1 176, v6.0 183, v5.1 184, v4.0 188, v3.0 197, v2.4 347, 348, and 349; changes 037, 062, 064, and 177; its changes to the lines of 086 move into that commit)
+- 308 `a429eccbb` - virtio: hold restored interrupt lines until the device starts (v7.2 309; microsoft/openvmm#5136; changes 063, 209, 213, and 306-307)
+- 311 `293b4cd2b` - vmcore, virtio: say that a failed start keeps its queues' progress (v7.2 312; microsoft/openvmm#5136; fold into 213, 306, and 308)
 
 </details>
 
 <details>
-<summary><strong>PR17 - microVM snapshot capture and authoritative restore (P)</strong> - 11 commits</summary>
+<summary><strong>PR17 - microVM snapshot capture and authoritative restore (P)</strong> - 16 commits</summary>
 
 - 065 `65822344b` - vmm_core: stop VPs at a deferred-I/O boundary (v6.1 063, v6.0 070, v4.0 074, v3.0 083, v2.4 083)
 - 066 `973b40958` - chipset: add the microVM snapshot-request port (v6.1 064, v6.0 071, v4.0 075, v3.0 084, v2.4 084)
@@ -7117,11 +6774,16 @@ Landed upstream and dropped from the chain:
 - 073 `af1f330df` - openvmm_core: validate restored CPU and clock contracts and apply host downtime (v6.1 071, v6.0 078, v4.0 082, v3.0 091, v2.4 091)
 - 074 `529c95662` - openvmm_entry: restore microVMs authoritatively (v6.1 072, v6.0 079, v4.0 083, v3.0 092, v2.4 092)
 - 075 `113638a69` - vmm_tests: check that an unconfigured microVM snapshot request continues (v6.1 073, v6.0 080, v4.0 084, v3.0 093, v2.4 093)
+- 224 `6e0162ef8` - openvmm_helpers: don't resume beside a restorable staged snapshot (v6.1 222, v6.0 229; microsoft/openvmm#4993; changes 030-031 and 071)
+- 234 `f93428e69` - petri: let a microVM test be its snapshot controller (v6.1 232, v6.0 239; microsoft/openvmm#5010; changes 067 and 202)
+- 235 `1cba99d89` - openvmm_core: run a quiesced microVM again only through its rollback (v6.1 233, v6.0 240; microsoft/openvmm#5010; changes 067)
+- 312 `a88605019` - openvmm_core: roll back a microVM snapshot only at its boundary (v7.2 313; microsoft/openvmm#5140; changes 235)
+- 408 `20bb087bc` - openvmm_entry: pass the microVM restore to upstream's MANA instance ID test (v9.1 rebase fixup for microsoft/openvmm#5147; fold into 074)
 
 </details>
 
 <details>
-<summary><strong>PR18 - microVM host attachments and device persistence (P)</strong> - 13 commits</summary>
+<summary><strong>PR18 - microVM host attachments and device persistence (P)</strong> - 18 commits</summary>
 
 - 076 `ebde9ba72` - openvmm_entry: add connect= serial backends with bounded timeouts (v6.1 074, v6.0 081, v4.0 085, v3.0 094, v2.4 094; folds v2.4 144)
 - 077 `19b826094` - openvmm: persist the microVM boot console and rebuild its attachment on restore (v6.1 075, v6.0 082, v4.0 086, v3.0 095, v2.4 095)
@@ -7133,20 +6795,43 @@ Landed upstream and dropped from the chain:
 - 083 `624a657b3` - virtiofs: persist microVM FUSE namespaces, handles, and directory cookies (v6.1 081, v6.0 088, v4.0 092, v3.0 101, v2.4 101; folds v2.4 335 (part), v6.1 240 (part), v7.2 333 (part), 342 (part), 345, 351 (part), and 365 (part), and v8.1 393 (part) and 396 (part))
 - 084 `ab421e07f` - openvmm: snapshot the microVM filesystem and revalidate it on restore (v6.1 082, v6.0 089, v4.0 093, v3.0 102, v2.4 102)
 - 085 `ac10bbd8c` - openvmm: reserve a dormant microVM filesystem slot (v6.1 083, v6.0 090, v4.0 094, v3.0 103, v2.4 103; folds v2.4 335 (part), and v7.2 335 (part) and 347 (part))
+- 158 `f2c1ad158` - virtiofs: perform microVM share requests as the guest caller (v6.1 156, v6.0 163, v5.1 164, v4.0 168, v3.0 177, v2.4 260, 261, and 320 (part); changes 081 and 083-085; its changes to the lines of 102-103 and 111 move into those commits)
+- 159 `fec39e1bc` - microVM: attach a second virtio-fs share with its own slot (v6.1 157, v6.0 164, v5.1 165, v4.0 169, v3.0 178, v2.4 265 and 266; changes 062, 064, 079, 081-082, 084-085, and 158; its changes to the lines of 086-088, 094, 103, 110-112, 119, 126, and 142 move into those commits)
+- 166 `ad86c84a0` - virtiofs: test RENAME_EXCHANGE node names and snapshots (v6.1 164, v6.0 171, v5.1 172, v4.0 176, v3.0 185, v2.4 293)
+- 167 `86b79ee86` - virtiofs: test microVM queues that start or stop with host input gated (v6.1 165, v6.0 172, v5.1 173, v4.0 177, v3.0 186, v2.4 334 and 335 (part))
+- 220 `4aa53b4c0` - openvmm_entry: refuse TCP endpoints for microVM consoles (v6.1 218, v6.0 225; microsoft/openvmm#4988; changes 040, 062, 077, and 084; its changes to the lines of 111, 113, 119, and 169 move into those commits)
+- 309 `e6bb0eadb` - virtiofs: test a transport restore of a file gone from the host (v7.2 310; microsoft/openvmm#5136)
+- 336 `fe6127b65` - lxutil: do not mistake unmapped groups for the overflow GID (v7.2 348; microsoft/openvmm#5214; fold into 158)
+- 341 `79eff2b81` - lxutil: fail closed before dropping groups it cannot restore (v7.2 355; microsoft/openvmm#5221; changes 158 and 336)
 
 </details>
 
 <details>
-<summary><strong>PR19 - Sandbox block roles and snapshot tiers (N/P)</strong> - 3 commits</summary>
+<summary><strong>PR19 - Sandbox block roles and snapshot tiers (N/P)</strong> - 18 commits</summary>
 
 - 086 `776f10b90` - openvmm: add fixed-role microVM sandbox block slots (v6.1 084, v6.0 091, v4.0 095, v3.0 104, v2.4 104; folds v2.4 320 (part), and v7.2 338 (part))
 - 087 `bb41ace93` - openvmm: snapshot sandbox blocks with paired or fresh scratch (v6.1 085, v6.0 092, v4.0 096, v3.0 105, v2.4 105; folds v2.4 317 (part), and v7.2 338 (part))
 - 088 `31485283c` - openvmm: add clone and resume tiers with single-use resume claims (v6.1 086, v6.0 093, v4.0 097, v3.0 106, v2.4 106; folds v2.4 320 (part), and v6.1 243 (part))
+- 161 `f399a8833` - openvmm_entry: bind microVM snapshots to their generation and scratch (v6.1 159, v6.0 166, v5.1 167, v4.0 171, v3.0 180, v2.4 275, 276, 277, 317 (part), 320 (part), and 329 (part); changes 087-088; its changes to the lines of 116 and 142 move into those commits)
+- 162 `3f41353bf` - openvmm_entry: permit RAM-backed microVM overlays without scratch (v6.1 160, v6.0 167, v5.1 168, v4.0 172, v3.0 181, v2.4 279 and 320 (part); changes 086 and 088)
+- 171 `e8c0eb824` - microVM: let a platform restore present a shorter distro and no scratch (v6.1 169, v6.0 176, v5.1 177, v4.0 181, v3.0 190, v2.4 332 and 333; changes 086-088 and 161; its changes to the lines of 090 and 164 move into those commits)
+- 182 `37a002b69` - microVM: remove the runtime and custom sandbox block roles (v6.1 180, v6.0 187, v5.1 188, v4.0 192, v3.0 201; microsoft/openvmm#4839; changes 062, 064, 086-087, 162, and 171; its changes to the lines of 110-111 and 164 move into those commits)
+- 183 `1ceff10c1` - microVM: give every virtio device class an exact feature mask (v6.1 181, v6.0 188, v5.1 189, v4.0 193, v3.0 202; microsoft/openvmm#4840; changes 062, 064, 077-079, 082, 086-087, and 159; its changes to the lines of 111 move into that commit)
+- 184 `2b5db242c` - microVM: drop access-platform and the console size in microVM ABI 3 (v6.1 182, v6.0 189, v5.1 190, v4.0 194, v3.0 203; microsoft/openvmm#4840; changes 059, 069, 074, 077, 082, 084-088, and 182-183; its changes to the lines of 090, 110, 119, and 124 move into those commits)
+- 186 `85d00de7d` - microVM: give each virtio slot its own IOAPIC input in ABI 3 (v6.1 184, v6.0 191, v5.1 192, v4.0 196, v3.0 205; microsoft/openvmm#4842; changes 062, 077-079, 082, 084-086, 088, 159, 162, and 182-185; its changes to the lines of 110-112, 119, 163-164, 169, and 179 move into those commits)
+- 187 `9c99a6474` - microVM: restart the microVM ABI and boot layout at version 1 (v6.1 185, v6.0 192, v5.1 193, v4.0 197; changes 059, 069, 184, and 186; its changes to the lines of 119 and 124 move into those commits)
+- 199 `1ccc217cf` - microVM: drop the history from the layout and snapshot helpers (v6.1 197, v6.0 204, v5.1 205, v4.0 209; changes 029, 033, 087, 182, and 186; its changes to the lines of 142 and 164 move into those commits)
+- 210 `70728b2d2` - microVM: identify snapshot blocks only by storage generation (v6.1 208, v6.0 215, v5.1 216; microsoft/openvmm#4970; changes 033, 074, 087-088, 161, 171, 182, and 204; its changes to the lines of 111, 142, and 190 move into those commits)
+- 211 `29ebea857` - microVM: check the storage generation of a restore's sandbox blocks (v6.1 209, v6.0 216, v5.1 217; microsoft/openvmm#4970; changes 161 and 210; its changes to the lines of 173 move into that commit)
+- 227 `f9821d031` - openvmm_helpers: refuse an unknown paired-scratch restore mode (v6.1 225, v6.0 232; microsoft/openvmm#4995; changes 161)
+- 230 `66d344c34` - openvmm_helpers: admit kernel tuning on platform command lines (v6.1 228, v6.0 235; microsoft/openvmm#5001)
+- 232 `3c5e1c71a` - openvmm_helpers: refuse a FIFO artifact without waiting for a writer (v6.1 230, v6.0 237; microsoft/openvmm#5004; changes 030-031 and 088)
+- 239 `db18aa9b1` - microVM: attach direct-claimed scratch in place instead of linking it (v6.1 244, v6.0 251; microsoft/openvmm#5042; changes 030-031, 033, 087, 161, 171, 210, and 232)
 
 </details>
 
 <details>
-<summary><strong>PR20 - Restore-time processor and memory activation (P)</strong> - 9 commits</summary>
+<summary><strong>PR20 - Restore-time processor and memory activation (P)</strong> - 11 commits</summary>
 
 - 089 `2ce1c1a2f` - chipset: expose a stable generation ID and restore entropy on portb (v6.1 087, v6.0 094, v4.0 098, v3.0 107, v2.4 107)
 - 090 `13e5fc6ad` - openvmm: gate external input until post-restore repair completes (v6.1 088, v6.0 095, v4.0 099, v3.0 108, v2.4 108; folds v2.4 335 (part), v6.1 240 (part), and v8.1 375 (part) and 376 (part))
@@ -7155,11 +6840,15 @@ Landed upstream and dropped from the chain:
 - 093 `4ea4b035a` - openvmm_core: back expandable restore RAM with fresh private memory (v6.1 091, v6.0 098, v4.0 102, v3.0 111, v2.4 111; folds v6.1 242 (part), and v7.2 302 (part))
 - 094 `a83c4e8b0` - openvmm: add bounded restore-time memory expansion (v6.1 092, v6.0 099, v4.0 103, v3.0 112, v2.4 112; folds v2.4 320 (part))
 - 095 `9f83211df` - openvmm_entry: pre-expand the Linux descriptor table at startup (v6.1 093, v6.0 100, v4.0 104, v3.0 113, v2.4 113)
+- 203 `aa6286c5c` - microVM: remove portb's host input (v6.1 201, v6.0 208, v5.1 209, v4.0 213; microsoft/openvmm#4887; changes 055-056, 059, 062, 077, and 089-090; its changes to the lines of 142, 155-156, 188, and 201 move into those commits)
+- 221 `cf0067074` - chipset: keep undelivered microVM portb output (v6.1 219, v6.0 226; microsoft/openvmm#4989; changes 055, 071, 203, and 205; its changes to the lines of 114 and 120 move into those commits)
+- 231 `4129f28ef` - openvmm_helpers: compute memory-expansion ranges without overflow (v6.1 229, v6.0 236; microsoft/openvmm#5003; changes 094)
+- 373 `ef112b9d1` - petri: let a microVM test arm the post-restore input gate (v9.0 374, v8.1 374, v8.0 374; microsoft/openvmm#5265; changes 090)
 
 </details>
 
 <details>
-<summary><strong>PR21 - Network egress policy (P/N)</strong> - 6 commits</summary>
+<summary><strong>PR21 - Network egress policy and published listeners (P/N)</strong> - 13 commits</summary>
 
 - 096 `707a188ab` - net_backend_resources: define a canonical bound IPv4 egress policy (v6.1 094, v6.0 101, v4.0 105, v3.0 114, v2.4 114)
 - 097 `80ab6ceb6` - net_backend: let endpoints accept a run-scoped egress policy (v6.1 095, v6.0 102, v4.0 106, v3.0 115, v2.4 115)
@@ -7167,19 +6856,58 @@ Landed upstream and dropped from the chain:
 - 099 `91b70fcf3` - net_tap: enforce the egress policy on TAP transmit (v6.1 097, v6.0 104, v4.0 108, v3.0 117, v2.4 117; folds v2.4 309 (part) and 379 (part))
 - 100 `48119f7eb` - virtio_net: install and prefilter the egress policy (v6.1 098, v6.0 105, v4.0 109, v3.0 118, v2.4 118)
 - 101 `5bebad2f0` - openvmm: add microVM network egress policy and bind it into snapshots (v6.1 099, v6.0 106, v4.0 110, v3.0 119, v2.4 119; folds v2.4 320 (part))
+- 163 `cc7b6fb54` - microVM: select egress rules by protocol and port range, and add IPv6 (v6.1 161, v6.0 168, v5.1 169, v4.0 173, v3.0 182, v2.4 280, 320 (part), 281, and 282; changes 045, 078-079, 093, 096, 101, and 159; its changes to the lines of 110 and 115 move into those commits)
+- 169 `800f7a019` - microVM: publish guest listeners to private networks and host loopback (v6.1 167, v6.0 174, v5.1 175, v4.0 179, v3.0 188, v2.4 296, 320 (part), 297, 379 (part), 298, and 300; changes 078, 096, 098, 101, and 163; its changes to the lines of 164 move into that commit)
+- 173 `ad8ca53ea` - microVM: let a platform restore install a new policy on a NIC template (v6.1 171, v6.0 178, v5.1 179, v4.0 183, v3.0 192, v2.4 336 and 337; changes 078, 101, 163, 169, and 171)
+- 174 `52494f0d6` - microVM: reject explicit host-loopback access on a /30 IPv4 network (v6.1 172, v6.0 179, v5.1 180, v4.0 184, v3.0 193, v2.4 360; changes 101, 163, 169, and 173)
+- 192 `33551a761` - net_backend_resources: give the egress policy digest a single encoding (v6.1 190, v6.0 197, v5.1 198, v4.0 202; changes 096, 101, 163, 169, and 173; its changes to the lines of 176 and 188 move into those commits)
+- 193 `e24d4ee34` - microVM: give every NIC an IPv6 identity (v6.1 191, v6.0 198, v5.1 199, v4.0 203; changes 078, 101, 163, 173-174, and 192; its changes to the lines of 176 move into that commit)
+- 271 `e45814f0d` - consomme: poll a TCP listener again after it accepts a connection (v6.1 290; microsoft/openvmm#5109)
 
 </details>
 
 <details>
-<summary><strong>PR22 - Filesystem deny policy (P)</strong> - 2 commits</summary>
+<summary><strong>PR22 - Filesystem access policy and aggregate shares (P)</strong> - 34 commits</summary>
 
 - 102 `f1ef6d4eb` - virtiofs: enforce denied subtrees by object identity (v6.1 100, v6.0 107, v4.0 111, v3.0 120, v2.4 120)
 - 103 `b87c53c5b` - openvmm: add --mount-deny and record denied paths in snapshots (v6.1 101, v6.0 108, v4.0 112, v3.0 121, v2.4 121; folds v2.4 320 (part))
+- 160 `8b6bd0979` - virtiofs: add a per-subtree access policy to microVM shares (v6.1 158, v6.0 165, v5.1 166, v4.0 170, v3.0 179, v2.4 273 and 320 (part); changes 048, 081, 083, 102-103, and 158-159; its changes to the lines of 111, 119, and 126 move into those commits)
+- 164 `4670d9db7` - microVM: share several host directories through one virtio-fs slot (v6.1 162, v6.0 169, v5.1 170, v4.0 174, v3.0 183, v2.4 283, 320 (part), 284, 285, and 286; changes 062, 081-085, 102-103, 158-161, and 163; its changes to the lines of 111, 119, and 126 move into those commits)
+- 165 `53f9d847e` - microVM: export single host files as aggregate virtio-fs children (v6.1 163, v6.0 170, v5.1 171, v4.0 175, v3.0 184, v2.4 287, 320 (part), 288, and 289; changes 081-082, 084, 159-160, and 164)
+- 168 `98d77f848` - microVM: accept host paths with commas in --mount (v6.1 166, v6.0 173, v5.1 174, v4.0 178, v3.0 187, v2.4 294, 320 (part), and 295; changes 082 and 164)
+- 175 `8b72df382` - microVM: let a platform restore attach an aggregate to a dormant slot (v6.1 173, v6.0 180, v5.1 181, v4.0 185, v3.0 194, v2.4 343 and 344; changes 159, 164-165, and 173)
+- 194 `99a090a52` - virtiofs: restart the microVM saved-state schema at 1 (v6.1 192, v6.0 199, v5.1 200, v4.0 204; changes 085, 158, 160, and 164-165)
+- 197 `cdc2f2653` - microVM: always reserve the virtio-fs slot (v6.1 195, v6.0 202, v5.1 203, v4.0 207; changes 069, 071, 078-079, 082, 084-088, 092, 094, 158-160, 162, 164-165, 169, 175, 184, and 186; its changes to the lines of 110-111, 119, and 179 move into those commits)
+- 330 `1244aee79` - virtiofs: key guest inode numbers by host device (v7.2 332; microsoft/openvmm#5202; changes 081, 083, 164-165, and 329)
+- 332 `bbb8d6f79` - virtiofs: bound the buffer of an aggregate root's directory read (v7.2 341; microsoft/openvmm#5207)
+- 333 `d13f300e0` - virtiofs: refuse a microVM file child that its volume cannot name (v7.2 343; microsoft/openvmm#5209; fold into 165)
+- 334 `a51fc2b78` - virtiofs: apply open's write rule to a create of an existing name (v7.2 344; microsoft/openvmm#5210; fold into 160)
+- 335 `472f99f3c` - virtiofs: serve a handle only for its node while the guest holds it (v7.2 346; microsoft/openvmm#5212; changes 083, 330, and 334; its changes to the lines of 126 move into that commit)
+- 339 `27f2c7631` - virtiofs: resolve a microVM file child's path as its identity does (v7.2 353; microsoft/openvmm#5219; fold into 165)
+- 340 `e6651f51c` - virtiofs: count only child directories in the synthetic root's nlink (v7.2 354; microsoft/openvmm#5220; fold into 165)
+- 343 `1b19f0ced` - virtiofs: refuse renames of directories that hold denied paths (v7.2 357; microsoft/openvmm#5223; changes 160)
+- 345 `b3a177e92` - virtiofs: hide a microVM policy path in another case on Windows (v7.2 359; microsoft/openvmm#5224; changes 160 and 343)
+- 346 `68095d96f` - virtiofs: reach a Windows entry only by its own name in a microVM (v7.2 360; microsoft/openvmm#5224; changes 330 and 345)
+- 347 `5f44bba6c` - virtiofs: let a Windows file child name its file by any of its names (v7.2 361; microsoft/openvmm#5224; fold into 346)
+- 348 `c69f08bee` - virtiofs: fail a Windows rename without a source before the host (v7.2 362; microsoft/openvmm#5224; fold into 346)
+- 349 `5aa87b8bd` - virtiofs: skip a Windows READDIRPLUS name whose case has changed (v7.2 363; microsoft/openvmm#5224; fold into 346)
+- 350 `08a738249` - virtiofs: never hand out u64::MAX, the synthetic root's handle (v7.2 364; microsoft/openvmm#5225; changes 081)
+- 354 `09ae50277` - virtiofs: list btrfs placeholders and bind mounts in microVM READDIRPLUS (v7.2 369; microsoft/openvmm#5228; changes 083 and 330)
+- 355 `929b181c1` - virtiofs: stop microVM READDIRPLUS from aliasing the listed node (v7.2 370; microsoft/openvmm#5229; changes 083)
+- 362 `9ad7ef089` - virtiofs: fail a microVM save while the guest holds a replaced object (microsoft/openvmm#5254; changes 083)
+- 363 `e823f1cfa` - virtiofs: fail a microVM save of nodes or handles that a restore rejects (microsoft/openvmm#5254)
+- 364 `4ff262a94` - virtiofs: say which nodes a microVM save keeps apart (microsoft/openvmm#5254; changes 363)
+- 370 `84353b179` - virtiofs: read microVM directory listings to the end on Windows (v9.0 371, v8.1 371, v8.0 371; microsoft/openvmm#5262; changes 083)
+- 381 `223b62a68` - virtiofs: count only shown entries toward a microVM listing's bound (v9.0 382, v8.1 385, v8.0 385; microsoft/openvmm#5279; changes 083)
+- 385 `e3f04f11a` - virtiofs: restore microVM handles opened with access mode 3 (v9.0 386, v8.1 390, v8.0 390; microsoft/openvmm#5282; changes 083 and 160)
+- 390 `91b835ebb` - virtiofs: leave entries that lookups refuse out of microVM listings (v9.0 391, v8.1 397, v8.0 397; microsoft/openvmm#5289; changes 083, 160, 349, and 381)
+- 391 `c2984f7af` - virtiofs: refuse a microVM aggregate state whose next node ID is 1 (v9.0 392, v8.1 398, v8.0 398; microsoft/openvmm#5290; fold into 164)
+- 406 `5a7bbaf49` - virtiofs: retain the creator of Windows microVM share entries (v9.0 409; microsoft/openvmm#5379)
 
 </details>
 
 <details>
-<summary><strong>PR23 - Authenticated control console (N)</strong> - 10 commits</summary>
+<summary><strong>PR23 - Authenticated control console (N)</strong> - 13 commits</summary>
 
 - 104 `b967286ee` - serial_core: expose local peer identity and active-peer eviction (v6.1 102, v6.0 109, v4.0 113, v3.0 122, v2.4 122)
 - 105 `a94097325` - serial_socket: report Unix and named-pipe peer identities (v6.1 103, v6.0 110, v4.0 114, v3.0 123, v2.4 123; folds v2.4 374 (part), and v6.1 262 (part))
@@ -7191,25 +6919,37 @@ Landed upstream and dropped from the chain:
 - 111 `8c8a79b96` - openvmm_helpers: record the control console in the microVM machine contract (v6.1 109, v6.0 116, v4.0 120, v3.0 129, v2.4 129)
 - 112 `f43e0fc92` - openvmm_entry: add authenticated microVM control-console endpoints (v6.1 110, v6.0 117, v4.0 121, v3.0 130, v2.4 130; folds v2.4 330 (part), 374 (part), 385, 317 (part), and 320 (part), and v6.1 262 (part))
 - 113 `9e2b5ff68` - openvmm_entry: restore listener endpoint rebinding (v6.1 111, v6.0 118, v4.0 122, v3.0 131, v2.4 143)
+- 191 `ce13f5dc4` - virtio_console: give the saved state a single schema version (v6.1 189, v6.0 196, v5.1 197, v4.0 201; changes 041 and 109)
+- 411 `c15f1df5e` - chipset, virtio_console: pass resolved serial backends directly (v9.1 rebase fixup for microsoft/openvmm#5335; fold into 055 and 108)
+- 417 `0e16ac085` - openvmm_entry: set the control capability pipe nonblocking through nix (v9.1 rebase fixup for microsoft/openvmm#5336; fold into 112)
 
 </details>
 
 <details>
-<summary><strong>PR24 - Managed workload and outcome reporting (N)</strong> - 5 commits</summary>
+<summary><strong>PR24 - Managed workload and outcome reporting (N)</strong> - 7 commits</summary>
 
 - 114 `bac8cfe66` - openvmm_entry: drain portb output before guest-requested exit (v6.1 112, v6.0 119, v4.0 123, v3.0 132, v2.4 131; folds v2.4 148 (part))
 - 115 `93a8d70f6` - openvmm: add a fixed non-root workload identity (v6.1 113, v6.0 120, v4.0 124, v3.0 133, v2.4 132; folds v2.4 320 (part))
 - 116 `158554573` - openvmm: support a managed workload lifecycle (v6.1 114, v6.0 121, v4.0 125, v3.0 134, v2.4 133)
 - 117 `a75398b2c` - openvmm_entry: write bounded microVM outcome reports (v6.1 115, v6.0 122, v4.0 126, v3.0 135, v2.4 134)
 - 118 `8219e52d8` - Guide: describe teardown after a failed snapshot boundary (v6.1 116, v6.0 123, v4.0 127, v3.0 136, v2.4 135)
+- 179 `e2d3969ec` - microVM: refuse command lines that the guest kernel would truncate (v6.1 177, v6.0 184, v5.1 185, v4.0 189, v3.0 198, v2.4 302, 303, 304, 305, 306, and 307; changes 057, 062, 069, 074, 110, and 115-116)
+- 201 `dd7a96cbf` - microVM: drain the boot console's terminal output at guest exit (v6.1 199, v6.0 206, v5.1 207, v4.0 211; microsoft/openvmm#4894; changes 059, 077, and 114; its changes to the lines of 119-120 move into those commits)
 
 </details>
 
 <details>
-<summary><strong>PR25 - Management plane (P)</strong> - 3 commits</summary>
+<summary><strong>PR25 - Management plane (P)</strong> - 9 commits</summary>
 
 - 119 `76c07514d` - vmservice: create, capture, and restore microVMs over the management RPC (v6.1 117, v6.0 124, v4.0 128, v3.0 137, v2.4 136; folds v2.4 137 (part), 142 (part), 145, 148 (part), 310, 321, 377 (part), and 381, v7.2 335 (part) and 337 (part), and v8.1 377)
 - 120 `d532e1d74` - ttrpc: propagate nonzero guest exit status (v6.1 118, v6.0 125, v4.0 129, v3.0 138, v2.4 137; folds v2.4 148 (part), v6.1 266, and v7.2 335 (part))
+- 198 `60f6b7dae` - vmservice: give the microVM fields upstream-compatible numbers (v6.1 196, v6.0 203, v5.1 204, v4.0 208; changes 119, 184, and 187; its changes to the lines of 124, 142, 156, and 188 move into those commits)
+- 222 `1cc4b9662` - microvm: let a restore attach a listener to a disconnected boot console (v6.1 220, v6.0 227; microsoft/openvmm#4991; changes 062, 077, 113, and 119)
+- 223 `03f960f1c` - vmservice: carry microVM blocks, network, RAM file, and share policy (v6.1 221, v6.0 228; microsoft/openvmm#4992; changes 059, 071, 078, 086-087, 101, 114, 119, 158-161, 164, 184, 186-187, 197-198, 201, 203, and 222; its changes to the lines of 124, 142, 156, and 176 move into those commits)
+- 254 `f1097da10` - openvmm_entry: parse the microVM options on a big stack on every host (v6.1 272; microsoft/openvmm#5077; changes 223)
+- 412 `f18ece6ff` - openvmm_entry, openvmm_helpers, vmm_tests: take pipes from std and flags through fcntl (v9.1 rebase fixup for microsoft/openvmm#5336; fold into 112, 223, and 232)
+- 414 `a33a16ce5` - openvmm_core, openvmm_entry: map restored microVM RAM through GuestRamSource (v9.1 rebase fixup for microsoft/openvmm#5366; fold into 093 and 223)
+- 424 `916843541` - openvmm_entry: gate the ttrpc tests' console re-exports on their features (v9.1 rebase fixup for microsoft/openvmm#5368; fold into 119)
 
 </details>
 
@@ -7221,18 +6961,246 @@ Landed upstream and dropped from the chain:
 </details>
 
 <details>
-<summary><strong>PR27 - Safe symlinks for writable microVM shares (U/P)</strong> - 2 commits</summary>
+<summary><strong>PR27 - Safe symlinks for writable microVM shares (U/P)</strong> - 3 commits</summary>
 
 - 125 `f0dc28e2c` - lxutil: add path confinement that never follows symbolic links (v6.1 123, v6.0 130, v4.0 134, v3.0 143, v2.4 146)
 - 126 `283627522` - virtiofs: allow symlink creation on read-write microVM shares (v6.1 124, v6.0 131, v4.0 135, v3.0 144, v2.4 147)
+- 353 `62a49da5a` - virtiofs: reach a node whose last name is gone only through its handles (v7.2 368; microsoft/openvmm#5227; changes 048, 083, 126, and 338)
 
 </details>
 
 <details>
-<summary><strong>Fork-only tail (F)</strong> - 3 commits</summary>
+<summary><strong>PR28 - NVX time ABI and CPU profiles (P)</strong> - 43 commits</summary>
+
+- 127 `ed825f867` - virt: add the NVX time ABI v1 scaffolding (v6.1 125, v6.0 132, v5.1 132, v4.0 136, v3.0 145, v2.4 149, 150, 382 (part), and 317 (part))
+- 128 `497da5ffa` - virt_kvm: implement the NVX time ABI backend (v6.1 126, v6.0 133, v5.1 133, v4.0 137, v3.0 146, v2.4 151 and 152)
+- 129 `dded68553` - virt_mshv: implement the NVX time ABI backend (v6.1 127, v6.0 134, v5.1 134, v4.0 138, v3.0 147, v2.4 153, 325 (part), and 373 (part))
+- 130 `3167c2d96` - openvmm_core: add the time ABI platform behind --x-time-abi-v1 (v6.1 128, v6.0 135, v5.1 135, v4.0 139, v3.0 148, v2.4 154, 157, 159, and 160)
+- 131 `212fac92e` - openvmm_helpers: add snapshot manifest version 6 for the time ABI (v6.1 129, v6.0 136, v5.1 136, v4.0 140, v3.0 149, v2.4 155 and 158)
+- 132 `19be22c6a` - chipset: serve restore packet v4 and time samples on portb (v6.1 130, v6.0 137, v5.1 137, v4.0 141, v3.0 150, v2.4 156)
+- 133 `9da62f835` - cpu_profile: fingerprint backend CPU surfaces and pin CPU profiles (v6.1 131, v6.0 138, v5.1 138, v4.0 142, v3.0 151, v2.4 161, 162, 163, 164, 166, 167, and 179)
+- 134 `5e1dc52d5` - openvmm: preflight, capture, and restore the time ABI clocks (v6.1 132, v6.0 139, v5.1 139, v4.0 143, v3.0 152, v2.4 165, 314 (part), 168, 169, 170, 171, 173, 174, 175, 176, 180, and 319)
+- 135 `75e135626` - virt_whp: implement the NVX time ABI backend (v6.1 133, v6.0 140, v5.1 140, v4.0 144, v3.0 153, v2.4 172)
+- 136 `26aab1c47` - openvmm_entry: add the --cpu-fingerprint tool (v6.1 134, v6.0 141, v5.1 141, v4.0 145, v3.0 154, v2.4 177)
+- 137 `0f14c7494` - openvmm: carry the selected CPU profile in the time ABI configuration (v6.1 135, v6.0 142, v5.1 142, v4.0 146, v3.0 155, v2.4 178, 181, 182, 183, 184, and 185)
+- 138 `30acc1918` - virt_mshv, virt_whp: deliver LAPIC vectors written to a halted VP's IRR (v6.1 136, v6.0 143, v5.1 143, v4.0 147, v3.0 156, v2.4 186, 187, 325 (part), and 196)
+- 139 `6f14442cc` - openvmm: program the complete effective CPUID of time ABI CPU profiles (v6.1 137, v6.0 144, v5.1 144, v4.0 148, v3.0 157, v2.4 188, 189, 190, 191, 192, 193, 373 (part), 194, 195, 197, 198, and 199)
+- 140 `459620231` - virt: make the CPUID entries that a CPU profile omits read zero (v6.1 138, v6.0 145, v5.1 145, v4.0 149, v3.0 158, v2.4 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, and 212)
+- 141 `4f67a2183` - virt: complete the time ABI's topology leaves and VP 0's CPUID view (v6.1 139, v6.0 146, v5.1 146, v4.0 150, v3.0 159, v2.4 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, and 235)
+- 142 `e442f0434` - openvmm: make the NVX time ABI the only microVM time path (v6.1 140, v6.0 147, v5.1 147, v4.0 151, v3.0 160, v2.4 236, 237, 238, 373 (part), 239, 240, 241, 242, 243, 244, and 324 (part))
+- 143 `22cb64b9d` - virt: build the time ABI effective CPUID in one place (v6.1 141, v6.0 148, v5.1 149, v4.0 153, v3.0 162, v2.4 245, 246, 247, 248, 249, 250, 318, 251, 252, 253, 254, 255, 256, 257, 258, and 259)
+- 151 `4ed2723db` - openvmm: preserve snapshot VM clock cut across save/restore (v6.1 149, v6.0 156, v5.1 157, v4.0 161, v3.0 170, v2.4 291 and 292)
+- 153 `4c17e2c06` - openvmm: make the time ABI documentation standalone (v6.1 151, v6.0 158, v5.1 159, v4.0 163, v3.0 172, v2.4 299 and 314 (part))
+- 154 `1ced809b0` - openvmm_core: name every CPUID difference in E_CPU_SURFACE errors (v6.1 152, v6.0 159, v5.1 160, v4.0 164, v3.0 173, v2.4 352, 353, 354, 355, 356, and 357; its changes to the lines of 144 move into that commit)
+- 155 `755744a24` - virt: publish host UTC and its clock correction in time ABI 2 (v6.1 153, v6.0 160, v5.1 161, v4.0 165, v3.0 174, v2.4 363, 364, 365, 366, 367, and 368; its changes to the lines of 145 move into that commit)
+- 176 `e74b7c8d6` - microVM: install a new network policy at an untiered restore (v6.1 174, v6.0 181, v5.1 182, v4.0 186, v3.0 195, v2.4 369 and 370)
+- 188 `e91c3435c` - microVM: restart the time ABI, time sample, and restore packet at version 1 (v6.1 186, v6.0 193, v5.1 194, v4.0 198)
+- 189 `f60a20c63` - openvmm_entry: remove the no-op --restore-entropy switch (v6.1 187, v6.0 194, v5.1 195, v4.0 199)
+- 190 `ad234945a` - openvmm_helpers: make the snapshot manifest version 2 (v6.1 188, v6.0 195, v5.1 196, v4.0 200)
+- 196 `23e4940f4` - openvmm: require the snapshot's VM-time cut (v6.1 194, v6.0 201, v5.1 202, v4.0 206)
+- 200 `ed6352bae` - openvmm_helpers: number the snapshot's fields without gaps (v6.1 198, v6.0 205, v5.1 206, v4.0 210)
+- 206 `15c44e135` - net_consomme: give a port forward that cannot bind a stable code (v6.1 204, v6.0 211, v5.1 212, v4.0 220; microsoft/openvmm#4951)
+- 215 `be26d28fa` - virt: read the guest TSC offset until it is within its bound (v6.1 213, v6.0 220, v5.1 222, 223; microsoft/openvmm#4984)
+- 225 `5d1bddcf4` - openvmm_helpers: refuse earlier snapshot formats before decoding them (v6.1 223, v6.0 230; microsoft/openvmm#4994)
+- 226 `fe60a6c17` - openvmm_helpers: reserve the manifest fields that upstream assigns (v6.1 224, v6.0 231; microsoft/openvmm#4994)
+- 228 `febf3ec26` - microvm: carry a clone's activation record in the restore packet (v6.1 226, v6.0 233; microsoft/openvmm#4996)
+- 240 `c6d756d05` - virt: split clock-token command lines at every Linux whitespace byte (v6.1 245, v6.0 252; microsoft/openvmm#5044)
+- 241 `15c99c007` - virt: accept a snapshot downtime of up to 365 days (v6.1 246, v6.0 253; microsoft/openvmm#5046)
+- 242 `19754b361` - virt: report when the synchronized TSC set lets the TSCs run (v6.1 247, v6.0 254; microsoft/openvmm#5052)
+- 243 `4bb524e3b` - openvmm: run restored VM time from the instant the TSCs resume (v6.1 248, v6.0 255; microsoft/openvmm#5052)
+- 249 `058737c89` - microVM: saturate the time ABI restore's logged phase durations (v6.1 255, v6.0 262; microsoft/openvmm#5056)
+- 313 `b357586d6` - Guide: record the snapshot manifest's field map with upstream (v7.2 314; microsoft/openvmm#5141)
+- 314 `9c58136fe` - openvmm_helpers: refuse a malformed snapshot ID by its field (v7.2 315; microsoft/openvmm#5141)
+- 378 `3f26c0e77` - virt: saturate Intel's L3 sharing count above 4096 VPs per socket (v9.0 379, v8.1 382, v8.0 382; microsoft/openvmm#5276)
+- 393 `787bb1846` - cpu_profile: settle a tied derivation vote with the previous revision (v9.0 395; microsoft/openvmm#5327; its changes to the lines of 144 move into that commit)
+- 399 `8330c7147` - vmcore: make the VM time keeper's stop cancel safe (v9.0 402; microsoft/openvmm#5351)
+- 409 `b390d3cb9` - virt_support_x86emu: convert the injected vector with u16::from in upstream's test (v9.1 rebase fixup for microsoft/openvmm#5239; fold into 143)
+
+</details>
+
+<details>
+<summary><strong>PR29 - Pinned CPU profiles (P)</strong> - 17 commits</summary>
+
+- 144 `65ff47415` - openvmm: pin an Alder Lake CPU profile and add opt-in host profiles (v6.1 142, v6.0 149, v5.1 150, v4.0 154, v3.0 163, v2.4 262, 263, and 264)
+- 145 `241b864fd` - cpu_profile: pin AMD Milan, Genoa, and Turin CPU profiles (v6.1 143, v6.0 150, v5.1 151, v4.0 155, v3.0 164, v2.4 267, 268, 269, 270, 271, 373 (part), and 272)
+- 146 `d8a338afa` - virt_whp: let WHP answer CPUID leaves 0 and 1 without exits (v6.1 144, v6.0 151, v5.1 152, v4.0 156, v3.0 165, v2.4 274)
+- 147 `f2dd737ad` - openvmm_core: fall back from --cpu-profile auto to a host profile (v6.1 145, v6.0 152, v5.1 153, v4.0 157, v3.0 166, v2.4 278)
+- 148 `51cd9656b` - cpu_profile: pin amd.genoa.v2 for Genoa hosts without the TSA immunities (v6.1 146, v6.0 153, v5.1 154, v4.0 158, v3.0 167, v2.4 338 and 339)
+- 149 `f0aca53e9` - cpu_profile: verify pinned profiles, including their CPU time bits (v6.1 147, v6.0 154, v5.1 155, v4.0 159, v3.0 168, v2.4 350 and 351)
+- 156 `fb92f712d` - vmservice: select the microVM CPU profile over the management RPC (v6.1 154, v6.0 161, v5.1 162, v4.0 166, v3.0 175, v2.4 322 and 377 (part); its changes to the lines of 124 move into that commit)
+- 157 `12299b087` - petri, vmm_tests: fall back to the host CPU profile where auto's is unsupported (v6.1 155, v6.0 162, v5.1 163, v4.0 167, v3.0 176, v2.4 323)
+- 216 `30a7eecdc` - cpu_profile: clear AMX's features without its XSAVE state (v6.1 214, v6.0 221; microsoft/openvmm#4986)
+- 217 `aee7edd53` - cpu_profile: clear AVX10, whose leaf 0x24 keeps no data (v6.1 215, v6.0 222; microsoft/openvmm#4986)
+- 218 `0523a34c7` - cpu_profile: pin intel.graniterapids.v1 for Granite Rapids (v6.1 216, v6.0 223; microsoft/openvmm#4986)
+- 219 `bcc1a461f` - cpu_profile: pin amd.turin.v2 for Turin hosts without the TSA immunities (v6.1 217, v6.0 224; microsoft/openvmm#4987)
+- 257 `0468d9d4f` - cpu_profile: refuse a restored host profile outside the derivation policy (v6.1 276; microsoft/openvmm#5094)
+- 276 `ff1093441` - virt_kvm: hide AMD's legacy PMU from a time ABI guest (v6.1 295; microsoft/openvmm#5114)
+- 280 `a3d2f5f81` - virt_kvm: raise #GP for AMD's HWCR under an Intel CPU profile (v6.1 299; microsoft/openvmm#5115)
+- 394 `e187dfb82` - cpu_profile: pin intel.alderlake.v2 with 39 address bits and no TAA_NO (v9.0 396; microsoft/openvmm#5327; its changes to the lines of 272 and 277 move into those commits)
+- 407 `af8adf373` - microVM: give upstream's lockless-memory configuration and tests the chain's fields (v9.1 rebase fixup for microsoft/openvmm#4768; fold into 045, 046, 078, 100, 119, 157, 163, 169, and 223)
+
+</details>
+
+<details>
+<summary><strong>PR30 - VP state save and restore (U)</strong> - 68 commits</summary>
+
+- 150 `8ac5c873e` - vmm_core: preserve halt state across snapshots (v6.1 148, v6.0 155, v5.1 156, v4.0 160, v3.0 169, v2.4 290)
+- 244 `96df62ced` - virt_kvm: share the guest RAM of the real-mode KVM tests (v6.1 249, v6.0 256; microsoft/openvmm#5053)
+- 245 `362cb0623` - virt_kvm: do not fire an expired LAPIC timer whose interrupt is pending (v6.1 250, v6.0 257; microsoft/openvmm#5053)
+- 246 `0f08905c3` - vmm_core, virt: run a restored LAPIC timer from the time ABI anchors (v6.1 251, v6.0 258; microsoft/openvmm#5053)
+- 247 `701c17c15` - kvm: deliver the interrupts that KVM holds without running the VP (v6.1 252, v6.0 259; microsoft/openvmm#5055)
+- 248 `c7959388b` - virt_kvm: keep a restore from firing a taken one-shot LAPIC timer again (v6.1 253, v6.0 260; microsoft/openvmm#5055)
+- 258 `fb8d725f8` - virt: saturate the XSAVE lengths that overflow (v6.1 277; microsoft/openvmm#5095)
+- 259 `a38821acc` - virt_kvm: refuse an XSAVE layout that KVM cannot hold (v6.1 278; microsoft/openvmm#5095)
+- 260 `3cebc1e5b` - virt_kvm: refuse a restored EFER.SVME for a guest whose CPUID has no SVM (v6.1 279; microsoft/openvmm#5097)
+- 261 `aadf54880` - virt: hold each SYSENTER MSR in the field that names it (v6.1 280; microsoft/openvmm#5100)
+- 262 `94f488097` - virt_kvm: refuse a restored XSAVE component outside the caps (v6.1 281; microsoft/openvmm#5101)
+- 263 `7e4f238b2` - virt_kvm: reject a restored APIC timer whose delivery mode is not Fixed (v6.1 282; microsoft/openvmm#5102)
+- 264 `e5b6887b9` - virt: let a backend refuse to save a state that it cannot hold (v6.1 283; microsoft/openvmm#5105)
+- 265 `0893d802d` - virt_kvm: refuse to save a vCPU whose GIF is clear (v6.1 284; microsoft/openvmm#5105)
+- 266 `a563844a8` - vmm_tests: check that a new KVM VP can be saved (v6.1 285; microsoft/openvmm#5105)
+- 267 `fc181bdca` - virt_kvm: refuse to restore an injected #BP or #OF (v6.1 286; microsoft/openvmm#5106)
+- 268 `e7f09115d` - virt_kvm: report an INIT or a SIPI that a stopped VP has not accepted (v6.1 287; microsoft/openvmm#5107)
+- 269 `fcb047016` - vmm_core: refuse a snapshot capture while a VP holds an INIT or a SIPI (v6.1 288; microsoft/openvmm#5107)
+- 272 `a20a7b5bc` - virt: save and restore a guest's IA32_SPEC_CTRL (v6.1 291; microsoft/openvmm#5110)
+- 273 `80a7bbfa9` - vmm_tests: check that a restore keeps a guest's SPEC_CTRL controls (v6.1 292; microsoft/openvmm#5110)
+- 274 `715865f72` - virt_whp: check that WHP takes SPEC_CTRL under a host profile (v6.1 293; microsoft/openvmm#5110)
+- 275 `0445c3a92` - virt: build the SPEC_CTRL profile test only for x86-64 guests (v6.1 294; microsoft/openvmm#5110; fold into 272)
+- 277 `f69ca724e` - virt: save a guest's user-wait, debug, and feature MSRs (v6.1 296; microsoft/openvmm#5114)
+- 278 `6246dd131` - virt_kvm: save the machine-check state of a VP (v6.1 297; microsoft/openvmm#5114)
+- 279 `d22bf16d2` - Guide: describe the VP state elements that hold a guest's MSRs (v6.1 298; microsoft/openvmm#5114)
+- 281 `ad3443e0c` - virt_kvm: raise a VP thread's PKRU of 0 so that saves keep the guest's (v6.1 300; microsoft/openvmm#5117)
+- 282 `cc6e4a486` - virt_kvm: restore the init components of an XSAVE area as init (v6.1 301; microsoft/openvmm#5118)
+- 283 `42f2408f6` - virt_kvm: refuse to restore a short or malformed XSAVE area (v6.1 302; microsoft/openvmm#5119)
+- 284 `55038b78b` - virt_kvm: drop interrupts in the reserved remote-read delivery mode (v6.1 303; microsoft/openvmm#5120)
+- 285 `6fc79049a` - virt_kvm: refuse to save a vCPU in SMM or with an SMI pending (v6.1 304; microsoft/openvmm#5121)
+- 286 `ff7e421a3` - virt_kvm: take a vCPU out of SMM when its activity is set (v6.1 305; microsoft/openvmm#5121)
+- 287 `2e85b5a47` - virt_kvm: save and restore two pending NMIs (v6.1 306; microsoft/openvmm#5122)
+- 288 `aee0194b8` - virt: refuse a pending NMI count that a backend cannot hold (v6.1 307; microsoft/openvmm#5122)
+- 289 `6fdf97cf6` - virt_kvm: save a queued exception once and refuse one KVM would drop (v6.1 308; microsoft/openvmm#5123)
+- 290 `dcef688b1` - virt: let a restore's check accept what a hypervisor documents it keeps (v6.1 309; microsoft/openvmm#5123)
+- 291 `8eb0007e4` - virt: let a saved activity hold the kind of its interrupt shadow (v6.1 310; microsoft/openvmm#5125)
+- 292 `42d3ca74d` - virt_kvm: keep the kind of an interrupt shadow across a save and restore (v6.1 311; microsoft/openvmm#5125)
+- 293 `f1cf719c3` - virt: refuse an interrupt shadow kind that a backend cannot hold (v6.1 312; microsoft/openvmm#5125)
+- 294 `3d6bd74c0` - virt: say what an STI shadow restored as a MOV SS shadow loses (v6.1 313; microsoft/openvmm#5125)
+- 295 `1e601bdd1` - virt: refuse to restore an element that the partition lacks (v6.1 314; microsoft/openvmm#5126)
+- 296 `f95ff4a0a` - vmm_tests: check that each backend refuses unsupported restore state (v6.1 315; microsoft/openvmm#5126)
+- 297 `2ca611b90` - virt_whp: keep a restored halted VP halted (microsoft/openvmm#5129)
+- 298 `1c5992d7a` - vmm_tests: build the fixture's memory accessor on Windows only (microsoft/openvmm#5129; fold into 297)
+- 299 `0a5625709` - virt_whp: resuspend a restored VP without the hypervisor's translation (microsoft/openvmm#5129; fold into 297)
+- 300 `318a5c7de` - virt_whp: let a restored VP with a pending NMI take it (microsoft/openvmm#5129; fold into 297)
+- 301 `a13d376c7` - virt_kvm: map RAM into KVM's SMM address space (microsoft/openvmm#5131)
+- 302 `634fd2b37` - virt_whp, virt_mshv: save and restore a guest's IA32_UMWAIT_CONTROL (v7.2 303; microsoft/openvmm#5134; fold into 277)
+- 303 `3eec26150` - virt: save and restore a guest's IA32_BNDCFGS (v7.2 304; microsoft/openvmm#5134)
+- 304 `8640654f7` - virt, virt_kvm: save and restore AMD's VM_CR, VM_HSAVE_PA, and OSVW (v7.2 305; microsoft/openvmm#5134)
+- 305 `ee30b0a74` - virt_mshv, virt_whp: refuse to save a pending software interrupt (v7.2 306; microsoft/openvmm#5134)
+- 371 `d1f8d61df` - vmm_core: keep a debugger break into a paused VM out of its saved state (v9.0 372, v8.1 372, v8.0 372; microsoft/openvmm#5263)
+- 372 `1cb756f3a` - virt_kvm: clear a vCPU's paravirtual kick when its activity is set (v9.0 373, v8.1 373, v8.0 373; microsoft/openvmm#5264)
+- 375 `fb5acb225` - virt_whp: refuse to restore an idle VP with the user-mode APIC (v9.0 376, v8.1 379, v8.0 379; microsoft/openvmm#5272)
+- 376 `eb3a7e730` - virt_kvm: refuse more enlightened VPs than the GSI routing table holds (v9.0 377, v8.1 380, v8.0 380; microsoft/openvmm#5273)
+- 377 `0e4ad8f11` - virt_kvm: refuse to save a vCPU in an SEV-ES AP reset hold (v9.0 378, v8.1 381, v8.0 381; microsoft/openvmm#5275)
+- 379 `c1971ea68` - virt_whp: write no internal activity state with the user-mode APIC (v9.0 380, v8.1 383, v8.0 383; microsoft/openvmm#5277)
+- 382 `49008395a` - vmm_core: forget a debugger's halt reports when it detaches (v9.0 383, v8.1 386, v8.0 386; microsoft/openvmm#5280)
+- 383 `9b0626b4f` - vmm_core: clear VP debug state on detach only if the debugger set it (v9.0 384, v8.1 387, v8.0 387; microsoft/openvmm#5280)
+- 384 `ae05eb426` - debug_worker: detach the debugger when its session ends (v9.0 385, v8.1 388, v8.0 388; microsoft/openvmm#5280)
+- 392 `4ccbafa01` - virt_kvm: set IA32_FEATURE_CONTROL only where KVM runs on VMX (v9.0 394, v8.1 402; microsoft/openvmm#5307)
+- 400 `4bf337aa8` - virt_kvm: clear a pending NMI and the interrupt shadow on reset and restore (v9.0 403; microsoft/openvmm#5352)
+- 410 `968a90365` - virt_kvm, vmm_tests: request decoded APIC interrupts in the chain's tests (v9.1 rebase fixup for microsoft/openvmm#5321; fold into 284, 285, 297, 301, 379, and 400)
+- 413 `eb3b8dfd2` - virt, virt_kvm, virt_whp, vmm_tests: read x86 register bits through the bitfield types (v9.1 rebase fixup for microsoft/openvmm#5342; fold into 260, 262, 282, 283, 297, 299, and 304)
+- 416 `e668dbb1c` - vmm_tests: request decoded APIC interrupts in the chain's KVM backend tests (v9.1 rebase fixup for microsoft/openvmm#5321; fold into 268, 285, 286, and 301)
+- 418 `028fe3875` - vmm_tests: set EFER.SVME through Efer in the chain's KVM register test (v9.1 rebase fixup for microsoft/openvmm#5342; fold into 260)
+- 419 `4d7bc2817` - vmm_tests: finish the KVM backend tests' move to decoded APIC interrupts (v9.1 rebase fixup for microsoft/openvmm#5321; fold into 284 and 287)
+- 420 `f734a9188` - vmm_tests: mask the legacy XSAVE components through XsaveFeatures (v9.1 rebase fixup for microsoft/openvmm#5342; fold into 283)
+- 421 `b1e6cbef8` - vmm_tests: name XsaveFeatures without its path in the KVM XSAVE test (v9.1 rebase fixup for microsoft/openvmm#5342; fold into 283)
+
+</details>
+
+<details>
+<summary><strong>PR31 - FUSE, virtio-fs, and lxutil fixes (U)</strong> - 31 commits</summary>
+
+- 317 `b4f22016c` - virtiofs: skip empty buffers in a request's descriptor chain (v7.2 319; microsoft/openvmm#5171)
+- 318 `90133985e` - fuse: check a request's data size before allocating its data (v7.2 320; microsoft/openvmm#5172)
+- 319 `a36d98249` - fuse: refuse a request whose length cannot hold its header (v7.2 321; microsoft/openvmm#5173)
+- 320 `62cadd7ce` - virtiofs: refuse SETATTR times with out-of-range nanoseconds (v7.2 322; microsoft/openvmm#5175)
+- 321 `46b9f1b95` - fuse: reply to FUSE_IOCTL with the file system's output (v7.2 323; microsoft/openvmm#5176)
+- 322 `a7d05249d` - fuse: count the data in the length of an argument-and-data reply (v7.2 324; microsoft/openvmm#5177)
+- 323 `2ea76d6dd` - fuse: reply EIO for an error code that a reply cannot carry (v7.2 325; microsoft/openvmm#5180)
+- 324 `2fbf7f600` - fuse: refuse a reply longer than its header can describe (v7.2 326; microsoft/openvmm#5194)
+- 325 `0c2605e3a` - fuse: check that a session sends one reply to each test request (v7.2 327; microsoft/openvmm#5195)
+- 326 `7e8d7b6e7` - fuse: fail a reply longer than the request allows with EIO (v7.2 328; microsoft/openvmm#5195)
+- 327 `0336ab0ce` - fuse: reply EIO when a write or copy count overflows u32 (v7.2 329; microsoft/openvmm#5198)
+- 328 `fcc6aaea8` - fuse: fail FUSE_INIT when init wants flags the client did not offer (v7.2 330; microsoft/openvmm#5200)
+- 329 `4a1bd2558` - virtiofs: deduplicate inodes by device and inode number (v7.2 331; microsoft/openvmm#5201)
+- 331 `ddf561b26` - virtiofs: saturate lookup counts rather than wrap them to zero (v7.2 334; microsoft/openvmm#5205)
+- 337 `3ad20f625` - virtiofs: fail a synthetic root read too small for its next entry (v7.2 350; microsoft/openvmm#5216)
+- 338 `a4e970ab1` - virtiofs: refuse to link a node whose last name is gone (v7.2 352; microsoft/openvmm#5218)
+- 342 `0ad838934` - virtiofs: accept FSYNCDIR through the synthetic root's handle (v7.2 356; microsoft/openvmm#5222)
+- 344 `1e706716d` - lxutil: report the names under which Windows stores an entry (v7.2 358; microsoft/openvmm#5224)
+- 351 `8fc89af74` - lxutil: keep O_TRUNC from making a Windows handle writable (v7.2 366; microsoft/openvmm#5226)
+- 352 `ec9b23350` - virtiofs: refuse a write through a handle not open for writing (v7.2 367; microsoft/openvmm#5226)
+- 356 `f91821ef4` - fuse: adopt a FUSE_INIT negotiation only once its reply is sent (microsoft/openvmm#5248)
+- 358 `2f64e45b3` - virtiofs: say that inodes deduplicate only within a volume (microsoft/openvmm#5251)
+- 361 `a30764dc4` - virtiofs: keep the node that a LINK returns until the guest forgets it (microsoft/openvmm#5253; its changes to the lines of 081 move into that commit)
+- 365 `4a7c9d0ca` - fuse: fail FUSE_COPY_FILE_RANGE_64 with ENOSYS, not EINVAL (microsoft/openvmm#5255)
+- 366 `d75ba91d2` - fuse: let FUSE_INIT negotiate only once a session has ended (microsoft/openvmm#5257)
+- 367 `ff9f2f8ea` - fuse: call destroy after an init that the session does not adopt (microsoft/openvmm#5257)
+- 368 `44db9880d` - fuse: say which FUSE_INIT waits for the end of a session (microsoft/openvmm#5257)
+- 386 `e2b930b92` - lxutil: reject xattr names longer than an NTFS EA name allows (v9.0 387, v8.1 391, v8.0 391; microsoft/openvmm#5283)
+- 387 `56955ee8d` - lxutil: fail an empty symlink target with ENOENT on Windows (v9.0 388, v8.1 392, v8.0 392; microsoft/openvmm#5284)
+- 388 `de033ac85` - lxutil: hard-link to one-character names on Windows (v9.0 389, v8.1 394, v8.0 394; microsoft/openvmm#5286)
+- 389 `1852802f3` - lxutil: refuse negative read_dir and pwrite offsets on Windows (v9.0 390, v8.1 395, v8.0 395; microsoft/openvmm#5287)
+
+</details>
+
+<details>
+<summary><strong>PR32 - Chipset and device-model fixes (U)</strong> - 12 commits</summary>
+
+- 250 `96841bf0a` - chipset: start each PIT low/high count with its low byte (v6.1 256, v6.0 263; microsoft/openvmm#5061)
+- 251 `4ddff40f2` - chipset: keep the sub-100 ns part of the PIT's last tick time (v6.1 257, v6.0 264; microsoft/openvmm#5065)
+- 252 `0d13241f5` - chipset: reject a saved PIT control word with RW = 0 (v6.1 258, v6.0 265; microsoft/openvmm#5067)
+- 253 `bf7f7d3bf` - chipset: zero-extend wide reads of the RTC's ports (v6.1 260, v6.0 267; microsoft/openvmm#5072)
+- 255 `4f2ed4340` - chipset: zero-extend wide IOAPIC MMIO reads (v6.1 274; microsoft/openvmm#5084)
+- 256 `561dea8a1` - chipset: reject a restored IOAPIC id that the ID register cannot hold (v6.1 275; microsoft/openvmm#5087)
+- 315 `0ca50a22e` - vmotherboard: find offsets in an I/O region that ends at the top (v7.2 317; microsoft/openvmm#5168)
+- 316 `c7102b3ec` - vmotherboard: wire a chipset device only once its unit spawns (v7.2 318; microsoft/openvmm#5170)
+- 357 `906f7baea` - vmotherboard: claim a device's PCI slot only once its unit spawns (microsoft/openvmm#5249)
+- 359 `7ef8e57f4` - chipset_arc_mutex_device: find offsets in a region that ends at the top (microsoft/openvmm#5252)
+- 360 `d01566ef9` - chipset_device_fuzz: find offsets in an I/O region that ends at the top (microsoft/openvmm#5252)
+- 369 `ae3c41d86` - missing_dev: claim a full-width or empty range without overflow (v9.0 370, v8.1 370, v8.0 370; microsoft/openvmm#5261)
+
+</details>
+
+<details>
+<summary><strong>PR33 - Host and backend fixes (U)</strong> - 18 commits</summary>
+
+- 152 `d65e26dc8` - vmcore: map VM times beyond the host clock to its latest time (v6.1 150, v6.0 157, v5.1 158, v4.0 162, v3.0 171, v2.4 358 and 359)
+- 170 `ed38e04bd` - disk_zerofill: present a fixed geometry over a shorter or absent disk (v6.1 168, v6.0 175, v5.1 176, v4.0 180, v3.0 189, v2.4 331)
+- 172 `6da3754dc` - disk_blob: bound, retry, and inspect HTTP blob requests (v6.1 170, v6.0 177, v5.1 178, v4.0 182, v3.0 191, v2.4 340, 341, and 342)
+- 177 `a7cb9c5c7` - guestmem, virtio: admit only a set of ranges to a device's memory (v6.1 175, v6.0 182, v5.1 183, v4.0 187, v3.0 196, v2.4 345 and 346)
+- 204 `0ff0cdecf` - pal: support long paths in secure file and directory creation (v6.1 202, v6.0 209, v5.1 210, v4.0 214; microsoft/openvmm#4916)
+- 214 `81a8bfcff` - microVM: publish the outcome report below long Windows paths (v6.1 212, v6.0 219, v5.1 220; microsoft/openvmm#4981; its changes to the lines of 117 move into that commit)
+- 270 `58e14ad5a` - consomme: relay ICMP echo replies on Linux hosts (v6.1 289; microsoft/openvmm#5108)
+- 374 `e3bfba8e2` - vm_topology: refuse host VPs per socket outside the builder's range (v9.0 375, v8.1 378, v8.0 378; microsoft/openvmm#5271)
+- 380 `47ffccfce` - pal_async: report why a driver cannot set up its io-uring (v9.0 381, v8.1 384, v8.0 384; microsoft/openvmm#5278)
+- 395 `80116d8bd` - consomme: answer NXDOMAIN for names the Windows resolver rejects (v9.0 398; microsoft/openvmm#5344)
+- 396 `b26b25914` - state_unit: check a new unit's references before registering it (v9.0 399; microsoft/openvmm#5349; its change to a test line of 316 moves into that commit when PR33 lands before PR32)
+- 397 `e31379035` - state_unit: reject dependency cycles when a unit is added (v9.0 400; microsoft/openvmm#5349)
+- 398 `3d85399d3` - vmcore: join the running clock when building a VM time source (v9.0 401; microsoft/openvmm#5350)
+- 401 `ad9eac2ff` - openvmm_core: check a ReadMemory range before allocating its buffer (v9.0 404; microsoft/openvmm#5353)
+- 402 `18986dc61` - vpci: revoke a bus's channel without borrowing the bus (v9.0 405; microsoft/openvmm#5354)
+- 403 `6cf6ad106` - vmm_core: keep a removed VPCI bus open while its channel is revoked (v9.0 406; microsoft/openvmm#5354)
+- 404 `eb69edb1a` - trycopy: pass faults outside recovery regions to the previous handler (v9.0 407; microsoft/openvmm#5355)
+- 405 `a5b7298ef` - trycopy: report faults outside recovery regions on stderr (v9.0 408; microsoft/openvmm#5355)
+
+</details>
+
+<details>
+<summary><strong>Fork-only tail (F)</strong> - 5 commits</summary>
 
 - 122 `2365ebbda` - ci: restrict privileged, self-hosted, and publishing jobs to microsoft/openvmm (v6.1 120, v6.0 127, v4.0 131, v3.0 140, v2.4 139; folds v2.4 383)
 - 123 `0e60da5c0` - ci: run the checkin gates on the feature/microvm branches (v6.1 121, v6.0 128, v4.0 132, v3.0 141, v2.4 308)
 - 124 `b548adee3` - vmservice: keep NVX wire-tag compatibility (v6.1 122, v6.0 129, v4.0 133, v3.0 142, v2.4 140)
+- 180 `ce5703c40` - vmm_tests: Fix kvp test flakiness by updating windows version (v6.1 178, v6.0 185, v5.1 186, v4.0 190, v3.0 199, v2.4 361)
+- 181 `47157a30a` - ci: run the Windows Server 2025 KVP test on Linux KVM (v6.1 179, v6.0 186, v5.1 187, v4.0 191, v3.0 200, v2.4 362)
 
 </details>
