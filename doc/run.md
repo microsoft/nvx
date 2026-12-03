@@ -1310,6 +1310,12 @@ negative logs and `*-upper-snapshot-summary.json` retain the evidence and
 restore p50. The earlier dormant-scratch probe's 53.7 ms is a reference,
 not a performance gate; scratch uppers include a private copy on restore.
 The shell helper's existing machine-ID hash remains in this raw timing.
+The raw upper and rooted-session fixtures use short `nvx-` names in the
+default temporary directory so CI can reclaim an interrupted run. Set
+`TMPDIR` to a short path on a filesystem with enough space when testing large
+RAM files; they need no links or renames across that directory and the distro
+build outputs. Rooted-session diagnostics are copied into the output directory
+before cleanup, and the raw upper logs already live there.
 
 ### Raw snapshot chains
 
@@ -1327,8 +1333,13 @@ python3 scripts/nvx.py test-microvm --backend kvm --cpu-profile host \
 ```
 
 The timeout bounds each VM phase, not the whole matrix. The scenario requires
-an available `strace` for separate scratch-copy diagnostics and `debugfs` for
+an available `strace` with `--kill-on-exit` for separate scratch-copy diagnostics
+and `debugfs` for
 read-only inspection of published ext4 uppers. It starts only one VM at a time.
+The host/backend, tools, 128-MiB size, finite positive timeout and Python's
+Linux pidfd support are checked before any selected scenario starts, including
+an unsharded default run. If a prerequisite is missing, provide it or select
+other scenarios explicitly with `--scenario`.
 If the host's socket path limit is reached, select a shorter output directory
 and a project-local `TMPDIR`.
 
@@ -1360,10 +1371,15 @@ FLOCK waiter on the suppression-lock inode before a bounded 80-ms test hold;
 B's preparation must cover the measured contended interval. Taken-over
 publication failures must release the original detectors before reporting
 usable, without waiting for the deferred worker schedule.
-Detector observations are sampled into the controller's tmpfs
-`io/observation-*` files at their named points, before usable is reported,
-and collected later with the evidence. This keeps concurrent daemon console
-diagnostics from corrupting or replacing a measured observation.
+Detector observations are sampled into tmpfs `io/observation-*` files.
+`rollback-usable` precedes its rollback marker; `before-B` follows A's
+`NVX-CHAIN-USABLE` marker and the barrier wait, while `after-B` follows B's
+usable marker and full restore checks. None extends V8's timed usable point.
+The controller collects those files, suppression state, barrier statuses,
+the real FLOCK waiter and release-file observations into one tmpfs evidence
+block. It then encodes and frames that block before a single `cat`.
+The harness parses only the size-checked collected payload, not interleaved
+live daemon diagnostics or partially written barrier-status console lines.
 
 `snapshot-chain-summary.json`, per-phase `*.log`, `*.command.json` and
 `*.resources.json` retain capture costs, actual ready/ack and usable

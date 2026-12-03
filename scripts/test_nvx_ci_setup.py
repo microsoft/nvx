@@ -870,6 +870,7 @@ class CiConfigurationTests(unittest.TestCase):
             "microvm_tests",
             "sandbox_lifecycle_tests",
             "sandbox_proxy_tests",
+            "snapshot_chain_tests",
         ):
             source = (
                 BuildConstants.REPO_ROOT / "scripts" / "nvx_tools" / f"{module}.py"
@@ -877,7 +878,9 @@ class CiConfigurationTests(unittest.TestCase):
             calls = re.findall(
                 r"(?:TemporaryDirectory|mkdtemp)\((.*?)\)", source, re.DOTALL
             )
-            self.assertTrue(calls, module)
+            # The chain driver keeps explicit evidence roots, not tempfile allocations.
+            if module != "snapshot_chain_tests":
+                self.assertTrue(calls, module)
             for arguments in calls:
                 with self.subTest(module=module, arguments=arguments):
                     self.assertRegex(arguments, r'^\s*prefix=f?"(nvx|openvmm)-')

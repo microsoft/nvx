@@ -432,9 +432,11 @@ The raw `snapshot-chain` scenario exercises this handoff without changing the
 managed host's destination planner; see [Raw snapshot chains](run.md#raw-snapshot-chains).
 Its explicit `nvx-time test suppression-barrier` arms are captured in A,
 and its evidence reads `/run/nvx/time-test-*` plus actual detector observations.
-The raw controller stores those observations in its tmpfs before reporting
-usable and reads them later, rather than treating interleaved console text
-as an atomic measurement.
+The raw controller samples `rollback-usable` before its rollback marker.
+It samples `before-B` after A's usable marker and the barrier wait, and
+`after-B` after B's usable marker and full checks. It stores observations
+and the complete evidence block in tmpfs, then emits a size-checked encoded
+frame with one `cat`; live interleaved console diagnostics are not evidence.
 A release-lock-held test must observe the kernel's blocked FLOCK waiter on the
 suppression-lock inode before releasing the hold. Test barriers are bounded,
 never ordinary boot tokens or a sleep/retry strategy for recapture.

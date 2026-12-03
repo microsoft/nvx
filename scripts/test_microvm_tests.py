@@ -3,6 +3,7 @@
 
 import argparse
 import ast
+import base64
 import errno
 import functools
 import hashlib
@@ -5837,8 +5838,11 @@ class SnapshotChainScenarioTests(unittest.TestCase):
         ) -> str:
             return "set -eu\n"
 
-        with patch.object(
-            snapshot_chain_tests, "load_workload_artifacts", return_value=artifacts
+        with (
+            patch.object(snapshot_chain_tests, "validate_requirements"),
+            patch.object(
+                snapshot_chain_tests, "load_workload_artifacts", return_value=artifacts
+            ),
         ):
             return snapshot_chain_tests.SnapshotChainRun(
                 Path("openvmm"),
@@ -5856,6 +5860,20 @@ class SnapshotChainScenarioTests(unittest.TestCase):
         path.mkdir()
         for name in ("manifest.bin", "state.bin", "memory.bin"):
             (path / name).write_bytes(value + name.encode())
+
+    def evidence_block(self, payload: bytes) -> bytes:
+        return (
+            snapshot_chain_tests.EVIDENCE_BEGIN
+            + b"\n"
+            + snapshot_chain_tests.EVIDENCE_BYTES
+            + str(len(payload)).encode()
+            + b"\n"
+            + snapshot_chain_tests.EVIDENCE_DATA
+            + base64.b64encode(payload)
+            + b"\n"
+            + snapshot_chain_tests.EVIDENCE_END
+            + b"\n"
+        )
 
     def test_generation_tier_and_destination_rendering(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -6419,6 +6437,218 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                     else:
                         copied.assert_not_called()
 
+    def test_traced_failure_before_ready_discovers_owned_tracees_before_launcher_exit(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run = self.make_run(root)
+            native = MagicMock()
+            native.process.pid = 110
+            native.process.returncode = -9
+            native.process.poll.return_value = None
+            launcher = snapshot_chain_tests.OwnedPid(110, 10, Path("strace"))
+            controller = snapshot_chain_tests.OwnedPid(120, 11, Path("openvmm"))
+            worker = snapshot_chain_tests.OwnedPid(130, 12, Path("openvmm"))
+            order: list[str] = []
+
+            def children(_pid: int) -> list[snapshot_chain_tests.OwnedPid]:
+                order.append("discover")
+                return [controller, worker]
+
+            def close(*_args: object) -> None:
+                order.append("launcher-exit")
+
+            def cleanup(owned: Sequence[snapshot_chain_tests.OwnedPid]) -> list[int]:
+                self.assertEqual(list(owned), [controller, worker])
+                order.append("cleanup")
+                return [120, 130]
+
+            native.__exit__.side_effect = close
+            with (
+                patch.object(
+                    snapshot_chain_tests.shutil, "which", return_value="/usr/bin/strace"
+                ),
+                patch.object(
+                    snapshot_chain_tests, "OpenvmmProcess", return_value=native
+                ) as launched,
+                patch.object(
+                    snapshot_chain_tests, "pid_identity", return_value=launcher
+                ),
+                patch.object(
+                    snapshot_chain_tests, "owned_children", side_effect=children
+                ),
+                patch.object(
+                    snapshot_chain_tests, "cleanup_owned_pids", side_effect=cleanup
+                ),
+                self.assertRaisesRegex(RuntimeError, "before ready"),
+            ):
+                with run.launch(["openvmm"], "early", trace_copy=True) as owned:
+                    self.assertEqual(owned.children, [])
+                    raise RuntimeError("phase failed before ready")
+            self.assertIn("--kill-on-exit", launched.call_args.args[0])
+            self.assertEqual(order, ["discover", "launcher-exit", "cleanup"])
+            resource = json.loads(
+                (run.output / "early.resources.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                [row["pid"] for row in resource["owned_children"]], [120, 130]
+            )
+            self.assertEqual(resource["cleanup_killed_pids"], [120, 130])
+
+    def test_completed_launcher_pid_is_not_reused_for_descendant_discovery(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            process = MagicMock()
+            process.process.pid = 110
+            process.process.returncode = 0
+            process.process.poll.return_value = 0
+            owned = snapshot_chain_tests.ChainVm(
+                process, 0.0, Path(temporary) / "resources.json"
+            )
+            with (
+                patch.object(snapshot_chain_tests, "pid_identity") as identity,
+                patch.object(snapshot_chain_tests, "owned_children") as discover,
+                patch.object(
+                    snapshot_chain_tests, "cleanup_owned_pids", return_value=[]
+                ),
+            ):
+                owned.__exit__(None, None, None)
+            identity.assert_not_called()
+            discover.assert_not_called()
+
+    def test_collected_evidence_ignores_live_console_records_and_rejects_bad_frames(
+        self,
+    ):
+        payload = b"NVX-TIME-SUPPRESSION release owner=2:4:running\n"
+        block = self.evidence_block(payload)
+        live = b"NVX-TIME-SUPPRESSION release owner=1:2:running\n"
+        noisy = (
+            live
+            + block.replace(
+                snapshot_chain_tests.EVIDENCE_DATA,
+                live + snapshot_chain_tests.EVIDENCE_DATA,
+            )
+            + live
+        )
+        self.assertEqual(snapshot_chain_tests.collected_evidence(noisy), payload)
+        for invalid in (
+            payload,
+            block + block,
+            block.replace(
+                snapshot_chain_tests.EVIDENCE_BYTES + str(len(payload)).encode(),
+                snapshot_chain_tests.EVIDENCE_BYTES + str(len(payload) + 1).encode(),
+                1,
+            ),
+            block.replace(snapshot_chain_tests.EVIDENCE_END, b"wrong-end"),
+            block.replace(base64.b64encode(payload), b"not*base64"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                snapshot_chain_tests.collected_evidence(invalid)
+
+    def test_rollback_requires_the_measured_non_adoptable_release_owner(self):
+        output = (
+            self.measured_ordering_output()
+            .replace(b"name=after-B", b"name=rollback-usable")
+            .replace(b"generation=2", b"generation=1")
+            .replace(b"owner=2:4:running", b"owner=1:4:running")
+        )
+        with self.assertRaisesRegex(RuntimeError, "rollback release owner"):
+            snapshot_chain_tests.ordering_evidence(
+                self.evidence_block(output), "queued", rollback=True
+            )
+        accepted = snapshot_chain_tests.ordering_evidence(
+            self.evidence_block(
+                output.replace(b"owner=1:4:running", b"owner=1:4:rollback")
+            ),
+            "queued",
+            rollback=True,
+        )
+        self.assertEqual(accepted["detector_release"]["owner"], "1:4:rollback")
+
+    def test_chain_platform_gate_names_the_host_and_backend(self):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        for platform, backend in (("win32", "kvm"), ("linux", "whp"), ("linux", "kvm")):
+            with (
+                self.subTest(platform=platform, backend=backend),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                args = nvx.parse_args(
+                    [
+                        "test-microvm",
+                        "--backend",
+                        backend,
+                        "--scenario",
+                        "snapshot-chain",
+                        "--output-dir",
+                        temporary,
+                    ]
+                )
+                with (
+                    patch.object(microvm_tests.sys, "platform", platform),
+                    patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                    patch.object(microvm_tests, "require_file", side_effect=require),
+                    patch.object(microvm_tests, "validate_snapshot_chain_requirements"),
+                    patch.object(
+                        microvm_tests, "workload_artifact_paths", return_value=[]
+                    ),
+                    patch.object(microvm_tests, "_run_scenarios") as run,
+                    patch.object(
+                        microvm_durations, "process_age_seconds", return_value=0.0
+                    ),
+                ):
+                    if platform == "linux" and backend == "kvm":
+                        self.assertEqual(microvm_tests.run(args), 0)
+                        run.assert_called_once()
+                    else:
+                        with self.assertRaisesRegex(
+                            common.ScriptError, f"host={platform}, backend={backend}"
+                        ):
+                            microvm_tests.run(args)
+                        run.assert_not_called()
+
+    def test_requirements_fail_before_any_default_scenario_runs(self):
+        for memory, missing, message in (
+            (256, None, "--memory-mib 128"),
+            (128, "strace", "strace"),
+            (128, "debugfs", "debugfs"),
+        ):
+            with (
+                self.subTest(memory=memory, missing=missing),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                args = nvx.parse_args(
+                    [
+                        "test-microvm",
+                        "--backend",
+                        "kvm",
+                        "--memory-mib",
+                        str(memory),
+                        "--output-dir",
+                        temporary,
+                    ]
+                )
+
+                def tool(name: str, absent: str | None = missing) -> str | None:
+                    return None if name == absent else name
+
+                def require(path: Path, _description: str) -> Path:
+                    return path
+
+                with (
+                    patch.object(microvm_tests.sys, "platform", "linux"),
+                    patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                    patch.object(microvm_tests, "require_file", side_effect=require),
+                    patch.object(
+                        snapshot_chain_tests.shutil, "which", side_effect=tool
+                    ),
+                    patch.object(microvm_tests, "_run_scenarios") as run,
+                    self.assertRaisesRegex(common.ScriptError, message),
+                ):
+                    microvm_tests.run(args)
+                run.assert_not_called()
+
     def test_phase_failure_survives_exact_worker_cleanup_failure(self):
         with tempfile.TemporaryDirectory() as temporary:
             process = MagicMock()
@@ -6461,7 +6691,7 @@ class SnapshotChainScenarioTests(unittest.TestCase):
             )
         return output.encode()
 
-    def test_observation_files_preserve_pre_usable_values_despite_async_console_output(
+    def test_observation_files_preserve_their_sampling_point_despite_async_console_output(
         self,
     ):
         shell = _posix_shell()
@@ -6499,13 +6729,14 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                 (root / "io" / "observation-before-B").read_text(encoding="ascii"),
                 "name=before-B reading=before\n",
             )
-            self.assertIn("name=before-B reading=before\n", result.stdout)
-            self.assertNotIn("name=before-B reading=after", result.stdout)
+            collected = snapshot_chain_tests.collected_evidence(result.stdout.encode())
+            self.assertIn(b"name=before-B reading=before\n", collected)
+            self.assertNotIn(b"name=before-B reading=after", collected)
 
     def test_ordering_uses_measured_release_actors_and_real_lock_contention(self):
         queued = self.measured_ordering_output()
         evidence = snapshot_chain_tests.ordering_evidence(
-            queued, "queued", rollback=False
+            self.evidence_block(queued), "queued", rollback=False
         )
         self.assertEqual(evidence["preparation"]["elapsed_us"], "500")
         for invalid, message in (
@@ -6535,11 +6766,11 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, message),
             ):
                 snapshot_chain_tests.ordering_evidence(
-                    invalid, "queued", rollback=False
+                    self.evidence_block(invalid), "queued", rollback=False
                 )
         releasing = self.measured_ordering_output(releasing=True)
         measured = snapshot_chain_tests.ordering_evidence(
-            releasing, "release-lock-held", rollback=False
+            self.evidence_block(releasing), "release-lock-held", rollback=False
         )
         self.assertEqual(measured["contended_hold_us"], 80000)
         for invalid, message in (
@@ -6561,7 +6792,7 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, message),
             ):
                 snapshot_chain_tests.ordering_evidence(
-                    invalid, "release-lock-held", rollback=False
+                    self.evidence_block(invalid), "release-lock-held", rollback=False
                 )
 
     def test_registration_and_shared_fixture_rendering(self):
@@ -20739,6 +20970,10 @@ nvx_time() {
             stack.enter_context(
                 patch.object(microvm_tests, "validate_openvmm_test_backend")
             )
+            stack.enter_context(patch.object(microvm_tests.sys, "platform", "linux"))
+            stack.enter_context(
+                patch.object(microvm_tests, "validate_snapshot_chain_requirements")
+            )
             stack.enter_context(
                 patch.object(microvm_tests, "require_file", side_effect=require)
             )
@@ -20781,6 +21016,9 @@ nvx_time() {
                 patch.object(microvm_tests, "validate_openvmm_test_backend")
             )
             stack.enter_context(patch.object(microvm_tests.sys, "platform", "linux"))
+            stack.enter_context(
+                patch.object(microvm_tests, "validate_snapshot_chain_requirements")
+            )
             stack.enter_context(
                 patch.object(microvm_tests, "require_file", side_effect=require)
             )
@@ -22273,6 +22511,9 @@ class MicrovmShardTests(unittest.TestCase):
                     )
                 )
             stack.enter_context(redirect_stdout(io.StringIO()))
+            stack.enter_context(
+                patch.object(microvm_tests, "validate_snapshot_chain_requirements")
+            )
             self.assertEqual(microvm_tests.run(args), 0)
             self.assertTrue(any(runner.called for runner in runners))
         records = _read_report(output / microvm_durations.REPORT_NAME)
@@ -22325,7 +22566,10 @@ class MicrovmShardTests(unittest.TestCase):
         # CI runs the public sandbox scenarios beside the Ubuntu artifacts that
         # they read, in its guest and sandbox jobs, and the rest of a default
         # run in the shards of the default suite.
-        with tempfile.TemporaryDirectory() as temporary:
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(microvm_tests.sys, "platform", "linux"),
+        ):
             selected = self._run_shard(Path(temporary), "--backend", "kvm")
         self.assertEqual(selected, list(microvm_tests.MICROVM_TEST_SCENARIOS))
         self.assertEqual(

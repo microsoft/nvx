@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import math
 import os
 import random
 import re
@@ -27,7 +29,7 @@ from .benchmark import (
     snapshot_restore_command,
     workload_boot_command,
 )
-from .common import require_file, sha256_file
+from .common import ScriptError, require_file, sha256_file
 from .managed_exec_tests import load_workload_artifacts
 from .openvmm_process import OpenvmmProcess, OpenvmmProcessResult
 
@@ -42,6 +44,39 @@ READY_PREFIX = b"NVX-TIME-SUPPRESSION ready "
 BOOT_MARKER = b"NVX-GUEST-BOOT-OK:"
 COLD_READY = b"NVX-CHAIN-COLD-READY"
 EVIDENCE_END = b"NVX-CHAIN-EVIDENCE-END"
+EVIDENCE_BEGIN = b"NVX-CHAIN-EVIDENCE-BEGIN"
+EVIDENCE_BYTES = b"NVX-CHAIN-EVIDENCE-BYTES "
+EVIDENCE_DATA = b"NVX-CHAIN-EVIDENCE-DATA "
+
+
+def support_error(backend: str) -> str | None:
+    if backend != "kvm" or not sys.platform.startswith("linux"):
+        return (
+            "snapshot-chain requires a Linux host with the kvm backend "
+            f"(host={sys.platform}, backend={backend})"
+        )
+    return None
+
+
+def validate_requirements(backend: str, *, memory_mib: int, timeout: float) -> None:
+    reason = support_error(backend)
+    if reason is not None:
+        raise ScriptError(reason)
+    if memory_mib != 128:
+        raise ScriptError("snapshot-chain requires --memory-mib 128")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ScriptError("snapshot-chain requires a finite positive --timeout")
+    missing = [name for name in ("strace", "debugfs") if shutil.which(name) is None]
+    if missing:
+        raise ScriptError(
+            "snapshot-chain requires tools on PATH: "
+            + ", ".join(missing)
+            + "; provide them or select other scenarios with --scenario"
+        )
+    if not callable(getattr(os, "pidfd_open", None)) or not callable(
+        getattr(signal, "pidfd_send_signal", None)
+    ):
+        raise ScriptError("snapshot-chain requires Python with Linux pidfd support")
 
 
 @dataclass(frozen=True)
@@ -181,6 +216,48 @@ def field_records(output: bytes, prefix: bytes) -> list[dict[str, str]]:
             fields[name] = value
         records.append(fields)
     return records
+
+
+def collected_evidence(output: bytes) -> bytes:
+    body: list[bytes] | None = None
+    expected: int | None = None
+    payload: bytes | None = None
+    for line in lines(output):
+        if line == EVIDENCE_BEGIN:
+            if body is not None or payload is not None:
+                raise RuntimeError("the guest reported duplicate evidence blocks")
+            body = []
+        elif line == EVIDENCE_END:
+            if body is None or expected is None:
+                raise RuntimeError("the guest reported an incomplete evidence block")
+            try:
+                payload = base64.b64decode(b"".join(body), validate=True)
+            except ValueError as error:
+                raise RuntimeError(
+                    "the collected evidence encoding is corrupt"
+                ) from error
+            if len(payload) != expected:
+                raise RuntimeError("the collected evidence length does not match")
+            body = None
+        elif body is not None:
+            if line.startswith(EVIDENCE_BYTES):
+                if expected is not None:
+                    raise RuntimeError("the evidence block repeats its length")
+                try:
+                    expected = int(line[len(EVIDENCE_BYTES) :])
+                except ValueError as error:
+                    raise RuntimeError(
+                        "the evidence block has an invalid length"
+                    ) from error
+                if not 0 < expected <= 1 << 20:
+                    raise RuntimeError("the evidence block exceeds its size bound")
+            elif line.startswith(EVIDENCE_DATA):
+                body.append(line[len(EVIDENCE_DATA) :])
+    if payload is None or body is not None:
+        raise RuntimeError(
+            "the guest did not report a complete collected evidence block"
+        )
+    return payload
 
 
 def state_record(
@@ -382,6 +459,19 @@ class ChainVm:
         traceback: TracebackType | None,
     ) -> None:
         primary = error
+        discovery_error: BaseException | None = None
+        try:
+            if self.vm.process.poll() is None:
+                self.launcher_identity = (
+                    pid_identity(self.vm.process.pid) or self.launcher_identity
+                )
+                self.children = list(
+                    dict.fromkeys(
+                        [*self.children, *owned_children(self.vm.process.pid)]
+                    )
+                )
+        except BaseException as failure:
+            discovery_error = failure
         try:
             self.vm.__exit__(kind, error, traceback)
         except BaseException as close_error:
@@ -412,6 +502,9 @@ class ChainVm:
                             ],
                             "cleanup_killed_pids": killed,
                             "surviving_owned_children": [],
+                            "discovery_error": str(discovery_error)
+                            if discovery_error is not None
+                            else None,
                         },
                         indent=2,
                     )
@@ -422,6 +515,11 @@ class ChainVm:
                 if primary is None:
                     raise
                 raise append_cleanup_failures(primary, [cleanup_error]) from primary
+        if discovery_error is not None:
+            if primary is not None:
+                primary = append_cleanup_failures(primary, [discovery_error])
+            else:
+                raise discovery_error
         if primary is not None and primary is not error:
             raise primary
 
@@ -440,8 +538,7 @@ class SnapshotChainRun:
         cpu_profile: str | None,
         script_factory: ScriptFactory,
     ) -> None:
-        if memory_mib != 128:
-            raise ValueError("snapshot-chain's comparable restores require 128 MiB")
+        validate_requirements(backend, memory_mib=memory_mib, timeout=timeout)
         self.executable = executable
         self.kernel = kernel
         self.initrd = initrd
@@ -485,6 +582,7 @@ class SnapshotChainRun:
                 )
             command = [
                 tracer,
+                "--kill-on-exit",
                 "-f",
                 "-qq",
                 "-ttt",
@@ -1170,7 +1268,7 @@ class SnapshotChainRun:
                     vm.send_line("evidence")
                     vm.wait_for_line(EVIDENCE_END, self.timeout)
                     observations = field_records(
-                        vm.output, b"NVX-TIME-SUPPRESSION-OBS "
+                        collected_evidence(vm.output), b"NVX-TIME-SUPPRESSION-OBS "
                     )
                     usable = [
                         value
@@ -1369,6 +1467,7 @@ class SnapshotChainRun:
 
 
 def ordering_evidence(output: bytes, point: str, *, rollback: bool) -> dict[str, Any]:
+    output = collected_evidence(output)
     observations = {
         value["name"]: value
         for value in field_records(output, b"NVX-TIME-SUPPRESSION-OBS ")
@@ -1458,6 +1557,10 @@ def ordering_evidence(output: bytes, point: str, *, rollback: bool) -> dict[str,
         or not release["owner"].startswith(final["generation"] + ":")
     ):
         raise RuntimeError("detector release occurred after the usable observation")
+    if rollback and ":rollback" not in release["owner"]:
+        raise RuntimeError(
+            "rollback evidence needs its non-adoptable rollback release owner"
+        )
     row: dict[str, Any] = {
         "preparation_source": "/run/nvx/time-test-preparation",
         "preparation": preparation,

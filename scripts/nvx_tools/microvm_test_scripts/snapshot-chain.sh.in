@@ -84,18 +84,41 @@ observe() {
     /sbin/nvx-time test suppression-observe "$1" >"$state/io/observation-$1"
 }
 
+remember_release() {
+    if [ "$barrier" != none ] && [ -f /run/nvx/time-test-release ]; then
+        cat /run/nvx/time-test-release >"$state/io/release-$1"
+    fi
+}
+
 evidence() {
-    for name in original before-B rollback-usable after-B; do
-        file=$state/io/observation-$name
-        if [ -f "$file" ]; then
-            cat "$file"
+    {
+        for name in original before-B rollback-usable after-B; do
+            file=$state/io/observation-$name
+            if [ -f "$file" ]; then
+                cat "$file"
+            fi
+        done
+        /sbin/nvx-time test suppression-state
+        for point in queued worker-entered release-lock-held; do
+            /sbin/nvx-time test suppression-barrier status "$point"
+        done
+        if [ -f "$state/io/flock-waiter" ]; then
+            cat "$state/io/flock-waiter"
         fi
-    done
-    /sbin/nvx-time test suppression-state
-    for point in queued worker-entered release-lock-held; do
-        /sbin/nvx-time test suppression-barrier status "$point"
-    done
-    echo NVX-CHAIN-EVIDENCE-END
+        for file in "$state"/io/release-*; do
+            if [ -f "$file" ]; then
+                printf 'NVX-TIME-SUPPRESSION release source=%s ' "${file##*/}"
+                cat "$file"
+            fi
+        done
+    } >"$state/io/evidence"
+    {
+        echo NVX-CHAIN-EVIDENCE-BEGIN
+        printf 'NVX-CHAIN-EVIDENCE-BYTES %s\n' "$(wc -c <"$state/io/evidence")"
+        base64 "$state/io/evidence" | sed 's/^/NVX-CHAIN-EVIDENCE-DATA /'
+        echo NVX-CHAIN-EVIDENCE-END
+    } >"$state/io/evidence-framed"
+    cat "$state/io/evidence-framed"
 }
 
 write_payload() {
@@ -174,14 +197,17 @@ capture() {
     cat "$state/capture.log"
     if [ "$(/sbin/nvx-time generation-id)" = "$generation" ]; then
         observe rollback-usable
+        remember_release rollback-usable
         echo "NVX-CHAIN-ROLLBACK hop=$hop"
         return
     fi
     hop=$((hop + 1))
+    remember_release "return-$hop"
     echo "NVX-CHAIN-USABLE hop=$hop"
     if [ "$barrier" != none ] && [ "$hop" -eq 1 ]; then
-        /sbin/nvx-time test suppression-barrier wait "$barrier"
+        /sbin/nvx-time test suppression-barrier wait "$barrier" >"$state/io/barrier-wait"
         observe before-B
+        remember_release before-B
         if [ "$barrier" = release-lock-held ]; then
             before_contended=$(/sbin/nvx-time generation-id)
             if [ "$selected_tier" = untiered ]; then
@@ -190,7 +216,7 @@ capture() {
                 /sbin/nvx-snapshot --tier "$selected_tier" >"$state/capture.log" 2>&1 &
             fi
             child=$!
-            /sbin/nvx-time test suppression-waiter 10000
+            /sbin/nvx-time test suppression-waiter 10000 >"$state/io/flock-waiter"
             echo NVX-CHAIN-FLOCK-BLOCKED
             IFS= read -r action
             [ "$action" = release ] || fail release-command
@@ -199,9 +225,11 @@ capture() {
             cat "$state/capture.log"
             if [ "$(/sbin/nvx-time generation-id)" = "$before_contended" ]; then
                 observe rollback-usable
+                remember_release rollback-usable
                 echo "NVX-CHAIN-ROLLBACK hop=$hop"
             else
                 hop=$((hop + 1))
+                remember_release "return-$hop"
                 echo "NVX-CHAIN-USABLE hop=$hop"
             fi
         else
@@ -210,6 +238,7 @@ capture() {
         if [ "$hop" -eq 2 ]; then
             /sbin/nvx-time status
             observe after-B
+            remember_release after-B
         fi
         evidence
     fi

@@ -115,6 +115,10 @@ from .sandbox_ram_upper_tests import (
 )
 from .shard_plans import parse_shard
 from .snapshot_chain_tests import run_snapshot_chain as _run_snapshot_chain
+from .snapshot_chain_tests import support_error as snapshot_chain_support_error
+from .snapshot_chain_tests import (
+    validate_requirements as validate_snapshot_chain_requirements,
+)
 from .time_abi import (
     ABI_VERSION,
     CHECK_CPU_BUDGET_US,
@@ -1802,9 +1806,7 @@ def run_workload_rooted_snapshot(
     artifacts = load_workload_artifacts()
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    build = BuildConstants.REPO_ROOT / "build"
-    build.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="wr-", dir=build) as temporary:
+    with tempfile.TemporaryDirectory(prefix="nvx-wr-") as temporary:
         root = Path(temporary).resolve()
         vm_dir = root / "vm"
         inputs = {
@@ -13200,7 +13202,7 @@ def run_workload_upper_snapshot(
     )
     samples: list[float] = []
     identities: set[str] = set()
-    with tempfile.TemporaryDirectory(prefix=f"{name}-", dir=output_dir) as temporary:
+    with tempfile.TemporaryDirectory(prefix=f"nvx-{name}-") as temporary:
         root = Path(temporary).resolve()
         snapshot = root / "snapshot"
         cmdline = "quiet loglevel=0"
@@ -13446,7 +13448,8 @@ def run(args: argparse.Namespace) -> int:
     output_dir: Path = args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     unsupported_scenarios: set[str] = set()
-    if args.backend != "kvm" or not sys.platform.startswith("linux"):
+    chain_support_error = snapshot_chain_support_error(args.backend)
+    if chain_support_error is not None:
         unsupported_scenarios.add("snapshot-chain")
     if descriptor.name == "ubuntu":
         unsupported_scenarios.update(UBUNTU_UNSUPPORTED_SCENARIOS)
@@ -13467,6 +13470,8 @@ def run(args: argparse.Namespace) -> int:
         scenarios = tuple(dict.fromkeys(args.scenario))
         unsupported = set(scenarios) & unsupported_scenarios
         if unsupported:
+            if "snapshot-chain" in unsupported and chain_support_error is not None:
+                raise ScriptError(chain_support_error)
             guest_label = (
                 "Ubuntu" if descriptor.name == "ubuntu" else descriptor.distribution
             )
@@ -13474,6 +13479,10 @@ def run(args: argparse.Namespace) -> int:
                 f"{guest_label} guest does not support correctness scenario(s): "
                 + ", ".join(sorted(unsupported))
             )
+    if "snapshot-chain" in scenarios:
+        validate_snapshot_chain_requirements(
+            args.backend, memory_mib=args.memory_mib, timeout=args.timeout
+        )
     # A default run runs the public sandbox scenarios too, so their Ubuntu
     # artifacts must be there before any scenario runs.
     public = [
