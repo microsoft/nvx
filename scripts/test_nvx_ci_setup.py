@@ -344,7 +344,7 @@ class CiConfigurationTests(unittest.TestCase):
 
     def test_backend_workflow_runner_roles_are_exclusive(self):
         workflows = BuildConstants.REPO_ROOT / ".github" / "workflows"
-        platform_jobs = {"platform-kvm", "platform-mshv", "platform-whp"}
+        platform_jobs = set(ci.REQUIRED_CI_PLATFORM_JOBS)
         observed_platform_jobs: set[str] = set()
         observed_general_jobs: set[str] = set()
 

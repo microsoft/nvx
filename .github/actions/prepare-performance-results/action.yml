@@ -22,6 +22,24 @@ runs:
         path: data/runs/windows-whp-virtual-machine
         name: benchmark-windows-whp-virtual-machine-${{ github.run_id }}
 
+    - name: Download Linux / KVM / virtual machine / AMD benchmark results
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        path: data/runs/linux-kvm-virtual-machine-amd
+        name: benchmark-linux-kvm-virtual-machine-amd-${{ github.run_id }}
+
+    - name: Download Linux / MSHV / virtual machine / AMD benchmark results
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        path: data/runs/linux-mshv-virtual-machine-amd
+        name: benchmark-linux-mshv-virtual-machine-amd-${{ github.run_id }}
+
+    - name: Download Windows / WHP / virtual machine / AMD benchmark results
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        path: data/runs/windows-whp-virtual-machine-amd
+        name: benchmark-windows-whp-virtual-machine-amd-${{ github.run_id }}
+
     - name: Collect p50 results
       shell: bash
       run: |
@@ -29,7 +47,10 @@ runs:
         for platform in \
           linux-kvm-virtual-machine \
           linux-mshv-virtual-machine \
-          windows-whp-virtual-machine; do
+          windows-whp-virtual-machine \
+          linux-kvm-virtual-machine-amd \
+          linux-mshv-virtual-machine-amd \
+          windows-whp-virtual-machine-amd; do
           run_dir="data/runs/${platform}/microvm-v3/1vcpu"
           python3 scripts/nvx.py performance collect \
             --platform "${platform}" \

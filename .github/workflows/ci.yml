@@ -1274,18 +1274,18 @@ jobs:
 
   # The platform jobs measure the performance series that the regression gate
   # and the history compare. Each runs on the one runner of its backend's pool
-  # that carries `benchmark` instead of `general`, so that no other job can
-  # delay it and every workflow run measures its series on the same VM: the
-  # pools mix CPU generations and VMs whose results differ by more than the
-  # run-to-run noise (#383, #415). Each also requires `intel`, the vendor of
-  # the CPUs that its series measures, since `runs-on` cannot exclude a label:
-  # an AMD runner that takes the `benchmark` role must never measure an Intel
-  # series (doc/benchmarks.md#ci-collection). A pull request or merge group
-  # runs them only when one of their inputs changed, but a dev push, which
-  # records the history, runs them for every change but documentation. They
-  # wait only for the kernel and the Alpine initramfs, which they boot, and
-  # their OpenVMM producer: the package jobs package the release
-  # (doc/ci.md#job-graph-and-runner-capacity).
+  # and CPU vendor that carries `benchmark` instead of `general`, so that no
+  # other job can delay it and every workflow run measures its series on the
+  # same VM: the pools mix CPU generations and VMs whose results differ by more
+  # than the run-to-run noise (#383, #415). Each also requires the vendor of
+  # the CPUs that its series measures, `intel`, or `amd` for an `-amd` series,
+  # since `runs-on` cannot exclude a label: one vendor's benchmark runner must
+  # never measure the other's series (doc/benchmarks.md#ci-collection). A pull
+  # request or merge group runs them only when one of their inputs changed, but
+  # a dev push, which records the history, runs them for every change but
+  # documentation. They wait only for the kernel and the Alpine initramfs,
+  # which they boot, and their OpenVMM producer: the package jobs package the
+  # release (doc/ci.md#job-graph-and-runner-capacity).
   platform-kvm:
     name: Platform / Linux / KVM / Virtual machine
     needs: [artifacts, build-openvmm-linux-gnu, openvmm-changes]
@@ -1394,9 +1394,117 @@ jobs:
     secrets:
       OPENVMM_DEPLOY_KEY: ${{ secrets.OPENVMM_DEPLOY_KEY }}
 
-  # Each package job packages a platform's release, which takes no hypervisor,
-  # on a GitHub-hosted runner of the platform's OS, beside the platform job
-  # that measures it, so that no benchmark runner waits for the Ubuntu and
+  platform-kvm-amd:
+    name: Platform / Linux / KVM / Virtual machine / AMD
+    needs: [artifacts, build-openvmm-linux-gnu, openvmm-changes]
+    if: >-
+      ${{
+        always() &&
+        !cancelled() &&
+        (
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.draft == false
+        ) &&
+        (
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        ) &&
+        needs.artifacts.result == 'success' &&
+        needs.build-openvmm-linux-gnu.result == 'success' &&
+        (
+          needs.openvmm-changes.result != 'success' ||
+          needs.openvmm-changes.outputs.run-benchmarks == 'true'
+        )
+      }}
+    uses: ./.github/workflows/run-platform.yml
+    with:
+      display-name: Linux / KVM / Virtual machine / AMD
+      runner: '["self-hosted", "linux", "kvm", "virtual-machine", "benchmark", "amd"]'
+      backend: kvm
+      benchmark-platform: linux-kvm-virtual-machine-amd
+      openvmm-artifact: openvmm-linux-gnu
+      teardown-mode: guest-exit
+      benchmark-cpus: 0-7
+      host-cpu-reserve: 0
+      marker-timeout: 40
+    secrets:
+      OPENVMM_DEPLOY_KEY: ${{ secrets.OPENVMM_DEPLOY_KEY }}
+
+  platform-mshv-amd:
+    name: Platform / Linux / MSHV / Virtual machine / AMD
+    needs: [artifacts, build-openvmm-linux-musl, openvmm-changes]
+    if: >-
+      ${{
+        always() &&
+        !cancelled() &&
+        (
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.draft == false
+        ) &&
+        (
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        ) &&
+        needs.artifacts.result == 'success' &&
+        needs.build-openvmm-linux-musl.result == 'success' &&
+        (
+          needs.openvmm-changes.result != 'success' ||
+          needs.openvmm-changes.outputs.run-benchmarks == 'true'
+        )
+      }}
+    uses: ./.github/workflows/run-platform.yml
+    with:
+      display-name: Linux / MSHV / Virtual machine / AMD
+      runner: '["self-hosted", "linux", "mshv", "virtual-machine", "benchmark", "amd"]'
+      backend: mshv
+      benchmark-platform: linux-mshv-virtual-machine-amd
+      openvmm-artifact: openvmm-linux-musl
+      teardown-mode: guest-exit
+      benchmark-cpus: 0-7
+      host-cpu-reserve: 0
+      marker-timeout: 40
+    secrets:
+      OPENVMM_DEPLOY_KEY: ${{ secrets.OPENVMM_DEPLOY_KEY }}
+
+  platform-whp-amd:
+    name: Platform / Windows / WHP / Virtual machine / AMD
+    needs: [artifacts, build-openvmm-windows-msvc, openvmm-changes]
+    if: >-
+      ${{
+        always() &&
+        !cancelled() &&
+        (
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.draft == false
+        ) &&
+        (
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        ) &&
+        needs.artifacts.result == 'success' &&
+        needs.build-openvmm-windows-msvc.result == 'success' &&
+        (
+          needs.openvmm-changes.result != 'success' ||
+          needs.openvmm-changes.outputs.run-benchmarks == 'true'
+        )
+      }}
+    uses: ./.github/workflows/run-platform.yml
+    with:
+      display-name: Windows / WHP / Virtual machine / AMD
+      runner: '["self-hosted", "windows", "whp", "virtual-machine", "benchmark", "amd"]'
+      backend: whp
+      benchmark-platform: windows-whp-virtual-machine-amd
+      openvmm-artifact: openvmm-windows-msvc
+      teardown-mode: guest-exit
+      benchmark-cpus: 0-7
+      host-cpu-reserve: 0
+      marker-timeout: 40
+    secrets:
+      OPENVMM_DEPLOY_KEY: ${{ secrets.OPENVMM_DEPLOY_KEY }}
+
+  # Each package job packages a backend's release, which takes no hypervisor,
+  # on a GitHub-hosted runner of the backend's OS, beside the platform jobs
+  # that measure it, so that no benchmark runner waits for the Ubuntu and
   # Azure Linux images, which only the package ships, or for nvx. Like the
   # platform jobs, a pull request or merge group runs them only when one of
   # their inputs changed, but a dev push, which publishes the development
@@ -1528,6 +1636,9 @@ jobs:
       - platform-kvm
       - platform-mshv
       - platform-whp
+      - platform-kvm-amd
+      - platform-mshv-amd
+      - platform-whp-amd
       - package-kvm
       - package-mshv
       - package-whp
@@ -1593,6 +1704,9 @@ jobs:
         needs.platform-kvm.result == 'success' &&
         needs.platform-mshv.result == 'success' &&
         needs.platform-whp.result == 'success' &&
+        needs.platform-kvm-amd.result == 'success' &&
+        needs.platform-mshv-amd.result == 'success' &&
+        needs.platform-whp-amd.result == 'success' &&
         needs.package-kvm.result == 'success' &&
         needs.package-mshv.result == 'success' &&
         needs.package-whp.result == 'success'
@@ -1613,7 +1727,13 @@ jobs:
 
   performance-gate:
     name: Performance regression gate
-    needs: [platform-kvm, platform-mshv, platform-whp]
+    needs:
+      - platform-kvm
+      - platform-mshv
+      - platform-whp
+      - platform-kvm-amd
+      - platform-mshv-amd
+      - platform-whp-amd
     if: >-
       ${{
         (
@@ -1627,7 +1747,10 @@ jobs:
         !cancelled() &&
         needs.platform-kvm.result == 'success' &&
         needs.platform-mshv.result == 'success' &&
-        needs.platform-whp.result == 'success'
+        needs.platform-whp.result == 'success' &&
+        needs.platform-kvm-amd.result == 'success' &&
+        needs.platform-mshv-amd.result == 'success' &&
+        needs.platform-whp-amd.result == 'success'
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1676,6 +1799,9 @@ jobs:
       - platform-kvm
       - platform-mshv
       - platform-whp
+      - platform-kvm-amd
+      - platform-mshv-amd
+      - platform-whp-amd
       - package-kvm
       - package-mshv
       - package-whp
@@ -1730,6 +1856,9 @@ jobs:
           PLATFORM_KVM_RESULT: ${{ needs.platform-kvm.result }}
           PLATFORM_MSHV_RESULT: ${{ needs.platform-mshv.result }}
           PLATFORM_WHP_RESULT: ${{ needs.platform-whp.result }}
+          PLATFORM_KVM_AMD_RESULT: ${{ needs.platform-kvm-amd.result }}
+          PLATFORM_MSHV_AMD_RESULT: ${{ needs.platform-mshv-amd.result }}
+          PLATFORM_WHP_AMD_RESULT: ${{ needs.platform-whp-amd.result }}
           PACKAGE_KVM_RESULT: ${{ needs.package-kvm.result }}
           PACKAGE_MSHV_RESULT: ${{ needs.package-mshv.result }}
           PACKAGE_WHP_RESULT: ${{ needs.package-whp.result }}
@@ -1770,6 +1899,9 @@ jobs:
       - platform-kvm
       - platform-mshv
       - platform-whp
+      - platform-kvm-amd
+      - platform-mshv-amd
+      - platform-whp-amd
       - package-kvm
       - package-mshv
       - package-whp
@@ -1833,6 +1965,9 @@ jobs:
         needs.platform-kvm.result == 'success' &&
         needs.platform-mshv.result == 'success' &&
         needs.platform-whp.result == 'success' &&
+        needs.platform-kvm-amd.result == 'success' &&
+        needs.platform-mshv-amd.result == 'success' &&
+        needs.platform-whp-amd.result == 'success' &&
         needs.package-kvm.result == 'success' &&
         needs.package-mshv.result == 'success' &&
         needs.package-whp.result == 'success'

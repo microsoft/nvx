@@ -618,6 +618,21 @@ class CiConfigurationTests(unittest.TestCase):
                 "openvmm-windows-msvc",
                 "run-platform.yml",
             ),
+            "platform-kvm-amd": (
+                "build-openvmm-linux-gnu",
+                "openvmm-linux-gnu",
+                "run-platform.yml",
+            ),
+            "platform-mshv-amd": (
+                "build-openvmm-linux-musl",
+                "openvmm-linux-musl",
+                "run-platform.yml",
+            ),
+            "platform-whp-amd": (
+                "build-openvmm-windows-msvc",
+                "openvmm-windows-msvc",
+                "run-platform.yml",
+            ),
             "package-kvm": (
                 "build-openvmm-linux-gnu",
                 "openvmm-linux-gnu",
@@ -770,7 +785,7 @@ class CiConfigurationTests(unittest.TestCase):
             self.assertIn(f"needs.{job_name}.result", release_job)
             self.assertIn(f"      - {job_name}", performance_record_job)
             self.assertIn(f"needs.{job_name}.result", performance_record_job)
-        for job_name in ("platform-kvm", "platform-mshv", "platform-whp"):
+        for job_name in ci.REQUIRED_CI_PLATFORM_JOBS:
             self.assertIn(job_name, performance_gate_job)
             self.assertIn(f"needs.{job_name}.result", performance_gate_job)
 

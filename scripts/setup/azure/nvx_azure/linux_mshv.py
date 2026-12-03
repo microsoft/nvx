@@ -26,11 +26,12 @@ from .common import BootstrapError, Log
 
 # The MSHV host stack that CI measures, by package name: the hypervisor and
 # its loader, the root partition's kernel, and the EFI loader that starts the
-# hypervisor. The expected Linux/MSHV benchmark host,
-# data/linux-mshv-virtual-machine-host.json, requires this hypervisor build
-# and kernel series, so move a pin only in the pull request that accepts the
-# new host and resets the series (doc/benchmarks.md, "Expected benchmark
-# hosts"). Unpinned, every reimage installed the newest releases (#980).
+# hypervisor. The expected Linux/MSHV benchmark hosts,
+# data/linux-mshv-virtual-machine-host.json and its AMD series' counterpart,
+# require this hypervisor build and kernel series, so move a pin only in the
+# pull request that accepts the new hosts and resets the series
+# (doc/benchmarks.md, "Expected benchmark hosts"). Unpinned, every reimage
+# installed the newest releases (#980).
 MSHV_PINS = {
     "mshv": "26100.9444.2609032029.1-1.azl3",
     "mshv-bootloader-lx": "26100.9444.2609032029.1-1.azl3",

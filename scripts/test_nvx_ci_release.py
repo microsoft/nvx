@@ -228,20 +228,20 @@ class CiConfigurationTests(unittest.TestCase):
 
     def test_ci_packages_each_platform_beside_its_benchmarks(self):
         # Packaging takes no hypervisor, so a GitHub-hosted job of the
-        # platform's OS packages each platform's release from the OpenVMM
-        # build that its platform job measures, beside that job. The platform
-        # job waits only for the kernel and the Alpine initramfs, which it
-        # boots, and its OpenVMM producer, and not for the Ubuntu and Azure
-        # Linux images or the nvx that only the package ships, so that its
-        # benchmark runner starts as soon as it can (#982).
+        # backend's OS packages each backend's release from the OpenVMM build
+        # that its platform jobs, one per CPU vendor, measure, beside them.
+        # The platform jobs wait only for the kernel and the Alpine initramfs,
+        # which they boot, and their OpenVMM producer, and not for the Ubuntu
+        # and Azure Linux images or the nvx that only the package ships, so
+        # that their benchmark runners start as soon as they can (#982).
         github = BuildConstants.REPO_ROOT / ".github"
         workflow = (github / "workflows" / "ci.yml").read_text(encoding="utf-8")
         jobs = yaml.safe_load(workflow)["jobs"]
         packaging = (github / "workflows" / "package-platform.yml").read_text(
             encoding="utf-8"
         )
-        platforms = {
-            "platform-kvm": (
+        backends = {
+            "kvm": (
                 "package-kvm",
                 "linux-kvm",
                 "ubuntu-latest",
@@ -249,7 +249,7 @@ class CiConfigurationTests(unittest.TestCase):
                 "openvmm-linux-gnu",
                 "build-nvx-linux-musl",
             ),
-            "platform-mshv": (
+            "mshv": (
                 "package-mshv",
                 "linux-mshv",
                 "ubuntu-latest",
@@ -257,7 +257,7 @@ class CiConfigurationTests(unittest.TestCase):
                 "openvmm-linux-musl",
                 "build-nvx-linux-musl",
             ),
-            "platform-whp": (
+            "whp": (
                 "package-whp",
                 "windows-whp",
                 "windows-latest",
@@ -266,9 +266,17 @@ class CiConfigurationTests(unittest.TestCase):
                 "build-nvx-windows-msvc",
             ),
         }
+        platforms = {
+            "platform-kvm": backends["kvm"],
+            "platform-mshv": backends["mshv"],
+            "platform-whp": backends["whp"],
+            "platform-kvm-amd": backends["kvm"],
+            "platform-mshv-amd": backends["mshv"],
+            "platform-whp-amd": backends["whp"],
+        }
         self.assertEqual(tuple(platforms), ci.REQUIRED_CI_PLATFORM_JOBS)
         self.assertEqual(
-            tuple(package for package, *_ in platforms.values()),
+            tuple(package for package, *_ in backends.values()),
             ci.REQUIRED_CI_PACKAGE_JOBS,
         )
         for platform_job, (

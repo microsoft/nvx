@@ -1,0 +1,48 @@
+{
+  "platform": "linux-mshv-virtual-machine-amd",
+  "runner_name": "azure-amd-mshv-3",
+  "machine_name": "esaurez-nvx-ci-linux-mshv-amd-vmss000002",
+  "cpu": {
+    "vendor": "AuthenticAMD",
+    "family": 25,
+    "model": 17,
+    "stepping": 1,
+    "brand": "AMD EPYC 9V74 80-Core Processor",
+    "microcode": "0xffffffff"
+  },
+  "logical_processors": 8,
+  "memory_gib": 30.9,
+  "os": {
+    "system": "Linux",
+    "release": "6.18.34.mshv3-1.azl3",
+    "revision": null
+  },
+  "hypervisor_build": "10.0.26100.9444",
+  "azure": {
+    "vm_size": "Standard_D8as_v6",
+    "os_disk": {
+      "storage_account_type": "Premium_LRS",
+      "size_gib": 128,
+      "caching": "ReadWrite",
+      "write_accelerator_enabled": false,
+      "ephemeral_option": null
+    }
+  },
+  "volumes": {
+    "workspace": {
+      "volume": "/",
+      "filesystem": "ext4",
+      "system_volume": true
+    },
+    "temporary": {
+      "volume": "/tmp",
+      "filesystem": "tmpfs",
+      "system_volume": false
+    },
+    "scratch": {
+      "volume": "/tmp",
+      "filesystem": "tmpfs",
+      "system_volume": false
+    }
+  }
+}

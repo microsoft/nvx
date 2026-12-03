@@ -69,9 +69,9 @@ nvx/
 |-- azurelinux/
 |   `-- packages.lock.json       Checksum-pinned supplemental Azure Linux RPM closure
 |-- data/                        Benchmark data
-|   |-- linux-kvm-virtual-machine*.csv       Rolling Linux/KVM CI histories
-|   |-- linux-mshv-virtual-machine*.csv      Rolling Linux/MSHV CI histories
-|   `-- windows-whp-virtual-machine*.csv     Rolling Windows/WHP CI histories
+|   |-- linux-kvm-virtual-machine*.csv       Rolling Linux/KVM CI histories, Intel and AMD
+|   |-- linux-mshv-virtual-machine*.csv      Rolling Linux/MSHV CI histories, Intel and AMD
+|   `-- windows-whp-virtual-machine*.csv     Rolling Windows/WHP CI histories, Intel and AMD
 |-- build/                       Generated build products (ignored)
 |-- dist/                        Generated release packages (ignored)
 |-- docker/

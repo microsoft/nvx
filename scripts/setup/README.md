@@ -108,10 +108,10 @@ checksum. Linux runner labels start with `linux`, the selected backend, and
 `virtual-machine`. The scripts also assign exactly one runner role. By default
 they add `general`, which every non-benchmark backend job requires.
 `--benchmark-runner` on Linux and `-BenchmarkRunner` on Windows add
-`benchmark` instead, never `general`. Exactly one runner of each backend's pool
-uses that switch, so only the platform job can run there and every run measures
-the backend's performance series on the same VM. Moving the role to another
-runner changes the series; see
+`benchmark` instead, never `general`. Exactly one runner of each CPU vendor in
+each backend's pool uses that switch, so only the platform job of its vendor's
+series can run there and every run measures each performance series on the
+same VM. Moving the role to another runner changes the series; see
 [CI collection](../../doc/benchmarks.md#ci-collection). Provision the benchmark
 runner with the switch, and pass it when checking that runner: a label that was
 only added through the API is lost when provisioning replaces the registration.

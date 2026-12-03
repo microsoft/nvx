@@ -5,12 +5,13 @@ self-hosted KVM, MSHV, and WHP virtual machines. Each backend has a pool of
 runners labeled by operating system, backend, and `virtual-machine`, plus one
 of two mutually exclusive roles; see
 [Job graph and runner capacity](#job-graph-and-runner-capacity) for their
-sizes. Every runner but one per backend carries `general`, which every
+sizes. Every runner but two per backend carries `general`, which every
 non-benchmark backend job requires, so those jobs can use any of them without
-binding a workload to a specific host. The remaining runner carries `benchmark`
-instead of `general` and is dedicated to the platform job. This keeps unrelated
-long jobs from delaying the platform measurement and makes every run measure
-its performance series on the same VM
+binding a workload to a specific host. The remaining two, one per CPU vendor,
+carry `benchmark` instead of `general`, and each is dedicated to the platform
+job of its vendor's performance series. This keeps unrelated long jobs from
+delaying the platform measurements and makes every run measure each
+performance series on the same VM
 (see [Benchmarks](benchmarks.md#ci-collection)). Before it measures, each
 platform job also checks that its runner is still the host that the series'
 history comes from (see
@@ -772,11 +773,11 @@ build and run the ignored `nvx` tests
 the `cli` feature, and `tests/vm_lifecycle.rs` with Cargo on the runner.
 
 Once the required artifacts are
-ready, benchmarks run in parallel with the NVX test layer, each on its backend's
-benchmark runner. All three use virtual-machine performance
-series and the constrained eight-CPU affinity policy. Development releases and
-the recording of performance results still require every applicable test and
-benchmark lane to pass.
+ready, benchmarks run in parallel with the NVX test layer, each on the
+benchmark runner of its backend and CPU vendor. All six use virtual-machine
+performance series and the constrained eight-CPU affinity policy. Development
+releases and the recording of performance results still require every
+applicable test and benchmark lane to pass.
 The microVM correctness jobs gate every use of benchmark results, so the
 benchmark action runs no correctness scenario of its own (#286). `Required
 status check` requires each `nvx-microvm-tests-*` and `nvx-microvm-guests-*`
@@ -926,20 +927,21 @@ AMD virtual machines: four runners of each pool are AMD VMs, three with an
 EPYC 9V74 (Genoa) and one with an EPYC 7763 (Milan). Every runner also carries
 the label of its CPU's vendor, `amd` or `intel`, which the
 [runner setup scripts](../scripts/setup/README.md#github-actions-runners) add.
-In each pool, one runner, an Intel VM, carries `benchmark` and runs only the
-platform job, and the others carry `general` and run all non-benchmark backend
-jobs. A microVM job therefore boots the Genoa or Milan
-[CPU profile](usage.md#cpu-profiles) when it lands on an AMD runner and an
-Intel one otherwise, while only Intel VMs measure the performance series (see
-[Benchmarks](benchmarks.md)). The platform jobs also require `intel`, since
-`runs-on` cannot exclude a label, so that an AMD runner that takes the
-`benchmark` role never measures an Intel series (see
-[CI collection](benchmarks.md#ci-collection)). No other job requires a vendor,
-so a run tests a vendor's CPUs only where its jobs land: of 40 CI runs started
-on November 27, 2026, between 04:06 and 15:34 UTC, the microVM jobs of KVM,
+In each pool, two runners, an Intel VM and a Genoa VM, carry `benchmark`, and
+each runs only the platform job of its vendor's series; the other six carry
+`general` and run all non-benchmark backend jobs. A microVM job therefore boots
+the Genoa or Milan [CPU profile](usage.md#cpu-profiles) when it lands on an AMD
+runner and an Intel one otherwise, while each performance series is measured
+by one VM of its vendor (see [Benchmarks](benchmarks.md)). Each platform job
+also requires its series' vendor, `intel` or `amd`, since `runs-on` cannot
+exclude a label, so that neither vendor's benchmark runner measures the other's
+series (see [CI collection](benchmarks.md#ci-collection)). No other job
+requires a vendor, so a run tests a vendor's CPUs only where its jobs land: of
+40 CI runs started on November 27, 2026, between 04:06 and 15:34 UTC, when each
+pool had four AMD and three Intel general runners, the microVM jobs of KVM,
 MSHV, and WHP ran on an AMD runner in 40, 39, and 39 of them, and on an Intel
 runner in 35, 39, and 37. Platform jobs from overlapping workflow runs still
-measure one after another on their backend's single benchmark runner, but they
+measure one after another on their series' single benchmark runner, but they
 never wait behind an unrelated build or test.
 
 The role split follows an October 15-20, 2026 scheduling audit, when each pool
@@ -961,9 +963,9 @@ out of its pool's general capacity. In the replay, which left four general WHP
 runners,
 the WHP non-benchmark p90 wait rose from about three to five minutes, while the
 KVM and MSHV non-benchmark waits stayed near zero. The WHP pool has since grown
-to seven general runners, more than the five that served these jobs before the
-split. A change that adds a job or a shard needs general runners to run it in
-parallel; otherwise it only queues.
+to six general runners, beside its two benchmark runners, more than the five
+that served these jobs before the split. A change that adds a job or a shard
+needs general runners to run it in parallel; otherwise it only queues.
 
 The WHP microVM tests bounded every run that skipped both OpenVMM suites, so
 each backend runs them in two jobs, and the first of them in shards (see
@@ -977,12 +979,12 @@ general runner per backend for about three to five minutes. The default suite
 waits only for `artifacts`, so a cold build of the Ubuntu or Azure Linux
 images, about 4 minutes, delays only the guest and sandbox job, which takes
 about as long as a shard of the default suite. A push, full run, or
-merge group then fills four of KVM's seven general runners with the two
+merge group then fills four of KVM's six general runners with the two
 shards, the guest and sandbox job, and the debug-kernel job, and a pull
 request, which runs the debug kernel on MSHV, needs three of them. Four of
-MSHV's seven hold the two shards, the guest and sandbox job, and, for a pull
+MSHV's six hold the two shards, the guest and sandbox job, and, for a pull
 request, push, or full run, the debug-kernel job. On WHP, a run needs at most
-four of the seven general runners at once, for the microVM jobs. When a pool
+four of the six general runners at once, for the microVM jobs. When a pool
 has fewer free general runners than a backend's microVM jobs, the jobs that
 start last wait for the first to end, so the backend's microVM tests take up
 to about twice as long as one of its jobs, still less than the unsharded
@@ -1013,7 +1015,7 @@ instead of 8.8, and the median of the runs that build the VMM tests and run
 the unit tests to 24.4 minutes, against 23.7 with the jobs on MSHV. A fifth
 general KVM runner would then lower KVM's waits to 79 runs and a p90 of 3.9
 minutes, so it is the next step if KVM queueing still bounds the runs; the
-KVM pool has since grown to seven general runners. Since
+KVM pool has since grown to six general runners. Since
 CI stopped running OpenVMM's tests (see [OpenVMM CI](#openvmm-ci)), the Linux
 VMM-test build and the KVM and MSHV VMM-test legs no longer take those pools'
 general runners either.
@@ -1024,7 +1026,7 @@ estimates that the runs of that window that skipped both OpenVMM suites and
 ran the benchmarks would have taken a median of 12.3 minutes, or 11.0 without
 queueing, against the 17.4 and 15.5 that they took, and those that ran no
 benchmark 9.1, against 12.9. The WHP platform job, which takes about 8.4
-minutes on WHP's one benchmark runner once OpenVMM is built, still ends last
+minutes on its benchmark runner once OpenVMM is built, still ends last
 in nearly all of the former. The runs that restored the VMM tests from the
 cache would have taken a median of 14.2 minutes without queueing, against
 16.5, and 13.8 when they ran no OpenVMM unit tests, ending with the KVM
@@ -1099,7 +1101,7 @@ about as long as the guest and sandbox jobs beside them, which took 3.7 to
 [#695](https://github.com/microsoft/nvx/issues/695) split them off. A third
 shard would take about 3.2, 3.0, and 4.0 minutes. On WHP it would end before
 the guest and sandbox job, so it would not shorten the backend's tests. KVM and
-MSHV each have seven general runners, so three shards, the guest and sandbox
+MSHV each have six general runners, so three shards, the guest and sandbox
 job, and the debug-kernel job, five jobs, fit in one run at once. With the four
 general runners that those pools had before, the two shards and those two jobs
 filled them, and a third shard would mostly have waited for a runner. Now
@@ -1580,7 +1582,7 @@ every pull request until its timeout. The rule's settings:
   head without a run, a release, or performance results of their own. The
   cost is a push run for each pull request that would have shared a push, as
   every merge had before the queue; when the pull request changes more than
-  documentation, the run's platform jobs hold each pool's single `benchmark`
+  documentation, the run's platform jobs hold each series' single `benchmark`
   runner for a median of 5.3 to 8.6 minutes (see
   [Development releases and performance history](#development-releases-and-performance-history)).
 
@@ -1655,7 +1657,7 @@ With the queue, each change runs CI three times: in its pull request, in its
 merge group, and in the `dev` push that merges it. A group's run selects what
 its pull request's run selected, on the latest `dev`, and so takes about as
 long (see [Queue settings](#queue-settings)). The tail of those runs is the
-wait of their platform jobs for their pools' single `benchmark` runners, which
+wait of their platform jobs for their series' single `benchmark` runners, which
 the pull requests' and the pushes' platform jobs share: the longest of a run's
 platform jobs waited from its creation to its start a median of 6.3 minutes,
 28.8 at the 90th percentile, and 78.3 at the 99th. The queue holds a group
@@ -1872,7 +1874,7 @@ the check, such as one that changes only the microVM tests, the benchmarks,
 the guests, or `nvx`, therefore skips the OpenVMM CI check. A pull
 request or merge group that changes only the microVM tests, such as their
 scenarios, also skips the platform and package jobs.
-The platform jobs wait for their pool's single benchmark runner. A change only
+The platform jobs wait for their series' single benchmark runner. A change only
 to the performance tooling, such as `performance.py`, the `run-benchmark`
 action, or `data/`, skips the microVM tests. One that changes the input of no
 suite, such as the CLI tests, crate publication, the adversarial campaigns,
@@ -1927,7 +1929,7 @@ selects the NVX microVM tests and the platform and package jobs.
 A `dev` push publishes its commit's development release and records the
 platform jobs' results, which a full run of `dev` then adds to the performance
 history. `Publish development release` and `Record performance results` require
-all three platform jobs and their package jobs to succeed, so a push that
+all six platform jobs and the three package jobs to succeed, so a push that
 skipped them would publish nothing partial or stale: it would publish no
 release and record no results. Its commit would have no release of its own,
 though, and [`nvx download`](usage.md#download) would install an ancestor's,

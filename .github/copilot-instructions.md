@@ -70,7 +70,8 @@
 
 - Linux supports `kvm` or `mshv`; Windows supports only `whp`. Select one backend
   explicitly for runtime operations.
-- A performance platform is `<os>-<backend>-<host-type>`. The Azure CI runners are
+- A performance platform is `<os>-<backend>-<host-type>`, which CI's AMD series
+  suffix with `-amd`. The Azure CI runners are
   `virtual-machine`; configured SSH profiles use the `host_type` returned by
   `scripts/nvx_hosts.py`. For local measurements, ask for the host type when it
   is not explicit. Never default it to `baremetal`.

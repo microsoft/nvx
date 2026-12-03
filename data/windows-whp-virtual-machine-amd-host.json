@@ -1,0 +1,60 @@
+{
+  "platform": "windows-whp-virtual-machine-amd",
+  "runner_name": "azure-amd-whp-3",
+  "machine_name": "vmssojnkq000002",
+  "cpu": {
+    "vendor": "AuthenticAMD",
+    "family": 25,
+    "model": 17,
+    "stepping": 1,
+    "brand": "AMD EPYC 9V74 80-Core Processor",
+    "microcode": "0xffffffff"
+  },
+  "logical_processors": 8,
+  "memory_gib": 32.0,
+  "os": {
+    "system": "Windows",
+    "release": "10.0.26100",
+    "revision": 33730
+  },
+  "azure": {
+    "vm_size": "Standard_D8as_v6",
+    "os_disk": {
+      "storage_account_type": "Premium_LRS",
+      "size_gib": 128,
+      "caching": "None",
+      "write_accelerator_enabled": false,
+      "ephemeral_option": null
+    },
+    "data_disks": [
+      {
+        "lun": 0,
+        "storage_account_type": "Premium_LRS",
+        "size_gib": 512,
+        "caching": "None",
+        "write_accelerator_enabled": false,
+        "ephemeral_option": null,
+        "bytes_per_second_throttle": null,
+        "ops_per_second_throttle": null
+      }
+    ],
+    "resource_disk_size_kib": 0
+  },
+  "volumes": {
+    "workspace": {
+      "volume": "C:",
+      "filesystem": "NTFS",
+      "system_volume": true
+    },
+    "temporary": {
+      "volume": "C:",
+      "filesystem": "NTFS",
+      "system_volume": true
+    },
+    "scratch": {
+      "volume": "F:",
+      "filesystem": "NTFS",
+      "system_volume": false
+    }
+  }
+}
