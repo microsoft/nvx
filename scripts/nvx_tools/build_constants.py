@@ -41,6 +41,12 @@ class KernelBuildConstants:
     VERSION: Final = "7.3.7"
     URL: Final = "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.7.tar.xz"
     SHA256: Final = "c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d"
+    BUILD_METADATA: Final[dict[str, str]] = {
+        "KBUILD_BUILD_TIMESTAMP": "Thu Jan  1 00:00:00 UTC 1970",
+        "KBUILD_BUILD_USER": "root",
+        "KBUILD_BUILD_HOST": "buildkitsandbox",
+        "KBUILD_BUILD_VERSION": "1",
+    }
     WORK_DIRECTORY_NAME: Final = "linux"
     SOURCE_DIRECTORY_NAME: Final = "linux"
     SOURCE_NAME: Final = f"linux-{VERSION}"

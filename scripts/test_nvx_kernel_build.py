@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,6 +24,108 @@ from nvx_tools.build_constants import (  # noqa: E402
 
 
 class KernelBuildTests(unittest.TestCase):
+    def test_kernel_determinism_compares_clean_and_reused_directories(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            reference = root / "vmlinux-debug"
+            reference.write_bytes(b"reference")
+            config = build_config.KernelBuildConfig(
+                debug=True, output=reference, work=root / "original-work"
+            )
+            work_dirs: list[Path] = []
+
+            def rebuild(attempt: build_config.KernelBuildConfig) -> None:
+                work_dirs.append(attempt.work)
+                self.assertEqual(attempt.work.is_dir(), len(work_dirs) == 2)
+                self.assertNotEqual(attempt.work, config.work)
+                self.assertNotEqual(attempt.output, reference)
+                self.assertTrue(attempt.debug)
+                attempt.work.mkdir(exist_ok=True)
+                self.assertFalse((attempt.work / "vmlinux.unstripped").exists())
+                self.assertEqual(
+                    (attempt.work / "vmlinux.o").exists(), len(work_dirs) == 2
+                )
+                (attempt.work / "vmlinux.unstripped").touch()
+                (attempt.work / "vmlinux.o").touch()
+                attempt.output.write_bytes(b"reference")
+
+            with (
+                patch.object(build, "_require_linux"),
+                patch.object(build, "build_kernel", side_effect=rebuild),
+            ):
+                build.verify_kernel_determinism(config)
+            self.assertEqual(len(work_dirs), 2)
+            self.assertEqual(work_dirs[0], work_dirs[1])
+            self.assertFalse(work_dirs[0].exists())
+
+    def test_kernel_determinism_rejects_a_difference_in_either_build(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            reference = root / "vmlinux"
+            reference.write_bytes(b"original")
+            config = build_config.KernelBuildConfig(output=reference)
+            for kind, results in (
+                ("clean build", [b"changed"]),
+                ("incremental rebuild", [b"original", b"changed"]),
+            ):
+                builds = iter(results)
+
+                def rebuild(
+                    attempt: build_config.KernelBuildConfig,
+                    builds: Iterator[bytes] = builds,
+                ) -> None:
+                    attempt.work.mkdir(exist_ok=True)
+                    (attempt.work / "vmlinux.unstripped").touch()
+                    attempt.output.write_bytes(next(builds))
+
+                with (
+                    self.subTest(kind=kind),
+                    patch.object(build, "_require_linux"),
+                    patch.object(build, "build_kernel", side_effect=rebuild),
+                    self.assertRaisesRegex(common.ScriptError, kind) as error,
+                ):
+                    build.verify_kernel_determinism(config)
+                self.assertIn(common.sha256_file(reference), str(error.exception))
+                self.assertIn(
+                    hashlib.sha256(b"changed").hexdigest(), str(error.exception)
+                )
+
+    def test_kernel_build_pins_metadata_for_both_variants(self):
+        for debug in (False, True):
+            with self.subTest(debug=debug), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                config = build_config.KernelBuildConfig(
+                    work=root / "work", output=root / "image", debug=debug
+                )
+
+                def run_make(
+                    command: list[str | Path], work: Path = config.work
+                ) -> None:
+                    if command[-1] == "vmlinux":
+                        (work / "vmlinux").write_bytes(b"kernel")
+
+                with (
+                    patch.object(build, "_require_linux"),
+                    patch.object(build, "require_tool"),
+                    patch.object(
+                        build,
+                        "prepare_kernel_source",
+                        return_value=(root, build._kernel_source_fingerprint()),
+                    ),
+                    patch.object(build, "check_build_configuration"),
+                    patch.object(build, "run_checked", side_effect=run_make) as make,
+                ):
+                    build.build_kernel(config)
+
+                self.assertEqual(make.call_args.args[0][-1], "vmlinux")
+                for assignment in (
+                    "KBUILD_BUILD_TIMESTAMP=Thu Jan  1 00:00:00 UTC 1970",
+                    "KBUILD_BUILD_USER=root",
+                    "KBUILD_BUILD_HOST=buildkitsandbox",
+                    "KBUILD_BUILD_VERSION=1",
+                ):
+                    self.assertIn(assignment, make.call_args.args[0])
+
     def test_kernel_build_rejects_input_config_mutation_during_build(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -10,6 +10,8 @@ import shutil
 import ssl
 import subprocess
 import sys
+import tempfile
+from dataclasses import replace
 from pathlib import Path
 from typing import TypedDict
 
@@ -1233,6 +1235,7 @@ def build_kernel(config: KernelBuildConfig) -> None:
     build_inputs: dict[str, str] = {
         "source": source_fingerprint,
         "input_config_sha256": input_config_sha256,
+        **KernelBuildConstants.BUILD_METADATA,
     }
     if fragment_sha256 is not None:
         build_inputs["debug_config_fragment_sha256"] = fragment_sha256
@@ -1259,7 +1262,16 @@ def build_kernel(config: KernelBuildConfig) -> None:
             ),
             encoding="utf-8",
         )
-    make = ["make", "-C", source, f"O={config.work}"]
+    make = [
+        "make",
+        "-C",
+        source,
+        f"O={config.work}",
+        *(
+            f"{key}={value}"
+            for key, value in KernelBuildConstants.BUILD_METADATA.items()
+        ),
+    ]
     run_checked([*make, "olddefconfig"])
     assert_required_kernel_config(kernel_config, debug=config.debug)
     if not config.debug:
@@ -1298,6 +1310,28 @@ def build_kernel(config: KernelBuildConfig) -> None:
         json.dumps(provenance, indent=2) + "\n",
         encoding="utf-8",
     )
+
+
+def verify_kernel_determinism(config: KernelBuildConfig) -> None:
+    """Compare the built kernel with a clean build and an incremental rebuild."""
+    _require_linux("verify-kernel-determinism")
+    expected = sha256_file(require_file(config.output, "reference kernel"))
+    with tempfile.TemporaryDirectory(dir=config.output.parent) as temporary:
+        root = Path(temporary)
+        attempt = replace(config, work=root / "linux", output=root / config.output.name)
+        for kind in ("clean build", "incremental rebuild"):
+            if kind == "incremental rebuild":
+                # Kbuild links this file, then objcopies it to vmlinux. Force
+                # the link (and its build counter) without discarding objects.
+                (attempt.work / "vmlinux.unstripped").unlink()
+            build_kernel(attempt)
+            actual = sha256_file(attempt.output)
+            if actual != expected:
+                raise ScriptError(
+                    f"{config.output.name} {kind} SHA-256 {actual} "
+                    f"does not match the reference kernel {expected}"
+                )
+    print(f">> {config.output.name} is reproducible: SHA-256 {expected}")
 
 
 def _kernel_config_paths() -> tuple[Path, Path]:

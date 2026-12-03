@@ -254,7 +254,7 @@ runs:
       run: >-
         docker build
         --file docker/Dockerfile
-        --target kernel-artifacts
+        --target kernel-artifacts-verified
         --output type=local,dest=build
         .
 
@@ -294,7 +294,7 @@ runs:
       run: >-
         docker build
         --file docker/Dockerfile
-        --target kernel-debug-artifacts
+        --target kernel-debug-artifacts-verified
         --output type=local,dest=build
         .
 
