@@ -1134,6 +1134,18 @@ class CiConfigurationTests(unittest.TestCase):
         )
         self.assertGreater(job["timeout-minutes"], 300)
 
+    def test_ci_windows_cli_timeout_allows_runner_variance(self):
+        workflow_text = (
+            BuildConstants.REPO_ROOT / ".github" / "workflows" / "ci.yml"
+        ).read_text(encoding="utf-8")
+        workflow = yaml.safe_load(workflow_text)
+        linux_job = workflow["jobs"]["nvx-cli-linux"]
+        windows_job = workflow["jobs"]["nvx-cli-windows"]
+        self.assertEqual(linux_job["runs-on"], "ubuntu-latest")
+        self.assertEqual(windows_job["runs-on"], "windows-latest")
+        self.assertGreaterEqual(windows_job["timeout-minutes"], 30)
+        self.assertGreater(windows_job["timeout-minutes"], linux_job["timeout-minutes"])
+
 
 if __name__ == "__main__":
     unittest.main()

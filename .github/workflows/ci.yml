@@ -384,7 +384,10 @@ jobs:
         )
       }}
     runs-on: windows-latest
-    timeout-minutes: 15
+    # Validate NVX CLI runs ~2,400 subprocess-heavy Python tests on Windows
+    # (median ~12 min, peaks past 15 min on GitHub-hosted runners), so give it
+    # the same 30-minute limit as the Windows nvx job.
+    timeout-minutes: 30
     # As on Linux.
     env:
       NVX: ${{ github.workspace }}\nvx\target\release\nvx.exe
