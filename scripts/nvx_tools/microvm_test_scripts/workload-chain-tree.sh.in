@@ -1,0 +1,41 @@
+set -eu
+d=/dev/shm/nvx-managed-chain
+mkdir -p "$d"
+printf '0\n' >"$d/restores"
+printf '@GETRANDOM@' >"$d/random"
+chmod 700 "$d/random"
+cat >"$d/actor.sh" <<'ACTOR'
+set -eu
+d=/dev/shm/nvx-managed-chain
+name=$1
+upper=/tmp/nvx-managed-chain
+mkdir -p "$upper"
+printf '%s\n' "$$" >"$d/$name.pid"
+if [ "$name" = parent ]; then
+    setsid /bin/sh "$d/actor.sh" descendant </dev/null >/dev/null 2>&1 &
+fi
+n=0
+exec 3<>"$d/$name.commands"
+while read -r expected tag <&3; do
+    n=$((n + 1))
+    test "$n" = "$expected"
+    dd if=/dev/zero bs=1048576 count=1 2>/dev/null | tr '\000' X >"$upper/$name-$n"
+    printf '%s %s\n' "$n" "$tag" >"$upper/$name-counter"
+    printf '%s %s %s\n' "$n" "$tag" "$$" >"$d/$name.next"
+    mv "$d/$name.next" "$d/$name.done"
+done
+ACTOR
+for name in parent descendant; do
+    mkfifo "$d/$name.commands"
+done
+setsid /bin/sh "$d/actor.sh" parent </dev/null >/dev/null 2>&1 &
+n=0
+while [ ! -s "$d/parent.pid" ] || [ ! -s "$d/descendant.pid" ]; do
+    n=$((n + 1))
+    test "$n" -lt 500
+    sleep .01
+done
+for name in parent descendant; do
+    pid=$(cat "$d/$name.pid")
+    test "$(cat "/proc/$pid/cgroup")" = 0::/nvx-workload
+done

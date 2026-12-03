@@ -139,6 +139,15 @@ from .time_abi import (
     warp_probe_script,
     warp_rounds,
 )
+from .workload_snapshot_chain_tests import (
+    run_workload_snapshot_chain,
+)
+from .workload_snapshot_chain_tests import (
+    support_error as workload_chain_support_error,
+)
+from .workload_snapshot_chain_tests import (
+    validate_requirements as validate_workload_chain_requirements,
+)
 from .workload_snapshot_tests import run_workload_snapshot
 
 MICROVM_TEST_SCENARIOS = (
@@ -200,6 +209,7 @@ MICROVM_TEST_SCENARIOS = (
     "workload-rooted-snapshot",
     "workload-snapshot-lifecycle",
     "workload-snapshot-egress",
+    "workload-snapshot-chain",
 )
 UBUNTU_UNSUPPORTED_SCENARIOS = frozenset(("console-snapshot",))
 SANDBOX_CONTROL_SCENARIOS = frozenset(
@@ -228,6 +238,7 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "workload-rooted-snapshot",
         "workload-snapshot-lifecycle",
         "workload-snapshot-egress",
+        "workload-snapshot-chain",
     )
 )
 # The public scenarios and raw OCI upper snapshots read the Ubuntu distro
@@ -251,6 +262,7 @@ PUBLIC_SANDBOX_SCENARIOS = frozenset(
         "workload-rooted-snapshot",
         "workload-snapshot-lifecycle",
         "workload-snapshot-egress",
+        "workload-snapshot-chain",
     )
 )
 # The same-host restore cases also run on the CI debug kernel (doc/ci.md),
@@ -13451,6 +13463,9 @@ def run(args: argparse.Namespace) -> int:
     chain_support_error = snapshot_chain_support_error(args.backend)
     if chain_support_error is not None:
         unsupported_scenarios.add("snapshot-chain")
+    managed_chain_error = workload_chain_support_error(args.backend)
+    if managed_chain_error is not None:
+        unsupported_scenarios.add("workload-snapshot-chain")
     if descriptor.name == "ubuntu":
         unsupported_scenarios.update(UBUNTU_UNSUPPORTED_SCENARIOS)
     if not descriptor.sandbox_control:
@@ -13472,6 +13487,11 @@ def run(args: argparse.Namespace) -> int:
         if unsupported:
             if "snapshot-chain" in unsupported and chain_support_error is not None:
                 raise ScriptError(chain_support_error)
+            if (
+                "workload-snapshot-chain" in unsupported
+                and managed_chain_error is not None
+            ):
+                raise ScriptError(managed_chain_error)
             guest_label = (
                 "Ubuntu" if descriptor.name == "ubuntu" else descriptor.distribution
             )
@@ -13483,6 +13503,8 @@ def run(args: argparse.Namespace) -> int:
         validate_snapshot_chain_requirements(
             args.backend, memory_mib=args.memory_mib, timeout=args.timeout
         )
+    elif "workload-snapshot-chain" in scenarios:
+        validate_workload_chain_requirements(args.backend, timeout=args.timeout)
     # A default run runs the public sandbox scenarios too, so their Ubuntu
     # artifacts must be there before any scenario runs.
     public = [
@@ -13822,6 +13844,17 @@ def _run_scenarios(
                 output_dir=output_dir,
                 **launch_options,
             )
+    if "workload-snapshot-chain" in scenarios:
+        report.start(
+            "workload-snapshot-chain",
+            f"Running public workload chains on OpenVMM/{args.backend}",
+        )
+        run_workload_snapshot_chain(
+            args.backend,
+            timeout=args.timeout,
+            output_dir=output_dir,
+            **launch_options,
+        )
     if "managed-lifecycle" in scenarios:
         report.start(
             "managed-lifecycle",

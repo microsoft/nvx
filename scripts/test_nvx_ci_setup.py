@@ -871,6 +871,8 @@ class CiConfigurationTests(unittest.TestCase):
             "sandbox_lifecycle_tests",
             "sandbox_proxy_tests",
             "snapshot_chain_tests",
+            "workload_snapshot_tests",
+            "workload_snapshot_chain_tests",
         ):
             source = (
                 BuildConstants.REPO_ROOT / "scripts" / "nvx_tools" / f"{module}.py"

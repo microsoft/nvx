@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +97,21 @@ class WorkloadSnapshotAcceptance(LifecycleAcceptance):
         self.states: list[Path] = []
         self.samples: list[dict[str, Any]] = []
         self.frozen: tuple[int, int] | None = None
+        self.cli_root: Path | None = None
+
+    def run_cli(
+        self,
+        operation: str,
+        *arguments: str,
+        state: Path | None,
+        root: Path | None = None,
+    ) -> subprocess.CompletedProcess[bytes]:
+        return super().run_cli(
+            operation,
+            *arguments,
+            state=state,
+            root=self.cli_root if root is None else root,
+        )
 
     def provision_options(self, upper: str, hook: str) -> list[str]:
         options = [
@@ -131,7 +147,7 @@ class WorkloadSnapshotAcceptance(LifecycleAcceptance):
     def snapshot_restore(
         self, name: str, *options: str
     ) -> subprocess.CompletedProcess[bytes]:
-        command = nvx_cli.command_line(("snapshot", "restore"))
+        command = nvx_cli.command_line(("snapshot", "restore"), root=self.cli_root)
         command.extend(
             (
                 "--store-dir",
@@ -193,7 +209,13 @@ class WorkloadSnapshotAcceptance(LifecycleAcceptance):
             )
         return after
 
-    def controlled_failure(self, name: str) -> None:
+    def controlled_failure(
+        self,
+        name: str,
+        *,
+        observe_return: Callable[[], None] | None = None,
+        verify_usable: Callable[[], None] | None = None,
+    ) -> None:
         """Pause only our VMM while host preflight runs, then fault guest publication."""
         if sys.platform == "win32":
             raise RuntimeError("the capture fault requires a POSIX host")
@@ -203,7 +225,7 @@ class WorkloadSnapshotAcceptance(LifecycleAcceptance):
         before = plan.stat().st_mtime_ns
         if not openvmm_running(runtime, self.root.name):
             raise RuntimeError("the fault's owned VMM is not running")
-        command = nvx_cli.command_line(("sandbox", "checkpoint"))
+        command = nvx_cli.command_line(("sandbox", "checkpoint"), root=self.cli_root)
         command.extend(
             (
                 "--state-dir",
@@ -241,6 +263,8 @@ class WorkloadSnapshotAcceptance(LifecycleAcceptance):
             result = subprocess.CompletedProcess(
                 command, child.returncode, stdout, stderr
             )
+            if observe_return is not None:
+                observe_return()
             self.record("checkpoint rollback", result, state=self.state, expected=1)
             if (
                 result.returncode != 1
@@ -259,8 +283,11 @@ class WorkloadSnapshotAcceptance(LifecycleAcceptance):
                 child.communicate(timeout=10)
         if read_runtime(self.state)["process"] != runtime["process"]:
             raise RuntimeError("rollback changed the live source's process")
-        self.shell("printf usable >/tmp/nvx-rollback-usable")
-        self.progressing()
+        if verify_usable is None:
+            self.shell("printf usable >/tmp/nvx-rollback-usable")
+            self.progressing()
+        else:
+            verify_usable()
         self.save_evidence(f"{name}-rollback.txt", result.stderr)
 
     def stop_clone(
@@ -385,15 +412,10 @@ class WorkloadSnapshotAcceptance(LifecycleAcceptance):
                         "ready_ms": elapsed,
                     }
                 )
-                if (clone / "capture-plan.json").exists():
+                if not (clone / "capture-plan.json").is_file():
                     raise RuntimeError(
-                        "a non-recapturable restore acquired a capture plan"
+                        "a workload restore did not persist its successor plan"
                     )
-                self.checkpoint(
-                    "recapture-refused",
-                    expected=1,
-                    refusal=Refusal("unsupported", ("capture plan",)),
-                )
                 if self.shell("cat /tmp/nvx-ws-upper") != b"captured":
                     raise RuntimeError("the captured upper's state was lost")
                 if self.shell("cat /dev/shm/nvx-v9/*.pid") != source_pids:
@@ -683,7 +705,7 @@ def run_workload_snapshot(
         raise RuntimeError("workload snapshot acceptance currently requires Linux/KVM")
     artifacts = load_workload_artifacts()
     output_dir.mkdir(parents=True, exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix=".ws-", dir=BuildConstants.BUILD_DIR))
+    root = Path(tempfile.mkdtemp(prefix="nvx-ws-"))
     acceptance = WorkloadEgressAcceptance if egress else WorkloadSnapshotAcceptance
     run_acceptance(
         acceptance(

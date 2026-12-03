@@ -50,6 +50,7 @@ from nvx_tools import (  # noqa: E402
     sandbox_ram_upper_tests,
     snapshot_chain_tests,
     time_abi,
+    workload_snapshot_chain_tests,
     workload_snapshot_tests,
 )
 from nvx_tools.build_constants import (  # noqa: E402
@@ -7361,6 +7362,165 @@ class WorkloadRootedSnapshotTests(unittest.TestCase):
             )
         self.assertEqual(run.call_args.kwargs["cpu_profile"], "host")
         self.assertEqual(run.call_count, 1)
+
+
+class ManagedWorkloadChainTests(unittest.TestCase):
+    def acceptance(
+        self, root: Path
+    ) -> workload_snapshot_chain_tests.WorkloadChainAcceptance:
+        artifacts = managed_exec_tests.WorkloadArtifacts(
+            root / "distro.erofs",
+            "11111111-1111-1111-1111-111111111111",
+            root / "scratch.ext4",
+        )
+        return workload_snapshot_chain_tests.WorkloadChainAcceptance(
+            "kvm",
+            timeout=60,
+            output_dir=root,
+            artifacts=artifacts,
+            root=root,
+            cpu_profile="host",
+        )
+
+    def test_real_restore_argv_checks_keep_input_output_and_generation_distinct(self):
+        state = Path("state")
+        common = [
+            "--restore-snapshot",
+            str(state / "openvmm"),
+            "--snapshot-destination",
+            str(state / "openvmm-capture"),
+            "--restore-generation-id",
+            "source",
+        ]
+        check = workload_snapshot_chain_tests.validate_restore_arguments
+        check(common, state, "ram", "source", "source")
+        scratch = [*common, "--snapshot-generation-id", "successor"]
+        check(scratch, state, "scratch", "source", "successor")
+        for arguments, upper in [
+            ([*common, "--restore-memory", "256M"], "ram"),
+            ([*common, "--mount-owner", "vmm"], "ram"),
+            (scratch, "ram"),
+            ([*common, "--snapshot-generation-id", "source"], "scratch"),
+            ([*common[:-1], "wrong-source"], "ram"),
+        ]:
+            with self.assertRaises(RuntimeError):
+                check(arguments, state, upper, "source", "successor")
+
+    def test_registration_dispatch_and_preflight_are_host_independent(self):
+        name = "workload-snapshot-chain"
+        self.assertIn(name, microvm_tests.MICROVM_TEST_SCENARIOS)
+        self.assertIn(name, microvm_tests.PUBLIC_SANDBOX_SCENARIOS)
+        self.assertIn(name, microvm_tests.SANDBOX_CONTROL_SCENARIOS)
+        self.assertNotIn(name, microvm_tests.default_suite())
+        args = nvx.parse_args(
+            ["test-microvm", "--backend", "kvm", "--cpu-profile", "host"]
+        )
+        with (
+            patch.object(sys, "platform", "linux"),
+            patch.object(microvm_tests, "run_workload_snapshot_chain") as run,
+        ):
+            microvm_tests._run_scenarios(
+                MagicMock(),
+                args,
+                (name,),
+                descriptor=microvm_tests.guest_descriptor("alpine"),
+                executable=Path("openvmm"),
+                kernel=Path("kernel"),
+                initrd=Path("initrd"),
+                output_dir=Path("results"),
+            )
+        run.assert_called_once_with(
+            "kvm",
+            timeout=60,
+            output_dir=Path("results"),
+            cpu_profile="host",
+        )
+        for platform, backend in [("win32", "kvm"), ("linux", "whp")]:
+            with patch.object(sys, "platform", platform):
+                reason = workload_snapshot_chain_tests.support_error(backend)
+            assert reason is not None
+            self.assertIn(f"host={platform}", reason)
+            self.assertIn(f"backend={backend}", reason)
+        with (
+            patch.object(sys, "platform", "linux"),
+            patch.object(
+                workload_snapshot_chain_tests.shutil, "which", return_value=None
+            ),
+        ):
+            with self.assertRaisesRegex(common.ScriptError, "debugfs"):
+                workload_snapshot_chain_tests.validate_requirements("kvm", timeout=60)
+
+    def test_immediate_chain_checkpoints_are_the_next_cli_operation(self):
+        with tempfile.TemporaryDirectory(prefix="nvx-chain-test-") as directory:
+            acceptance = self.acceptance(Path(directory))
+            operations: list[tuple[str, str, int | None]] = []
+
+            def restore(name: str, *args: Any, **kwargs: Any) -> int:
+                operations.append(("restore", name, None))
+                return 123
+
+            def capture(name: str, *, upper: str, ready: int | None = None) -> None:
+                operations.append(("capture", name, ready))
+
+            with (
+                patch.object(acceptance, "initial", return_value=(Path(directory), {})),
+                patch.object(acceptance, "restore", side_effect=restore),
+                patch.object(acceptance, "capture", side_effect=capture),
+                patch.object(acceptance, "verify_state"),
+                patch.object(acceptance, "identity"),
+                patch.object(acceptance, "shell", return_value=b"3\n"),
+                patch.object(acceptance, "stop_and_deprovision"),
+                patch.object(workload_snapshot_chain_tests.time, "sleep") as sleep,
+            ):
+                acceptance.immediate_chain("ram", "r")
+            self.assertEqual(
+                operations[:5],
+                [
+                    ("capture", "r-immediate-A", None),
+                    ("restore", "r-immediate-A", None),
+                    ("capture", "r-immediate-B", 123),
+                    ("restore", "r-immediate-B", None),
+                    ("capture", "r-immediate-C", 123),
+                ],
+            )
+            sleep.assert_not_called()
+
+    def test_rollback_requires_actual_adoption_owner_and_frozen_release_evidence(self):
+        prepared = b"owner=1:3:capture adopted=1 finished_ns=100"
+        released = b"owner=1:4:rollback monotonic_ns=200 record_present=0 frozen=1"
+        proof = workload_snapshot_chain_tests.rollback_proof(prepared, released)
+        self.assertEqual(
+            proof["release_while_workload_frozen"]["owner"], "1:4:rollback"
+        )
+        for before, after in [
+            (prepared.replace(b"adopted=1", b"adopted=0"), released),
+            (prepared, released.replace(b":rollback", b":restore")),
+            (prepared, released.replace(b"record_present=0", b"record_present=1")),
+            (prepared, released.replace(b"frozen=1", b"frozen=0")),
+            (prepared, released.replace(b"monotonic_ns=200", b"monotonic_ns=50")),
+        ]:
+            with self.assertRaises(RuntimeError):
+                workload_snapshot_chain_tests.rollback_proof(before, after)
+
+    def test_fixture_arms_existing_guest_test_commands_without_new_boot_tokens(self):
+        import gzip
+
+        init = 'before\n    exec /sbin/nvx-init "$@"\nafter\n'
+        output = workload_snapshot_chain_tests.append_test_initramfs(
+            b"original",
+            init,
+            b"observer",
+        )
+        archive = gzip.decompress(output[len(b"original") :])
+        self.assertTrue(output.startswith(b"original"))
+        self.assertIn(b"nvx-time test suppression-barrier arm queued 10000", archive)
+        self.assertIn(
+            b"nvx-time test suppression-barrier arm release-lock-held 200", archive
+        )
+        self.assertIn(b"sbin/nvx-chain-observer\0", archive)
+        self.assertNotIn(b"nvx_time_test=", archive)
+        with self.assertRaisesRegex(RuntimeError, "entry point"):
+            workload_snapshot_chain_tests.append_test_initramfs(b"", "bad", b"")
 
 
 class WorkloadSnapshotAcceptanceTests(unittest.TestCase):

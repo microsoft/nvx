@@ -1,0 +1,15 @@
+set -eu
+d=/run/nvx/time
+mkdir -p "$d"
+printf 'ready\n' >"$d/chain-observer-ready"
+chmod 644 "$d/chain-observer-ready"
+while :; do
+    for name in preparation ready release grace; do
+        source=/run/nvx/time-test-$name
+        [ -f "$source" ] || continue
+        cat "$source" >"$d/chain-$name.next"
+        chmod 644 "$d/chain-$name.next"
+        mv "$d/chain-$name.next" "$d/chain-$name"
+    done
+    sleep .005
+done
