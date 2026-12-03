@@ -74,6 +74,8 @@ pub struct CapturePlan {
     source: SnapshotKey,
     /// Inherited capture inputs with this launch's reserved successor identities.
     capture: CaptureConfig,
+    /// The saved boot-console contract, not the restore's substituted endpoint.
+    console: ConsoleAttachment,
 }
 
 impl CapturePlan {
@@ -95,6 +97,7 @@ impl CapturePlan {
             .ok_or_else(|| {
                 Error::unsupported("only workload-start restores can plan a successor")
             })?;
+        let console = snapshot.captured_console()?;
         let generation_id = if key.scratch().is_some() {
             loop {
                 let fresh = StorageGenerationId::random()?;
@@ -145,6 +148,7 @@ impl CapturePlan {
         Ok(Self {
             source: key.clone(),
             capture,
+            console,
         })
     }
 }
@@ -852,7 +856,7 @@ fn prepare(
             let context = recapture.as_ref().map(|plan| CaptureContext {
                 capture: plan.capture.clone(),
                 nic: snapshot.nic(),
-                console: config.console,
+                console: plan.console,
                 runtime: runtime.identity.clone(),
                 hypervisor: runtime.hypervisor,
                 cpu_profile: Some(snapshot.key().cpu_profile()),

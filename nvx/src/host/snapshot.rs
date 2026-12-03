@@ -104,7 +104,7 @@ pub struct CaptureContext {
     pub(crate) capture: CaptureConfig,
     /// The attached NIC's resolved address, without the capture's deny-all policy.
     pub(crate) nic: Option<NicConfig>,
-    /// The boot console's effective attachment.
+    /// The saved boot-console policy, preserved when a restore substitutes a listener.
     pub(crate) console: ConsoleAttachment,
     /// The identities of the runtime artifacts and their contracts.
     pub(crate) runtime: RuntimeIdentity,
@@ -466,21 +466,29 @@ impl Snapshot {
         Ok(())
     }
 
-    /// Checks the boot-console attachment policy shared by all supported tiers.
-    fn accepts_console(&self, config: &VmConfig) -> Result<()> {
+    /// Returns the saved policy, which a substituted listener does not change on recapture.
+    pub(in crate::host) fn captured_console(&self) -> Result<ConsoleAttachment> {
         let console = self
             .manifest
             .attachments
             .iter()
             .find(|attachment| attachment.stable_id == "console:microvm-virtio0");
+        match console.map(|attachment| attachment.reconnect_policy.as_str()) {
+            Some("recreate-listener") => Ok(ConsoleAttachment::Listener),
+            Some("discard-while-disconnected") => Ok(ConsoleAttachment::Disconnected),
+            _ => Err(Error::unsupported(
+                "snapshot boot console attachment policy is unsupported",
+            )),
+        }
+    }
+
+    /// Checks the boot-console attachment policy shared by all supported tiers.
+    fn accepts_console(&self, config: &VmConfig) -> Result<()> {
         // OpenVMM attaches a restore's listener to a console captured disconnected, whose device
         // keeps discarding the guest's output while no client is connected.
-        let accepted = match console.map(|attachment| attachment.reconnect_policy.as_str()) {
-            Some("recreate-listener") => config.console == ConsoleAttachment::Listener,
-            Some("discard-while-disconnected") => true,
-            _ => false,
-        };
-        if !accepted {
+        if self.captured_console()? == ConsoleAttachment::Listener
+            && config.console != ConsoleAttachment::Listener
+        {
             return Err(Error::unsupported(
                 "snapshot boot console attachment policy does not match the requested console",
             ));

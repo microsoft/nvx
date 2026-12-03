@@ -537,6 +537,42 @@ fn each_scratch_capture_plan_reserves_its_own_successor_but_ram_keeps_its_genera
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn recapture_preserves_copy_on_write_scratch_and_omits_the_private_copy_default() {
+    for mode in [
+        ScratchRestoreMode::PrivateCopy,
+        ScratchRestoreMode::CopyOnWrite,
+    ] {
+        let mut fixture = crate::host::snapshot::tests::RestoreFixture::workload(false, false);
+        fixture.scratch_restore_mode(mode);
+        fixture.retime(HostTime::now().unwrap());
+        let snapshot = fixture.opened();
+        let (_directory, dir) = vm_dir();
+        let prepared = create_with_capture(
+            &fixture.runtime,
+            &fixture.config,
+            &snapshot,
+            &dir,
+            CapturePlan::workload_restore(&snapshot).unwrap(),
+        )
+        .unwrap();
+        let arguments = argument_values(prepared.arguments(), "--snapshot-scratch-restore-mode");
+        match mode {
+            ScratchRestoreMode::PrivateCopy => assert!(arguments.is_empty()),
+            ScratchRestoreMode::CopyOnWrite => assert_eq!(arguments, [OsStr::new("copy-on-write")]),
+        }
+        let DiskCapture::Live { workload, .. } = &prepared.capture_context().unwrap().capture.disks
+        else {
+            panic!("the successor requires live disks")
+        };
+        assert!(matches!(
+            workload.root.upper,
+            WorkloadUpper::Scratch { restore_mode, .. } if restore_mode == mode
+        ));
+    }
+}
+
+#[test]
 #[cfg(any(target_os = "linux", windows))]
 fn recapturable_restore_refuses_existing_outputs_before_spawn_without_removing_them() {
     for output in [WORKLOAD_CAPTURE_DIR, WORKLOAD_OUTPUT_DIR] {

@@ -5,6 +5,85 @@ use crate::host::filesystem::{Bind, ExportChild, ExportPlan, Owner};
 use crate::host::network::HostLoopback;
 use std::ffi::OsString;
 
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn recapture_context_keeps_the_captured_console_policy_with_a_live_listener() {
+    use crate::host::vm::{CapturePlan, create_with_capture};
+
+    for captured_listener in [false, true] {
+        let mut fixture = RestoreFixture::workload(true, false);
+        if captured_listener {
+            fixture.console_listener();
+        } else {
+            fixture.config.console = ConsoleAttachment::Listener;
+        }
+        fixture.retime(super::super::HostTime::now().unwrap());
+        let source = fixture.opened();
+        let (_directory, dir) = crate::host::vm_directory::tests::vm_dir();
+        let prepared = create_with_capture(
+            &fixture.runtime,
+            &fixture.config,
+            &source,
+            &dir,
+            CapturePlan::workload_restore(&source).unwrap(),
+        )
+        .unwrap();
+        let context = prepared.capture_context().unwrap();
+        assert_eq!(
+            context.console,
+            if captured_listener {
+                ConsoleAttachment::Listener
+            } else {
+                ConsoleAttachment::Disconnected
+            }
+        );
+        let mut successor = fixture.snapshot.spec.clone();
+        let boot = successor
+            .contract()
+            .attachments
+            .iter_mut()
+            .find(|attachment| attachment.stable_id == "console:microvm-virtio0")
+            .unwrap();
+        if captured_listener {
+            boot.identity = prepared
+                .outputs()
+                .console
+                .as_ref()
+                .unwrap()
+                .as_bytes()
+                .to_vec();
+        } else {
+            assert_eq!(boot.reconnect_policy, "discard-while-disconnected");
+            assert_eq!(boot.identity_kind, "disconnected");
+        }
+        let manifest = SnapshotManifest::parse(&successor.encode()).unwrap();
+        SnapshotKey::from_capture(context, &manifest).unwrap();
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn recapturable_listener_source_refuses_a_disconnected_replacement_before_outputs() {
+    use crate::host::vm::{CapturePlan, create_with_capture};
+
+    let mut fixture = RestoreFixture::workload(true, false);
+    fixture.console_listener();
+    fixture.config.console = ConsoleAttachment::Disconnected;
+    fixture.retime(super::super::HostTime::now().unwrap());
+    let source = fixture.opened();
+    let (_directory, dir) = crate::host::vm_directory::tests::vm_dir();
+    let error = create_with_capture(
+        &fixture.runtime,
+        &fixture.config,
+        &source,
+        &dir,
+        CapturePlan::workload_restore(&source).unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
 /// Checks a compatibility refusal without changing the opened source.
 fn rejected(fixture: &RestoreFixture, config: &VmConfig) {
     let error = fixture

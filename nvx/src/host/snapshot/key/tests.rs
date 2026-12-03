@@ -9,6 +9,20 @@ use crate::host::runtime::CompatibilityIdentity;
 use crate::host::snapshot::tests::{self as support, MIB, ManifestSpec, artifact, network_context};
 use crate::net::Ipv4Cidr;
 
+impl SnapshotKey {
+    pub(in crate::host) fn set_scratch_restore_mode(
+        &mut self,
+        mode: crate::host::snapshot::ScratchRestoreMode,
+    ) {
+        let workload = self.workload.as_mut().unwrap();
+        let WorkloadUpper::Scratch { restore_mode, .. } = &mut workload.projection.root.upper
+        else {
+            panic!("the fixture requires paired scratch")
+        };
+        *restore_mode = mode;
+    }
+}
+
 /// Returns the manifest that `spec` encodes.
 fn manifest(spec: &ManifestSpec) -> SnapshotManifest {
     SnapshotManifest::parse(&spec.encode()).unwrap()

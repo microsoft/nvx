@@ -205,6 +205,11 @@ once restored, with `Launched::console`, or with `Console::connect` once it
 restarted. A console that the capture left disconnected discards what the
 guest writes while no client is connected, so the program reads what the guest
 writes after it connected, and the guest never waits for it.
+On recapture that substitution retains the saved disconnected policy in the
+successor, not `recreate-listener`. A source captured with a listener keeps
+its listener policy and records the live endpoint. The checked capture plan
+derives its console policy from the source attachment; incompatible
+replacements are refused before spawn, not after the source has ended.
 
 ## Reattach after a restart
 
