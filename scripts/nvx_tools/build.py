@@ -1233,6 +1233,7 @@ def build_kernel(config: KernelBuildConfig) -> None:
     build_inputs: dict[str, str] = {
         "source": source_fingerprint,
         "input_config_sha256": input_config_sha256,
+        **KernelBuildConstants.BUILD_METADATA,
     }
     if fragment_sha256 is not None:
         build_inputs["debug_config_fragment_sha256"] = fragment_sha256
@@ -1259,7 +1260,16 @@ def build_kernel(config: KernelBuildConfig) -> None:
             ),
             encoding="utf-8",
         )
-    make = ["make", "-C", source, f"O={config.work}"]
+    make = [
+        "make",
+        "-C",
+        source,
+        f"O={config.work}",
+        *(
+            f"{key}={value}"
+            for key, value in KernelBuildConstants.BUILD_METADATA.items()
+        ),
+    ]
     run_checked([*make, "olddefconfig"])
     assert_required_kernel_config(kernel_config, debug=config.debug)
     if not config.debug:

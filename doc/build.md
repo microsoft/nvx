@@ -473,6 +473,24 @@ build and packaging checks do. When `build/vmlinux.config` exists, `verify`
 also checks that file for the direct-boot, sandbox, and network groups plus the
 xe9 console.
 
+## Reproducible guest kernels
+
+With the same Linux archive, patches, configuration and toolchain, rebuilding
+`vmlinux` or `vmlinux-debug` must reproduce its bytes and the `kernel_sha256`
+in its provenance. Native and Docker builds pass the same metadata to Kbuild:
+
+| Kbuild variable | Value |
+| --- | --- |
+| `KBUILD_BUILD_TIMESTAMP` | `Thu Jan  1 00:00:00 UTC 1970` (the Unix epoch) |
+| `KBUILD_BUILD_USER` | `root` |
+| `KBUILD_BUILD_HOST` | `buildkitsandbox` |
+| `KBUILD_BUILD_VERSION` | `1` |
+
+These values fix the kernel banner, the built-in initramfs timestamps and the
+build number, including when a native build reuses an object directory. They
+do not depend on the NVX commit. Switching from an unpinned build changes the
+kernel hash once; a snapshot made with the old kernel still needs that kernel.
+
 ## CI debug kernel
 
 CI proves that snapshot restores never trip the kernel watchdogs with a debug

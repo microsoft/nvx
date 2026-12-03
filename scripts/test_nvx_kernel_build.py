@@ -23,6 +23,42 @@ from nvx_tools.build_constants import (  # noqa: E402
 
 
 class KernelBuildTests(unittest.TestCase):
+    def test_kernel_build_pins_metadata_for_both_variants(self):
+        for debug in (False, True):
+            with self.subTest(debug=debug), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                config = build_config.KernelBuildConfig(
+                    work=root / "work", output=root / "image", debug=debug
+                )
+
+                def run_make(
+                    command: list[str | Path], work: Path = config.work
+                ) -> None:
+                    if command[-1] == "vmlinux":
+                        (work / "vmlinux").write_bytes(b"kernel")
+
+                with (
+                    patch.object(build, "_require_linux"),
+                    patch.object(build, "require_tool"),
+                    patch.object(
+                        build,
+                        "prepare_kernel_source",
+                        return_value=(root, build._kernel_source_fingerprint()),
+                    ),
+                    patch.object(build, "check_build_configuration"),
+                    patch.object(build, "run_checked", side_effect=run_make) as make,
+                ):
+                    build.build_kernel(config)
+
+                self.assertEqual(make.call_args.args[0][-1], "vmlinux")
+                for assignment in (
+                    "KBUILD_BUILD_TIMESTAMP=Thu Jan  1 00:00:00 UTC 1970",
+                    "KBUILD_BUILD_USER=root",
+                    "KBUILD_BUILD_HOST=buildkitsandbox",
+                    "KBUILD_BUILD_VERSION=1",
+                ):
+                    self.assertIn(assignment, make.call_args.args[0])
+
     def test_kernel_build_rejects_input_config_mutation_during_build(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -1143,6 +1143,11 @@ production build also requires its configuration to be the one that the
 kernel feature inventory generates; see
 [Kernel configuration](build.md#kernel-configuration).
 
+Both variants pin the build timestamp to the Unix epoch (UTC), the user and
+host to `root@buildkitsandbox`, and the build number to `1`. Rebuilding with
+the same kernel inputs and toolchain must not change the kernel's SHA-256;
+see [Reproducible guest kernels](build.md#reproducible-guest-kernels).
+
 ### `kernel-config`
 
 ```console
