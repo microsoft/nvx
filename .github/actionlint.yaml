@@ -1,7 +1,9 @@
 self-hosted-runner:
   labels:
+    - amd
     - benchmark
     - general
+    - intel
     - kvm
     - mshv
     - specula

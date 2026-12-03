@@ -1277,11 +1277,14 @@ jobs:
   # that carries `benchmark` instead of `general`, so that no other job can
   # delay it and every workflow run measures its series on the same VM: the
   # pools mix CPU generations and VMs whose results differ by more than the
-  # run-to-run noise (#383, #415). A pull request or merge group runs them
-  # only when one of their inputs changed, but a dev push, which records the
-  # history, runs them for every change but documentation. They wait only for
-  # the kernel and the Alpine initramfs, which they boot, and their OpenVMM
-  # producer: the package jobs package the release
+  # run-to-run noise (#383, #415). Each also requires `intel`, the vendor of
+  # the CPUs that its series measures, since `runs-on` cannot exclude a label:
+  # an AMD runner that takes the `benchmark` role must never measure an Intel
+  # series (doc/benchmarks.md#ci-collection). A pull request or merge group
+  # runs them only when one of their inputs changed, but a dev push, which
+  # records the history, runs them for every change but documentation. They
+  # wait only for the kernel and the Alpine initramfs, which they boot, and
+  # their OpenVMM producer: the package jobs package the release
   # (doc/ci.md#job-graph-and-runner-capacity).
   platform-kvm:
     name: Platform / Linux / KVM / Virtual machine
@@ -1308,7 +1311,7 @@ jobs:
     uses: ./.github/workflows/run-platform.yml
     with:
       display-name: Linux / KVM / Virtual machine
-      runner: '["self-hosted", "linux", "kvm", "virtual-machine", "benchmark"]'
+      runner: '["self-hosted", "linux", "kvm", "virtual-machine", "benchmark", "intel"]'
       backend: kvm
       benchmark-platform: linux-kvm-virtual-machine
       openvmm-artifact: openvmm-linux-gnu
@@ -1344,7 +1347,7 @@ jobs:
     uses: ./.github/workflows/run-platform.yml
     with:
       display-name: Linux / MSHV / Virtual machine
-      runner: '["self-hosted", "linux", "mshv", "virtual-machine", "benchmark"]'
+      runner: '["self-hosted", "linux", "mshv", "virtual-machine", "benchmark", "intel"]'
       backend: mshv
       benchmark-platform: linux-mshv-virtual-machine
       openvmm-artifact: openvmm-linux-musl
@@ -1380,7 +1383,7 @@ jobs:
     uses: ./.github/workflows/run-platform.yml
     with:
       display-name: Windows / WHP / Virtual machine
-      runner: '["self-hosted", "windows", "whp", "virtual-machine", "benchmark"]'
+      runner: '["self-hosted", "windows", "whp", "virtual-machine", "benchmark", "intel"]'
       backend: whp
       benchmark-platform: windows-whp-virtual-machine
       openvmm-artifact: openvmm-windows-msvc

@@ -66,14 +66,16 @@ so its timings would skew an Intel series' baseline.
 runner takes the `benchmark` role, give it series of its own, named with an `-amd` suffix such as
 `linux-kvm-virtual-machine-amd`, in `PLATFORM_NAMES` and `OPENVMM_BACKENDS` in
 `scripts/nvx_tools/performance.py` and in the CI matrix, so their history lives in separate `data/`
-files. A job's `runs-on` can require labels but not exclude them, so each series' platform job must
-also require its vendor's label, `amd` for an AMD series and `intel` for an Intel one, which the
+files. A job's `runs-on` can require labels but not exclude them, so each series' platform job also
+requires its vendor's label, which the
 [runner setup scripts](../scripts/setup/README.md#github-actions-runners) give every runner that
-they register from its CPU's vendor. A runner registered before they did carries it only once it is
-registered again, so check that the benchmark runners carry it before a workflow requires it.
-Otherwise a platform job could take the other vendor's benchmark runner, and
-the job's [expected host](#expected-benchmark-hosts) check would fail it before it measures. Local
-measurements on AMD hosts can use the names above, because only CI records history.
+they register from its CPU's vendor: the platform jobs of the three series above require `intel`,
+and an AMD series' job must require `amd`. Otherwise a platform job could take the other vendor's
+benchmark runner, and the job's [expected host](#expected-benchmark-hosts) check would fail it
+before it measures. A benchmark runner registered without its vendor's label, by older setup scripts
+or an Azure package built from them, leaves its series' platform job queued until the runner carries
+the label again, and GitHub fails a job that stays queued for 24 hours. Local measurements on AMD
+hosts can use the names above, because only CI records history.
 
 CI runs the complete acceptance and performance suites and the five device metrics at one vCPU
 under the canonical microVM, and only the 512 MiB shell snapshot restore at `2`,
@@ -684,7 +686,9 @@ follow the same flow with their own platform jobs:
 
 Each platform job runs on its backend's dedicated benchmark runner. The job targets the
 pool's labels plus `benchmark`, which exactly one runner of each pool carries instead of
-`general`. Every other backend job requires `general`, so it cannot occupy the
+`general`, and `intel`, the vendor of the CPUs that its series measures, since `runs-on`
+cannot exclude a label: without it, an AMD runner that takes the `benchmark` role would also
+take the job. Every other backend job requires `general`, so it cannot occupy the
 benchmark runner. Every run therefore measures the series on the same VM without waiting for
 an unrelated build or test, and the gate compares a pull request or merge group with history
 from that VM.
