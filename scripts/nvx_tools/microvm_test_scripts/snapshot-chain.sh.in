@@ -1,0 +1,238 @@
+set -eu
+fail() {
+    echo "NVX-CHAIN-FAIL: $*"
+    /sbin/nvx-exit 42
+    exit 42
+}
+selected_upper=@UPPER@
+selected_tier=@TIER@
+barrier=@BARRIER@
+dense_mib=@DENSE_MIB@
+case "$selected_upper" in
+    none)
+        state=/run/nvx/chain-fixture
+        mkdir -p "$state"
+        mount -t tmpfs -o size=90%,mode=0700 tmpfs "$state"
+        mkdir -p "$state/root" "$state/io"
+        ;;
+    ram | scratch)
+        @WORKLOAD_FIXTURE@
+        ;;
+    *) fail unsupported-upper ;;
+esac
+root=$state/root
+mkdir -p "$root/nvx-work"
+if [ "$selected_upper" != none ]; then
+    cat >"$state/io/chain-counter.sh" <<'NVX_CHAIN_COUNTER'
+set -eu
+io=/run/nvx-fixture
+name=$1
+echo $$ >"$io/$name.pid"
+cd /nvx-work
+LIVE_MARK=preserved-live-process
+if [ "$name" = parent ]; then
+    /bin/busybox setsid /bin/busybox sh "$io/chain-counter.sh" detached </dev/null &
+fi
+n=0
+while :; do
+    n=$((n + 1))
+    printf '%s %s %s %s\n' "$$" "$n" "$LIVE_MARK" "$PWD" >"$io/$name.next"
+    /bin/busybox mv "$io/$name.next" "$io/$name.count"
+    /bin/busybox sleep 0.01
+done
+NVX_CHAIN_COUNTER
+    sh -c '
+        echo $$ >/run/nvx/container.pid
+        echo $$ >/sys/fs/cgroup/container/cgroup.procs
+        exec chroot "$1" /bin/sh /run/nvx-fixture/chain-counter.sh parent
+    ' nvx-chain-workload "$root" </dev/null &
+    tries=0
+    while [ ! -s "$state/io/parent.count" ] || [ ! -s "$state/io/detached.count" ]; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 500 ] || fail workload-not-ready
+        sleep 0.01
+    done
+    cat >/run/nvx/runtime-post-restore <<'NVX_CHAIN_HOOK'
+#!/bin/sh
+set -eu
+state=/run/nvx/upper-fixture
+cg=/sys/fs/cgroup/container
+grep -qx 'frozen 1' "$cg/cgroup.events"
+for file in /run/nvx/container.pid "$state/io/parent.pid" "$state/io/detached.pid"; do
+    read -r pid <"$file"
+    grep -qx "$pid" "$cg/cgroup.procs"
+done
+if grep -q '/container$' /proc/self/cgroup; then
+    exit 1
+fi
+echo NVX-CHAIN-HOOK-FROZEN
+NVX_CHAIN_HOOK
+    chmod +x /run/nvx/runtime-post-restore
+fi
+if [ "$dense_mib" -gt 0 ]; then
+    dd if=/dev/zero bs=1M count="$dense_mib" 2>/dev/null |
+        tr '\000' Z >"$root/nvx-work/dense-RAM"
+    [ "$(wc -c <"$root/nvx-work/dense-RAM")" -eq "$((dense_mib * 1048576))" ] ||
+        fail dense-length
+    echo "NVX-CHAIN-DENSE-WRITTEN mib=$dense_mib"
+fi
+LIVE_CONTROLLER=preserved-controller
+hop=0
+written=0
+
+observe() {
+    /sbin/nvx-time test suppression-observe "$1" >"$state/io/observation-$1"
+}
+
+evidence() {
+    for name in original before-B rollback-usable after-B; do
+        file=$state/io/observation-$name
+        if [ -f "$file" ]; then
+            cat "$file"
+        fi
+    done
+    /sbin/nvx-time test suppression-state
+    for point in queued worker-entered release-lock-held; do
+        /sbin/nvx-time test suppression-barrier status "$point"
+    done
+    echo NVX-CHAIN-EVIDENCE-END
+}
+
+write_payload() {
+    [ ! -e "$root/nvx-work/payload-$written" ] || fail duplicate-write
+    dd if=/dev/zero bs=1M count=8 2>/dev/null |
+        tr '\000' X >"$root/nvx-work/payload-$written"
+    printf 'hop-%s\n' "$hop" >"$root/nvx-work/hop-marker"
+    written=$((written + 1))
+    echo "NVX-CHAIN-WRITTEN hop=$hop payloads=$written"
+}
+
+check() {
+    /sbin/nvx-time status
+    [ "$LIVE_CONTROLLER" = preserved-controller ] || fail controller-state
+    count=0
+    while [ "$count" -lt "$written" ]; do
+        file=$root/nvx-work/payload-$count
+        [ "$(wc -c <"$file")" -eq 8388608 ] || fail payload-length
+        [ "$(tr -d X <"$file" | wc -c)" -eq 0 ] || fail payload-nonzero
+        count=$((count + 1))
+    done
+    if [ "$dense_mib" -gt 0 ]; then
+        [ "$(tr -d Z <"$root/nvx-work/dense-RAM" | wc -c)" -eq 0 ] ||
+            fail dense-data
+    fi
+    private=absent
+    if [ -f "$root/nvx-work/private-file" ]; then
+        private=$(cat "$root/nvx-work/private-file")
+    fi
+    parent=absent
+    detached=absent
+    live=$LIVE_CONTROLLER
+    cwd=none
+    machine=none
+    if [ "$selected_upper" != none ]; then
+        read -r parent_pid parent_before live cwd <"$state/io/parent.count"
+        [ "$parent_pid" = "$(cat /run/nvx/container.pid)" ] || fail parent-pid
+        [ "$live" = preserved-live-process ] && [ "$cwd" = /nvx-work ] ||
+            fail live-shell-state
+        read -r detached_pid detached_before measured_live measured_cwd <"$state/io/detached.count"
+        [ "$measured_live" = "$live" ] && [ "$measured_cwd" = "$cwd" ] || fail descendant-state
+        sleep 0.05
+        read -r measured_pid measured_after measured_live measured_cwd <"$state/io/parent.count"
+        [ "$measured_pid" = "$parent_pid" ] && [ "$measured_after" -gt "$parent_before" ] ||
+            fail stalled-parent
+        parent=$parent_before:$measured_after
+        read -r measured_pid measured_after measured_live measured_cwd <"$state/io/detached.count"
+        [ "$measured_pid" = "$detached_pid" ] && [ "$measured_after" -gt "$detached_before" ] ||
+            fail stalled-descendant
+        detached=$detached_before:$measured_after
+        machine=$(cat /run/nvx/workload-machine-id)
+    fi
+    printf 'NVX-CHAIN-STATE hop=%s payloads=%s private=%s controller=%s live=%s cwd=%s parent=%s detached=%s machine=%s\n' \
+        "$hop" "$count" "$private" "$LIVE_CONTROLLER" "$live" "$cwd" \
+        "$parent" "$detached" "$machine"
+    echo "NVX-CHAIN-CHECKED hop=$hop"
+}
+
+capture() {
+    if [ "$hop" -eq 0 ]; then
+        if [ "$barrier" = none ]; then
+            /sbin/nvx-time test suppression-barrier arm queued 10000
+            rm /run/nvx/time-test-queued.arm
+        else
+            /sbin/nvx-time test suppression-barrier arm "$barrier" 10000
+        fi
+        observe original
+    fi
+    generation=$(/sbin/nvx-time generation-id)
+    if [ "$selected_tier" = untiered ]; then
+        /sbin/nvx-snapshot >"$state/capture.log" 2>&1 || fail capture-helper
+    else
+        /sbin/nvx-snapshot --tier "$selected_tier" >"$state/capture.log" 2>&1 ||
+            fail capture-helper
+    fi
+    cat "$state/capture.log"
+    if [ "$(/sbin/nvx-time generation-id)" = "$generation" ]; then
+        observe rollback-usable
+        echo "NVX-CHAIN-ROLLBACK hop=$hop"
+        return
+    fi
+    hop=$((hop + 1))
+    echo "NVX-CHAIN-USABLE hop=$hop"
+    if [ "$barrier" != none ] && [ "$hop" -eq 1 ]; then
+        /sbin/nvx-time test suppression-barrier wait "$barrier"
+        observe before-B
+        if [ "$barrier" = release-lock-held ]; then
+            before_contended=$(/sbin/nvx-time generation-id)
+            if [ "$selected_tier" = untiered ]; then
+                /sbin/nvx-snapshot >"$state/capture.log" 2>&1 &
+            else
+                /sbin/nvx-snapshot --tier "$selected_tier" >"$state/capture.log" 2>&1 &
+            fi
+            child=$!
+            /sbin/nvx-time test suppression-waiter 10000
+            echo NVX-CHAIN-FLOCK-BLOCKED
+            IFS= read -r action
+            [ "$action" = release ] || fail release-command
+            /sbin/nvx-time test suppression-barrier release release-lock-held
+            wait "$child" || fail contended-capture
+            cat "$state/capture.log"
+            if [ "$(/sbin/nvx-time generation-id)" = "$before_contended" ]; then
+                observe rollback-usable
+                echo "NVX-CHAIN-ROLLBACK hop=$hop"
+            else
+                hop=$((hop + 1))
+                echo "NVX-CHAIN-USABLE hop=$hop"
+            fi
+        else
+            capture
+        fi
+        if [ "$hop" -eq 2 ]; then
+            /sbin/nvx-time status
+            observe after-B
+        fi
+        evidence
+    fi
+}
+
+echo NVX-CHAIN-COLD-READY
+while IFS= read -r action; do
+    case "$action" in
+        write) write_payload ;;
+        capture) capture ;;
+        check) check ;;
+        evidence) evidence ;;
+        clone-one | clone-two)
+            [ ! -e "$root/nvx-work/private-file" ] || fail leaked-private-file
+            printf '%s\n' "$action" >"$root/nvx-work/private-file"
+            sync
+            echo "NVX-CHAIN-CLONED value=$action"
+            ;;
+        stop)
+            /sbin/nvx-exit 0
+            exit 0
+            ;;
+        *) fail "unknown-command=$action" ;;
+    esac
+done
+fail console-eof

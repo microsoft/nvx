@@ -114,6 +114,7 @@ from .sandbox_ram_upper_tests import (
     run_sandbox_ram_upper,
 )
 from .shard_plans import parse_shard
+from .snapshot_chain_tests import run_snapshot_chain as _run_snapshot_chain
 from .time_abi import (
     ABI_VERSION,
     CHECK_CPU_BUDGET_US,
@@ -180,6 +181,7 @@ MICROVM_TEST_SCENARIOS = (
     "scratch-upper-snapshot",
     "smp",
     "smp-snapshot",
+    "snapshot-chain",
     "snapshot-core",
     "snapshot-rollback",
     "snapshot-tiers",
@@ -213,6 +215,7 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "sandbox-ram-upper",
         "scratch-snapshot",
         "scratch-upper-snapshot",
+        "snapshot-chain",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -236,6 +239,7 @@ PUBLIC_SANDBOX_SCENARIOS = frozenset(
         "sandbox-proxy-only",
         "sandbox-ram-upper",
         "scratch-upper-snapshot",
+        "snapshot-chain",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -13092,6 +13096,40 @@ def run_scratch_snapshot(
         )
 
 
+def run_snapshot_chain(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
+) -> None:
+    def script_factory(upper: str, tier: str, barrier: str, dense_mib: int) -> str:
+        return _render_script(
+            "snapshot-chain.sh.in",
+            UPPER=upper,
+            TIER=tier,
+            BARRIER=barrier,
+            DENSE_MIB=str(dense_mib),
+            WORKLOAD_FIXTURE=_read_script("workload-upper-fixture.sh.in"),
+        )
+
+    _run_snapshot_chain(
+        executable,
+        kernel,
+        initrd,
+        backend,
+        memory_mib=memory_mib,
+        timeout=timeout,
+        output_dir=output_dir.resolve(),
+        cpu_profile=cpu_profile,
+        script_factory=script_factory,
+    )
+
+
 def _workload_upper_identity(output: bytes, clone: str) -> str:
     prefix = b"NVX-UPPER-STATE "
     states = [
@@ -13155,7 +13193,11 @@ def run_workload_upper_snapshot(
     distro = require_file(load_workload_artifacts().distro, "Ubuntu workload layer")
     output_dir.mkdir(parents=True, exist_ok=True)
     name = f"{upper}-upper-snapshot"
-    script = _read_script("workload-upper-snapshot.sh.in").replace("@UPPER@", upper)
+    script = _render_script(
+        "workload-upper-snapshot.sh.in",
+        UPPER=upper,
+        WORKLOAD_FIXTURE=_read_script("workload-upper-fixture.sh.in"),
+    )
     samples: list[float] = []
     identities: set[str] = set()
     with tempfile.TemporaryDirectory(prefix=f"{name}-", dir=output_dir) as temporary:
@@ -13404,6 +13446,8 @@ def run(args: argparse.Namespace) -> int:
     output_dir: Path = args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     unsupported_scenarios: set[str] = set()
+    if args.backend != "kvm" or not sys.platform.startswith("linux"):
+        unsupported_scenarios.add("snapshot-chain")
     if descriptor.name == "ubuntu":
         unsupported_scenarios.update(UBUNTU_UNSUPPORTED_SCENARIOS)
     if not descriptor.sandbox_control:
@@ -13985,6 +14029,21 @@ def _run_scenarios(
             f"Running microVM scratch snapshot correctness on OpenVMM/{args.backend}",
         )
         run_scratch_snapshot(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+            **launch_options,
+        )
+    if "snapshot-chain" in scenarios:
+        report.start(
+            "snapshot-chain",
+            f"Running raw self-contained snapshot chains on OpenVMM/{args.backend}",
+        )
+        run_snapshot_chain(
             executable,
             kernel,
             initrd,

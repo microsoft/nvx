@@ -47,6 +47,7 @@ from nvx_tools import (  # noqa: E402
     sandbox_lifecycle_tests,
     sandbox_proxy_tests,
     sandbox_ram_upper_tests,
+    snapshot_chain_tests,
     time_abi,
     workload_snapshot_tests,
 )
@@ -5818,6 +5819,799 @@ def _lifecycle_run(
         return {"text": text, "output": "NVX-LIFECYCLE-OK\n"}
 
     return run
+
+
+class SnapshotChainScenarioTests(unittest.TestCase):
+    def make_run(self, root: Path) -> snapshot_chain_tests.SnapshotChainRun:
+        distro = root / "distro.erofs"
+        distro.write_bytes(b"read-only layer")
+        artifacts = managed_exec_tests.WorkloadArtifacts(
+            distro, "layer", root / "scratch-template"
+        )
+
+        def script_factory(
+            _upper: snapshot_chain_tests.Upper,
+            _tier: snapshot_chain_tests.Tier,
+            _barrier: str,
+            _dense_mib: int,
+        ) -> str:
+            return "set -eu\n"
+
+        with patch.object(
+            snapshot_chain_tests, "load_workload_artifacts", return_value=artifacts
+        ):
+            return snapshot_chain_tests.SnapshotChainRun(
+                Path("openvmm"),
+                Path("kernel"),
+                Path("initrd"),
+                "kvm",
+                memory_mib=128,
+                timeout=60,
+                output_dir=root / "results",
+                cpu_profile="host",
+                script_factory=script_factory,
+            )
+
+    def write_artifact(self, path: Path, value: bytes = b"snapshot") -> None:
+        path.mkdir()
+        for name in ("manifest.bin", "state.bin", "memory.bin"):
+            (path / name).write_bytes(value + name.encode())
+
+    def test_generation_tier_and_destination_rendering(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run = self.make_run(root)
+            for case in (
+                snapshot_chain_tests.ChainCase("none", "untiered"),
+                snapshot_chain_tests.ChainCase("ram", "workload-start"),
+                snapshot_chain_tests.ChainCase("scratch", "workload-start"),
+                snapshot_chain_tests.ChainCase(
+                    "scratch", "instance-checkpoint", "direct-claimed"
+                ),
+            ):
+                with self.subTest(case=case):
+                    directory = root / case.name
+                    directory.mkdir()
+                    generation = None if case.upper == "none" else uuid.UUID(int=1).hex
+                    a = snapshot_chain_tests.ChainArtifact(
+                        directory / "A", generation, 0, 1
+                    )
+                    b = run.successor(a, directory / "B", case)
+                    cold = run.cold_command(case, a)
+                    restore = run.restore_command(a, case, b)
+                    self.assertNotIn("--single-process", cold)
+                    self.assertNotIn("--single-process", restore)
+                    self.assertEqual(cold[cold.index("--cpu-profile") + 1], "host")
+                    self.assertEqual(
+                        restore[restore.index("--snapshot-destination") + 1],
+                        str(b.path),
+                    )
+                    self.assertEqual(
+                        cold.count("--microvm-sandbox-block"),
+                        0
+                        if case.upper == "none"
+                        else 2
+                        if case.upper == "scratch"
+                        else 1,
+                    )
+                    for flag in (
+                        "--cpu-profile",
+                        "--restore-processors",
+                        "--restore-memory",
+                        "--memory-capacity",
+                        "--restore-absent-scratch",
+                        "--restore-activation-record",
+                        "--restore-network-policy",
+                        "--mount",
+                        "--mount-aggregate",
+                        "--mount-child",
+                        "--snapshot-tier",
+                    ):
+                        self.assertNotIn(flag, restore)
+                    if case.upper == "none":
+                        self.assertNotIn("--snapshot-tier", cold)
+                        self.assertNotIn("--restore-generation-id", restore)
+                    else:
+                        self.assertEqual(
+                            cold[cold.index("--snapshot-tier") + 1], case.tier
+                        )
+                        self.assertEqual(
+                            restore[restore.index("--restore-generation-id") + 1],
+                            generation,
+                        )
+                    if case.upper == "scratch":
+                        self.assertNotEqual(b.generation, generation)
+                        self.assertNotEqual(int(cast(str, b.generation), 16), 0)
+                        self.assertEqual(
+                            restore[restore.index("--snapshot-generation-id") + 1],
+                            b.generation,
+                        )
+                    else:
+                        self.assertEqual(b.generation, generation)
+                        self.assertNotIn("--snapshot-generation-id", restore)
+            ram = snapshot_chain_tests.ChainCase("ram", "workload-start")
+            with self.assertRaisesRegex(ValueError, "inherits"):
+                run.restore_command(
+                    snapshot_chain_tests.ChainArtifact(root / "A", "11" * 16, 0, 1),
+                    ram,
+                    snapshot_chain_tests.ChainArtifact(root / "B", "22" * 16, 1, 2),
+                )
+            with self.assertRaisesRegex(ValueError, "fresh"):
+                run.restore_command(
+                    snapshot_chain_tests.ChainArtifact(root / "A", "11" * 16, 0, 1),
+                    snapshot_chain_tests.ChainCase("scratch", "workload-start"),
+                    snapshot_chain_tests.ChainArtifact(root / "B", "11" * 16, 1, 2),
+                )
+        for upper, tier, mode in (
+            ("ram", "untiered", "private-copy"),
+            ("none", "workload-start", "private-copy"),
+            ("scratch", "workload-start", "direct-claimed"),
+        ):
+            with self.assertRaises(ValueError):
+                snapshot_chain_tests.ChainCase(
+                    cast(snapshot_chain_tests.Upper, upper),
+                    cast(snapshot_chain_tests.Tier, tier),
+                    cast(snapshot_chain_tests.ScratchMode, mode),
+                )
+
+    def test_generation_reservation_rejects_zero_and_the_predecessor(self):
+        previous = uuid.UUID(int=1).hex
+        with patch.object(
+            snapshot_chain_tests.uuid,
+            "uuid4",
+            side_effect=[uuid.UUID(int=0), uuid.UUID(int=1), uuid.UUID(int=2)],
+        ):
+            self.assertEqual(
+                snapshot_chain_tests.new_generation(previous), uuid.UUID(int=2).hex
+            )
+        with patch.object(
+            snapshot_chain_tests.uuid, "uuid4", return_value=uuid.UUID(int=1)
+        ):
+            with self.assertRaisesRegex(RuntimeError, "fresh nonzero"):
+                snapshot_chain_tests.new_generation(previous)
+
+    def test_wrong_absent_duplicate_or_echoed_guest_success_markers_fail(self):
+        marker = b"NVX-CHAIN-USABLE hop=2"
+        for output in (
+            b"",
+            b"NVX-CHAIN-USABLE hop=1\n",
+            b"echo NVX-CHAIN-USABLE hop=2\n",
+            marker + b"\n" + marker + b"\n",
+        ):
+            with (
+                self.subTest(output=output),
+                self.assertRaisesRegex(RuntimeError, "exactly one guest marker"),
+            ):
+                snapshot_chain_tests.require_success(
+                    openvmm_process.OpenvmmProcessResult(0, output),
+                    marker=marker,
+                )
+        snapshot_chain_tests.require_success(
+            openvmm_process.OpenvmmProcessResult(0, marker + b"\r\n"),
+            marker=marker,
+        )
+        with self.assertRaisesRegex(RuntimeError, "exited with 42"):
+            snapshot_chain_tests.require_success(
+                openvmm_process.OpenvmmProcessResult(42, marker + b"\n"),
+                marker=marker,
+            )
+
+    def test_artifact_mutation_is_detected_even_with_writable_claimed_scratch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "A"
+            self.write_artifact(source)
+            (source / "scratch.img").write_bytes(b"paired upper")
+            before = snapshot_chain_tests.artifact_fingerprint(source)
+            (source / "scratch.img").write_bytes(b"direct-claimed continuation")
+            with self.assertRaisesRegex(RuntimeError, "modified snapshot"):
+                snapshot_chain_tests.require_unchanged(source, before)
+            snapshot_chain_tests.require_unchanged(
+                source, before, writable_scratch=True
+            )
+            (source / "memory.bin").write_bytes(b"unexpected shared RAM mutation")
+            with self.assertRaisesRegex(RuntimeError, "modified snapshot"):
+                snapshot_chain_tests.require_unchanged(
+                    source, before, writable_scratch=True
+                )
+
+    @unittest.skipIf(os.name == "nt", "requires POSIX artifact allocation")
+    def test_independent_copy_and_source_deletion_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run = self.make_run(root)
+            case = snapshot_chain_tests.ChainCase("none", "untiered")
+            events: list[str] = []
+
+            def cold(
+                _case: object, directory: Path, _label: str
+            ) -> tuple[snapshot_chain_tests.ChainArtifact, dict[str, Any], bytes]:
+                directory.mkdir()
+                self.write_artifact(directory / "A", b"cold")
+                events.append("A-exited")
+                return (
+                    snapshot_chain_tests.ChainArtifact(directory / "A", None, 0, 1),
+                    {},
+                    b"",
+                )
+
+            def capture(
+                source: snapshot_chain_tests.ChainArtifact,
+                destination: snapshot_chain_tests.ChainArtifact,
+                *_: object,
+            ) -> dict[str, Any]:
+                self.assertTrue(source.path.exists())
+                self.write_artifact(destination.path, destination.path.name.encode())
+                events.append(destination.path.name + "-source-exited")
+                return {}
+
+            def sample(
+                source: snapshot_chain_tests.ChainArtifact,
+                *_: object,
+                **_kwargs: object,
+            ) -> dict[str, Any]:
+                self.assertTrue(source.path.exists())
+                self.assertFalse((source.path.parent / "A").exists())
+                if source.path.name == "B-independent":
+                    self.assertTrue((source.path.parent / "B").exists())
+                    self.assertIn("C-source-exited", events)
+                else:
+                    self.assertEqual(source.path.name, "C")
+                    self.assertFalse((source.path.parent / "B").exists())
+                    self.assertFalse((source.path.parent / "B-independent").exists())
+                events.append(source.path.name + "-restored")
+                return {}
+
+            def timed(_artifacts: object, _case: object) -> dict[str, Any]:
+                events.append("timed")
+                return {}
+
+            with (
+                patch.object(run, "cold_capture", side_effect=cold),
+                patch.object(run, "capture_successor", side_effect=capture),
+                patch.object(run, "restore_sample", side_effect=sample),
+                patch.object(run, "timing", side_effect=timed),
+            ):
+                run.reusable(case)
+            self.assertEqual(
+                events,
+                [
+                    "A-exited",
+                    "B-source-exited",
+                    "C-source-exited",
+                    "timed",
+                    "B-independent-restored",
+                    "C-restored",
+                ],
+            )
+            self.assertFalse((run.root / case.name).exists())
+            source = root / "copy-source"
+            self.write_artifact(source)
+            artifact = snapshot_chain_tests.ChainArtifact(source, None, 1, 1)
+            copied = snapshot_chain_tests.independent_copy(artifact, root / "copy")
+            self.assertEqual(
+                snapshot_chain_tests.artifact_fingerprint(copied.path),
+                snapshot_chain_tests.artifact_fingerprint(source),
+            )
+            inventories = {
+                "source": snapshot_chain_tests.artifact_facts(source, case),
+                "copy": snapshot_chain_tests.artifact_facts(copied.path, case),
+            }
+            snapshot_chain_tests.require_independent(inventories)
+            inventories["copy"]["memory.bin"] = inventories["source"]["memory.bin"]
+            with self.assertRaisesRegex(RuntimeError, "share an inode"):
+                snapshot_chain_tests.require_independent(inventories)
+
+    def test_phase_failure_stops_the_chain_and_persists_prior_evidence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run = self.make_run(Path(temporary))
+            calls = 0
+
+            def phase(_case: object):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise RuntimeError("worker export failed")
+                run.summary["reusable"].append({"completed": "A"})
+
+            with (
+                patch.object(run, "reusable", side_effect=phase),
+                patch.object(run, "instances") as instances,
+                patch.object(run, "dense_ram") as dense,
+                self.assertRaisesRegex(RuntimeError, "worker export failed"),
+            ):
+                run.run()
+            self.assertEqual(calls, 2)
+            instances.assert_not_called()
+            dense.assert_not_called()
+            report = json.loads(
+                (run.output / "snapshot-chain-summary.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual(report["reusable"], [{"completed": "A"}])
+            self.assertTrue(run.root.is_dir())
+
+    def test_cleanup_signals_only_exact_owned_pid_generations(self):
+        original = snapshot_chain_tests.OwnedPid(110, 10, Path("owned-openvmm"))
+        reused = snapshot_chain_tests.OwnedPid(120, 20, Path("owned-openvmm"))
+        live = {
+            110: original,
+            120: snapshot_chain_tests.OwnedPid(120, 21, Path("unrelated-process")),
+        }
+        signaled: list[tuple[int, int]] = []
+
+        def kill(identity: snapshot_chain_tests.OwnedPid) -> bool:
+            signaled.append((identity.pid, 9))
+            live.pop(identity.pid, None)
+            return True
+
+        def identity(pid: int) -> snapshot_chain_tests.OwnedPid | None:
+            return live.get(pid)
+
+        with (
+            patch.object(
+                snapshot_chain_tests,
+                "pid_identity",
+                side_effect=identity,
+            ),
+            patch.object(snapshot_chain_tests, "signal_owned_pid", side_effect=kill),
+            patch.object(snapshot_chain_tests.time, "monotonic", side_effect=[0, 2, 3]),
+        ):
+            killed = snapshot_chain_tests.cleanup_owned_pids([original, reused])
+        self.assertEqual(killed, [110])
+        self.assertEqual(signaled, [(110, 9)])
+        self.assertIn(120, live)
+
+    def test_worker_signal_is_bound_to_the_checked_pidfd(self):
+        identity = snapshot_chain_tests.OwnedPid(110, 10, Path("owned-openvmm"))
+        for current in (
+            identity,
+            snapshot_chain_tests.OwnedPid(110, 11, Path("unrelated-process")),
+        ):
+            with (
+                self.subTest(current=current),
+                patch.object(
+                    snapshot_chain_tests.os, "pidfd_open", return_value=72, create=True
+                ) as opened,
+                patch.object(
+                    snapshot_chain_tests.signal, "pidfd_send_signal", create=True
+                ) as sent,
+                patch.object(snapshot_chain_tests.os, "close") as closed,
+                patch.object(
+                    snapshot_chain_tests, "pid_identity", return_value=current
+                ),
+            ):
+                self.assertEqual(
+                    snapshot_chain_tests.signal_owned_pid(identity), current == identity
+                )
+                opened.assert_called_once_with(110, 0)
+                closed.assert_called_once_with(72)
+                if current == identity:
+                    sent.assert_called_once_with(72, 9, None, 0)
+                else:
+                    sent.assert_not_called()
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux") and hasattr(os, "pidfd_open"),
+        "requires Linux pidfds",
+    )
+    def test_exact_pidfd_cleanup_terminates_and_reaps_only_its_owned_child(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            identity = snapshot_chain_tests.pid_identity(child.pid)
+            self.assertIsNotNone(identity)
+            assert identity is not None
+            self.assertEqual(
+                snapshot_chain_tests.cleanup_owned_pids([identity]), [child.pid]
+            )
+            self.assertEqual(child.wait(timeout=5), -9)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+
+    def test_publication_crash_kills_the_exact_owned_restored_vmm(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run = self.make_run(Path(temporary))
+            case = snapshot_chain_tests.ChainCase("ram", "instance-checkpoint")
+            directory = run.root / f"{case.name}-crash"
+            directory.mkdir()
+            self.write_artifact(directory / "A")
+            (directory / "A" / "resume.claim").write_bytes(b"spent once")
+            a = snapshot_chain_tests.ChainArtifact(directory / "A", "11" * 16, 0, 1)
+            process = MagicMock()
+            process.__enter__.return_value = process
+            process.vm.process.pid = 54321
+            process.vm.process.wait.return_value = -9
+
+            def capture_command(_command: str) -> None:
+                self.write_artifact(directory / ".B.staging-54321-0-0")
+                (directory / "publication.pause").touch()
+
+            process.vm.send_line.side_effect = capture_command
+            process.timing = {}
+            with (
+                patch.object(run, "cold_capture", return_value=(a, {}, b"")),
+                patch.object(run, "launch", return_value=process),
+                patch.object(run, "ready"),
+                patch.object(run, "refusal") as refused,
+                patch.object(run, "claim_retry", return_value={"claim": "preserved"}),
+                patch.object(snapshot_chain_tests, "artifact_facts", return_value={}),
+                patch.object(snapshot_chain_tests.os, "kill") as global_kill,
+            ):
+                report = run.publication_failure(case, crash=True)
+            process.vm.process.kill.assert_called_once_with()
+            process.vm.process.wait.assert_called_once_with(timeout=10)
+            global_kill.assert_not_called()
+            self.assertEqual(report["killed_vmm_pid"], 54321)
+            self.assertFalse(report["B_exists"])
+            self.assertIn(".B.staging-54321-0-0", report["leftovers"])
+            self.assertEqual(
+                Path(report["staging_at_pause"]["path"]).name,
+                ".B.staging-54321-0-0",
+            )
+            refused.assert_called_once()
+            self.assertFalse((directory / "publication.pause").exists())
+
+    def test_private_copy_duration_comes_from_its_actual_file_lifetime(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            trace = Path(temporary) / "copy.trace"
+            trace.write_text(
+                '71 100.000000 openat(AT_FDCWD, "/owned/.openvmm-private-scratch-X/scratch.img", O_RDWR|O_CREAT|O_EXCL, 0600) = 9 <0.000020>\n'
+                "71 100.003000 fsync(9) = 0 <0.001000>\n"
+                "72 100.090000 close(9) = 0 <0.000010>\n"
+                "71 100.005000 close(9) = 0 <0.000010>\n",
+                encoding="ascii",
+            )
+            measurement = snapshot_chain_tests.private_copy_measurement(trace)
+            self.assertAlmostEqual(measurement["duration_ms"], 5.01, places=4)
+            self.assertEqual(measurement["host_pid"], 71)
+            trace.write_text(
+                trace.read_text(encoding="ascii").replace(
+                    "71 100.005000 close", "73 100.005000 close"
+                ),
+                encoding="ascii",
+            )
+            with self.assertRaisesRegex(RuntimeError, "completed private"):
+                snapshot_chain_tests.private_copy_measurement(trace)
+
+    def test_restore_fingerprints_stay_outside_ready_and_usable_timing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run = self.make_run(root)
+            source_path = root / "A"
+            self.write_artifact(source_path)
+            source = snapshot_chain_tests.ChainArtifact(source_path, "11" * 16, 0, 1)
+            case = snapshot_chain_tests.ChainCase("ram", "workload-start")
+            events: list[str] = []
+            process = MagicMock()
+            process.__enter__.return_value = process
+            process.started = 0.0
+            process.timing = {}
+            process.vm.output = (
+                b"NVX-TIME-SUPPRESSION ready owner=1:2:restore "
+                b"acknowledged=1 monotonic_ns=50 actor_pid=90\n"
+                b"NVX-CHAIN-USABLE hop=1\n"
+            )
+            process.vm.wait.return_value = openvmm_process.OpenvmmProcessResult(
+                0, process.vm.output
+            )
+
+            def launch(_command: object, _label: object, **_kwargs: object):
+                events.append("launch")
+                return process
+
+            def fingerprint(_path: Path) -> dict[str, str]:
+                events.append("fingerprint")
+                return {}
+
+            def marker(_marker: bytes, _timeout: float):
+                events.append("usable")
+
+            with (
+                patch.object(run, "launch", side_effect=launch),
+                patch.object(run, "check", return_value={"private": "absent"}),
+                patch.object(
+                    snapshot_chain_tests,
+                    "artifact_fingerprint",
+                    side_effect=fingerprint,
+                ),
+                patch.object(snapshot_chain_tests, "artifact_facts", return_value={}),
+            ):
+                process.vm.wait_for_line.side_effect = marker
+                run.restore_sample(source, case, "timed")
+            self.assertEqual(events, ["fingerprint", "launch", "usable", "fingerprint"])
+
+    def test_direct_claimed_restore_rejects_an_actual_private_copy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run = self.make_run(root)
+            private = root / ".openvmm-private-scratch-unexpected"
+            private.mkdir()
+            (private / "scratch.img").write_bytes(b"wrong private backing")
+            source = snapshot_chain_tests.ChainArtifact(root / "A", "11" * 16, 0, 1)
+            process = MagicMock()
+            process.started = 0.0
+            process.timing = {}
+            process.vm.output = (
+                b"NVX-TIME-SUPPRESSION ready owner=1:2:restore "
+                b"acknowledged=1 monotonic_ns=50 actor_pid=90\n"
+                b"NVX-CHAIN-USABLE hop=1\n"
+            )
+            with self.assertRaisesRegex(RuntimeError, "direct-claimed restore"):
+                run.ready(
+                    process,
+                    source,
+                    snapshot_chain_tests.ChainCase(
+                        "scratch", "instance-checkpoint", "direct-claimed"
+                    ),
+                )
+
+    def test_reusable_capture_costs_are_untraced_and_single_use_copy_is_qualified(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run = self.make_run(root)
+            for tier in ("workload-start", "instance-checkpoint"):
+                with self.subTest(tier=tier):
+                    case = snapshot_chain_tests.ChainCase(
+                        "scratch", cast(snapshot_chain_tests.Tier, tier)
+                    )
+                    source = snapshot_chain_tests.ChainArtifact(
+                        root / f"{tier}-A", "11" * 16, 0, 1
+                    )
+                    destination = snapshot_chain_tests.ChainArtifact(
+                        root / f"{tier}-B", "22" * 16, 1, 2
+                    )
+                    process = MagicMock()
+                    process.__enter__.return_value = process
+                    process.timing = {}
+                    process.vm.output = b""
+                    process.vm.wait.return_value = openvmm_process.OpenvmmProcessResult(
+                        0,
+                        b"OPENVMM_SNAPSHOT_PROFILE_V1 operation=capture "
+                        b"phase=memory_export exclusive=1 duration_ns=100 "
+                        b"process_elapsed_ns=200 pid=3\n",
+                    )
+
+                    def send(command: str, target: Path = destination.path) -> None:
+                        if command == "capture":
+                            target.mkdir()
+
+                    process.vm.send_line.side_effect = send
+
+                    def facts(
+                        path: Path, _case: object, original: Path = source.path
+                    ) -> dict[str, dict[str, int]]:
+                        first = 10 if path == original else 20
+                        return {
+                            "memory.bin": {"st_dev": 1, "st_ino": first},
+                            "scratch.img": {
+                                "st_dev": 1,
+                                "st_ino": first + 1,
+                                "allocated_bytes": 8,
+                            },
+                        }
+
+                    with (
+                        patch.object(run, "launch", return_value=process) as launch,
+                        patch.object(run, "ready"),
+                        patch.object(run, "check", return_value={"private": "absent"}),
+                        patch.object(
+                            snapshot_chain_tests,
+                            "artifact_fingerprint",
+                            return_value={},
+                        ),
+                        patch.object(
+                            snapshot_chain_tests, "artifact_facts", side_effect=facts
+                        ),
+                        patch.object(
+                            snapshot_chain_tests,
+                            "private_copy_measurement",
+                            return_value={"duration_ms": 1.0},
+                        ) as copied,
+                    ):
+                        result = run.capture_successor(source, destination, case, tier)
+                    expected = tier == "instance-checkpoint"
+                    self.assertEqual(launch.call_args.kwargs["trace_copy"], expected)
+                    self.assertEqual(result["capture_traced"], expected)
+                    if expected:
+                        copied.assert_called_once()
+                    else:
+                        copied.assert_not_called()
+
+    def test_phase_failure_survives_exact_worker_cleanup_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            process = MagicMock()
+            vm = snapshot_chain_tests.ChainVm(
+                process, 0.0, Path(temporary) / "resources.json"
+            )
+            original = RuntimeError("capture export failed")
+            with (
+                patch.object(
+                    snapshot_chain_tests,
+                    "cleanup_owned_pids",
+                    side_effect=RuntimeError("worker cleanup failed"),
+                ),
+                self.assertRaisesRegex(
+                    RuntimeError, "capture export failed.*"
+                ) as raised,
+            ):
+                vm.__exit__(RuntimeError, original, None)
+            self.assertIn("worker cleanup failed", str(raised.exception))
+
+    def measured_ordering_output(self, *, releasing: bool = False) -> bytes:
+        point = "release-lock-held" if releasing else "queued"
+        adopted = 0 if releasing else 1
+        elapsed = 100000 if releasing else 500
+        outcome = "released" if releasing else "superseded"
+        owner = "1:3:capture" if releasing else "1:3:capture;1:2:restore/none/50"
+        output = (
+            "NVX-TIME-SUPPRESSION-OBS name=original monotonic_ns=1 record_present=0 rcu=0 watchdog=absent hung_task=absent generation=0 restore_status=none\n"
+            "NVX-TIME-SUPPRESSION-OBS name=before-B monotonic_ns=10 record_present=1 rcu=1 watchdog=absent hung_task=absent generation=1 restore_status=none\n"
+            "NVX-TIME-SUPPRESSION-OBS name=after-B monotonic_ns=200000000 record_present=0 rcu=0 watchdog=absent hung_task=absent generation=2 restore_status=ok\n"
+            f"owner={owner} actor_pid=90 adopted={adopted} elapsed_us={elapsed} cpu_us=400 ready_to_start_us=1000\n"
+            f"hit=point={point} owner=1:2:restore actor_pid=41 monotonic_ns=10\n"
+            f"done=point={point} owner=1:2:restore actor_pid=41 outcome={outcome} done_ns=100\n"
+            "owner=2:4:running actor_pid=144 monotonic_ns=190000000 record_present=0 frozen=0\n"
+        )
+        if releasing:
+            output += (
+                "NVX-TIME-FLOCK-WAITER pid=90 inode=25 device_major=0 device_minor=16 observed_ns=10000000\n"
+                "released=point=release-lock-held requested_ns=90000000\n"
+            )
+        return output.encode()
+
+    def test_observation_files_preserve_pre_usable_values_despite_async_console_output(
+        self,
+    ):
+        shell = _posix_shell()
+        if shell is None:
+            self.skipTest("POSIX shell is unavailable")
+        source = microvm_tests._read_script("snapshot-chain.sh.in")
+        observation = source.split("observe() {\n", 1)[1].split("\n}\n", 1)[0]
+        collection = source.split("evidence() {\n", 1)[1].split("\n}\n", 1)[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "io").mkdir()
+            script = (
+                "set -eu\nstate=$1\nreading=before\n"
+                'nvx_time() { if [ "$2" = suppression-observe ]; then '
+                'printf "name=%s reading=%s\\n" "$3" "$reading"; fi; }\n'
+                "observe() {\n"
+                + observation.replace("/sbin/nvx-time", "nvx_time")
+                + "\n}\nevidence() {\n"
+                + collection.replace("/sbin/nvx-time", "nvx_time")
+                + "\n}\n"
+                "observe before-B\n"
+                "echo NVX-CHAIN-USABLE\nreading=after\n"
+                "echo NVX-TIME-SUPPRESSION barrier-hit asynchronous\n"
+                "evidence\n"
+            )
+            result = subprocess.run(
+                [shell, "-s", "--", str(root)],
+                input=script,
+                text=True,
+                capture_output=True,
+                timeout=5,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                (root / "io" / "observation-before-B").read_text(encoding="ascii"),
+                "name=before-B reading=before\n",
+            )
+            self.assertIn("name=before-B reading=before\n", result.stdout)
+            self.assertNotIn("name=before-B reading=after", result.stdout)
+
+    def test_ordering_uses_measured_release_actors_and_real_lock_contention(self):
+        queued = self.measured_ordering_output()
+        evidence = snapshot_chain_tests.ordering_evidence(
+            queued, "queued", rollback=False
+        )
+        self.assertEqual(evidence["preparation"]["elapsed_us"], "500")
+        for invalid, message in (
+            (
+                queued.replace(
+                    b"record_present=0 rcu=0 watchdog",
+                    b"record_present=1 rcu=0 watchdog",
+                ),
+                "before completing",
+            ),
+            (
+                queued.replace(b"monotonic_ns=190000000", b"monotonic_ns=210000000"),
+                "after the usable",
+            ),
+            (
+                queued
+                + b"NVX-TIME-SUPPRESSION release owner=1:2:running actor_pid=41 monotonic_ns=50\n",
+                "superseded worker released",
+            ),
+            (
+                queued.replace(b"actor_pid=41 outcome", b"actor_pid=42 outcome"),
+                "barrier actor",
+            ),
+        ):
+            with (
+                self.subTest(message=message),
+                self.assertRaisesRegex(RuntimeError, message),
+            ):
+                snapshot_chain_tests.ordering_evidence(
+                    invalid, "queued", rollback=False
+                )
+        releasing = self.measured_ordering_output(releasing=True)
+        measured = snapshot_chain_tests.ordering_evidence(
+            releasing, "release-lock-held", rollback=False
+        )
+        self.assertEqual(measured["contended_hold_us"], 80000)
+        for invalid, message in (
+            (
+                releasing.replace(b"NVX-TIME-FLOCK-WAITER ", b"UNRELATED-WAITER "),
+                "no real blocked FLOCK",
+            ),
+            (
+                releasing.replace(b"pid=90 inode", b"pid=91 inode"),
+                "not B's preparation",
+            ),
+            (
+                releasing.replace(b"elapsed_us=100000", b"elapsed_us=50000"),
+                "measured lock contention",
+            ),
+        ):
+            with (
+                self.subTest(message=message),
+                self.assertRaisesRegex(RuntimeError, message),
+            ):
+                snapshot_chain_tests.ordering_evidence(
+                    invalid, "release-lock-held", rollback=False
+                )
+
+    def test_registration_and_shared_fixture_rendering(self):
+        name = "snapshot-chain"
+        self.assertIn(name, microvm_tests.MICROVM_TEST_SCENARIOS)
+        self.assertIn(name, microvm_tests.SANDBOX_CONTROL_SCENARIOS)
+        self.assertIn(name, microvm_tests.PUBLIC_SANDBOX_SCENARIOS)
+        self.assertNotIn(name, microvm_tests.default_suite())
+        args = nvx.parse_args(
+            [
+                "test-microvm",
+                "--backend",
+                "kvm",
+                "--cpu-profile",
+                "host",
+                "--scenario",
+                name,
+            ]
+        )
+        with patch.object(microvm_tests, "run_snapshot_chain") as dispatched:
+            microvm_tests._run_scenarios(
+                MagicMock(),
+                args,
+                (name,),
+                descriptor=microvm_tests.guest_descriptor("alpine"),
+                executable=Path("openvmm"),
+                kernel=Path("kernel"),
+                initrd=Path("initrd"),
+                output_dir=Path("results"),
+            )
+        self.assertEqual(dispatched.call_args.kwargs["cpu_profile"], "host")
+        with patch.object(microvm_tests, "_run_snapshot_chain") as raw:
+            microvm_tests.run_snapshot_chain(
+                Path("openvmm"),
+                Path("kernel"),
+                Path("initrd"),
+                "kvm",
+                memory_mib=128,
+                timeout=60,
+                output_dir=Path("results"),
+            )
+        factory = raw.call_args.kwargs["script_factory"]
+        for upper in ("none", "ram", "scratch"):
+            script = factory(
+                upper, "untiered" if upper == "none" else "workload-start", "queued", 0
+            )
+            self.assertNotRegex(script, r"@[A-Z_]+@")
+            self.assertIn(f"selected_upper={upper}", script)
+            self.assertIn("NVX-CHAIN-USABLE", script)
+            self.assertIn("cgroup.procs", script)
 
 
 class WorkloadSnapshotScenarioTests(unittest.TestCase):
@@ -19972,7 +20766,7 @@ nvx_time() {
                 [
                     "test-microvm",
                     "--backend",
-                    "whp",
+                    "kvm",
                     *(f"--scenario={scenario}" for scenario in scenarios),
                     "--processors",
                     "2",
@@ -19985,6 +20779,7 @@ nvx_time() {
             stack.enter_context(
                 patch.object(microvm_tests, "validate_openvmm_test_backend")
             )
+            stack.enter_context(patch.object(microvm_tests.sys, "platform", "linux"))
             stack.enter_context(
                 patch.object(microvm_tests, "require_file", side_effect=require)
             )
@@ -19998,7 +20793,7 @@ nvx_time() {
         self.assertEqual(header["record"], "run")
         self.assertEqual(
             (header["guest"], header["backend"], header["kernel"]),
-            ("alpine", "whp", "default"),
+            ("alpine", "kvm", "default"),
         )
         self.assertEqual(header["processors"], [2, 1])
         self.assertEqual(header["scenarios"], list(scenarios))
@@ -20028,7 +20823,7 @@ nvx_time() {
         for record in executions:
             self.assertEqual(
                 (record["record"], record["guest"], record["backend"]),
-                ("scenario", "alpine", "whp"),
+                ("scenario", "alpine", "kvm"),
             )
             self.assertEqual(
                 (record["kernel"], record["outcome"], record["error"]),

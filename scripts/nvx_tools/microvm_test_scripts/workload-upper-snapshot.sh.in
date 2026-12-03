@@ -6,43 +6,7 @@ fail() {
 }
 
 selected_upper=@UPPER@
-tries=0
-while [ ! -b /dev/vda ] || { [ "$selected_upper" = scratch ] && [ ! -b /dev/vdb ]; }; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 600 ] || fail block-device-timeout
-    sleep 0.01
-done
-state=/run/nvx/upper-fixture
-mkdir -p "$state" /run/nvx/scratch /sys/fs/cgroup
-mount -t tmpfs -o size=16m,mode=0700 tmpfs "$state"
-mkdir -p "$state/lower" "$state/root" "$state/ram" "$state/io"
-mount -t erofs -o ro /dev/vda "$state/lower"
-[ "$(cat /sys/block/vda/ro)" = 1 ] || fail distro-writable
-case "$selected_upper" in
-    ram)
-        [ ! -e /sys/block/vdb ] || fail unexpected-scratch
-        mount -t tmpfs -o size=50%,mode=0755,nosuid,nodev tmpfs "$state/ram"
-        upper=$state/ram
-        ;;
-    scratch)
-        [ "$(cat /sys/block/vdb/ro)" = 0 ] || fail scratch-readonly
-        mkfs.ext4 -q -F -O ^has_journal /dev/vdb
-        mount -t ext4 -o nosuid,nodev /dev/vdb /run/nvx/scratch
-        upper=/run/nvx/scratch
-        ;;
-esac
-mkdir -p "$upper/upper" "$upper/work"
-mount -t overlay -o "lowerdir=$state/lower,upperdir=$upper/upper,workdir=$upper/work,metacopy=on,xino=on" overlay "$state/root"
-mkdir -p "$state/root/proc" "$state/root/dev" "$state/root/run/nvx-fixture"
-mount -t proc proc "$state/root/proc"
-mount -o bind /dev "$state/root/dev"
-mount -o bind "$state/io" "$state/root/run/nvx-fixture"
-printf '0123456789abcdef0123456789abcdef\n' >/run/nvx/workload-machine-id
-rm -f "$state/root/etc/machine-id"
-touch "$state/root/etc/machine-id"
-mount -o bind /run/nvx/workload-machine-id "$state/root/etc/machine-id"
-mountpoint -q /sys/fs/cgroup || mount -t cgroup2 none /sys/fs/cgroup
-mkdir -p /sys/fs/cgroup/container
+@WORKLOAD_FIXTURE@
 mkfifo "$state/io/ready" "$state/io/done"
 
 cat >"$state/io/counter.sh" <<'NVX_COUNTER'

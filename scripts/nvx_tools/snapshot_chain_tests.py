@@ -1,0 +1,1513 @@
+"""Raw, self-contained OpenVMM snapshot chains and measured N1 ordering."""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import time
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from stat import S_ISREG
+from types import TracebackType
+from typing import Any, Literal, cast
+
+from .benchmark import (
+    SNAPSHOT_PROFILE_ENV,
+    append_cleanup_failures,
+    parse_snapshot_profile_line,
+    snapshot_restore_command,
+    workload_boot_command,
+)
+from .common import require_file, sha256_file
+from .managed_exec_tests import load_workload_artifacts
+from .openvmm_process import OpenvmmProcess, OpenvmmProcessResult
+
+Upper = Literal["none", "ram", "scratch"]
+Tier = Literal["untiered", "workload-start", "instance-checkpoint"]
+ScratchMode = Literal["private-copy", "direct-claimed"]
+ScriptFactory = Callable[[Upper, Tier, str, int], str]
+WRITE_MIB = 8
+WARMUPS = 2
+TIMED_RESTORES = 10
+READY_PREFIX = b"NVX-TIME-SUPPRESSION ready "
+BOOT_MARKER = b"NVX-GUEST-BOOT-OK:"
+COLD_READY = b"NVX-CHAIN-COLD-READY"
+EVIDENCE_END = b"NVX-CHAIN-EVIDENCE-END"
+
+
+@dataclass(frozen=True)
+class ChainCase:
+    upper: Upper
+    tier: Tier
+    scratch_mode: ScratchMode = "private-copy"
+
+    def __post_init__(self) -> None:
+        if (self.upper == "none") != (self.tier == "untiered"):
+            raise ValueError(
+                "only blockless untiered or fixed workload upper chains are supported"
+            )
+        if self.scratch_mode == "direct-claimed" and (
+            self.upper != "scratch" or self.tier != "instance-checkpoint"
+        ):
+            raise ValueError(
+                "direct-claimed is only a raw paired-scratch instance checkpoint"
+            )
+
+    @property
+    def name(self) -> str:
+        return f"{self.tier}-{self.upper}-{self.scratch_mode}"
+
+
+@dataclass(frozen=True)
+class ChainArtifact:
+    path: Path
+    generation: str | None
+    hop: int
+    payloads: int
+
+
+def new_generation(previous: str | None = None) -> str:
+    for _ in range(8):
+        generation = uuid.uuid4().hex
+        if int(generation, 16) and generation != previous:
+            return generation
+    raise RuntimeError("could not reserve a fresh nonzero snapshot generation")
+
+
+def artifact_fingerprint(path: Path) -> dict[str, str]:
+    return {
+        entry.name: sha256_file(entry)
+        for entry in sorted(path.iterdir())
+        if entry.name != "resume.claim" and entry.is_file()
+    }
+
+
+def artifact_facts(path: Path, case: ChainCase) -> dict[str, dict[str, int]]:
+    expected = {"manifest.bin", "state.bin", "memory.bin"}
+    if case.upper == "scratch":
+        expected.add("scratch.img")
+    actual = {entry.name for entry in path.iterdir()}
+    if case.tier == "instance-checkpoint" and "resume.claim" in actual:
+        expected.add("resume.claim")
+    if actual != expected:
+        raise RuntimeError(f"{path.name}: wrong snapshot artifacts: {sorted(actual)}")
+    result: dict[str, dict[str, int]] = {}
+    for name in sorted(actual):
+        metadata = (path / name).lstat()
+        if not S_ISREG(metadata.st_mode):
+            raise RuntimeError(f"{path.name}: artifact {name} is not a regular file")
+        blocks = getattr(metadata, "st_blocks", None)
+        if blocks is None:
+            raise RuntimeError("raw snapshot allocation measurements need st_blocks")
+        result[name] = {
+            "logical_bytes": metadata.st_size,
+            "allocated_bytes": int(blocks) * 512,
+            "st_dev": metadata.st_dev,
+            "st_ino": metadata.st_ino,
+        }
+    return result
+
+
+def require_independent(inventories: Mapping[str, Mapping[str, Mapping[str, int]]]):
+    identities: dict[tuple[int, int], str] = {}
+    for label, files in inventories.items():
+        for name, facts in files.items():
+            identity = facts["st_dev"], facts["st_ino"]
+            if identity in identities:
+                raise RuntimeError(
+                    f"snapshot hops share an inode: {identities[identity]} and "
+                    f"{label}/{name}"
+                )
+            identities[identity] = f"{label}/{name}"
+
+
+def independent_copy(source: ChainArtifact, destination: Path) -> ChainArtifact:
+    shutil.copytree(source.path, destination, copy_function=shutil.copy2)
+    if artifact_fingerprint(destination) != artifact_fingerprint(source.path):
+        raise RuntimeError("the disposable successor copy lost artifact contents")
+    for entry in source.path.iterdir():
+        before, after = entry.stat(), (destination / entry.name).stat()
+        if (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino):
+            raise RuntimeError("the disposable successor copy shares a source inode")
+    return ChainArtifact(destination, source.generation, source.hop, source.payloads)
+
+
+def require_unchanged(
+    path: Path, before: Mapping[str, str], *, writable_scratch: bool = False
+) -> None:
+    after = artifact_fingerprint(path)
+    expected = dict(before)
+    if writable_scratch:
+        after.pop("scratch.img", None)
+        expected.pop("scratch.img", None)
+    if after != expected:
+        raise RuntimeError(f"{path.name}: restore modified snapshot artifacts")
+
+
+def lines(output: bytes) -> list[bytes]:
+    return [line.removesuffix(b"\r") for line in output.splitlines()]
+
+
+def require_success(
+    result: OpenvmmProcessResult, *, marker: bytes | None = None
+) -> None:
+    if result.returncode:
+        raise RuntimeError(f"raw snapshot phase exited with {result.returncode}")
+    if marker is not None and lines(result.output).count(marker) != 1:
+        raise RuntimeError(
+            f"raw snapshot phase needs exactly one guest marker {marker!r}"
+        )
+
+
+def field_records(output: bytes, prefix: bytes) -> list[dict[str, str]]:
+    records: list[dict[str, str]] = []
+    for line in lines(output):
+        if not line.startswith(prefix):
+            continue
+        fields: dict[str, str] = {}
+        for word in line[len(prefix) :].decode("ascii").split():
+            name, separator, value = word.partition("=")
+            if not separator or not name or not value or name in fields:
+                raise RuntimeError(f"malformed measured guest evidence: {line!r}")
+            fields[name] = value
+        records.append(fields)
+    return records
+
+
+def state_record(
+    output: bytes, artifact: ChainArtifact, case: ChainCase
+) -> dict[str, str]:
+    records = field_records(output, b"NVX-CHAIN-STATE ")
+    if len(records) != 1:
+        raise RuntimeError("the guest must report its chain state exactly once")
+    state = records[0]
+    if set(state) != {
+        "hop",
+        "payloads",
+        "private",
+        "controller",
+        "live",
+        "cwd",
+        "parent",
+        "detached",
+        "machine",
+    }:
+        raise RuntimeError("the guest reported unexpected chain state fields")
+    if state["hop"] != str(artifact.hop) or state["payloads"] != str(artifact.payloads):
+        raise RuntimeError("the guest lost its saved hop counter or nonzero payloads")
+    if state["controller"] != "preserved-controller":
+        raise RuntimeError("the captured controller lost its shell variable")
+    if case.upper != "none":
+        if state["live"] != "preserved-live-process" or state["cwd"] != "/nvx-work":
+            raise RuntimeError("the live workload lost its shell variable or cwd")
+        if re.fullmatch("[0-9a-f]{32}", state["machine"]) is None:
+            raise RuntimeError("the live workload reported a malformed machine ID")
+        for name in ("parent", "detached"):
+            try:
+                before, after = (int(value) for value in state[name].split(":"))
+            except ValueError as error:
+                raise RuntimeError(
+                    "the live workload reported a malformed counter"
+                ) from error
+            if before <= 0 or after <= before:
+                raise RuntimeError(f"the restored {name} counter did not advance")
+    return state
+
+
+def profile_records(output: bytes) -> list[dict[str, object]]:
+    return [
+        record
+        for line in lines(output)
+        if (record := parse_snapshot_profile_line(line)) is not None
+    ]
+
+
+def private_copy_measurement(trace: Path) -> dict[str, Any]:
+    """Measure the actual create-to-close copy, including its fsync, off V8 timers."""
+    opened: tuple[str, int, float, str] | None = None
+    for line in trace.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"\s*(\d+)\s+(\d+\.\d+)\s+(.*)", line)
+        if match is None:
+            continue
+        pid, timestamp, syscall = match.groups()
+        if (
+            ".openvmm-private-scratch-" in syscall
+            and "/scratch.img" in syscall
+            and "O_CREAT" in syscall
+        ):
+            fd = re.search(r"=\s+(\d+)\s+<", syscall)
+            path = re.search(r'"([^"]+/scratch\.img)"', syscall)
+            if fd is not None and path is not None:
+                if opened is not None:
+                    raise RuntimeError(
+                        "the restore made more than one private scratch copy"
+                    )
+                opened = pid, int(fd[1]), float(timestamp), path[1]
+        elif opened is not None and pid == opened[0]:
+            close = re.match(rf"close\({opened[1]}\)\s+=\s+0\s+<([\d.]+)>", syscall)
+            if close is not None:
+                duration = float(timestamp) + float(close[1]) - opened[2]
+                if duration <= 0:
+                    raise RuntimeError("the private scratch copy clock did not advance")
+                return {
+                    "duration_ms": duration * 1000,
+                    "host_pid": int(pid),
+                    "private_path": opened[3],
+                    "source": str(trace),
+                    "interval": "private scratch O_CREAT through close, including fsync",
+                    "traced": True,
+                }
+    raise RuntimeError("the trace did not measure a completed private scratch copy")
+
+
+@dataclass(frozen=True)
+class OwnedPid:
+    pid: int
+    start_ticks: int
+    executable: Path
+
+
+def pid_identity(pid: int) -> OwnedPid | None:
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
+        if fields[0] == "Z":
+            return None
+        return OwnedPid(
+            pid, int(fields[19]), Path(f"/proc/{pid}/exe").resolve(strict=True)
+        )
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+
+
+def owned_children(pid: int) -> list[OwnedPid]:
+    result: list[OwnedPid] = []
+    try:
+        tasks = list(Path(f"/proc/{pid}/task").iterdir())
+    except FileNotFoundError:
+        return result
+    children: set[int] = set()
+    for task in tasks:
+        try:
+            children.update(
+                int(value) for value in (task / "children").read_text().split()
+            )
+        except FileNotFoundError:
+            continue
+    for child in sorted(children):
+        identity = pid_identity(child)
+        if identity is not None:
+            result.append(identity)
+            result.extend(owned_children(child))
+    return result
+
+
+def signal_owned_pid(identity: OwnedPid) -> bool:
+    open_pidfd = cast(Callable[[int, int], int] | None, getattr(os, "pidfd_open", None))
+    send = cast(
+        Callable[[int, int, None, int], None] | None,
+        getattr(signal, "pidfd_send_signal", None),
+    )
+    if open_pidfd is None or send is None:
+        raise RuntimeError("exact raw VMM worker cleanup requires Linux pidfds")
+    try:
+        descriptor = open_pidfd(identity.pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        if pid_identity(identity.pid) != identity:
+            return False
+        try:
+            send(descriptor, 9, None, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    finally:
+        os.close(descriptor)
+
+
+def cleanup_owned_pids(identities: Sequence[OwnedPid]) -> list[int]:
+    killed: list[int] = []
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline and any(
+        pid_identity(identity.pid) == identity for identity in identities
+    ):
+        time.sleep(0.01)
+    for identity in reversed(identities):
+        if pid_identity(identity.pid) == identity and signal_owned_pid(identity):
+            killed.append(identity.pid)
+    deadline = time.monotonic() + 5
+    while any(pid_identity(identity.pid) == identity for identity in identities):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("an exact owned VMM worker outlived cleanup")
+        time.sleep(0.01)
+    return killed
+
+
+class ChainVm:
+    def __init__(self, process: OpenvmmProcess, started: float, resource_log: Path):
+        self.vm = process
+        self.started = started
+        self.resource_log = resource_log
+        self.children: list[OwnedPid] = []
+        self.launcher_identity: OwnedPid | None = None
+        self.timing: dict[str, Any] = {}
+
+    def observe_children(self) -> None:
+        self.launcher_identity = pid_identity(self.vm.process.pid)
+        self.children = owned_children(self.vm.process.pid)
+        if not self.children:
+            raise RuntimeError(
+                "snapshot-chain requires a real out-of-process VM worker"
+            )
+
+    def __enter__(self) -> ChainVm:
+        self.vm.__enter__()
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        primary = error
+        try:
+            self.vm.__exit__(kind, error, traceback)
+        except BaseException as close_error:
+            primary = close_error
+        finally:
+            try:
+                killed = cleanup_owned_pids(self.children)
+                self.resource_log.write_text(
+                    json.dumps(
+                        {
+                            "launcher_pid": self.vm.process.pid,
+                            "launcher_returncode": self.vm.process.returncode,
+                            "launcher_start_ticks": self.launcher_identity.start_ticks
+                            if self.launcher_identity is not None
+                            else None,
+                            "launcher_executable": str(
+                                self.launcher_identity.executable
+                            )
+                            if self.launcher_identity is not None
+                            else None,
+                            "owned_children": [
+                                {
+                                    "pid": child.pid,
+                                    "start_ticks": child.start_ticks,
+                                    "executable": str(child.executable),
+                                }
+                                for child in self.children
+                            ],
+                            "cleanup_killed_pids": killed,
+                            "surviving_owned_children": [],
+                        },
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+            except BaseException as cleanup_error:
+                if primary is None:
+                    raise
+                raise append_cleanup_failures(primary, [cleanup_error]) from primary
+        if primary is not None and primary is not error:
+            raise primary
+
+
+class SnapshotChainRun:
+    def __init__(
+        self,
+        executable: Path,
+        kernel: Path,
+        initrd: Path,
+        backend: str,
+        *,
+        memory_mib: int,
+        timeout: float,
+        output_dir: Path,
+        cpu_profile: str | None,
+        script_factory: ScriptFactory,
+    ) -> None:
+        if memory_mib != 128:
+            raise ValueError("snapshot-chain's comparable restores require 128 MiB")
+        self.executable = executable
+        self.kernel = kernel
+        self.initrd = initrd
+        self.backend = backend
+        self.timeout = timeout
+        self.output = output_dir
+        self.cpu_profile = cpu_profile
+        self.script_factory = script_factory
+        self.distro = require_file(
+            load_workload_artifacts().distro, "Ubuntu workload layer"
+        )
+        self.output.mkdir(parents=True, exist_ok=True)
+        self.root = self.output / f"chain-fixture-{uuid.uuid4().hex[:8]}"
+        self.root.mkdir()
+        self.summary: dict[str, Any] = {
+            "status": "running",
+            "fixture": str(self.root),
+            "backend": backend,
+            "processors": 1,
+            "memory_mib": 128,
+            "reusable": [],
+            "instances": [],
+            "ordering": [],
+            "dense_ram": None,
+        }
+
+    def save(self) -> None:
+        (self.output / "snapshot-chain-summary.json").write_text(
+            json.dumps(self.summary, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    def launch(
+        self, command: list[str], label: str, *, trace_copy: bool = False
+    ) -> ChainVm:
+        if trace_copy:
+            tracer = shutil.which("strace")
+            if tracer is None:
+                raise RuntimeError(
+                    "private-copy diagnostics require an available strace"
+                )
+            command = [
+                tracer,
+                "-f",
+                "-qq",
+                "-ttt",
+                "-T",
+                "-e",
+                "trace=openat,close,fsync,fdatasync",
+                "-o",
+                str(self.output / f"{label}.trace"),
+                *command,
+            ]
+        (self.output / f"{label}.command.json").write_text(
+            json.dumps(command, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        started = time.perf_counter()
+        process = OpenvmmProcess(
+            command,
+            self.output / f"{label}.log",
+            environment={SNAPSHOT_PROFILE_ENV: "1", "OPENVMM_LOG": "off"},
+        )
+        return ChainVm(process, started, self.output / f"{label}.resources.json")
+
+    def cold_command(
+        self,
+        case: ChainCase,
+        artifact: ChainArtifact,
+        *,
+        memory_mib: int = 128,
+    ) -> list[str]:
+        cmdline = "quiet loglevel=0"
+        if case.upper == "ram":
+            cmdline += " nvx_overlay_upper=ramfs"
+        command = [
+            word
+            for word in workload_boot_command(
+                self.executable,
+                self.backend,
+                self.kernel,
+                self.initrd,
+                memory_mib,
+                cmdline,
+                cpu_profile=self.cpu_profile,
+            )
+            if word != "--single-process"
+        ]
+        command.extend(("--snapshot-destination", str(artifact.path)))
+        if case.tier != "untiered":
+            assert artifact.generation is not None
+            command.extend(
+                (
+                    "--snapshot-tier",
+                    case.tier,
+                    "--snapshot-generation-id",
+                    artifact.generation,
+                    "--microvm-sandbox-block",
+                    f"distro:file:{self.distro},ro",
+                )
+            )
+        if case.upper == "scratch":
+            scratch = artifact.path.parent / "source-scratch.img"
+            with scratch.open("xb") as stream:
+                stream.truncate(64 << 20)
+            command.extend(
+                (
+                    "--microvm-sandbox-block",
+                    f"scratch:file:{scratch}",
+                    "--snapshot-scratch-restore-mode",
+                    case.scratch_mode,
+                )
+            )
+        return command
+
+    def successor(
+        self, source: ChainArtifact, path: Path, case: ChainCase, *, writes: int = 1
+    ):
+        generation = source.generation
+        if case.upper == "scratch":
+            generation = new_generation(source.generation)
+        return ChainArtifact(path, generation, source.hop + 1, source.payloads + writes)
+
+    def restore_command(
+        self,
+        source: ChainArtifact,
+        case: ChainCase,
+        destination: ChainArtifact | None = None,
+        *,
+        pause: Path | None = None,
+    ) -> list[str]:
+        command = [
+            word
+            for word in snapshot_restore_command(
+                self.executable,
+                self.backend,
+                source.path,
+            )
+            if word != "--single-process"
+        ]
+        if case.upper != "none":
+            assert source.generation is not None
+            command.extend(
+                (
+                    "--microvm-sandbox-block",
+                    f"distro:file:{self.distro},ro",
+                    "--restore-generation-id",
+                    source.generation,
+                )
+            )
+        if destination is not None:
+            if case.upper != "scratch" and destination.generation != source.generation:
+                raise ValueError(
+                    "a scratch-free successor inherits its storage generation"
+                )
+            command.extend(("--snapshot-destination", str(destination.path)))
+            if case.upper == "scratch":
+                assert destination.generation is not None
+                if destination.generation == source.generation:
+                    raise ValueError("a scratch successor needs a fresh generation")
+                command.extend(("--snapshot-generation-id", destination.generation))
+                if case.scratch_mode == "direct-claimed":
+                    command.extend(
+                        ("--snapshot-scratch-restore-mode", "direct-claimed")
+                    )
+        if pause is not None:
+            command.extend(("--x-snapshot-publish-pause", str(pause)))
+        return command
+
+    def ready(self, process: ChainVm, source: ChainArtifact, case: ChainCase) -> None:
+        vm = process.vm
+        vm.wait_for(READY_PREFIX, self.timeout)
+        ready_ms = (time.perf_counter() - process.started) * 1000
+        vm.wait_for_line(
+            f"NVX-CHAIN-USABLE hop={source.hop + 1}".encode(), self.timeout
+        )
+        usable_ms = (time.perf_counter() - process.started) * 1000
+        ready = field_records(vm.output, READY_PREFIX)
+        if len(ready) != 1 or ready[0].get("acknowledged") != (
+            "0" if case.tier == "untiered" else "1"
+        ):
+            raise RuntimeError(
+                "the guest did not report the actual restore acknowledgement"
+            )
+        process.timing.update(
+            {
+                "restore_to_ack_ms": None if case.tier == "untiered" else ready_ms,
+                "restore_to_ungated_ready_ms": ready_ms
+                if case.tier == "untiered"
+                else None,
+                "restore_to_usable_ms": usable_ms,
+                "ready_evidence": ready[0],
+            }
+        )
+        process.observe_children()
+        private = list(
+            source.path.parent.glob(".openvmm-private-scratch-*/scratch.img")
+        )
+        if case.upper != "scratch" and private:
+            raise RuntimeError("a scratch-free restore materialized private scratch")
+        if case.scratch_mode == "direct-claimed" and private:
+            raise RuntimeError("a direct-claimed restore materialized private scratch")
+        if case.upper == "scratch" and case.scratch_mode == "private-copy":
+            if len(private) != 1:
+                raise RuntimeError("the scratch restore needs exactly one private copy")
+            metadata = private[0].stat()
+            process.timing["private_scratch_allocated_bytes"] = (
+                int(getattr(metadata, "st_blocks", 0)) * 512
+            )
+
+    def check(
+        self, vm: OpenvmmProcess, artifact: ChainArtifact, case: ChainCase
+    ) -> dict[str, str]:
+        vm.send_line("check")
+        vm.wait_for_line(f"NVX-CHAIN-CHECKED hop={artifact.hop}".encode(), self.timeout)
+        state = state_record(vm.output, artifact, case)
+        if artifact.hop:
+            vm.time_abi.require_restore(
+                "snapshot-chain guest continuation",
+                online_cpus=1,
+                generation=artifact.hop,
+            )
+        return state
+
+    def cold_capture(
+        self,
+        case: ChainCase,
+        directory: Path,
+        label: str,
+        *,
+        barrier: str = "none",
+        dense_mib: int = 0,
+    ) -> tuple[ChainArtifact, dict[str, Any], bytes]:
+        directory.mkdir()
+        source = ChainArtifact(
+            directory / "A",
+            None if case.tier == "untiered" else new_generation(),
+            0,
+            1,
+        )
+        command = self.cold_command(case, source, memory_mib=1024 if dense_mib else 128)
+        with self.launch(command, label) as process:
+            vm = process.vm
+            vm.wait_for(BOOT_MARKER, self.timeout)
+            script = self.script_factory(case.upper, case.tier, barrier, dense_mib)
+            vm.send_bytes(
+                (
+                    "cat >/run/nvx/snapshot-chain.sh <<'NVX_CHAIN_SCRIPT'\n"
+                    + script
+                    + "NVX_CHAIN_SCRIPT\nsh /run/nvx/snapshot-chain.sh\n"
+                ).encode()
+            )
+            vm.wait_for_line(COLD_READY, self.timeout)
+            process.observe_children()
+            vm.send_line("write")
+            vm.wait_for_line(b"NVX-CHAIN-WRITTEN hop=0 payloads=1", self.timeout)
+            started = time.perf_counter()
+            vm.send_line("capture")
+            result = vm.wait(self.timeout)
+            capture_ms = (time.perf_counter() - started) * 1000
+            require_success(result)
+        if any(line.startswith(b"NVX-CHAIN-USABLE ") for line in lines(result.output)):
+            raise RuntimeError("the source crossed its successful capture boundary")
+        facts = artifact_facts(source.path, case)
+        evidence = {
+            "artifact": source.path.name,
+            "generation": source.generation,
+            "capture_ms": capture_ms,
+            "artifacts": facts,
+            "profiles": profile_records(result.output),
+            "log": f"{label}.log",
+        }
+        return source, evidence, result.output
+
+    def capture_successor(
+        self,
+        source: ChainArtifact,
+        destination: ChainArtifact,
+        case: ChainCase,
+        label: str,
+        *,
+        clone: str | None = None,
+    ) -> dict[str, Any]:
+        before = artifact_fingerprint(source.path)
+        traced = (
+            case.upper == "scratch"
+            and case.tier == "instance-checkpoint"
+            and case.scratch_mode == "private-copy"
+        )
+        with self.launch(
+            self.restore_command(source, case, destination), label, trace_copy=traced
+        ) as process:
+            vm = process.vm
+            self.ready(process, source, case)
+            resumed = ChainArtifact(
+                source.path, source.generation, source.hop + 1, source.payloads
+            )
+            state = self.check(vm, resumed, case)
+            if state["private"] != "absent":
+                raise RuntimeError(
+                    "a source clone inherited another clone's private write"
+                )
+            if destination.payloads > source.payloads:
+                vm.send_line("write")
+                vm.wait_for_line(
+                    f"NVX-CHAIN-WRITTEN hop={resumed.hop} payloads={destination.payloads}".encode(),
+                    self.timeout,
+                )
+            if clone is not None:
+                vm.send_line(clone)
+                vm.wait_for_line(
+                    f"NVX-CHAIN-CLONED value={clone}".encode(), self.timeout
+                )
+            if destination.path.exists() or any(
+                record.get("phase") == "memory_export"
+                for record in profile_records(vm.output)
+            ):
+                raise RuntimeError(
+                    "the restore acknowledgement published its successor"
+                )
+            started = time.perf_counter()
+            vm.send_line("capture")
+            result = vm.wait(self.timeout)
+            capture_ms = (time.perf_counter() - started) * 1000
+            require_success(result)
+        facts = artifact_facts(destination.path, case)
+        require_unchanged(
+            source.path,
+            before,
+            writable_scratch=case.tier == "instance-checkpoint"
+            and case.scratch_mode == "direct-claimed",
+        )
+        require_independent(
+            {
+                "source": artifact_facts(source.path, case),
+                "successor": facts,
+            }
+        )
+        profiles = profile_records(result.output)
+        exports = [
+            record
+            for record in profiles
+            if record.get("operation") == "capture"
+            and record.get("phase") == "memory_export"
+        ]
+        if len(exports) != 1:
+            raise RuntimeError("the successor needs one real worker memory export")
+        return {
+            "artifact": destination.path.name,
+            "generation": destination.generation,
+            **process.timing,
+            "capture_ms": capture_ms,
+            "capture_traced": traced,
+            "artifacts": facts,
+            "state_before_capture": state,
+            "profiles": profiles,
+            "private_copy": private_copy_measurement(self.output / f"{label}.trace")
+            if traced
+            else None,
+            "scratch_allocated_bytes": facts.get("scratch.img", {}).get(
+                "allocated_bytes"
+            ),
+            "log": f"{label}.log",
+        }
+
+    def restore_sample(
+        self,
+        source: ChainArtifact,
+        case: ChainCase,
+        label: str,
+        *,
+        private: str = "absent",
+        traced: bool = False,
+    ) -> dict[str, Any]:
+        before = artifact_fingerprint(source.path)
+        destination = self.successor(
+            source, source.path.parent / f"unused-{label}", case, writes=0
+        )
+        with self.launch(
+            self.restore_command(source, case, destination), label, trace_copy=traced
+        ) as process:
+            vm = process.vm
+            self.ready(process, source, case)
+            resumed = ChainArtifact(
+                source.path, source.generation, source.hop + 1, source.payloads
+            )
+            state = self.check(vm, resumed, case)
+            if state["private"] != private:
+                raise RuntimeError("the restored clone lost its private state")
+            vm.send_line("stop")
+            result = vm.wait(self.timeout)
+            require_success(
+                result, marker=f"NVX-CHAIN-USABLE hop={resumed.hop}".encode()
+            )
+        require_unchanged(
+            source.path,
+            before,
+            writable_scratch=case.tier == "instance-checkpoint"
+            and case.scratch_mode == "direct-claimed",
+        )
+        if destination.path.exists() or any(
+            record.get("phase") == "memory_export"
+            for record in profile_records(result.output)
+        ):
+            raise RuntimeError("a restore without a request exported or published RAM")
+        facts = artifact_facts(source.path, case)
+        return {
+            **process.timing,
+            "state": state,
+            "profiles": profile_records(result.output),
+            "artifacts": facts,
+            "log": f"{label}.log",
+            "private_copy": private_copy_measurement(self.output / f"{label}.trace")
+            if traced
+            else None,
+            "scratch_allocated_bytes": facts.get("scratch.img", {}).get(
+                "allocated_bytes"
+            ),
+        }
+
+    def refusal(
+        self,
+        source: ChainArtifact,
+        case: ChainCase,
+        label: str,
+        expected: bytes | None = None,
+    ):
+        with self.launch(self.restore_command(source, case), label) as process:
+            result = process.vm.wait(self.timeout)
+        if result.returncode == 0 or any(
+            line.startswith(b"NVX-CHAIN-USABLE ") for line in lines(result.output)
+        ):
+            raise RuntimeError("a refused snapshot was usable")
+        if expected is not None and expected not in result.output:
+            raise RuntimeError(
+                f"the snapshot was refused for the wrong reason: {expected!r}"
+            )
+
+    def claim_retry(
+        self, source: ChainArtifact, case: ChainCase, label: str
+    ) -> dict[str, Any]:
+        claim = require_file(source.path / "resume.claim", "durable resume claim")
+        before = claim.read_bytes(), claim.stat().st_dev, claim.stat().st_ino
+        self.refusal(source, case, label, b"already been claimed")
+        after = claim.read_bytes(), claim.stat().st_dev, claim.stat().st_ino
+        if before != after:
+            raise RuntimeError("a refused retry changed or removed the durable claim")
+        return {
+            "log": f"{label}.log",
+            "claim_st_dev": after[1],
+            "claim_st_ino": after[2],
+        }
+
+    def scratch_contents(self, artifact: ChainArtifact) -> dict[str, Any]:
+        evidence: dict[str, Any] = {}
+        for index in range(artifact.payloads):
+            result = subprocess.run(
+                [
+                    "debugfs",
+                    "-R",
+                    f"cat /upper/nvx-work/payload-{index}",
+                    str(artifact.path / "scratch.img"),
+                ],
+                capture_output=True,
+                check=True,
+                timeout=self.timeout,
+            )
+            if len(result.stdout) != WRITE_MIB << 20 or result.stdout.count(
+                b"X"
+            ) != len(result.stdout):
+                raise RuntimeError(
+                    "the successor scratch artifact lost nonzero upper writes"
+                )
+            evidence[f"payload-{index}"] = {
+                "bytes": len(result.stdout),
+                "nonzero_X_bytes": result.stdout.count(b"X"),
+            }
+        return evidence
+
+    def reusable(self, case: ChainCase) -> None:
+        directory = self.root / case.name
+        a, cold, _ = self.cold_capture(case, directory, f"{case.name}-A")
+        b = self.successor(a, directory / "B", case)
+        c = self.successor(b, directory / "C", case)
+        hops = [
+            cold,
+            self.capture_successor(a, b, case, f"{case.name}-B"),
+            self.capture_successor(b, c, case, f"{case.name}-C"),
+        ]
+        artifacts = (a, b, c)
+        inventories = {
+            source.path.name: artifact_facts(source.path, case) for source in artifacts
+        }
+        require_independent(inventories)
+        row: dict[str, Any] = {
+            "case": case.name,
+            "hops": hops,
+            "simultaneous_inventories": inventories,
+        }
+        self.summary["reusable"].append(row)
+        self.save()
+        if case.upper == "ram":
+            growth = (
+                inventories["C"]["memory.bin"]["allocated_bytes"]
+                - inventories["B"]["memory.bin"]["allocated_bytes"]
+            )
+            if growth < (WRITE_MIB - 2) << 20:
+                raise RuntimeError(
+                    "exported RAM hops B/C did not retain the written state growth"
+                )
+            row["exported_B_to_C_growth_bytes"] = growth
+            row["allocation_noise_allowance_bytes"] = 2 << 20
+        if case.upper == "scratch":
+            row["scratch_contents"] = {
+                source.path.name: self.scratch_contents(source) for source in artifacts
+            }
+        if case.upper != "none":
+            baseline = artifact_fingerprint(b.path)
+            clones: list[dict[str, Any]] = []
+            first: ChainArtifact | None = None
+            first_baseline: dict[str, str] | None = None
+            for name in ("clone-one", "clone-two"):
+                clone = self.successor(b, directory / name, case, writes=0)
+                capture = self.capture_successor(
+                    b, clone, case, f"{case.name}-{name}-capture", clone=name
+                )
+                require_unchanged(b.path, baseline)
+                if first is not None and first_baseline is not None:
+                    require_unchanged(first.path, first_baseline)
+                restored = self.restore_sample(
+                    clone, case, f"{case.name}-{name}-restore", private=name
+                )
+                clones.append({"clone": name, "capture": capture, "restored": restored})
+                if first is None:
+                    first, first_baseline = clone, artifact_fingerprint(clone.path)
+            assert first is not None and first_baseline is not None
+            sibling_check = self.restore_sample(
+                first, case, f"{case.name}-other-clone-unchanged", private="clone-one"
+            )
+            require_unchanged(first.path, first_baseline)
+            require_unchanged(b.path, baseline)
+            row["isolated_clones"] = clones
+            row["other_clone_after_second_write"] = sibling_check
+            for name in ("clone-one", "clone-two"):
+                shutil.rmtree(directory / name)
+        row["timing"] = self.timing(artifacts, case)
+        if case.upper == "scratch":
+            # Tracing a whole VMM perturbs its export; copy diagnostics use separate clones.
+            row["private_copy_diagnostics"] = {
+                source.path.name: self.restore_sample(
+                    source,
+                    case,
+                    f"{case.name}-{source.path.name}-copy-diagnostic",
+                    traced=True,
+                )
+                for source in artifacts
+            }
+        self.save()
+        disposable = independent_copy(b, directory / "B-independent")
+        deletions: list[str] = []
+        row["deletion_order"] = deletions
+        shutil.rmtree(a.path)
+        deletions.append("A deleted after all source VMMs exited")
+        row["B_without_A"] = self.restore_sample(
+            disposable,
+            case,
+            f"{case.name}-B-without-A",
+            traced=case.upper == "scratch",
+        )
+        shutil.rmtree(b.path)
+        shutil.rmtree(disposable.path)
+        deletions.append("B and its independent copy deleted after their VMMs exited")
+        row["C_without_B"] = self.restore_sample(
+            c,
+            case,
+            f"{case.name}-C-without-B",
+            traced=case.upper == "scratch",
+        )
+        self.save()
+        shutil.rmtree(directory)
+
+    def timing(
+        self, artifacts: Sequence[ChainArtifact], case: ChainCase
+    ) -> dict[str, Any]:
+        seed = int(uuid.uuid4().hex[:16], 16)
+        rng = random.Random(seed)
+        samples: dict[str, list[dict[str, Any]]] = {
+            source.path.name: [] for source in artifacts
+        }
+        order: list[str] = []
+        for index in range(WARMUPS + TIMED_RESTORES):
+            selected = list(artifacts)
+            rng.shuffle(selected)
+            for source in selected:
+                order.append(source.path.name)
+                sample = self.restore_sample(
+                    source, case, f"{case.name}-timing-{index:02}-{source.path.name}"
+                )
+                sample["warmup"] = index < WARMUPS
+                samples[source.path.name].append(sample)
+        result: dict[str, Any] = {"seed": seed, "order": order, "artifacts": {}}
+        for name, rows in samples.items():
+            timed = [float(row["restore_to_usable_ms"]) for row in rows[WARMUPS:]]
+            result["artifacts"][name] = {
+                "warmups": WARMUPS,
+                "timed_restores": len(timed),
+                "p50_ms": statistics.median(timed),
+                "min_ms": min(timed),
+                "max_ms": max(timed),
+                "samples": rows,
+            }
+        print(
+            f"snapshot-chain {case.name}: "
+            + ", ".join(
+                f"{name} p50={values['p50_ms']:.3f} ms [{values['min_ms']:.3f}, {values['max_ms']:.3f}]"
+                for name, values in result["artifacts"].items()
+            ),
+            flush=True,
+        )
+        return result
+
+    def instances(self, case: ChainCase) -> None:
+        directory = self.root / case.name
+        a, cold, _ = self.cold_capture(case, directory, f"{case.name}-A")
+        b = self.successor(a, directory / "B", case)
+        c = self.successor(b, directory / "C", case)
+        row: dict[str, Any] = {"case": case.name, "hops": [cold], "retries": []}
+        spent_writes: dict[str, Any] = {}
+        self.summary["instances"].append(row)
+        for source, destination in ((a, b), (b, c)):
+            row["hops"].append(
+                self.capture_successor(
+                    source, destination, case, f"{case.name}-{destination.path.name}"
+                )
+            )
+            row["retries"].append(
+                self.claim_retry(
+                    source, case, f"{case.name}-{source.path.name}-claimed"
+                )
+            )
+            if case.scratch_mode == "direct-claimed":
+                spent_writes[source.path.name] = self.scratch_contents(
+                    ChainArtifact(
+                        source.path,
+                        source.generation,
+                        source.hop,
+                        destination.payloads,
+                    )
+                )
+            self.save()
+        if spent_writes:
+            row["writes_in_spent_direct_claimed_predecessors"] = spent_writes
+        inventories = {
+            source.path.name: artifact_facts(source.path, case) for source in (a, b, c)
+        }
+        require_independent(inventories)
+        row["simultaneous_inventories"] = inventories
+        row["C_restore"] = self.restore_sample(
+            c,
+            case,
+            f"{case.name}-C-restore",
+            traced=case.upper == "scratch" and case.scratch_mode == "private-copy",
+        )
+        row["retries"].append(self.claim_retry(c, case, f"{case.name}-C-claimed"))
+        self.save()
+        shutil.rmtree(directory)
+        row["publication_failures"] = [
+            self.publication_failure(case, crash=False),
+            self.publication_failure(case, crash=True),
+        ]
+        self.save()
+
+    def publication_failure(self, case: ChainCase, *, crash: bool) -> dict[str, Any]:
+        label = f"{case.name}-{'crash' if crash else 'rollback'}"
+        directory = self.root / label
+        a, _, _ = self.cold_capture(case, directory, f"{label}-A")
+        b = self.successor(a, directory / "B", case, writes=0)
+        pause = directory / "publication.pause"
+        if not crash:
+            pause.write_text(
+                "existing marker forces publication rollback\n", encoding="ascii"
+            )
+        killed_pid: int | None = None
+        baseline_entries = {path.name for path in directory.iterdir()}
+        staged_at_pause: dict[str, Any] | None = None
+        try:
+            with self.launch(
+                self.restore_command(a, case, b, pause=pause), label
+            ) as process:
+                vm = process.vm
+                self.ready(process, a, case)
+                vm.send_line("capture")
+                if crash:
+                    deadline = time.monotonic() + self.timeout
+                    while not pause.exists():
+                        if (
+                            vm.process.poll() is not None
+                            or time.monotonic() >= deadline
+                        ):
+                            raise RuntimeError(
+                                "the restored VMM did not reach its publication pause"
+                            )
+                        time.sleep(0.005)
+                    if b.path.exists():
+                        raise RuntimeError(
+                            "B committed before the pre-publication crash point"
+                        )
+                    staging = list(directory.glob(f".{b.path.name}.staging-*"))
+                    if len(staging) != 1:
+                        raise RuntimeError(
+                            "the publication pause has no unique staged successor"
+                        )
+                    staged_at_pause = {
+                        "path": str(staging[0]),
+                        "artifacts": artifact_facts(staging[0], case),
+                    }
+                    require_file(a.path / "resume.claim", "spent predecessor claim")
+                    killed_pid = vm.process.pid
+                    vm.process.kill()
+                    if vm.process.wait(timeout=10) != -9:
+                        raise RuntimeError(
+                            "the owned restored VMM was not killed by SIGKILL"
+                        )
+                else:
+                    vm.wait_for_line(b"NVX-CHAIN-ROLLBACK hop=1", self.timeout)
+                    vm.send_line("evidence")
+                    vm.wait_for_line(EVIDENCE_END, self.timeout)
+                    observations = field_records(
+                        vm.output, b"NVX-TIME-SUPPRESSION-OBS "
+                    )
+                    usable = [
+                        value
+                        for value in observations
+                        if value.get("name") == "rollback-usable"
+                    ]
+                    if len(usable) != 1 or usable[0].get("record_present") != "0":
+                        raise RuntimeError(
+                            "publication rollback reported a suppressed guest as usable"
+                        )
+                    vm.send_line("stop")
+                    require_success(vm.wait(self.timeout))
+            if b.path.exists():
+                raise RuntimeError("failed publication left a committed successor")
+            self.refusal(b, case, f"{label}-B-not-openable")
+            retry = self.claim_retry(a, case, f"{label}-A-still-claimed")
+            row = {
+                "case": label,
+                "killed_vmm_pid": killed_pid,
+                "B_exists": b.path.exists(),
+                "claim": retry,
+                "restore": process.timing,
+                "leftovers": sorted(
+                    path.name
+                    for path in directory.iterdir()
+                    if path.name not in baseline_entries and path != pause
+                ),
+                "staging_at_pause": staged_at_pause,
+                "pause_outside_snapshots": str(pause),
+            }
+        finally:
+            pause.unlink(missing_ok=True)
+        shutil.rmtree(directory)
+        return row
+
+    def ordering(self, case: ChainCase, point: str, *, rollback: bool) -> None:
+        label = f"N1-{case.upper}-{point}-{'rollback' if rollback else 'successor'}"
+        directory = self.root / label
+        a, cold_receipt, cold_output = self.cold_capture(
+            case, directory, f"{label}-A", barrier=point
+        )
+        before = artifact_fingerprint(a.path)
+        b = self.successor(a, directory / "B", case, writes=0)
+        traced = case.upper == "scratch"
+        successor_restore: dict[str, Any] | None = None
+        pause = directory / "publication.pause"
+        if rollback:
+            pause.write_text(
+                "existing marker forces publication rollback\n", encoding="ascii"
+            )
+        try:
+            with self.launch(
+                self.restore_command(a, case, b, pause=pause if rollback else None),
+                f"{label}-A-restore",
+                trace_copy=traced,
+            ) as process:
+                vm = process.vm
+                self.ready(process, a, case)
+                if point == "release-lock-held":
+                    vm.wait_for_line(b"NVX-CHAIN-FLOCK-BLOCKED", self.timeout)
+                    time.sleep(0.080)
+                    vm.send_line("release")
+                if rollback:
+                    vm.wait_for_line(EVIDENCE_END, self.timeout)
+                    vm.send_line("stop")
+                result = vm.wait(self.timeout)
+                require_success(result)
+                ready_ms = (
+                    process.timing.get("restore_to_ack_ms")
+                    or process.timing["restore_to_ungated_ready_ms"]
+                )
+                ready_to_exit_ms = (
+                    time.perf_counter() - process.started
+                ) * 1000 - ready_ms
+            output = cold_output + result.output
+            capture_profiles = profile_records(result.output)
+            if rollback:
+                if b.path.exists():
+                    raise RuntimeError("taken-over publication failure committed B")
+            else:
+                artifact_facts(b.path, case)
+                destination = self.successor(b, directory / "unused-C", case, writes=0)
+                with self.launch(
+                    self.restore_command(b, case, destination),
+                    f"{label}-B-restore",
+                    trace_copy=traced,
+                ) as restored:
+                    vm = restored.vm
+                    self.ready(restored, b, case)
+                    vm.wait_for_line(EVIDENCE_END, self.timeout)
+                    vm.time_abi.require_restore(
+                        "N1 successor detector release", generation=2, online_cpus=1
+                    )
+                    vm.send_line("stop")
+                    result = vm.wait(self.timeout)
+                    require_success(result)
+                successor_restore = {
+                    **restored.timing,
+                    "private_copy": private_copy_measurement(
+                        self.output / f"{label}-B-restore.trace"
+                    )
+                    if traced
+                    else None,
+                }
+                output += result.output
+            require_unchanged(a.path, before)
+            inventories = {"A": artifact_facts(a.path, case)}
+            if b.path.exists():
+                inventories["B"] = artifact_facts(b.path, case)
+                require_independent(inventories)
+            row = ordering_evidence(output, point, rollback=rollback)
+            row.update(
+                {
+                    "case": label,
+                    "restore": process.timing,
+                    "successor_restore": successor_restore,
+                    "cold_capture": cold_receipt,
+                    "B_exists": b.path.exists(),
+                    "artifacts": inventories,
+                    "ready_to_capture_exit_ms": ready_to_exit_ms,
+                    "capture_profiles": capture_profiles,
+                    "private_copy": private_copy_measurement(
+                        self.output / f"{label}-A-restore.trace"
+                    )
+                    if traced
+                    else None,
+                }
+            )
+            self.summary["ordering"].append(row)
+            self.save()
+            print(
+                f"snapshot-chain {label}: preparation {row['preparation']['elapsed_us']} us",
+                flush=True,
+            )
+        finally:
+            pause.unlink(missing_ok=True)
+        shutil.rmtree(directory)
+
+    def dense_ram(self) -> None:
+        case = ChainCase("none", "untiered")
+        directory = self.root / "dense-1GiB"
+        a, cold, _ = self.cold_capture(case, directory, "dense-1GiB-A", dense_mib=768)
+        b = self.successor(a, directory / "B", case)
+        exported = self.capture_successor(a, b, case, "dense-1GiB-B")
+        if exported["artifacts"]["memory.bin"]["allocated_bytes"] < 768 << 20:
+            raise RuntimeError(
+                "the diagnostic guest did not densely write 75% of its RAM"
+            )
+        self.summary["dense_ram"] = {
+            "memory_mib": 1024,
+            "nonzero_written_mib": 768,
+            "cold_capture": cold,
+            "restored_capture": exported,
+            "diagnostic_only": True,
+        }
+        self.save()
+        print(
+            f"snapshot-chain dense 1GiB capture: {exported['capture_ms']:.3f} ms",
+            flush=True,
+        )
+        shutil.rmtree(directory)
+
+    def run(self) -> None:
+        self.save()
+        try:
+            for case in (
+                ChainCase("none", "untiered"),
+                ChainCase("ram", "workload-start"),
+                ChainCase("scratch", "workload-start"),
+            ):
+                self.reusable(case)
+            for case in (
+                ChainCase("ram", "instance-checkpoint"),
+                ChainCase("scratch", "instance-checkpoint"),
+                ChainCase("scratch", "instance-checkpoint", "direct-claimed"),
+            ):
+                self.instances(case)
+            self.ordering(ChainCase("none", "untiered"), "queued", rollback=False)
+            for upper in ("ram", "scratch"):
+                case = ChainCase(upper, "workload-start")
+                for point in ("queued", "worker-entered"):
+                    self.ordering(case, point, rollback=False)
+                    self.ordering(case, point, rollback=True)
+                self.ordering(case, "release-lock-held", rollback=False)
+            self.dense_ram()
+        except BaseException as error:
+            self.summary.update(
+                status="failed", error=f"{type(error).__name__}: {error}"
+            )
+            self.save()
+            raise
+        self.summary["status"] = "passed"
+        shutil.rmtree(self.root)
+        self.summary["fixture_removed"] = True
+        self.save()
+
+
+def ordering_evidence(output: bytes, point: str, *, rollback: bool) -> dict[str, Any]:
+    observations = {
+        value["name"]: value
+        for value in field_records(output, b"NVX-TIME-SUPPRESSION-OBS ")
+    }
+    original, before = observations["original"], observations["before-B"]
+    final = observations["rollback-usable" if rollback else "after-B"]
+    if before["record_present"] != "1" or before["rcu"] != "1":
+        raise RuntimeError("B did not observe the original suppression")
+    if any(before[name] not in ("0", "absent") for name in ("watchdog", "hung_task")):
+        raise RuntimeError("B observed an enabled original detector")
+    if final["record_present"] != "0" or final["restore_status"] != "ok":
+        raise RuntimeError(
+            "the guest reported usable before completing detector release"
+        )
+    if any(final[name] != original[name] for name in ("rcu", "watchdog", "hung_task")):
+        raise RuntimeError("the successor did not restore the original detector values")
+    # The unprefixed file body starts with owner=, which is part of its first field.
+    preparations = [
+        value
+        for value in field_records(
+            b"\n".join(
+                b"file " + line for line in lines(output) if line.startswith(b"owner=")
+            ),
+            b"file ",
+        )
+        if "adopted" in value and value["owner"].startswith("1:")
+    ]
+    if not preparations:
+        raise RuntimeError("the actual preparation evidence file was not read")
+    preparation = preparations[-1]
+    elapsed = int(preparation["elapsed_us"])
+    adopted = point != "release-lock-held"
+    if preparation["adopted"] != ("1" if adopted else "0"):
+        raise RuntimeError(
+            "the measured preparation did not have the required owner ordering"
+        )
+    if adopted and elapsed >= 150_000:
+        raise RuntimeError("takeover waited for the deferred step-7 interval")
+    if point == "queued" and not 0 <= int(preparation["ready_to_start_us"]) < 150_000:
+        raise RuntimeError(
+            "queued recapture was not requested immediately after readiness"
+        )
+    if point == "worker-entered" and ":running/" not in preparation["owner"]:
+        raise RuntimeError("the captured worker was not running before takeover")
+    events = [
+        {"file_kind": kind, **value}
+        for kind in ("hit", "done")
+        for value in field_records(output, f"{kind}=".encode())
+        if value.get("point") == point and value.get("owner", "").startswith("1:")
+    ]
+    expected = "superseded" if adopted else "released"
+    hits = [event for event in events if event["file_kind"] == "hit"]
+    done = [event for event in events if event.get("outcome") == expected]
+    if (
+        len(hits) != 1
+        or len(done) != 1
+        or hits[0].get("actor_pid") != done[0].get("actor_pid")
+        or hits[0].get("owner") != done[0].get("owner")
+    ):
+        raise RuntimeError(
+            "the real barrier actor did not confirm its owner disposition"
+        )
+    release_events = field_records(output, b"NVX-TIME-SUPPRESSION release ")
+    if adopted and any(
+        event["owner"].startswith("1:")
+        and (not rollback or ":rollback" not in event["owner"])
+        for event in release_events
+    ):
+        raise RuntimeError("a superseded worker released the taken-over detectors")
+    releases = [
+        value
+        for value in field_records(
+            b"\n".join(
+                b"file " + line for line in lines(output) if line.startswith(b"owner=")
+            ),
+            b"file ",
+        )
+        if "record_present" in value
+    ]
+    if not releases:
+        raise RuntimeError("the actual detector release evidence file was not read")
+    release = releases[-1]
+    gap = (int(final["monotonic_ns"]) - int(release["monotonic_ns"])) / 1000
+    if (
+        gap < 0
+        or release["record_present"] != "0"
+        or not release["owner"].startswith(final["generation"] + ":")
+    ):
+        raise RuntimeError("detector release occurred after the usable observation")
+    row: dict[str, Any] = {
+        "preparation_source": "/run/nvx/time-test-preparation",
+        "preparation": preparation,
+        "original_detectors": original,
+        "before_B": before,
+        "final_observation": final,
+        "barrier_files": events,
+        "release_events": release_events,
+        "detector_release": release,
+        "release_to_usable_us": gap,
+    }
+    if not adopted:
+        waiters = field_records(output, b"NVX-TIME-FLOCK-WAITER ")
+        requests = field_records(output, b"released=")
+        if not waiters or not requests:
+            raise RuntimeError("releasing-first has no real blocked FLOCK waiter")
+        waiter, request = waiters[-1], requests[-1]
+        if waiter["pid"] != preparation["actor_pid"]:
+            raise RuntimeError("the contended waiter is not B's preparation process")
+        held = (int(request["requested_ns"]) - int(waiter["observed_ns"])) / 1000
+        if held < 50_000 or elapsed < held:
+            raise RuntimeError(
+                "B's preparation did not cover its measured lock contention"
+            )
+        row.update(
+            blocked_flock_waiter=waiter, release_request=request, contended_hold_us=held
+        )
+    return row
+
+
+def run_snapshot_chain(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None,
+    script_factory: ScriptFactory,
+) -> None:
+    SnapshotChainRun(
+        executable,
+        kernel,
+        initrd,
+        backend,
+        memory_mib=memory_mib,
+        timeout=timeout,
+        output_dir=output_dir,
+        cpu_profile=cpu_profile,
+        script_factory=script_factory,
+    ).run()
