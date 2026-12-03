@@ -144,9 +144,9 @@ fn cmd_check(
 }
 
 /// Preparation steps 1 to 4: waits for the boot checks, which start the daemon that C10
-/// requires, runs the capture checks, and suppresses the stall detectors before the snapshot.
-/// A preparation that fails leaves the detectors as they were, as far as it can: the snapshot
-/// script cancels only a capture whose preparation succeeded.
+/// requires, saves/adopts stall suppression and runs capture checks before the snapshot.
+/// A nonfatal preparation failure completes its owned cancellation before returning; a certain
+/// fatal exit preserves its status and does not wait for rollback.
 fn cmd_pre_capture(
     abi: TimeAbi,
     arguments: &[&[u8]],
@@ -167,24 +167,29 @@ fn cmd_pre_capture(
             Ok(())
         }
         Err((error, token)) => {
+            if let Some(status) = fatal_preparation_status(&error, abi.is_report_only()) {
+                sys::power_off(status);
+            }
             if let Some(token) = token {
                 cancel_preparation(abi, token, err)?;
             }
-            if !abi.is_report_only() {
-                let status = match &error {
-                    PreCaptureError::BootChecks(TimeError::Violation(violation))
-                    | PreCaptureError::CaptureChecks(TimeError::Violation(violation)) => {
-                        Some(violation.status())
-                    }
-                    PreCaptureError::PortRelease(_) => Some(crate::protocol::status::TIME_REPAIR),
-                    _ => None,
-                };
-                if let Some(status) = status {
-                    sys::power_off(status);
-                }
-            }
             Err(pre_capture_failure(err, error))
         }
+    }
+}
+
+/// A certain fatal exit precedes rollback, preserving its original status without a grace wait.
+fn fatal_preparation_status(error: &PreCaptureError, report_only: bool) -> Option<u8> {
+    if report_only {
+        return None;
+    }
+    match error {
+        PreCaptureError::BootChecks(TimeError::Violation(violation))
+        | PreCaptureError::CaptureChecks(TimeError::Violation(violation)) => {
+            Some(violation.status())
+        }
+        PreCaptureError::PortRelease(_) => Some(crate::protocol::status::TIME_REPAIR),
+        _ => None,
     }
 }
 

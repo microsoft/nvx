@@ -1,0 +1,27 @@
+set -eu
+d=/dev/shm/nvx-v9
+printf '@MONOTONIC@' >/tmp/nvx-v9-monotonic
+chmod 700 /tmp/nvx-v9-monotonic
+cat >"$d/rollback-monitor.sh" <<'MONITOR'
+set -eu
+d=/dev/shm/nvx-v9
+cat /sys/module/rcupdate/parameters/rcu_cpu_stall_suppress >"$d/original-rcu"
+touch "$d/monitor-ready"
+while :; do
+    state=$(cat /run/nvx/time/state)
+    if printf '%s\n' "$state" | grep -qx 'capture_generation=1'; then
+        printf '%s\n' "$state" >"$d/rollback-observed-state"
+        cat /sys/module/rcupdate/parameters/rcu_cpu_stall_suppress >"$d/rollback-observed-rcu"
+        /tmp/nvx-v9-monotonic >"$d/rollback-observed-ns"
+        exit 0
+    fi
+    sleep .01
+done
+MONITOR
+setsid /bin/sh "$d/rollback-monitor.sh" </dev/null >/dev/null 2>&1 &
+tries=0
+while [ ! -e "$d/monitor-ready" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 500 ]
+    sleep .01
+done

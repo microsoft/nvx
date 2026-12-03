@@ -245,11 +245,27 @@ fn launch(
     path: &Path,
     snapshot: Option<&Snapshot>,
 ) -> (Running, Option<CaptureContext>) {
+    launch_with_arguments(inputs, runtime, config, path, snapshot, &[])
+}
+
+fn launch_with_arguments(
+    inputs: &Inputs,
+    runtime: &Runtime,
+    config: &VmConfig,
+    path: &Path,
+    snapshot: Option<&Snapshot>,
+    extra: &[std::ffi::OsString],
+) -> (Running, Option<CaptureContext>) {
     let timeout = Duration::from_secs_f64(inputs.timeout_seconds);
     vm::create_private_dir(path).unwrap();
     let dir = VmDir::open(path).unwrap();
-    let prepared = vm::create(runtime, config, snapshot, &dir).unwrap();
+    let mut prepared = vm::create(runtime, config, snapshot, &dir).unwrap();
     let context = prepared.capture_context().cloned();
+    if !extra.is_empty() {
+        let mut arguments = prepared.arguments().to_vec();
+        arguments.extend_from_slice(extra);
+        prepared = prepared.run_instead(runtime.openvmm.clone(), arguments);
+    }
     let mut launched = vm::spawn(prepared).unwrap();
     let mut console = launched.console(Instant::now() + timeout).unwrap();
     let mut log = File::create(path.join("guest.log")).unwrap();
@@ -683,6 +699,242 @@ fn rollback_case(_: &Inputs, _: &Runtime, _: bool) -> Value {
     panic!("V9 currently proves only KVM")
 }
 
+fn monotonic_program() -> String {
+    let code = bytes_from_hex(
+        "4883ec10b8e4000000bf010000004889e60f0585c07533488b0424b900ca9a3b480fafc1480344240848890424b801000000bf010000004889e6ba080000000f0531ffb83c0000000f05bf01000000b83c0000000f05",
+    );
+    let mut elf = vec![0_u8; 120];
+    elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    for (offset, value) in [(16, 2_u16), (18, 62), (52, 64), (54, 56), (56, 1)] {
+        elf[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    elf[20..24].copy_from_slice(&1_u32.to_le_bytes());
+    for (offset, value) in [
+        (24, 0x400078_u64),
+        (32, 64),
+        (80, 0x400000),
+        (96, (120 + code.len()) as u64),
+        (104, (120 + code.len()) as u64),
+        (112, 4096),
+    ] {
+        elf[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    elf[64..68].copy_from_slice(&1_u32.to_le_bytes());
+    elf[68..72].copy_from_slice(&5_u32.to_le_bytes());
+    elf.extend(code);
+    elf.iter().map(|byte| format!("\\{byte:03o}")).collect()
+}
+
+fn bytes_from_hex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+fn review_initramfs(inputs: &Inputs, directory: &Path) -> PathBuf {
+    use std::process::{Command, Stdio};
+    let source =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../guest/common/init"))
+            .unwrap();
+    let entry = "    exec /sbin/nvx-init \"$@\"";
+    assert_eq!(source.matches(entry).count(), 1);
+    let source = source.replace(
+        entry,
+        concat!(
+            "    /sbin/nvx-time test suppression-barrier arm queued 10000\n",
+            "    /sbin/nvx-time test suppression-barrier arm release-lock-held 200\n",
+            "    exec /sbin/nvx-init \"$@\"",
+        ),
+    );
+    let mut cpio = Vec::new();
+    for (name, data, mode) in [
+        ("init", source.as_bytes(), 0o100755_u32),
+        ("TRAILER!!!", &b""[..], 0),
+    ] {
+        cpio.extend_from_slice(format!(
+            "070701{ino:08x}{mode:08x}{uid:08x}{gid:08x}{links:08x}{mtime:08x}{size:08x}{major:08x}{minor:08x}{rmajor:08x}{rminor:08x}{namesize:08x}{check:08x}",
+            ino=1, uid=0, gid=0, links=1, mtime=0, size=data.len(), major=0, minor=0,
+            rmajor=0, rminor=0, namesize=name.len()+1, check=0,
+        ).as_bytes());
+        cpio.extend_from_slice(name.as_bytes());
+        cpio.push(0);
+        while cpio.len() % 4 != 0 {
+            cpio.push(0);
+        }
+        cpio.extend_from_slice(data);
+        while cpio.len() % 4 != 0 {
+            cpio.push(0);
+        }
+    }
+    let mut gzip = Command::new("gzip")
+        .args(["-n", "-c"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    gzip.stdin.take().unwrap().write_all(&cpio).unwrap();
+    let output = gzip.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let path = directory.join("n1-review-initramfs.cpio.gz");
+    let mut bytes = fs::read(&inputs.initramfs).unwrap();
+    bytes.extend(output.stdout);
+    fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn traces(log: &str, kind: &str) -> Vec<Value> {
+    let prefix = format!("NVX-TIME-SUPPRESSION {kind} ");
+    log.lines()
+        .filter_map(|line| line.trim().strip_prefix(&prefix))
+        .map(|line| {
+            Value::Object(
+                line.split_whitespace()
+                    .filter_map(|field| {
+                        let (key, value) = field.split_once('=')?;
+                        Some((key.to_owned(), Value::String(value.to_owned())))
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn adopted_rollback_case(inputs: &Inputs, runtime: &Runtime) -> Value {
+    let root = inputs.vm_dir.parent().unwrap();
+    let timeout = Duration::from_secs_f64(inputs.timeout_seconds);
+    let mut runtime = runtime.clone();
+    runtime.initramfs = review_initramfs(inputs, root);
+    let source = root.join("adopted-rollback-source");
+    let config = configuration(inputs, None, Some(""));
+    let (running, context) = launch(inputs, &runtime, &config, &source, None);
+    let mut session = running.connect();
+    session.ping(Instant::now() + timeout).unwrap();
+    start_tree(&mut session, timeout);
+    let monitor = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../scripts/nvx_tools/microvm_test_scripts/workload-rooted-rollback-monitor.sh.in",
+    ))
+    .replace("@MONOTONIC@", &monotonic_program());
+    shell(&mut session, &monitor, timeout);
+    let request = session
+        .capture(CaptureMode::Workload, Instant::now() + timeout)
+        .unwrap();
+    let exited = running
+        .launched
+        .process
+        .wait(Instant::now() + timeout)
+        .unwrap()
+        .unwrap();
+    assert!(
+        session
+            .capture_report(request, Instant::now() + timeout)
+            .is_err()
+    );
+    finish_workload_capture(&VmDir::open(&source).unwrap(), &context.unwrap(), &exited).unwrap();
+    drop(session);
+    drop(running);
+    let snapshot = Snapshot::open(&source.join("capture")).unwrap();
+    let mut restored = config.clone();
+    restored.boot = None;
+    let target = root.join("adopted-rollback-clone");
+    let marker = root.join("n1-review-existing-publication-marker");
+    fs::write(&marker, "force publication create_new failure\n").unwrap();
+    let arguments = vec![
+        "--snapshot-destination".into(),
+        target.join("openvmm-capture").into_os_string(),
+        "--x-snapshot-publish-pause".into(),
+        marker.into_os_string(),
+    ];
+    let (running, context) = launch_with_arguments(
+        inputs,
+        &runtime,
+        &restored,
+        &target,
+        Some(&snapshot),
+        &arguments,
+    );
+    assert!(
+        context.is_none(),
+        "test arguments must not add production host capture planning"
+    );
+    let mut session = running.connect();
+    assert_eq!(
+        session.ready(Instant::now() + timeout).unwrap(),
+        GuestRestoreReady::Resumed
+    );
+    let request = session
+        .capture(CaptureMode::Workload, Instant::now() + timeout)
+        .unwrap();
+    let failure = session
+        .capture_report(request, Instant::now() + timeout)
+        .unwrap_err();
+    assert!(failure.to_string().contains("capture-continued"));
+    assert!(!target.join("openvmm-capture").exists());
+    let observed = shell(
+        &mut session,
+        concat!(
+            "set -eu; d=/dev/shm/nvx-v9; n=0;",
+            "while [ ! -s $d/rollback-observed-ns ]; do n=$((n+1));test $n -lt 500;sleep .01;done;",
+            "cat $d/rollback-observed-state;",
+            "test \"$(cat $d/rollback-observed-rcu)\" = \"$(cat $d/original-rcu)\";",
+            "printf writable >/tmp/n1-review-writable;cat /tmp/n1-review-writable",
+        ),
+        timeout,
+    );
+    assert!(
+        observed.contains("capture_generation=1\n") && observed.contains("restore_status=ok\n")
+    );
+    let bytes = exec(
+        &mut session,
+        vec![
+            "/bin/cat".into(),
+            "/dev/shm/nvx-v9/rollback-observed-ns".into(),
+        ],
+        timeout,
+    );
+    let observed_ns = u64::from_le_bytes(bytes.try_into().expect("monotonic syscall result"));
+    let (before, after) = progressing(&mut session, timeout);
+    running.stop(&mut session);
+    drop(session);
+    drop(running);
+    let log = fs::read_to_string(target.join("guest.log")).unwrap();
+    fs::write(inputs.vm_dir.join("adopted-rollback-guest.log"), &log).unwrap();
+    let preparation = traces(&log, "preparation")
+        .into_iter()
+        .find(|row| row["adopted"] == "1")
+        .expect("rooted capture must take over the restore");
+    let release = traces(&log, "release")
+        .into_iter()
+        .find(|row| row["owner"].as_str().unwrap().ends_with(":rollback"))
+        .expect("synchronous rollback release");
+    assert_eq!(release["frozen"], "1", "release must precede workload thaw");
+    assert_eq!(release["record_present"], "0");
+    assert!(
+        observed_ns
+            >= release["monotonic_ns"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+    );
+    let grace = traces(&log, "grace")
+        .into_iter()
+        .find(|row| row["owner"].as_str().unwrap().ends_with(":rollback"))
+        .expect("real bounded grace helper");
+    assert!(
+        grace["waiter_pid"]
+            .as_str()
+            .unwrap()
+            .parse::<u32>()
+            .unwrap()
+            > 1
+    );
+    json!({ "preparation": preparation, "release": release, "grace": grace,
+        "firstWorkloadObservationNs": observed_ns, "before": before, "after": after,
+        "report": failure.to_string(), "restoreCheck": "ok", "workloadUsable": true })
+}
+
 #[test]
 #[ignore = "boots VMs; run scripts/nvx.py test-microvm --scenario workload-rooted-snapshot"]
 fn workload_rooted_snapshot() {
@@ -711,7 +963,8 @@ fn workload_rooted_snapshot() {
         "ram": rollback_case(&inputs, &runtime, false),
         "scratch": rollback_case(&inputs, &runtime, true),
     });
-    let evidence = json!({ "captures": cases, "disabled": disabled, "rollback": rollback });
+    let adopted = adopted_rollback_case(&inputs, &runtime);
+    let evidence = json!({ "captures": cases, "disabled": disabled, "rollback": rollback, "adoptedRollback": adopted });
     fs::write(
         inputs.vm_dir.join("evidence.json"),
         serde_json::to_vec_pretty(&evidence).unwrap(),

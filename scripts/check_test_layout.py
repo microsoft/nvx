@@ -1510,7 +1510,14 @@ def analyze_rust(path: str, crate: str, text: str) -> RustAnalysis:
             and is_token(tokens, index + 1, PUNCT, ":")
             and is_token(tokens, index + 2, PUNCT, ":")
             and is_token(
-                tokens, index + 3, IDENT, "snapshot_barrier", "record_preparation"
+                tokens,
+                index + 3,
+                IDENT,
+                "snapshot_barrier",
+                "record_preparation",
+                "record_ready",
+                "record_release",
+                "record_grace",
             )
             and is_token(tokens, index + 4, PUNCT, "(")
         ):

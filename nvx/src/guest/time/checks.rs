@@ -307,6 +307,27 @@ pub(crate) fn record_check(
     tsc_hz: u64,
     lapic_hz: u64,
 ) -> Result<(), Errno> {
+    record_check_with(
+        runtime,
+        checks,
+        elapsed_us,
+        cpu_us,
+        tsc_hz,
+        lapic_hz,
+        |update| state_apply_until(runtime.deadline, update),
+    )
+}
+
+/// Shares the fenced result transaction with tests that own an isolated state store.
+pub(crate) fn record_check_with(
+    runtime: &Runtime<'_>,
+    checks: &Checks,
+    elapsed_us: i64,
+    cpu_us: i64,
+    tsc_hz: u64,
+    lapic_hz: u64,
+    apply: impl FnOnce(&mut dyn FnMut(&mut TimeState)) -> Result<(), Errno>,
+) -> Result<(), Errno> {
     let OwnerResult::Current(_owner) = runtime.guard_restore()? else {
         return Ok(());
     };
@@ -320,7 +341,7 @@ pub(crate) fn record_check(
     } else {
         CheckStatus::Ok
     };
-    state_apply_until(runtime.deadline, |state| {
+    apply(&mut |state| {
         if phase == Phase::Restore && state.generation != u64::from(runtime.generation()) {
             return;
         }
@@ -997,10 +1018,19 @@ pub(crate) fn wait_for_checks_until(
     boot_only: bool,
     deadline: Option<Instant>,
 ) -> (TimeState, bool) {
+    wait_for_checks_with(boot_only, deadline, || state_load().unwrap_or_default())
+}
+
+/// Runs the actual status wait against a caller-owned state loader.
+pub(crate) fn wait_for_checks_with(
+    boot_only: bool,
+    deadline: Option<Instant>,
+    mut load: impl FnMut() -> TimeState,
+) -> (TimeState, bool) {
     let limit = Instant::now() + STATUS_WAIT;
     let deadline = deadline.map_or(limit, |deadline| deadline.min(limit));
     loop {
-        let state = state_load().unwrap_or_default();
+        let state = load();
         if !state.pending(boot_only) {
             return (state, true);
         }

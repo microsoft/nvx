@@ -38,7 +38,9 @@ use crate::guest::sys::{
 use crate::hex::{hex, parse_hex};
 
 mod suppression;
-pub(crate) use suppression::{BarrierPoint, record_preparation, snapshot_barrier};
+pub(crate) use suppression::{
+    BarrierPoint, record_grace, record_preparation, record_ready, record_release, snapshot_barrier,
+};
 
 /// How long after its start the `promote` hook's first promoter promotes the threads.
 const PROMOTION_DELAY_NS: i64 = 50 * NSEC_PER_MSEC;
@@ -79,6 +81,8 @@ pub(super) fn run(arguments: &[&[u8]], out: &mut dyn Write) -> Result<(), Comman
         b"restore-record" => test_restore_record(arguments, out),
         b"suppression-barrier" => suppression::command(arguments, out),
         b"suppression-state" if arguments.is_empty() => suppression::state(out),
+        b"suppression-observe" => suppression::observe(arguments, out),
+        b"suppression-waiter" => suppression::waiter(arguments, out),
         b"deferred-restore-cpu" => test_deferred_restore_cpu(arguments, out),
         b"deferral" if arguments.is_empty() => {
             let _ = writeln!(

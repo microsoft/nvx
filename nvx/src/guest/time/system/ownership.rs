@@ -11,8 +11,10 @@ pub(crate) enum SuppressionPhase {
     Capture,
     /// A restore whose step 7 has not been claimed.
     Restore,
-    /// A claimed or synchronous rollback restore, still adoptable before release.
+    /// A claimed deferred restore, still adoptable before release.
     Running,
+    /// A synchronous rollback, which must finish before another capture may prepare.
+    Rollback,
 }
 
 /// A release right in the time ABI's 32-bit generation, not a storage generation.
@@ -37,6 +39,7 @@ impl Display for SuppressionOwner {
                 SuppressionPhase::Capture => "capture",
                 SuppressionPhase::Restore => "restore",
                 SuppressionPhase::Running => "running",
+                SuppressionPhase::Rollback => "rollback",
             }
         )
     }
@@ -55,6 +58,7 @@ impl SuppressionOwner {
                 "capture" => SuppressionPhase::Capture,
                 "restore" => SuppressionPhase::Restore,
                 "running" => SuppressionPhase::Running,
+                "rollback" => SuppressionPhase::Rollback,
                 _ => return None,
             },
         };
@@ -135,7 +139,10 @@ impl PreparationToken {
         };
         (token.owner.phase == SuppressionPhase::Capture
             && token.superseded.is_none_or(|restore| {
-                restore.owner.time_generation == token.owner.time_generation
+                matches!(
+                    restore.owner.phase,
+                    SuppressionPhase::Restore | SuppressionPhase::Running
+                ) && restore.owner.time_generation == token.owner.time_generation
                     && restore.owner.sequence < token.owner.sequence
             })
             && token.to_string() == text)
@@ -360,8 +367,10 @@ impl Suppression<'_> {
                 if record.release_started {
                     return Err((SaveError::Unusable(Errno::EIO), None));
                 }
-                if record.owner.phase == SuppressionPhase::Capture
-                    || u64::from(record.owner.time_generation) != generation
+                if matches!(
+                    record.owner.phase,
+                    SuppressionPhase::Capture | SuppressionPhase::Rollback
+                ) || u64::from(record.owner.time_generation) != generation
                 {
                     return Ok(Preparation::Pending);
                 }
@@ -528,8 +537,24 @@ impl Suppression<'_> {
         Ok(OwnerResult::Current(restore))
     }
 
-    /// Returns a held lock only while this exact owner still owns the epoch. After release,
-    /// the persistent counter fences late check results until a new preparation starts.
+    /// Tests an owner while the caller holds the lock. A released restore still owns its
+    /// C7/result tail across a same-generation fresh capture, which adopted no obligation.
+    fn is_current(&self, owner: SuppressionOwner, allow_released: bool) -> Result<bool, Errno> {
+        let released = allow_released
+            && owner.phase != SuppressionPhase::Capture
+            && self.counters()?.1 == u64::from(owner.sequence);
+        match self.load() {
+            Ok(record) => Ok(record.owner == owner
+                || (released
+                    && record.owner.phase == SuppressionPhase::Capture
+                    && record.owner.time_generation == owner.time_generation
+                    && record.restore.is_none())),
+            Err(Errno::ENOENT) => Ok(released),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Returns a held lock while the exact owner or its valid post-release tail is current.
     pub(crate) fn lock_if_owner(
         &self,
         owner: SuppressionOwner,
@@ -537,11 +562,7 @@ impl Suppression<'_> {
         deadline: Option<Instant>,
     ) -> Result<OwnerResult<FileLock>, Errno> {
         let lock = FileLock::acquire(self.lock, PRIVATE_FILE_MODE, deadline)?;
-        let current = match self.load() {
-            Ok(record) => record.owner == owner,
-            Err(Errno::ENOENT) => allow_released && self.counters()?.1 == u64::from(owner.sequence),
-            Err(error) => return Err(error),
-        };
+        let current = self.is_current(owner, allow_released)?;
         Ok(if current {
             OwnerResult::Current(lock)
         } else {
@@ -564,6 +585,10 @@ impl Suppression<'_> {
             Err(Errno::ENOENT) => return Ok(OwnerResult::Current(())),
             Err(error) => return Err(error),
         };
+        if record.owner != owner {
+            // A fresh capture can coexist with the old restore's result tail, not its release.
+            return Ok(OwnerResult::Current(()));
+        }
         record.release_started = true;
         self.store(&record, deadline)?;
         for (path, value) in record.settings {
@@ -571,10 +596,15 @@ impl Suppression<'_> {
             write(&path, value)?;
         }
         FileLock::check_deadline(deadline)?;
-        let (issued, _) = self.counters()?;
+        let (issued, released) = self.counters()?;
+        let released = if owner.phase == SuppressionPhase::Capture {
+            released
+        } else {
+            u64::from(owner.sequence)
+        };
         sys::write_file(
             self.lock,
-            format!("{issued:020}\n{:020}\n", owner.sequence).as_bytes(),
+            format!("{issued:020}\n{released:020}\n").as_bytes(),
         )?;
         sys::unlink(self.record)?;
         Ok(OwnerResult::Current(()))
@@ -599,12 +629,49 @@ impl Suppression<'_> {
         };
         restore.owner = self.next_owner(
             u64::from(token.owner.time_generation),
-            SuppressionPhase::Running,
+            SuppressionPhase::Rollback,
         )?;
         record.owner = restore.owner;
         record.restore = Some(restore);
         record.queued = false;
         self.store(&record, None)?;
         Ok(OwnerResult::Current(Some(restore)))
+    }
+
+    /// Names the private completion notification beside this scope's suppression record.
+    fn completion_path(&self) -> Result<CString, Errno> {
+        CString::new([self.record.to_bytes(), b".complete"].concat()).map_err(|_| Errno::EINVAL)
+    }
+
+    /// Publishes successful synchronous completion before waking the daemon. The latest
+    /// owner survives standard-signal coalescing; a stale caller cannot publish over new work.
+    pub(crate) fn complete_restore(&self, owner: SuppressionOwner) -> Result<OwnerResult, Errno> {
+        let OwnerResult::Current(_lock) = self.lock_if_owner(owner, true, None)? else {
+            return Ok(OwnerResult::Superseded);
+        };
+        let path = self.completion_path()?;
+        let temporary =
+            CString::new([path.to_bytes(), b".tmp"].concat()).map_err(|_| Errno::EINVAL)?;
+        replace_private_file(&path, &temporary, format!("{owner}\n").as_bytes())?;
+        Ok(OwnerResult::Current(()))
+    }
+
+    /// Consumes only a completion whose released epoch is still current.
+    pub(crate) fn take_completion(&self) -> Result<Option<SuppressionOwner>, Errno> {
+        let _lock = FileLock::acquire(self.lock, PRIVATE_FILE_MODE, None)?;
+        let path = self.completion_path()?;
+        let text = match sys::read_file(&path) {
+            Ok(text) => text,
+            Err(Errno::ENOENT) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let owner = std::str::from_utf8(&text)
+            .ok()
+            .and_then(|text| text.strip_suffix('\n'))
+            .and_then(SuppressionOwner::parse)
+            .ok_or(Errno::EINVAL)?;
+        let current = self.is_current(owner, true)?;
+        sys::unlink(&path)?;
+        Ok(current.then_some(owner))
     }
 }

@@ -340,7 +340,8 @@ that removes one runs `--tighten`, which lowers the seams to the hooks that
 the files hold; it never raises an entry or adds one.
 
 The release-binary time-daemon seams, `test_mode::snapshot_barrier` and
-`test_mode::record_preparation`, also count at each qualified call site.
+`test_mode::record_preparation`, `record_ready`, `record_release` and `record_grace`,
+also count at each qualified call site.
 They are armed only through `nvx-time test`, never ordinary boot tokens;
 their entries are reviewed just like compile-time hooks.
 

@@ -130,6 +130,9 @@ const USAGE: &[u8] = br#"usage: nvx-time [--report-only] COMMAND
   generation-id
   exhaustive
   test NAME ARGUMENTS...
+
+Silent pre-capture is only for callers that always proceed to capture.
+Use --owner-output whenever cancellation may be needed.
 "#;
 
 /// Runs `nvx-time` with the process's arguments. It exits with 0 on success, 1 when a command

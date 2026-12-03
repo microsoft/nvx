@@ -215,6 +215,11 @@ impl CaptureFailure {
 
     /// Restores only this call's suppression, retaining a port-release cause and fatal status.
     fn cleanup(mut self, system: &mut dyn System, token: Option<PreparationToken>) -> Self {
+        if self.disposition != Disposition::Resumed
+            && token.is_some_and(|token| token.superseded.is_some())
+        {
+            return self;
+        }
         if let Some(token) = token
             && let Err(cause) = release(system, token)
             && !matches!(self.cause, CaptureCause::Time(TimeError::PortRelease(_)))

@@ -195,7 +195,7 @@ impl RestoreJobs {
                 return false;
             }
         }
-        if status != ChildStatus::Exited(0) {
+        if !matches!(status, ChildStatus::Exited(_)) {
             let _ = ops.release(worker.work.owner);
             ops.failure(
                 worker.work.owner,
@@ -269,6 +269,7 @@ impl RestoreOps for LiveRestoreOps<'_> {
     fn failure(&mut self, owner: SuppressionOwner, detail: &[u8]) {
         let runtime = Runtime::new(self.runtime.ops, self.runtime.report_only())
             .with_restore_owner(&SUPPRESSION, owner);
+        runtime.inherit_async_output(self.runtime);
         runtime.set_generation(owner.time_generation);
         runtime.repair_failure(ViolationCode::RepairSuppression, detail);
     }

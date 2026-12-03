@@ -666,7 +666,13 @@ class RustRuleTests(unittest.TestCase):
 
 class RuntimeSeamTests(unittest.TestCase):
     def test_release_binary_time_hooks_require_explicit_seams(self) -> None:
-        for hook in ("snapshot_barrier", "record_preparation"):
+        for hook in (
+            "snapshot_barrier",
+            "record_preparation",
+            "record_ready",
+            "record_release",
+            "record_grace",
+        ):
             source = f"fn f() {{ super::test_mode::{hook}(value); }}\n"
             with self.subTest(hook=hook):
                 tree = crate({"src/lib.rs": source})

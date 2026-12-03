@@ -89,7 +89,10 @@ fn takeover_failure_keeps_rollback_obligation() {
         let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
         let detectors = test.detectors();
         let suppression = test.suppression(&detectors);
-        let old = suppression.restored();
+        let OwnerResult::Current(old) = suppression.claim_restore(suppression.restored()).unwrap()
+        else {
+            panic!("worker entry claim failed");
+        };
         let mut ops = FakeOps::new([]);
         if msr_failure {
             ops.tsc_hz = Err(Errno::EIO);
@@ -120,6 +123,32 @@ fn takeover_failure_keeps_rollback_obligation() {
             [Some("0".into()), Some("1".into()), Some("120".into())]
         );
     }
+}
+
+#[test]
+fn report_only_takeover_msr_failure_is_reported_without_aborting_capture() {
+    use crate::guest::time::system::tests::TestDetectors;
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let old = suppression.restored();
+    let mut ops = FakeOps::new([]);
+    ops.tsc_hz = Err(Errno::EIO);
+    let mut probe = PreparationProbe {
+        calls: Vec::new(),
+        fail_capture: false,
+    };
+    let token = prepare_with(
+        &Runtime::new(&ops, true),
+        &preparation_state(),
+        &suppression,
+        &mut probe,
+    )
+    .unwrap();
+    assert_eq!(token.superseded, Some(old));
+    assert_eq!(probe.calls, ["load", "msr", "capture", "record"]);
+    assert!(String::from_utf8_lossy(&ops.console.lock().unwrap()).contains("G_CONFORMANCE_C3"));
+    assert_eq!(ops.power.load(Ordering::Relaxed), 0);
 }
 
 #[test]
@@ -155,32 +184,37 @@ fn successful_takeover_does_not_wait_for_rcu_or_deferral() {
     let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
     let detectors = test.detectors();
     let suppression = test.suppression(&detectors);
-    let old = suppression.restored();
+    let OwnerResult::Current(old) = suppression.claim_restore(suppression.restored()).unwrap()
+    else {
+        panic!("worker entry claim failed");
+    };
     let (entered, entry) = mpsc::channel();
     let (complete, wait) = mpsc::channel();
+    let (prepared, preparation) = mpsc::channel();
     std::thread::scope(|scope| {
         let suppression = &suppression;
         let stalled = scope.spawn(move || {
-            entered.send(()).unwrap();
-            wait.recv().unwrap();
+            daemon::tests::hold_grace_resource(old.owner, entered, wait);
             suppression.release_if_owner(old.owner, None, |_, _| panic!("old release"))
         });
-        entry.recv().unwrap();
-        let ops = FakeOps::new([]);
-        let mut probe = PreparationProbe {
-            calls: Vec::new(),
-            fail_capture: false,
-        };
-        let token = prepare_with(
-            &Runtime::new(&ops, false).strict(),
-            &preparation_state(),
-            suppression,
-            &mut probe,
-        )
-        .unwrap();
-        assert_eq!(token.superseded, Some(old));
-        assert_eq!(probe.calls, ["load", "msr", "capture", "record"]);
+        assert_eq!(entry.recv().unwrap(), 1);
+        scope.spawn(move || {
+            let ops = FakeOps::new([]);
+            let mut probe = PreparationProbe {
+                calls: Vec::new(),
+                fail_capture: false,
+            };
+            let mut runtime = Runtime::new(&ops, false).strict();
+            runtime.deadline = Some(Instant::now() + std::time::Duration::from_secs(1));
+            let result = prepare_with(&runtime, &preparation_state(), suppression, &mut probe);
+            prepared.send((result, probe.calls)).unwrap();
+        });
+        let result = preparation.recv_timeout(std::time::Duration::from_secs(2));
         complete.send(()).unwrap();
+        let (token, calls) = result.expect("takeover waited for the held RCU lease/lock");
+        let token = token.unwrap();
+        assert_eq!(token.superseded, Some(old));
+        assert_eq!(calls, ["load", "msr", "capture", "record"]);
         assert_eq!(stalled.join().unwrap(), Ok(OwnerResult::Superseded));
     });
 }
@@ -216,7 +250,7 @@ fn a_partial_release_refuses_takeover_with_a_fail_closed_disposition() {
 }
 
 #[test]
-fn report_only_capture_check_failure_keeps_the_takeover_rollback_token() {
+fn report_only_capture_check_failure_is_reported_and_takeover_proceeds() {
     use crate::guest::time::system::tests::TestDetectors;
     struct FailedChecks;
     impl PreparationChecks for FailedChecks {
@@ -230,8 +264,16 @@ fn report_only_capture_check_failure_keeps_the_takeover_rollback_token() {
             checks.fail(runtime, CheckId::C7, "forced capture failure");
             Ok(())
         }
-        fn record(&mut self, _: &Runtime<'_>, _: &Checks, _: i64, _: i64) -> Result<(), Errno> {
-            panic!("a failed takeover must not be recorded as complete")
+        fn record(
+            &mut self,
+            _: &Runtime<'_>,
+            checks: &Checks,
+            _: i64,
+            _: i64,
+        ) -> Result<(), Errno> {
+            assert_eq!(checks.failures, 1);
+            assert_eq!(checks.phase, Phase::Capture);
+            Ok(())
         }
     }
     let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
@@ -239,14 +281,16 @@ fn report_only_capture_check_failure_keeps_the_takeover_rollback_token() {
     let suppression = test.suppression(&detectors);
     let old = suppression.restored();
     let ops = FakeOps::new([]);
-    let (_, token) = prepare_with(
+    let token = prepare_with(
         &Runtime::new(&ops, true),
         &preparation_state(),
         &suppression,
         &mut FailedChecks,
     )
-    .unwrap_err();
-    assert_eq!(token.unwrap().superseded, Some(old));
+    .unwrap();
+    assert_eq!(token.superseded, Some(old));
+    assert!(String::from_utf8_lossy(&ops.console.lock().unwrap()).contains("G_CONFORMANCE_C7"));
+    assert_eq!(ops.power.load(Ordering::Relaxed), 0);
 }
 
 impl Restore {

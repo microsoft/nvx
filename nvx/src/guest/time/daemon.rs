@@ -365,8 +365,10 @@ fn grace_period_release() -> bool {
 
 /// Runs the grace-period release with a deadline of `timeout_s` seconds, after which the
 /// release counts as done, so that a stalled release cannot hold the suppression back.
-fn release_with_deadline(timeout_s: i64) -> bool {
-    run_with_deadline(timeout_s, grace_period_release)
+fn release_with_deadline(timeout_s: i64, owner: SuppressionOwner) -> bool {
+    run_with_deadline(timeout_s, grace_period_release, |process| {
+        super::test_mode::record_grace(owner, process);
+    })
 }
 
 /// Runs `work` with a deadline of `timeout_s` seconds, after which it counts as done, and
@@ -379,7 +381,11 @@ fn release_with_deadline(timeout_s: i64) -> bool {
 /// passes to init, or to the nearest subreaper, as when the caller is `nvx-time restore-finish`
 /// and exits. The work holds none of the caller's descriptors, which it would keep open after
 /// the call, and has the null device as its standard streams.
-fn run_with_deadline(timeout_s: i64, work: fn() -> bool) -> bool {
+fn run_with_deadline(
+    timeout_s: i64,
+    work: fn() -> bool,
+    observe_waiter: impl FnOnce(ProcessId),
+) -> bool {
     let Ok((reader, writer)) = sys::create_pipe() else {
         return false;
     };
@@ -391,6 +397,7 @@ fn run_with_deadline(timeout_s: i64, work: fn() -> bool) -> bool {
         Ok(ForkResult::Parent(waiter)) => waiter,
         Err(_) => return false,
     };
+    observe_waiter(waiter);
     drop(writer);
     let mut verdict = [0_u8];
     let succeeded = reader.read_exact(&mut verdict).is_ok() && verdict == [1];
@@ -539,6 +546,7 @@ fn restore_runtime<'a>(runtime: &'a Runtime<'_>, owner: SuppressionOwner) -> Run
         fenced
     };
     fenced.set_generation(owner.time_generation);
+    fenced.inherit_async_output(runtime);
     fenced
 }
 
@@ -595,6 +603,9 @@ pub(crate) fn restore_work(
     if !checks.online.is_empty() {
         checks::run_restore_checks(runtime, &mut checks, work.new_cpus);
     }
+    if checks.failures != 0 && !runtime.report_only() {
+        return RestoreWork::Failed;
+    }
     let elapsed = clock_ns(sys::Clock::Monotonic).wrapping_sub(timing.start_ns);
     let cpu = deferred_restore_cpu_ns(timing);
     let timeout =
@@ -612,7 +623,7 @@ pub(crate) fn restore_work(
     };
     let released = normal.is_some_and(|normal| {
         let released = if with_deadline {
-            release_with_deadline(timeout)
+            release_with_deadline(timeout, owner)
         } else {
             grace_period_release()
         };
@@ -658,10 +669,27 @@ pub(crate) fn restore_work(
     }
     match still_owned(runtime, owner, true) {
         Ok(false) => RestoreWork::Superseded,
-        Ok(true) if released && checks.failures == 0 && runtime.take_violation().is_none() => {
-            RestoreWork::Completed
-        }
-        Ok(true) | Err(_) => RestoreWork::Failed,
+        Ok(true) => restore_result(
+            runtime.report_only(),
+            released,
+            checks.failures,
+            runtime.take_violation().is_some(),
+        ),
+        Err(_) => RestoreWork::Failed,
+    }
+}
+
+/// Classifies work only after detector release succeeded; report-only checks remain reports.
+fn restore_result(
+    report_only: bool,
+    grace_succeeded: bool,
+    failures: usize,
+    violation: bool,
+) -> RestoreWork {
+    if report_only || (grace_succeeded && failures == 0 && !violation) {
+        RestoreWork::Completed
+    } else {
+        RestoreWork::Failed
     }
 }
 
@@ -673,7 +701,45 @@ pub(crate) fn rollback_restore(runtime: &Runtime<'_>, work: RestoreObligation) -
         work,
         || sys::set_scheduling_policy(None, sys::SchedulingPolicy::Normal),
         |work| restore_work(runtime, work, true, &timing),
+        |owner| notify_rollback_completion(runtime, owner),
     )
+}
+
+/// Publishes completion before a wakeup, so even coalesced signals restart the current cadence.
+fn notify_rollback_completion(runtime: &Runtime<'_>, owner: SuppressionOwner) -> bool {
+    let Some(daemon) = running_daemon(checks::daemon_pid()) else {
+        return runtime.report_only();
+    };
+    match SUPPRESSION.complete_restore(owner) {
+        Ok(OwnerResult::Superseded) => true,
+        Ok(OwnerResult::Current(())) if sys::queue_user_signal(daemon, owner.sequence).is_ok() => {
+            true
+        }
+        _ => {
+            runtime.repair_failure(
+                ViolationCode::RepairSuppression,
+                b"cannot notify the time daemon of completed rollback",
+            );
+            runtime.report_only()
+        }
+    }
+}
+
+/// Consumes an owner-fenced synchronous completion and applies normal step-7 cadence bookkeeping.
+fn consume_completion(
+    runtime: &Runtime<'_>,
+    suppression: &system::Suppression<'_>,
+    polls: &mut i32,
+    last_accepted_ns: &mut Option<i64>,
+    now: i64,
+) -> Result<Option<SuppressionOwner>, Errno> {
+    let Some(owner) = suppression.take_completion()? else {
+        return Ok(None);
+    };
+    runtime.set_generation(owner.time_generation);
+    *polls = 0;
+    *last_accepted_ns = Some(now);
+    Ok(Some(owner))
 }
 
 /// Ensures rollback's full work runs immediately at normal priority, including in seam tests.
@@ -681,15 +747,16 @@ fn rollback_restore_with(
     work: RestoreObligation,
     normal_priority: impl FnOnce(),
     run: impl FnOnce(RestoreObligation) -> RestoreWork,
+    notify: impl FnOnce(SuppressionOwner) -> bool,
 ) -> bool {
     normal_priority();
-    run(work) == RestoreWork::Completed
+    run(work) == RestoreWork::Completed && notify(work.owner)
 }
 
 /// The owner comparison and all detector writes share one lock, including timeout/reap callers.
 fn release_suppression(owner: SuppressionOwner) -> Result<OwnerResult, Errno> {
     let mut first = true;
-    SUPPRESSION.release_if_owner(owner, None, |path, value| {
+    let result = SUPPRESSION.release_if_owner(owner, None, |path, value| {
         if first {
             first = false;
             super::test_mode::snapshot_barrier(
@@ -698,7 +765,11 @@ fn release_suppression(owner: SuppressionOwner) -> Result<OwnerResult, Errno> {
             );
         }
         sys::write_number(path, value)
-    })
+    });
+    if matches!(result, Ok(OwnerResult::Current(()))) && !first {
+        super::test_mode::record_release(owner);
+    }
+    result
 }
 
 /// Consumes queued daemon signals and schedules restore work.
@@ -710,9 +781,29 @@ fn handle_signals(runtime: &Runtime<'_>, daemon: &mut Daemon) {
             // owner's post-ack publication, not that wakeup alone, authorizes work.
             Some(Signal::SIGUSR1) => {
                 let now = clock_ns(sys::Clock::Monotonic);
-                daemon.last_accepted_ns = Some(now);
+                match consume_completion(
+                    runtime,
+                    &SUPPRESSION,
+                    &mut daemon.polls,
+                    &mut daemon.last_accepted_ns,
+                    now,
+                ) {
+                    Ok(Some(_)) => {
+                        let _ = arm_timer(daemon);
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        runtime.repair_failure(
+                            ViolationCode::RepairSuppression,
+                            &system::describe(b"read restore completion: ", error),
+                        );
+                        continue;
+                    }
+                }
                 match SUPPRESSION.pending_restore(if event.queued { event.value } else { 0 }) {
                     Ok(Some(work)) => {
+                        daemon.last_accepted_ns = Some(now);
                         runtime.set_generation(work.owner.time_generation);
                         super::test_mode::snapshot_barrier(
                             super::test_mode::BarrierPoint::Queued,
@@ -1018,6 +1109,7 @@ fn finish_restore_with(
     if let Some(ports) = ports {
         acknowledge_restore(ports);
     }
+    super::test_mode::record_ready(restore.owner, acknowledge);
     if queue_restore(suppression, daemon, restore.owner).is_err() {
         let mut checks = Checks::empty(Phase::Restore);
         checks.fail(runtime, CheckId::C10, "the time daemon is not running");
@@ -1050,4 +1142,4 @@ pub(crate) fn empty_restore_timing() -> RestoreTiming {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

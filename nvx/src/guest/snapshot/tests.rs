@@ -304,6 +304,31 @@ fn an_in_process_takeover_rollback_finishes_before_reporting_and_fails_closed() 
 }
 
 #[test]
+fn fatal_adopted_preparation_returns_its_original_status_without_running_step7() {
+    for violation in [
+        Violation::of_missing_daemon(),
+        Violation::of_repair("fatal repair"),
+    ] {
+        let expected = violation.status();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut system = CaptureSystem::new(deadline);
+        system.token = PreparationToken::adopted_fixture();
+        system.preparation = Some(Err((
+            PreCaptureError::CaptureChecks(TimeError::Violation(violation)),
+            Some(system.token),
+        )));
+        let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
+        assert_eq!(
+            failure.disposition,
+            Disposition::MustEnd { status: expected }
+        );
+        assert_eq!(failure.stage, CaptureStage::CaptureChecks);
+        assert!(!system.calls.contains(&"release"));
+        assert!(!system.calls.contains(&"superseded-step7"));
+    }
+}
+
+#[test]
 fn a_failed_time_preparation_names_its_stage_and_restores_the_detectors_that_it_holds() {
     // Each failure, its stage, the error number of its cause, and whether the time ABI holds the
     // detectors' suppression.

@@ -1478,7 +1478,9 @@ fn time_test_mode_preserves_parser_and_usage_failures() {
         "  sample\n",
         "  generation-id\n",
         "  exhaustive\n",
-        "  test NAME ARGUMENTS...\n"
+        "  test NAME ARGUMENTS...\n",
+        "\nSilent pre-capture is only for callers that always proceed to capture.\n",
+        "Use --owner-output whenever cancellation may be needed.\n"
     )
     .as_bytes()
     .to_vec();

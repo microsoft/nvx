@@ -418,6 +418,10 @@ Untiered capture may add `--finish`; rooted repair uses the in-process finish.
 Plain `pre-capture` stays silent, and duplicate active captures still report
 `a capture is already pending`. Treat the token as opaque; never cancel whichever
 record happens to be current or retry after sleeping out the deferred-work delay.
+The silent form is only for callers that always proceed to capture: it provides
+no token for cancellation, and bare `cancel-capture` is refused. Low-level bare
+`capture` is only a continuation probe; a restore requires a saved preparation
+record, or `begin_restore` fails with `RepairSuppression`.
 
 For `Disks::Fresh`, an init captures before it mounts anything from devices that a restore
 replaces: the `distro` image, the scratch and the host filesystem device, and

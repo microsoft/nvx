@@ -1294,7 +1294,7 @@ pub(crate) fn check_clocksource(current: &[u8], available: &[u8]) -> Result<(), 
     }
 }
 
-/// Parses the private record in place: time generation, exact pending owner and newly online CPUs.
+/// Parses a diagnostic restore-record fixture. Live handoff uses the suppression record instead.
 pub(crate) fn parse_restore_record(
     text: &[u8],
 ) -> Option<(super::system::SuppressionOwner, CpuMask)> {

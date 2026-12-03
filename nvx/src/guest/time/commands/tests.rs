@@ -49,6 +49,28 @@ fn a_failed_preparation_reports_why_the_detectors_stay_unsuppressed() {
 }
 
 #[test]
+fn fatal_preparation_preserves_the_original_exit_status_before_rollback() {
+    use crate::guest::time::Violation;
+    for (error, expected) in [
+        (
+            PreCaptureError::CaptureChecks(TimeError::Violation(Violation::of_missing_daemon())),
+            193,
+        ),
+        (
+            PreCaptureError::BootChecks(TimeError::Violation(Violation::of_repair("fatal repair"))),
+            195,
+        ),
+        (
+            PreCaptureError::PortRelease(PortError::Revoke(Errno::ENOMEM).into()),
+            195,
+        ),
+    ] {
+        assert_eq!(fatal_preparation_status(&error, false), Some(expected));
+        assert_eq!(fatal_preparation_status(&error, true), None);
+    }
+}
+
+#[test]
 fn capture_requests_are_plain_decimal_zero_or_one() {
     for (text, expected) in [
         (b"0".as_slice(), Some(0)),

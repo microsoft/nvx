@@ -998,8 +998,6 @@ fn the_status_directory_holds_no_lock_or_private_record() {
         STATE_LOCK_PATH,
         SUPPRESSION_PATH,
         SUPPRESSION_LOCK_PATH,
-        RESTORE_PATH,
-        RESTORE_TEMP_PATH,
         PORTB_LOCK_PATH,
     ] {
         assert!(!within(path), "{path:?}");
@@ -1382,7 +1380,6 @@ fn release_holding_lock_finishes_before_capture_saves_fresh() {
     let restore = suppression.restored();
     let (entered, entry) = mpsc::channel();
     let (proceed, release) = mpsc::channel();
-    let (capture_started, started) = mpsc::channel();
     let (captured, result) = mpsc::channel();
     thread::scope(|scope| {
         let suppression = &suppression;
@@ -1401,14 +1398,15 @@ fn release_holding_lock_finishes_before_capture_saves_fresh() {
         });
         entry.recv().unwrap();
         scope.spawn(move || {
-            capture_started.send(()).unwrap();
             captured
                 .send(suppression.save_or_adopt_until(1, None, sys::write_number))
                 .unwrap();
         });
-        started.recv().unwrap();
-        assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        let blocked = wait_for_flock_waiter(&test.lock);
+        let premature = result.try_recv();
         proceed.send(()).unwrap();
+        assert!(blocked, "capture never became a blocked FLOCK waiter");
+        assert!(matches!(premature, Err(mpsc::TryRecvError::Empty)));
         assert_eq!(releaser.join().unwrap(), OwnerResult::Current(()));
         let Preparation::Fresh(token) = result.recv().unwrap().unwrap() else {
             panic!("capture must save restored values after the releasing-first ordering");
@@ -1422,6 +1420,37 @@ fn release_holding_lock_finishes_before_capture_saves_fresh() {
         test.settings(),
         settings([Some("0"), Some("60"), Some("120")])
     );
+}
+
+/// Waits for kernel evidence that a different open description is blocked on this inode.
+fn wait_for_flock_waiter(path: &CStr) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(std_path(path)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let locks = std::fs::read_to_string("/proc/locks").unwrap();
+        let blocked = locks.lines().any(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            fields.contains(&"->")
+                && fields.contains(&"FLOCK")
+                && fields.iter().any(|field| {
+                    let parts: Vec<_> = field.split(':').collect();
+                    parts.len() == 3
+                        && u64::from_str_radix(parts[0], 16).ok()
+                            == Some(nix::sys::stat::major(metadata.dev()))
+                        && u64::from_str_radix(parts[1], 16).ok()
+                            == Some(nix::sys::stat::minor(metadata.dev()))
+                        && parts[2].parse::<u64>().ok() == Some(metadata.ino())
+                })
+        });
+        if blocked {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::yield_now();
+    }
 }
 
 #[test]
@@ -1465,54 +1494,52 @@ fn adoption_partial_write_deadline_or_bad_record_keeps_a_recoverable_owner() {
 }
 
 #[test]
-fn running_and_stall_timeout_race_model_preserves_the_successor() {
-    for timeout in [false, true] {
-        let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
-        let detectors = test.detectors();
-        let suppression = test.suppression(&detectors);
-        let restore = suppression.restored();
-        let (entered, entry) = mpsc::channel();
-        let (proceed, release) = mpsc::channel();
-        thread::scope(|scope| {
-            let suppression = &suppression;
-            let old = scope.spawn(move || {
-                assert!(matches!(
-                    suppression.lock_if_owner(restore.owner, false, None),
-                    Ok(OwnerResult::Current(_))
-                ));
-                entered.send(()).unwrap();
-                release.recv().unwrap();
-                let result = suppression
-                    .release_if_owner(restore.owner, None, |_, _| {
-                        panic!(
-                            "{} released a new capture",
-                            if timeout { "timeout" } else { "worker" }
-                        )
-                    })
-                    .unwrap();
-                let checks = suppression
-                    .lock_if_owner(restore.owner, true, None)
-                    .unwrap();
-                (result, matches!(checks, OwnerResult::Superseded))
-            });
-            entry.recv().unwrap();
-            let token = suppression.prepare(1);
-            proceed.send(()).unwrap();
-            assert_eq!(old.join().unwrap(), (OwnerResult::Superseded, true));
-            let OwnerResult::Current(Some(rollback)) = suppression.rollback(token, None).unwrap()
-            else {
-                panic!("rollback lost its obligation");
-            };
-            assert_ne!(rollback.owner, restore.owner);
-            suppression
-                .release_if_owner(rollback.owner, None, sys::write_number)
+fn running_worker_race_model_preserves_the_successor() {
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let OwnerResult::Current(restore) = suppression.claim_restore(suppression.restored()).unwrap()
+    else {
+        panic!("worker entry claim failed");
+    };
+    let (entered, entry) = mpsc::channel();
+    let (proceed, release) = mpsc::channel();
+    thread::scope(|scope| {
+        let suppression = &suppression;
+        let old = scope.spawn(move || {
+            assert!(matches!(
+                suppression.lock_if_owner(restore.owner, false, None),
+                Ok(OwnerResult::Current(_))
+            ));
+            entered.send(()).unwrap();
+            release.recv().unwrap();
+            let result = suppression
+                .release_if_owner(restore.owner, None, |_, _| {
+                    panic!("worker released a new capture")
+                })
                 .unwrap();
+            let checks = suppression
+                .lock_if_owner(restore.owner, true, None)
+                .unwrap();
+            (result, matches!(checks, OwnerResult::Superseded))
         });
-        assert_eq!(
-            test.settings(),
-            settings([Some("0"), Some("1"), Some("120")])
-        );
-    }
+        entry.recv().unwrap();
+        let token = suppression.prepare(1);
+        proceed.send(()).unwrap();
+        assert_eq!(old.join().unwrap(), (OwnerResult::Superseded, true));
+        let OwnerResult::Current(Some(rollback)) = suppression.rollback(token, None).unwrap()
+        else {
+            panic!("rollback lost its obligation");
+        };
+        assert_ne!(rollback.owner, restore.owner);
+        suppression
+            .release_if_owner(rollback.owner, None, sys::write_number)
+            .unwrap();
+    });
+    assert_eq!(
+        test.settings(),
+        settings([Some("0"), Some("1"), Some("120")])
+    );
 }
 
 #[test]
@@ -1557,6 +1584,7 @@ fn preparation_tokens_are_strict_and_sequence_overflow_preserves_the_restore() {
         "1:3:capture;1:2:running/none/-1",
         "1:3:capture;1:2:running/none/37;extra",
         "1:3:capture;1:2:capture/none/37",
+        "1:3:capture;1:2:rollback/none/37",
         "1:4294967296:capture;-",
     ] {
         assert_eq!(PreparationToken::parse(text.as_bytes()), None, "{text}");

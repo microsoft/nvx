@@ -88,10 +88,6 @@ pub(crate) const DAEMON_NAME: &CStr = c"nvx-time";
 const SUPPRESSION_PATH: &CStr = c"/run/nvx/time-suppression";
 /// Advisory lock protecting suppression state.
 const SUPPRESSION_LOCK_PATH: &CStr = c"/run/nvx/time-suppression.lock";
-/// Private restore record consumed by the daemon.
-pub(crate) const RESTORE_PATH: &CStr = c"/run/nvx/time-restore";
-/// Temporary restore-record file.
-pub(crate) const RESTORE_TEMP_PATH: &CStr = c"/run/nvx/time-restore.tmp";
 /// Advisory lock serializing port-window transactions.
 pub(crate) const PORTB_LOCK_PATH: &CStr = c"/run/nvx/portb.lock";
 /// Temporary mount point used to force an RCU grace period.
@@ -438,6 +434,11 @@ impl<'a> Runtime<'a> {
     /// Marks whether console output may need a leading newline.
     pub(crate) fn set_async_output(&self, value: bool) {
         self.async_output.store(value, Ordering::Relaxed);
+    }
+
+    /// Preserves the parent's console framing when constructing a fenced runtime.
+    pub(crate) fn inherit_async_output(&self, parent: &Runtime<'_>) {
+        self.set_async_output(parent.async_output.load(Ordering::Relaxed));
     }
 
     /// Takes the calling thread's permission for the time ABI's ports, for one transaction,

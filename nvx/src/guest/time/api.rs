@@ -16,11 +16,11 @@ use super::events::{CheckId, ViolationCode};
 use super::state::{CheckState, CheckStatus, Discontinuity, DowntimeSource, TimeState};
 use super::system::{
     self, BestSample, OwnerResult, PORTB_GENERATION_ID_AVAILABLE, PORTB_PACKET_AVAILABLE,
-    PRIVATE_FILE_MODE, PowerOffStatus, Preparation, PreparationToken, RESTORE_PATH,
-    RESTORE_TEMP_PATH, RealOps, Runtime, SAMPLE_ATTEMPTS, SAMPLE_BOUND_NS, SELECT_GENERATION_ID,
-    SELECT_PACKET, SUPPRESSION, SampleError, SampleResult, SaveError, SpawnError, Suppression,
-    clock_ns, cpu_time_ns, current_frequency, fork_process, initial_sample, portb_read,
-    state_apply, state_load, state_store,
+    PRIVATE_FILE_MODE, PowerOffStatus, Preparation, PreparationToken, RealOps, Runtime,
+    SAMPLE_ATTEMPTS, SAMPLE_BOUND_NS, SELECT_GENERATION_ID, SELECT_PACKET, SUPPRESSION,
+    SampleError, SampleResult, SaveError, SpawnError, Suppression, clock_ns, cpu_time_ns,
+    current_frequency, fork_process, initial_sample, portb_read, state_apply, state_load,
+    state_store,
 };
 use super::{NSEC_PER_USEC, Phase};
 use crate::guest::GenerationId;
@@ -264,7 +264,8 @@ impl TimeAbi {
     /// that token too if ownership changed. The caller must pass it to
     /// [`cancel_capture`](Self::cancel_capture) before reporting rollback or reopening admission;
     /// an adopted token synchronously completes the superseded step 7 at normal priority.
-    /// Failed repair is terminal. A duplicate active capture remains [`PreCaptureError::Pending`].
+    /// Failed operational repair is terminal; report-only check failures remain reports.
+    /// A duplicate active capture remains [`PreCaptureError::Pending`].
     /// Preparation retains strict failures until this cleanup, rather than powering off midway.
     /// Full adopted rollback uses a bounded grace helper and needs a single-threaded caller;
     /// it never collects a child that it did not start.
@@ -284,7 +285,8 @@ impl TimeAbi {
     }
 
     /// Cancels only `token`'s preparation. A stale token touches nothing. An adopted token
-    /// completes its superseded restore at once, before this call reports a usable guest.
+    /// completes its superseded restore at once and notifies the daemon to restart its fast
+    /// cadence, before this call reports a usable guest.
     pub(crate) fn cancel_capture(&self, token: PreparationToken) -> Result<(), Vec<u8>> {
         self.cancel_capture_until(token, None)
     }
@@ -310,9 +312,14 @@ impl TimeAbi {
             }
             OwnerResult::Superseded => {}
             OwnerResult::Current(None) => {
-                SUPPRESSION
-                    .release_if_owner(token.owner, deadline, sys::write_number)
-                    .map_err(failure)?;
+                if matches!(
+                    SUPPRESSION
+                        .release_if_owner(token.owner, deadline, sys::write_number)
+                        .map_err(failure)?,
+                    OwnerResult::Current(())
+                ) {
+                    super::test_mode::record_release(token.owner);
+                }
             }
         }
         Ok(())
@@ -621,7 +628,10 @@ fn prepare_with(
     })?;
     checks.tsc_hz = state.tsc_hz;
     checks.lapic_hz = state.lapic_hz;
-    if token.superseded.is_some() && !operations.takeover(runtime, &mut checks) {
+    if token.superseded.is_some()
+        && !operations.takeover(runtime, &mut checks)
+        && !runtime.report_only()
+    {
         let violation = runtime.take_violation().unwrap_or_else(|| {
             Violation::new(
                 PowerOffStatus::Conformance,
@@ -640,16 +650,6 @@ fn prepare_with(
             Some(token),
         )
     })?;
-    if token.superseded.is_some() && checks.failures != 0 && runtime.report_only() {
-        return Err((
-            PreCaptureError::CaptureChecks(TimeError::Violation(Violation::new(
-                PowerOffStatus::Conformance,
-                ViolationCode::Conformance(CheckId::C10),
-                b"the takeover capture checks failed",
-            ))),
-            Some(token),
-        ));
-    }
     if let Some(violation) = runtime.take_violation() {
         return Err((
             PreCaptureError::CaptureChecks(TimeError::Violation(violation)),
@@ -675,7 +675,7 @@ fn prepare_with(
         .map_err(|error| (PreCaptureError::Unrestored(error), Some(token)))?;
     super::test_mode::record_preparation(
         token,
-        clock_ns(sys::Clock::Monotonic).wrapping_sub(start) / NSEC_PER_USEC,
+        start,
         cpu_time_ns().wrapping_sub(cpu_start) / NSEC_PER_USEC,
     );
     Ok(token)
@@ -1477,23 +1477,10 @@ fn restore_finish(runtime: &Runtime<'_>, request: RestoreFinish) -> Result<(), T
             ));
         }
     };
-    let record = format!(
-        "generation={}\nowner={}\nnew_cpus={new_cpus}\n",
-        state.generation, restore.owner,
-    );
-    if let Err(error) =
-        system::replace_private_file(RESTORE_PATH, RESTORE_TEMP_PATH, record.as_bytes())
-    {
-        drop(ports);
-        return Err(repair_failed(
-            runtime,
-            ViolationCode::RepairClock,
-            format!("record the restore: {}", error.desc()),
-        ));
-    }
     if let Some(ports) = ports {
         daemon::acknowledge_restore(ports);
     }
+    super::test_mode::record_ready(restore.owner, acknowledge);
     let Some(daemon) = daemon else {
         let timing = daemon::inline_restore_timing(start);
         if let OwnerResult::Current(restore) =

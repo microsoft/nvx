@@ -637,9 +637,9 @@ elif [ "$scratch_policy" = fresh ]; then
 fi
 
 # Guest preparation steps 1 and 2 (doc/design/5.3-snapshot-protocol.md): the
-# capture checks and the stall-detector suppression. They never wait, though
-# nvx-time first lets pending boot checks finish: they start the daemon that
-# the capture checks require.
+# save or adopt stall suppression, then run capture checks. Takeover waits for
+# neither deferred work nor an old grace period. Pending boot checks finish
+# first because they start the daemon that the capture checks require.
 preparation_owner=$(/sbin/nvx-time pre-capture --owner-output) || exit 1
 stall_detectors_suppressed=true
 
