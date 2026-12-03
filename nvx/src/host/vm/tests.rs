@@ -412,6 +412,189 @@ fn paired_restore_never_opens_a_caller_scratch() {
     }
 }
 
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn recapturable_workload_restore_has_distinct_paths_and_inherited_resources_without_boot() {
+    for ram in [true, false] {
+        let mut fixture = crate::host::snapshot::tests::RestoreFixture::workload(ram, true);
+        fixture.retime(HostTime::now().unwrap());
+        let snapshot = fixture.opened();
+        let source = snapshot.key().workload().unwrap();
+        let plan = CapturePlan::workload_restore(&snapshot).unwrap();
+        let (_directory, vm) = vm_dir();
+        let prepared =
+            create_with_capture(&fixture.runtime, &fixture.config, &snapshot, &vm, plan).unwrap();
+        let arguments = prepared.arguments();
+        assert_eq!(
+            argument_values(arguments, "--restore-snapshot"),
+            [vm.path().join(OPENVMM).as_os_str()]
+        );
+        assert_eq!(
+            argument_values(arguments, "--snapshot-destination"),
+            [vm.path().join(WORKLOAD_CAPTURE_DIR).as_os_str()]
+        );
+        assert_eq!(
+            argument_values(arguments, "--restore-generation-id"),
+            [OsStr::new(&source.generation_id.to_string())]
+        );
+        for forbidden in [
+            "--snapshot-tier",
+            "--memory",
+            "--memory-capacity",
+            "--restore-memory",
+            "--restore-processors",
+            "--restore-network-policy",
+            "--restore-absent-scratch",
+            "--restore-activation-record",
+            "--kernel",
+            "--initrd",
+            "--cmdline",
+            "--mount",
+            "--mount-aggregate",
+            "--mount-child",
+            "--mount-owner",
+            "--mount-deny",
+            "--mount-allow",
+            "--mount-write",
+        ] {
+            assert!(!arguments.iter().any(|arg| arg == forbidden), "{forbidden}");
+        }
+        assert_eq!(
+            argument_values(arguments, "--microvm-sandbox-block").len(),
+            1
+        );
+        let context = prepared.capture_context().unwrap();
+        let DiskCapture::Live {
+            generation_id,
+            artifact_id,
+            workload,
+            scratch,
+            ..
+        } = &context.capture.disks
+        else {
+            panic!("a successor requires a live capture context")
+        };
+        assert_eq!(**workload, source.projection);
+        assert_ne!(*artifact_id, source.artifact_id);
+        assert_eq!(scratch.is_none(), ram);
+        assert_eq!(
+            context.capture.memory.boot * (1 << 20),
+            snapshot.key().memory()
+        );
+        assert_eq!(
+            context.capture.processors.capacity,
+            u64::from(snapshot.key().processors())
+        );
+        if ram {
+            assert_eq!(*generation_id, source.generation_id);
+            assert!(argument_values(arguments, "--snapshot-generation-id").is_empty());
+        } else {
+            assert_ne!(*generation_id, source.generation_id);
+            assert_eq!(
+                argument_values(arguments, "--snapshot-generation-id"),
+                [OsStr::new(&generation_id.to_string())]
+            );
+        }
+        assert!(argument_values(arguments, "--snapshot-scratch-restore-mode").is_empty());
+        assert!(prepared.configuration.boot.is_none());
+        assert!(!vm.path().join(WORKLOAD_CAPTURE_DIR).exists());
+        assert!(!vm.path().join(WORKLOAD_OUTPUT_DIR).exists());
+        assert_eq!(
+            platform::file_identity(&vm.path().join(OPENVMM).join("memory.bin")).unwrap(),
+            platform::file_identity(&snapshot.dir.join(OPENVMM).join("memory.bin")).unwrap()
+        );
+        assert!(fs::read_dir(vm.path()).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".openvmm")
+        }));
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn each_scratch_capture_plan_reserves_its_own_successor_but_ram_keeps_its_generation() {
+    for ram in [true, false] {
+        let fixture = crate::host::snapshot::tests::RestoreFixture::workload(ram, false);
+        let snapshot = fixture.opened();
+        let plans = [
+            CapturePlan::workload_restore(&snapshot).unwrap(),
+            CapturePlan::workload_restore(&snapshot).unwrap(),
+        ];
+        let ids = plans.map(|plan| match plan.capture.disks {
+            DiskCapture::Live {
+                generation_id,
+                artifact_id,
+                ..
+            } => (generation_id, artifact_id),
+            _ => panic!("a successor has live disks"),
+        });
+        assert_eq!(ids[0].0 == ids[1].0, ram);
+        assert_ne!(ids[0].1, ids[1].1);
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn recapturable_restore_refuses_existing_outputs_before_spawn_without_removing_them() {
+    for output in [WORKLOAD_CAPTURE_DIR, WORKLOAD_OUTPUT_DIR] {
+        for directory in [true, false] {
+            let mut fixture = crate::host::snapshot::tests::RestoreFixture::workload(true, false);
+            fixture.retime(HostTime::now().unwrap());
+            let snapshot = fixture.opened();
+            let (_directory, vm) = vm_dir();
+            let path = vm.path().join(output);
+            if directory {
+                create_private_dir(&path).unwrap();
+            } else {
+                fs::write(&path, b"caller-owned").unwrap();
+            }
+            let plan = CapturePlan::workload_restore(&snapshot).unwrap();
+            assert!(
+                create_with_capture(&fixture.runtime, &fixture.config, &snapshot, &vm, plan)
+                    .is_err()
+            );
+            assert_eq!(path.is_dir(), directory);
+            assert!(path.exists());
+            assert!(!vm.path().join(OPENVMM).exists());
+            assert!(!vm.path().join(LOG).exists());
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recapturable_restore_refuses_a_dangling_output_link() {
+    let mut fixture = crate::host::snapshot::tests::RestoreFixture::workload(true, false);
+    fixture.retime(HostTime::now().unwrap());
+    let snapshot = fixture.opened();
+    let (_directory, vm) = vm_dir();
+    let path = vm.path().join(WORKLOAD_CAPTURE_DIR);
+    std::os::unix::fs::symlink(vm.path().join("missing"), &path).unwrap();
+    let plan = CapturePlan::workload_restore(&snapshot).unwrap();
+    assert!(create_with_capture(&fixture.runtime, &fixture.config, &snapshot, &vm, plan).is_err());
+    assert!(fs::symlink_metadata(path).unwrap().is_symlink());
+    assert!(!vm.path().join(LOG).exists());
+}
+
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn capture_plans_refuse_platform_and_a_different_workload_source() {
+    let platform = crate::host::snapshot::tests::RestoreFixture::current(false);
+    assert!(CapturePlan::workload_restore(&platform.opened()).is_err());
+    let first = crate::host::snapshot::tests::RestoreFixture::workload(true, false);
+    let mut second = crate::host::snapshot::tests::RestoreFixture::workload(true, false);
+    second.retime(HostTime::now().unwrap());
+    let plan = CapturePlan::workload_restore(&first.opened()).unwrap();
+    let (_directory, vm) = vm_dir();
+    let error = create_with_capture(&second.runtime, &second.config, &second.opened(), &vm, plan)
+        .unwrap_err();
+    assert!(error.message().contains("different restore snapshot"));
+    assert_eq!(fs::read_dir(vm.path()).unwrap().count(), 0);
+}
+
 fn argument_values<'a>(arguments: &'a [OsString], option: &str) -> Vec<&'a OsStr> {
     arguments
         .windows(2)
@@ -1670,6 +1853,7 @@ fn restore_arguments_use_snapshot_capacity_current_policy_and_no_cold_inputs() {
                 &vm,
                 &outputs,
                 &ready,
+                None,
             )
             .unwrap();
             let value = |name| {

@@ -738,6 +738,8 @@ field nvx::host::vm::Attached::connection
 field nvx::host::vm::Attached::process
 struct nvx::host::vm::Capability
 method nvx::host::vm::Capability::as_bytes
+struct nvx::host::vm::CapturePlan
+method nvx::host::vm::CapturePlan::workload_restore
 struct nvx::host::vm::Connection
 method nvx::host::vm::Connection::receive
 method nvx::host::vm::Connection::send
@@ -808,6 +810,7 @@ field nvx::host::vm::VmmCommand::working_dir
 fn nvx::host::vm::attach
 fn nvx::host::vm::create
 fn nvx::host::vm::create_private_dir
+fn nvx::host::vm::create_with_capture
 fn nvx::host::vm::spawn
 fn nvx::host::vm::stop
 fn nvx::host::vm::verify

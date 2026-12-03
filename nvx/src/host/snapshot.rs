@@ -93,8 +93,8 @@ pub const WORKLOAD_CAPTURE_DIR: &str = "openvmm-capture";
 
 /// The checked configuration, effective devices and bindings of a capture.
 ///
-/// [`crate::host::vm::Prepared::capture_context`] returns it after verifying the actual sparse
-/// disk geometries. Callers choose whether and how to persist it; creation writes no context,
+/// [`crate::host::vm::Prepared::capture_context`] returns it after checking the cold disks or
+/// an inherited workload restore plan. Callers choose whether and how to persist it; creation writes no context,
 /// key or snapshot description into the VM directory. A live context additionally records its
 /// bound lower and the original resolved policy in its workload projection; a platform context
 /// holds no clone policy.

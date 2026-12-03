@@ -28,9 +28,9 @@ use crate::guest_restore::{
     RestoreSection, TransactionId, Upper,
 };
 use crate::host::config::{
-    BlockGeometry, CaptureConfig, ConsoleAttachment, DiskCapture, NetworkConfig, NicConfig,
-    RootConfig, UpperConfig, VmConfig, check_argument_nuls, check_endpoint, console_arguments,
-    fit_process_command_line, reject_disk_path, runtime_arguments,
+    BlockGeometry, Capacity, CaptureConfig, ConsoleAttachment, DiskCapture, NetworkConfig,
+    NicConfig, RootConfig, UpperConfig, VmConfig, check_argument_nuls, check_endpoint,
+    console_arguments, fit_process_command_line, reject_disk_path, runtime_arguments,
 };
 use crate::host::filesystem;
 use crate::host::network;
@@ -40,8 +40,9 @@ use crate::host::report::{self, Report};
 use crate::host::restore::ReadyListener;
 use crate::host::runtime::{Hypervisor, Runtime, RuntimeIdentity};
 use crate::host::snapshot::{
-    CaptureContext, HostTime, Snapshot, SnapshotTier, WORKLOAD_CAPTURE_DIR, WORKLOAD_OUTPUT_DIR,
-    mib_bytes,
+    CaptureContext, HostTime, ScratchRestoreMode, Snapshot, SnapshotKey, SnapshotTier,
+    StorageGenerationId, WORKLOAD_CAPTURE_DIR, WORKLOAD_OUTPUT_DIR, WorkloadArtifactId,
+    WorkloadUpper, mib_bytes,
 };
 use crate::host::spawn;
 #[cfg(feature = "cli")]
@@ -62,6 +63,91 @@ mod handle;
 
 pub use connection::{Connection, ConnectionError, ConnectionErrorKind, Console};
 pub use handle::InheritedHandle;
+
+/// A checked workload successor, independent of a cold launch's [`crate::host::config::Boot`].
+///
+/// A plan reserves the identities of one capture-capable restore. Preparation consumes it;
+/// each new launch, including a restart from the same source, constructs another plan.
+#[derive(Debug)]
+pub struct CapturePlan {
+    /// The immutable key against which preparation checks this reservation.
+    source: SnapshotKey,
+    /// Inherited capture inputs with this launch's reserved successor identities.
+    capture: CaptureConfig,
+}
+
+impl CapturePlan {
+    /// Plans a self-contained successor of a reusable workload-start snapshot.
+    ///
+    /// Resources, disks, invariants and the workload projection come from the checked source.
+    /// RAM keeps its storage generation; scratch reserves a fresh random nonzero generation
+    /// different from the source's. Each plan also reserves an independent random artifact ID.
+    /// This reads no artifact and creates no RAM or scratch file.
+    ///
+    /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for a platform or
+    /// instance snapshot or unrepresentable capture resources, and with
+    /// [`ErrorKind::Io`](crate::ErrorKind::Io) if drawing a random identity fails.
+    pub fn workload_restore(snapshot: &Snapshot) -> Result<Self> {
+        let key = snapshot.key();
+        let workload = key
+            .workload()
+            .filter(|_| key.tier() == SnapshotTier::WorkloadStart)
+            .ok_or_else(|| {
+                Error::unsupported("only workload-start restores can plan a successor")
+            })?;
+        let generation_id = if key.scratch().is_some() {
+            loop {
+                let fresh = StorageGenerationId::random()?;
+                if fresh != workload.generation_id {
+                    break fresh;
+                }
+            }
+        } else {
+            workload.generation_id
+        };
+        let artifact_id = loop {
+            let fresh = WorkloadArtifactId::random()?;
+            if fresh != workload.artifact_id {
+                break fresh;
+            }
+        };
+        let mib = |bytes: u64| {
+            const MIB: u64 = 1024 * 1024;
+            if !bytes.is_multiple_of(MIB) {
+                return Err(Error::unsupported(
+                    "workload capture memory must be expressed in whole MiB",
+                ));
+            }
+            Ok(bytes / MIB)
+        };
+        let capture = CaptureConfig {
+            disks: DiskCapture::Live {
+                image: key.distro(),
+                scratch: key.scratch(),
+                generation_id,
+                artifact_id,
+                workload: Box::new(workload.projection.clone()),
+            },
+            processors: Capacity {
+                boot: u64::from(match key.boot_processors() {
+                    0 => key.processors(),
+                    count => count,
+                }),
+                capacity: u64::from(key.processors()),
+            },
+            memory: Capacity {
+                boot: mib(key.memory())?,
+                capacity: mib(key.memory_capacity())?,
+            },
+            invariants: key.invariants().clone(),
+        };
+        capture.check()?;
+        Ok(Self {
+            source: key.clone(),
+            capture,
+        })
+    }
+}
 
 /// OpenVMM's snapshot files: a capture's destination and a restore's snapshot view.
 const OPENVMM: &str = "openvmm";
@@ -285,7 +371,7 @@ pub struct Prepared {
     nic: Option<NicConfig>,
     /// Already opened resources added by the caller, retained until the preparation is dropped.
     inherit: Vec<InheritedHandle>,
-    /// The checked context of a capture, absent for an ordinary cold launch.
+    /// The checked context of a capture, absent for an ordinary cold launch or restore.
     capture_context: Option<CaptureContext>,
     /// The restore's listener, retained outside the child's inheritance allowlist.
     ready: Option<ReadyListener>,
@@ -578,6 +664,7 @@ impl Prepared {
 /// root, managed tokens and original egress policy, creates no disks, and reserves the distinct
 /// direct-child `openvmm-capture/` destination. Both retain a checked capture context.
 /// No key, description or context file is written.
+/// A capture-capable workload restore instead uses [`create_with_capture`], without Boot.
 ///
 /// On Linux the caller holds its per-snapshot lock from this call, including adding the hard
 /// links, through a peer-verified restore-ready event or the VM's verified exit, and around
@@ -602,7 +689,48 @@ pub fn create(
     from: Option<&Snapshot>,
     dir: &VmDir,
 ) -> Result<Prepared> {
+    prepare(runtime, config, from, dir, None)
+}
+
+/// Prepares a workload restore with its checked, independently planned successor.
+///
+/// Like [`create`], this starts no process. It keeps A's hard-linked restore view at
+/// `openvmm/` and reserves the distinct sibling `openvmm-capture/` for B. Both the destination
+/// and finished `capture/` output must be absent, including links. The caller persists the
+/// returned [`Prepared::capture_context`] and output ownership before spawning.
+/// No Boot, kernel tokens, automatic shared-RAM file or private scratch path is synthesized.
+/// OpenVMM exports the worker's private CoW memory only when the guest requests capture.
+///
+/// The caller holds the same source lock and keeps the same inputs stable as for [`create`].
+/// Fails as [`create`] does, or with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported)
+/// if `capture` belongs to a different snapshot.
+pub fn create_with_capture(
+    runtime: &Runtime,
+    config: &VmConfig,
+    from: &Snapshot,
+    dir: &VmDir,
+    capture: CapturePlan,
+) -> Result<Prepared> {
+    prepare(runtime, config, Some(from), dir, Some(capture))
+}
+
+/// Shares output ownership and rollback without deriving a restore's capture from Boot.
+fn prepare(
+    runtime: &Runtime,
+    config: &VmConfig,
+    from: Option<&Snapshot>,
+    dir: &VmDir,
+    recapture: Option<CapturePlan>,
+) -> Result<Prepared> {
     if let Some(snapshot) = from {
+        if recapture
+            .as_ref()
+            .is_some_and(|plan| &plan.source != snapshot.key())
+        {
+            return Err(Error::unsupported(
+                "the capture plan belongs to a different restore snapshot",
+            ));
+        }
         if config.boot.is_some() {
             return Err(Error::unsupported(
                 "restoring a Snapshot does not take Boot",
@@ -695,6 +823,10 @@ pub fn create(
         let capability = Capability(generate_capability()?);
         if let Some(snapshot) = from {
             unused_output(&view)?;
+            if recapture.is_some() {
+                unused_output(&dir.path().join(WORKLOAD_CAPTURE_DIR))?;
+                unused_output(&dir.path().join(WORKLOAD_OUTPUT_DIR))?;
+            }
             if let Some(endpoint) = &ready_endpoint {
                 unused_output(Path::new(endpoint))?;
             }
@@ -714,9 +846,18 @@ pub fn create(
                 dir,
                 &outputs,
                 listener.endpoint(),
+                recapture.as_ref(),
             )?;
             ready = Some(listener);
-            return Ok((capability, arguments, snapshot.nic(), None));
+            let context = recapture.as_ref().map(|plan| CaptureContext {
+                capture: plan.capture.clone(),
+                nic: snapshot.nic(),
+                console: config.console,
+                runtime: runtime.identity.clone(),
+                hypervisor: runtime.hypervisor,
+                cpu_profile: Some(snapshot.key().cpu_profile()),
+            });
+            return Ok((capability, arguments, snapshot.nic(), context));
         }
         let mut arguments = config.openvmm_arguments(
             &runtime,
@@ -905,6 +1046,7 @@ fn restore_arguments(
     dir: &VmDir,
     outputs: &VmOutputs,
     ready: &str,
+    recapture: Option<&CapturePlan>,
 ) -> Result<Vec<OsString>> {
     check_endpoint(&outputs.endpoint, "endpoint")?;
     check_endpoint(ready, "restore-ready endpoint")?;
@@ -947,6 +1089,32 @@ fn restore_arguments(
             "--restore-processors".into(),
             config.processors.to_string().into(),
         ]);
+    }
+    if let Some(plan) = recapture {
+        arguments.extend([
+            "--snapshot-destination".into(),
+            dir.path().join(WORKLOAD_CAPTURE_DIR).into_os_string(),
+        ]);
+        if let DiskCapture::Live {
+            scratch: Some(_),
+            generation_id,
+            workload,
+            ..
+        } = &plan.capture.disks
+        {
+            arguments.extend([
+                "--snapshot-generation-id".into(),
+                generation_id.to_string().into(),
+            ]);
+            if let WorkloadUpper::Scratch { restore_mode, .. } = workload.root.upper
+                && restore_mode != ScratchRestoreMode::PrivateCopy
+            {
+                arguments.extend([
+                    "--snapshot-scratch-restore-mode".into(),
+                    restore_mode.as_str().into(),
+                ]);
+            }
+        }
     }
     if let Some(workload) = workload {
         arguments.extend([
