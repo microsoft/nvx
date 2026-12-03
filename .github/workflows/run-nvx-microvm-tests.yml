@@ -861,6 +861,10 @@ jobs:
             --workload-user 65534:65534 `
             --memory-mib 256
 
+      - name: Check non-root chmod in a writable Windows share
+        if: runner.os == 'Windows' && inputs.guests-and-sandboxes && !inputs.debug-kernel
+        run: python -m scripts.nvx_tools.sandbox_share_tests
+
       - name: Run Ubuntu sandbox live-share smoke test on Windows
         if: runner.os == 'Windows' && inputs.guests-and-sandboxes && !inputs.debug-kernel
         shell: powershell

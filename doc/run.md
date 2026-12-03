@@ -1572,8 +1572,8 @@ operations:
   the files and directories that the workload creates are owned by the
   OpenVMM user. Guest file permissions use the ownership and mode bits that
   OpenVMM reports, so grant the workload identity access to the host
-  directory. The workload cannot create entries inside a directory it created
-  unless the host grants write access to others.
+  directory. On Linux, the workload cannot create entries inside a directory
+  it created unless the host grants write access to others.
 - `caller`: OpenVMM performs each operation as the guest caller's numeric UID
   and GID, without supplementary groups or capabilities. Files and
   directories that the workload creates are owned by its `--workload-user`
@@ -1584,6 +1584,18 @@ operations:
   neither root-owned nor setuid-root host files. If OpenVMM cannot assume a
   caller's identity, that operation fails with `EPERM` (`Operation not
   permitted`) instead of running as OpenVMM.
+
+On Windows filesystems that support Linux metadata, such as NTFS, each new
+entry records the guest creator's UID and GID. Opening an existing file does
+not make the workload its owner. A non-root workload can therefore `chmod`
+its own files and run `git init` or `git clone` in a writable share. `chmod`
+does not store POSIX permission bits: on regular files it only sets or clears
+the Windows read-only attribute according to whether any write bit is set.
+Windows ownership and ACLs do not change. The Linux owner IDs persist and
+are visible to WSL mounts that use metadata; they identify the guest caller,
+not an authenticated Windows or WSL user. On filesystems without Linux
+metadata, new entries still appear as `0:0`; keep the repository on guest
+storage and copy its output to the share instead.
 
 On Linux, in either mode, the files and directories that the workload creates
 get the modes that the guest asks for, narrowed by the umask of the process
