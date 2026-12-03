@@ -705,6 +705,8 @@ class CiConfigurationTests(unittest.TestCase):
         # Each backend's pool mixes VMs whose results differ by more than the
         # run-to-run noise (#383, #415). The platform jobs, and only they,
         # require the label of the one runner per pool that measures a series.
+        # They also require the vendor of their series' CPUs, `intel`, since a
+        # selector cannot exclude an AMD runner that carries `benchmark`.
         github = BuildConstants.REPO_ROOT / ".github"
         workflow = (github / "workflows" / "ci.yml").read_text(encoding="utf-8")
         platform_workflow = (github / "workflows" / "run-platform.yml").read_text(
@@ -741,6 +743,7 @@ class CiConfigurationTests(unittest.TestCase):
                                 backend,
                                 "virtual-machine",
                                 "benchmark",
+                                "intel",
                             ]
                         ],
                     )
@@ -759,6 +762,10 @@ class CiConfigurationTests(unittest.TestCase):
         )
         self.assertIn(
             "    - general\n",
+            (github / "actionlint.yaml").read_text(encoding="utf-8"),
+        )
+        self.assertIn(
+            "    - intel\n",
             (github / "actionlint.yaml").read_text(encoding="utf-8"),
         )
 
