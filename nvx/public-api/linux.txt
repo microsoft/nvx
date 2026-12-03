@@ -544,6 +544,19 @@ variant nvx::host::agent::AgentErrorKind::Io
 variant nvx::host::agent::AgentErrorKind::Protocol
 variant nvx::host::agent::AgentErrorKind::Reset
 variant nvx::host::agent::AgentErrorKind::TimedOut
+enum nvx::host::agent::Environment
+variant nvx::host::agent::Environment::Default
+variant nvx::host::agent::Environment::Layered
+field nvx::host::agent::Environment::Layered::0
+variant nvx::host::agent::Environment::Replaced
+field nvx::host::agent::Environment::Replaced::0
+struct nvx::host::agent::Workload
+field nvx::host::agent::Workload::argv
+field nvx::host::agent::Workload::cwd
+field nvx::host::agent::Workload::environment
+method nvx::host::agent::Workload::new
+field nvx::host::agent::Workload::timeout
+method nvx::host::agent::Workload::validate
 mod nvx::host::cli (hidden)
 fn nvx::host::cli::main (hidden)
 mod nvx::host::config

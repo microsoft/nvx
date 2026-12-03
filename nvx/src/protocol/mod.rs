@@ -36,7 +36,7 @@ mod app;
 mod boot;
 pub mod cmdline;
 #[cfg(any(
-    feature = "cli",
+    feature = "agent",
     feature = "testing",
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]
@@ -141,7 +141,7 @@ pub use boot::{MAPS_TOKEN, parse_host_mapping_count};
 pub(crate) use exec::decode_exec_payload;
 #[cfg(all(feature = "guest", target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use exec::{GuestExecPayload, decode_guest_exec_payload};
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 pub(crate) use exec::{Workload, WorkloadEnvironment, encode_exec_payload};
 pub use maps::{
     GuestHostMap, GuestMapsPayload, HostMap, MAP_ENTRY_HEADER_LEN, MAP_READ_ONLY, MAPS_HEADER_LEN,

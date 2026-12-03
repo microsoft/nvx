@@ -8,7 +8,7 @@ use crate::protocol::{
     OUTER_DATA, OUTER_ERROR, OUTER_HEADER_LEN, OUTER_HOST_ATTACH, OUTER_READY, OUTER_RESET,
     OUTER_WAIT, decode_outer_header, encode_outer,
 };
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 use crate::protocol::{Workload, WorkloadEnvironment};
 
 #[cfg(all(feature = "cli", any(target_os = "linux", windows)))]
@@ -50,7 +50,7 @@ fn request(frame: &[u8]) -> (u8, u64, Vec<u8>) {
 }
 
 /// Returns a workload of `argv`, without a timeout, in the default environment.
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 fn workload(argv: &[&str]) -> Vec<u8> {
     protocol::encode_exec_payload(&Workload {
         argv: argv.iter().map(|&argument| argument.to_owned()).collect(),
@@ -356,7 +356,7 @@ fn attach_responses_that_the_protocol_does_not_allow_fail_closed() {
     }
 }
 
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 #[test]
 fn exec_streams_events_in_order() {
     // The scripted guest answers the frames of the execution that the host started, whose output
@@ -426,7 +426,7 @@ fn exec_streams_events_in_order() {
     );
 }
 
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 #[test]
 fn output_that_keeps_arriving_does_not_outlast_the_deadline() {
     // The commands that stream an execution end it when a receive times out past their
@@ -452,7 +452,7 @@ fn output_that_keeps_arriving_does_not_outlast_the_deadline() {
     feature = "testing",
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 #[test]
 fn exec_sends_the_working_directory_and_reports_its_refusal() {
     let (mut session, wire) = ready();
@@ -498,7 +498,7 @@ fn exec_sends_the_working_directory_and_reports_its_refusal() {
     );
 }
 
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 #[test]
 fn standard_input_keeps_at_most_the_window_unacknowledged() {
     let (mut session, wire) = ready();
@@ -806,7 +806,7 @@ fn ready_must_carry_the_protocol_version() {
     assert_violation(&error, message, "a READY of version 1");
 }
 
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 #[test]
 fn a_stop_ends_the_execution_that_runs_and_skips_its_frames() {
     // The guest agent ends the execution, whose output and end come before the acknowledgement.
@@ -1101,7 +1101,7 @@ fn refused_host_mappings_fail_the_session() {
     }
 }
 
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 #[test]
 fn responses_to_another_request_fail_closed() {
     let mismatched = "the guest agent returned a mismatched request ID";

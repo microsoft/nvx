@@ -114,7 +114,7 @@ changes only when the module's purpose does.
 | [`nvx::Error`](#nvxerror) | `Error`, `ErrorKind`, and `Result`: the crate's error, which only `nvx` makes, and whose kinds callers act on |
 | [`nvx::host::runtime`](#nvxhostruntime) | `Runtime`: what every launch shares, the runtime's files and their identity, the hypervisor and its probe, and the launch options |
 | [`nvx::host::vm`](#nvxhostvm) | A private VM directory, cold, capture and restore preparation, owned launch commands, verified detached launch, confirmed stop, and control and console connections |
-| [`nvx::host::agent`](#nvxhostagent) | `Agent`: the client of the guest agent that a layered root runs, which maps host paths and stops the VM, and its `AgentError` |
+| [`nvx::host::agent`](#nvxhostagent) | `Agent`: the client of the guest agent that a layered root runs, which maps host paths and stops the VM, its `Workload`, and its `AgentError` |
 | [`nvx::host::snapshot`](#nvxhostsnapshot) | Strict private snapshots, post-exit capture finishing, verified metadata, VM compatibility, captured NIC addresses, and time eligibility |
 | [`nvx::host::config`](#nvxhostconfig) | `VmConfig` and `CaptureConfig`: pure configuration, cold-boot kernel/OpenVMM arguments, portable length checks, and capture identity |
 | [`nvx::host::restore`](#nvxhostrestore) | A caller-driven restore to Ready without I/O or a clock, and its peer-verified restore-ready listener |
@@ -573,13 +573,24 @@ with a `READY` that reports its restore, which the agent does not interpret, so
 `ping` refuses it with `Protocol` rather than discard a report that a restore
 checks, and leaves the stream usable.
 
+A `Workload` describes a program for the guest agent to run: its `argv`, whose
+first entry is an absolute guest path, an optional absolute `cwd`, an
+`Environment` that is the guest's `Default`, `Replaced`, or `Layered` over the
+default, as `(name, value)` pairs, and an optional `timeout`. It is
+`#[non_exhaustive]`, so a caller takes `Workload::new(argv)` and assigns the
+fields that it changes. `validate` checks it against what the guest agent
+accepts, which is the guest agent's bounds on arguments, working directory,
+environment, and the size of the request, and a timeout from 1 millisecond to
+`u32::MAX` milliseconds, a shorter time rounded up to a whole millisecond.
+A workload that fails is an `InvalidRequest`.
+
 A call fails with an `AgentError`, classified by its `AgentErrorKind`:
 `TimedOut`, a session that the VM `Closed` or `Reset`, the `Exited` VM process,
 another `Io` failure of the host, a `Protocol` failure, which includes the
 guest agent's refusal of a request and a foreign process at the control
 endpoint, an `InvalidRequest` that the protocol cannot carry, such as an empty
-mapping table, and `Ended`. `map_host_paths` checks the table before it sends
-anything, so an invalid one leaves the agent usable. After any other failure
+mapping table or an invalid workload, and `Ended`. `map_host_paths` checks the
+table before it sends anything, so an invalid one leaves the agent usable. After any other failure
 the caller treats the agent as ended: a failure of the stream ends it, and
 later calls fail with `Ended`; a timeout may have ended it, or left its request
 outstanding, which the guest agent may still answer, or have sent nothing; and
