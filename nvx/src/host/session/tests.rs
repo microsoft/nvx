@@ -21,11 +21,11 @@ const INSTANCE: [u8; 16] = [7; 16];
 pub(crate) const PING: u8 = 0x01;
 pub(crate) const EXEC: u8 = 0x02;
 pub(crate) const STOP: u8 = 0x03;
-const CANCEL: u8 = 0x04;
+pub(crate) const CANCEL: u8 = 0x04;
 pub(crate) const MAPS: u8 = 0x06;
 const CAPTURE: u8 = 0x07;
-const STDIN: u8 = 0x09;
-const STDIN_END: u8 = 0x0a;
+pub(crate) const STDIN: u8 = 0x09;
+pub(crate) const STDIN_END: u8 = 0x0a;
 
 /// Returns the bytes of `frame` with `request_id`.
 pub(crate) fn encode(request_id: u64, frame: Frame<'_>) -> Vec<u8> {

@@ -7,9 +7,10 @@
 //! map host paths, to run a workload, and to stop the VM. A [`Workload`] describes a program for
 //! the guest agent to run, and [`Workload::validate`] checks it against what the guest agent
 //! accepts; [`Agent::exec`] starts it, and the [`Execution`] that it returns streams the
-//! workload's [`ExecEvent`]s. Every call takes a deadline, and fails with an [`AgentError`],
-//! whose [`AgentErrorKind`] tells a timeout, a session that the VM closed or reset, the exit of
-//! the VM's process, and a refusal or violation of the protocol apart.
+//! workload's [`ExecEvent`]s, takes its standard input, and cancels it. Every call takes a
+//! deadline, and fails with an [`AgentError`], whose [`AgentErrorKind`] tells a timeout, a
+//! session that the VM closed or reset, the exit of the VM's process, and a refusal or violation
+//! of the protocol apart.
 //!
 //! The guest agent serves one request at a time, and an agent is the one client of its
 //! connection: while an [`Agent`] holds a [`Connection`], the program sends and receives nothing
@@ -19,7 +20,7 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::time::Instant;
 
-use super::session::{self, ControlSession, SessionError};
+use super::session::{self, ControlSession, ExecEvent as SessionEvent, SessionError};
 use super::vm::{Connection, ConnectionErrorKind, io_kind};
 use crate::protocol::{self, HostMap, v2};
 use crate::{Error, ErrorKind};
@@ -51,8 +52,9 @@ pub use workload::{Environment, Workload};
 /// [`Execution::next_event`] is the exception: it is a poll, and leaves the agent usable.
 ///
 /// The guest agent runs one workload at a time. [`Agent::exec`] lends the agent to the
-/// [`Execution`] that it returns, which a program reads to its end before it calls the agent
-/// again.
+/// [`Execution`] that it returns, and a program that dropped an execution before its end has the
+/// agent's next [`ping`](Agent::ping), [`map_host_paths`](Agent::map_host_paths), or
+/// [`exec`](Agent::exec) discard the rest of its events first, as [`Execution`] describes.
 ///
 /// # Example
 ///
@@ -93,6 +95,17 @@ pub use workload::{Environment, Workload};
 pub struct Agent {
     /// The host's role of the session, which holds the connection.
     session: ControlSession,
+    /// The execution that its program dropped before the guest agent ended it, if any.
+    abandoned: Option<Abandoned>,
+}
+
+/// An execution that its program dropped before the guest agent reported its end.
+#[derive(Debug, Clone, Copy)]
+struct Abandoned {
+    /// The request ID of the execution.
+    request_id: u64,
+    /// Whether the guest agent has been asked to cancel it.
+    cancel_sent: bool,
 }
 
 impl Agent {
@@ -105,7 +118,10 @@ impl Agent {
 
     /// Returns the client that runs over `session`.
     pub(crate) fn from_session(session: ControlSession) -> Self {
-        Self { session }
+        Self {
+            session,
+            abandoned: None,
+        }
     }
 
     /// Returns the control connection where the agent left its stream: it may have ended, hold
@@ -121,6 +137,7 @@ impl Agent {
     /// A `READY` that reports a restore, as a restored clone's does, is not an acknowledgement
     /// that an [`Agent`] takes: the call fails with [`AgentErrorKind::Protocol`].
     pub fn ping(&mut self, deadline: Instant) -> Result<(), AgentError> {
+        self.settle(deadline)?;
         self.call(|session| session.ping(deadline))
     }
 
@@ -139,6 +156,7 @@ impl Agent {
     ) -> Result<(), AgentError> {
         protocol::encode_maps_payloads(maps, v2::MAX_PAYLOAD)
             .map_err(|error| AgentError::invalid_request(error.into_message()))?;
+        self.settle(deadline)?;
         self.call(|session| session.map_host_paths(maps, deadline))
     }
 
@@ -156,6 +174,7 @@ impl Agent {
         deadline: Instant,
     ) -> Result<Execution<'_>, AgentError> {
         let payload = workload.encode()?;
+        self.settle(deadline)?;
         let request_id = self.call(|session| {
             let request_id = session::request_id()?;
             session.start_exec(request_id, &payload, deadline)?;
@@ -167,11 +186,36 @@ impl Agent {
     /// Asks the guest agent to shut the VM down, and waits until `deadline` for its
     /// acknowledgement.
     ///
-    /// The guest agent ends a workload that runs first. The VM's process exits afterward: a
-    /// program calls this from the `graceful` callback of [`vm::stop`](super::vm::stop), which
-    /// confirms the exit.
+    /// The guest agent ends a workload that runs first, one that a program dropped included. The
+    /// VM's process exits afterward: a program calls this from the `graceful` callback of
+    /// [`vm::stop`](super::vm::stop), which confirms the exit.
     pub fn stop(&mut self, deadline: Instant) -> Result<(), AgentError> {
         self.call(|session| session.stop(deadline))
+    }
+
+    /// Discards what remains of the execution that the program dropped, so that its frames do not
+    /// answer the next request, once the guest agent reported its end.
+    ///
+    /// A timeout leaves the execution abandoned for the next call to settle.
+    fn settle(&mut self, deadline: Instant) -> Result<(), AgentError> {
+        let Some(abandoned) = self.abandoned else {
+            return Ok(());
+        };
+        self.call(|session| {
+            if !abandoned.cancel_sent {
+                session.cancel_exec(abandoned.request_id, deadline)?;
+            }
+            loop {
+                match session.next_exec_event(abandoned.request_id, Some(deadline))? {
+                    SessionEvent::Exit { .. } | SessionEvent::Rejected { .. } => return Ok(()),
+                    SessionEvent::Stdout(_)
+                    | SessionEvent::Stderr(_)
+                    | SessionEvent::Acknowledged(_) => {}
+                }
+            }
+        })?;
+        self.abandoned = None;
+        Ok(())
     }
 
     /// Runs `call` on the session, unless an earlier failure ended the agent.

@@ -566,7 +566,10 @@ field nvx::host::agent::ExecEvent::StdinAcknowledged::0
 variant nvx::host::agent::ExecEvent::Stdout
 field nvx::host::agent::ExecEvent::Stdout::0
 struct nvx::host::agent::Execution
+method nvx::host::agent::Execution::cancel
+method nvx::host::agent::Execution::close_stdin
 method nvx::host::agent::Execution::next_event
+method nvx::host::agent::Execution::send_stdin
 enum nvx::host::agent::Outcome
 variant nvx::host::agent::Outcome::Cancelled
 variant nvx::host::agent::Outcome::Exit
