@@ -176,8 +176,10 @@ def append_test_initramfs(original: bytes, init: str, observer: bytes) -> bytes:
 class WorkloadChainAcceptance(WorkloadSnapshotAcceptance):
     evidence_prefix = f"{SCENARIO}-"
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, kernel: Path | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
+        self.kernel = kernel
+        self.time_observer = False
         self.restores: list[dict[str, Any]] = []
         self.captures: list[dict[str, Any]] = []
         self.snapshots: dict[str, dict[str, Any]] = {}
@@ -201,7 +203,7 @@ class WorkloadChainAcceptance(WorkloadSnapshotAcceptance):
         self.invoke("start", state=source)
         script = (SCRIPTS / "workload-chain-tree.sh.in").read_text(encoding="utf-8")
         self.shell(script.replace("@GETRANDOM@", random_program()))
-        if self.cli_root is not None:
+        if self.time_observer:
             self.wait_guest("/run/nvx/time/chain-observer-ready")
         pids = {
             name: int(self.shell(f"cat {DIRECTORY}/{name}.pid"))
@@ -376,6 +378,7 @@ class WorkloadChainAcceptance(WorkloadSnapshotAcceptance):
         if ("openvmm/scratch.img" in files) != (upper == "scratch"):
             raise RuntimeError("the successor has the wrong scratch artifact inventory")
         self.snapshots[name] = {
+            "runtime": description["runtime"],
             "generation": bytes(
                 description["capture"]["disks"]["Live"]["generation_id"]
             ).hex(),
@@ -558,8 +561,8 @@ class WorkloadChainAcceptance(WorkloadSnapshotAcceptance):
             for stage in "ABC"
         }
 
-    def test_runtime(self) -> Path:
-        root = self.root / "rollback-runtime"
+    def test_runtime(self, *, instrument: bool = True) -> Path:
+        root = self.root / ("rollback-runtime" if instrument else "kernel-runtime")
         build = root / BuildConstants.BUILD_DIRECTORY_NAME
         build.mkdir(parents=True)
         original_binary = openvmm_binary_path()
@@ -567,18 +570,31 @@ class WorkloadChainAcceptance(WorkloadSnapshotAcceptance):
         binary.parent.mkdir(parents=True)
         binary.symlink_to(original_binary)
         kernel = KernelBuildConstants.BINARY_NAME
-        (build / kernel).symlink_to(BuildConstants.BUILD_DIR / kernel)
+        (build / kernel).symlink_to(self.kernel or BuildConstants.BUILD_DIR / kernel)
         initramfs_name = AlpineBuildConstants.INITRAMFS_NAME
-        initramfs = append_test_initramfs(
-            (BuildConstants.BUILD_DIR / initramfs_name).read_bytes(),
-            (BuildConstants.REPO_ROOT / "guest/common/init").read_text(
-                encoding="utf-8"
-            ),
-            (SCRIPTS / "workload-chain-observer.sh.in").read_bytes(),
-        )
-        (build / initramfs_name).write_bytes(initramfs)
-        for name, record in read_build_provenance().items():
-            if "initramfs_sha256" in record:
+        if instrument:
+            initramfs = append_test_initramfs(
+                (BuildConstants.BUILD_DIR / initramfs_name).read_bytes(),
+                (BuildConstants.REPO_ROOT / "guest/common/init").read_text(
+                    encoding="utf-8"
+                ),
+                (SCRIPTS / "workload-chain-observer.sh.in").read_bytes(),
+            )
+            (build / initramfs_name).write_bytes(initramfs)
+        else:
+            initramfs = None
+            (build / initramfs_name).symlink_to(
+                BuildConstants.BUILD_DIR / initramfs_name
+            )
+        provenance = read_build_provenance()
+        if self.kernel is not None:
+            provenance[KernelBuildConstants.PROVENANCE_NAME] = json.loads(
+                (
+                    self.kernel.parent / KernelBuildConstants.DEBUG_PROVENANCE_NAME
+                ).read_text(encoding="utf-8")
+            )
+        for name, record in provenance.items():
+            if initramfs is not None and "initramfs_sha256" in record:
                 record = {
                     **record,
                     "initramfs_sha256": hashlib.sha256(initramfs).hexdigest(),
@@ -594,6 +610,20 @@ class WorkloadChainAcceptance(WorkloadSnapshotAcceptance):
             'printf "%s=" "$p";if test -r "$p";then cat "$p";else echo absent;fi;done'
         )
         original_detectors = self.shell(detectors)
+        if self.kernel is not None:
+            for path in (
+                "/proc/sys/kernel/watchdog",
+                "/proc/sys/kernel/hung_task_timeout_secs",
+            ):
+                value = next(
+                    line.split(b"=", 1)[1]
+                    for line in original_detectors.splitlines()
+                    if line.startswith(path.encode() + b"=")
+                )
+                if value == b"absent" or int(value) <= 0:
+                    raise RuntimeError(
+                        "the debug kernel did not enable its optional detector"
+                    )
         source = f"{prefix}-rollback-A"
         self.capture(source, upper=upper)
         ready = self.restore(
@@ -645,16 +675,23 @@ class WorkloadChainAcceptance(WorkloadSnapshotAcceptance):
         self.deprovision_sources()
 
     def run(self) -> None:
+        if self.kernel is not None:
+            self.cli_root = self.test_runtime(instrument=False)
         for upper, prefix in [("ram", "r"), ("scratch", "s")]:
             self.chain(upper, prefix)
             self.immediate_chain(upper, prefix)
             self.deprovision_sources()
         self.cli_root = self.test_runtime()
+        self.time_observer = True
         for upper, prefix in [("ram", "r"), ("scratch", "s")]:
             self.rollback(upper, prefix)
         self.cli_root = None
         self.require_processes((), "after managed chains")
         summary = {
+            "kernel": str(
+                self.kernel
+                or BuildConstants.BUILD_DIR / KernelBuildConstants.BINARY_NAME
+            ),
             "resources": {"processors": 1, "memory_mib": MEMORY_MIB},
             "restore_to_resumed_ready": self.summaries,
             "restores": self.restores,
@@ -673,7 +710,12 @@ class WorkloadChainAcceptance(WorkloadSnapshotAcceptance):
 
 
 def run_workload_snapshot_chain(
-    backend: str, *, timeout: float, output_dir: Path, cpu_profile: str | None = None
+    backend: str,
+    *,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
+    kernel: Path | None = None,
 ) -> None:
     validate_requirements(backend, timeout=timeout)
     artifacts = load_workload_artifacts()
@@ -687,5 +729,6 @@ def run_workload_snapshot_chain(
             artifacts=artifacts,
             root=root,
             cpu_profile=cpu_profile,
+            kernel=kernel,
         )
     )

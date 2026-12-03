@@ -2203,6 +2203,11 @@ capture costs, and has no timing gate. Its strict immediate chain does no
 intervening exec; a separate work-bearing chain advances detached actors and
 writes upper payloads between hops. Test-only initramfs instrumentation uses
 the existing bounded time-daemon barriers for the rollback proof.
+The strict immediate positive chain does not record whether step 7 was taken
+over; ownership is proven by the barrier-armed rollback and the raw chain.
+With `--debug-kernel`, the managed scenario uses the selected debug kernel
+and its provenance for all phases, so rollback also checks restored watchdog
+and hung-task detectors rather than only RCU suppression.
 
 #### Lifecycle transitions
 

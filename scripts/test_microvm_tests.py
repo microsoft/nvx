@@ -7673,6 +7673,7 @@ class ManagedWorkloadChainTests(unittest.TestCase):
             timeout=60,
             output_dir=Path("results"),
             cpu_profile="host",
+            kernel=None,
         )
         for platform, backend in [("win32", "kvm"), ("linux", "whp")]:
             with patch.object(sys, "platform", platform):
@@ -7688,6 +7689,80 @@ class ManagedWorkloadChainTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(common.ScriptError, "debugfs"):
                 workload_snapshot_chain_tests.validate_requirements("kvm", timeout=60)
+
+    def test_debug_chain_dispatches_the_selected_kernel(self):
+        args = nvx.parse_args(
+            [
+                "test-microvm",
+                "--backend",
+                "kvm",
+                "--cpu-profile",
+                "host",
+                "--debug-kernel",
+            ]
+        )
+        with (
+            patch.object(sys, "platform", "linux"),
+            patch.object(microvm_tests, "run_workload_snapshot_chain") as run,
+        ):
+            microvm_tests._run_scenarios(
+                MagicMock(),
+                args,
+                ("workload-snapshot-chain",),
+                descriptor=microvm_tests.guest_descriptor("alpine"),
+                executable=Path("openvmm"),
+                kernel=Path("selected-debug-kernel"),
+                initrd=Path("initrd"),
+                output_dir=Path("results"),
+            )
+        self.assertEqual(run.call_args.kwargs["kernel"], Path("selected-debug-kernel"))
+
+    def test_debug_artifact_root_uses_debug_kernel_and_its_provenance(self):
+        with tempfile.TemporaryDirectory(prefix="nvx-chain-kernel-") as directory:
+            root = Path(directory)
+            acceptance = self.acceptance(root)
+            selected = (
+                root
+                / "inputs"
+                / workload_snapshot_chain_tests.KernelBuildConstants.DEBUG_BINARY_NAME
+            )
+            selected.parent.mkdir()
+            debug_record = {"format": 1, "kernel_sha256": "debug"}
+            (
+                selected.parent
+                / workload_snapshot_chain_tests.KernelBuildConstants.DEBUG_PROVENANCE_NAME
+            ).write_text(json.dumps(debug_record), encoding="utf-8")
+            acceptance.kernel = selected
+            names = sandbox_lifecycle_tests.PROVENANCE_NAMES
+            records = {
+                names[0]: {"format": 1, "executable_sha256": "vm"},
+                names[1]: {"format": 1, "kernel_sha256": "normal"},
+                names[2]: {"format": 1, "initramfs_sha256": "initramfs"},
+            }
+            with (
+                patch.object(
+                    workload_snapshot_chain_tests,
+                    "read_build_provenance",
+                    return_value=records,
+                ),
+                patch.object(Path, "symlink_to", autospec=True) as link,
+            ):
+                runtime = acceptance.test_runtime(instrument=False)
+            kernel = (
+                runtime
+                / BuildConstants.BUILD_DIRECTORY_NAME
+                / workload_snapshot_chain_tests.KernelBuildConstants.BINARY_NAME
+            )
+            self.assertTrue(
+                any(call.args[:2] == (kernel, selected) for call in link.call_args_list)
+            )
+            stored = json.loads(
+                (runtime / BuildConstants.BUILD_DIRECTORY_NAME / names[1]).read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(stored, debug_record)
+            self.assertFalse(acceptance.time_observer)
 
     def test_immediate_chain_checkpoints_are_the_next_cli_operation(self):
         with tempfile.TemporaryDirectory(prefix="nvx-chain-test-") as directory:

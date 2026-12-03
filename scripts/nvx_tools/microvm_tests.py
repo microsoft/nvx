@@ -13863,6 +13863,7 @@ def _run_scenarios(
             args.backend,
             timeout=args.timeout,
             output_dir=output_dir,
+            kernel=kernel if getattr(args, "debug_kernel", False) else None,
             **launch_options,
         )
     if "managed-lifecycle" in scenarios:

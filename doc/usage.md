@@ -1412,6 +1412,8 @@ lower. They currently run on Linux/KVM. The managed chain uses fixed
 one-processor, 256-MiB guests for both uppers, checks immediate recapture and
 rollback, records A/B/C restore p50/spread separately from capture time, and
 imposes no timing gate. It needs `debugfs` for read-only scratch inspection.
+The managed chain forwards `--debug-kernel` into its CLI artifact roots,
+including the rollback fixture, and verifies the optional detector values.
 Ubuntu also rejects
 the Alpine-prompt-specific `console-snapshot` scenario. `--debug-kernel` boots
 the CI debug kernel, `build/vmlinux-debug`, whose soft-lockup and hung-task
