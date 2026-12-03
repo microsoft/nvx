@@ -729,9 +729,11 @@ fn a_stolen_or_auto_reaped_status_is_reported_once_and_never_reclassified_by_an_
             } else {
                 sys::reset_child_signal();
             }
-            let mut values = request("printf retained; exit 7");
+            // An auto-reaped leader must not exit before start opens its pidfd.
+            let mut values = request("read -r line && printf retained && exit 7");
             values.timeout = Some(Duration::from_secs(30));
             let mut execution = Exec::start_simulated(values, None).unwrap();
+            assert_eq!(execution.write_input(b"\n").unwrap(), 1);
             if automatic.is_none() {
                 assert_eq!(
                     sys::wait(execution.leader),
