@@ -1316,6 +1316,10 @@ default temporary directory so CI can reclaim an interrupted run. Set
 RAM files; they need no links or renames across that directory and the distro
 build outputs. Rooted-session diagnostics are copied into the output directory
 before cleanup, and the raw upper logs already live there.
+File-backed guest RAM and scratch live in that temporary filesystem.
+Their capture, restore and private-copy timings therefore depend on the
+filesystem behind `TMPDIR` (or the system default, often `/tmp`); tmpfs and
+an on-disk filesystem are not interchangeable performance measurements.
 
 ### Raw snapshot chains
 
@@ -1340,6 +1344,8 @@ The host/backend, tools, 128-MiB size, finite positive timeout and Python's
 Linux pidfd support are checked before any selected scenario starts, including
 an unsharded default run. If a prerequisite is missing, provide it or select
 other scenarios explicitly with `--scenario`.
+Preflight also runs a bounded non-VM tracee with `strace --kill-on-exit`, so an
+older or unusable tracer is rejected before the first VM.
 If the host's socket path limit is reached, select a shorter output directory
 and a project-local `TMPDIR`.
 
@@ -1349,6 +1355,9 @@ checks the saved shell counter and time generations 1/2/3. Workload-start
 chains write 8 MiB of deterministic nonzero data before every capture. RAM
 publishes no scratch; its exported B → C allocation must retain that growth,
 allowing 2 MiB of allocator/page-cache noise, without comparing cold A with B.
+Allocation is sampled at publication, before either export is used as a restore
+source: faulting sparse tmpfs mappings can allocate zero-filled source holes
+without changing any file contents.
 Scratch inspection verifies each written payload in the new `scratch.img`.
 Two independently captured B clones diverge while B and the other clone
 remain unchanged. Independent disposable copies permit deleting A before
@@ -1380,6 +1389,8 @@ the real FLOCK waiter and release-file observations into one tmpfs evidence
 block. It then encodes and frames that block before a single `cat`.
 The harness parses only the size-checked collected payload, not interleaved
 live daemon diagnostics or partially written barrier-status console lines.
+After a rollback, ordinary `nvx-time status` markers are also emitted outside
+that frame, so the host time-ABI monitor validates the status and CPU budget.
 
 `snapshot-chain-summary.json`, per-phase `*.log`, `*.command.json` and
 `*.resources.json` retain capture costs, actual ready/ack and usable
@@ -1395,9 +1406,15 @@ captures and N1 scratch diagnostics retain their tracing qualification.
 A separate 1-GiB guest writes at least 768 MiB of nonzero RAM and measures
 its recapture/export cost, diagnostically, without a gate.
 
-Successful runs remove their raw fixture roots, keeping evidence. Failed runs
-retain the identified fixture for diagnosis; remove it after archiving the
-evidence and proving the recorded owned processes have exited. Managed
+Chain fixtures use `nvx-chain-` roots in the default temporary directory,
+honoring `TMPDIR` and CI's cleanup sweep. Guest RAM and scratch live there,
+not beneath the output directory. Both successful and failed runs copy bounded
+diagnostic files and a fixture inventory into a per-run `*-evidence` directory
+under the requested output. Successful runs remove the raw fixture after
+owned-process cleanup. A failed run keeps its identified, CI-reclaimable temp
+root for diagnosis; remove it only after proving owned processes have exited.
+Console logs, traces and measured summaries already live in the output.
+Large RAM/scratch contents are not duplicated as diagnostics. Managed
 instance checkpoints, host shares and lineage remain deferred; network
 remains egress-only. This scenario changes neither managed destination
 planning nor the rule that a host crash can lose unpublished successor work.

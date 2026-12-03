@@ -13,6 +13,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -25,7 +26,9 @@ from typing import Any, Literal, cast
 from .benchmark import (
     SNAPSHOT_PROFILE_ENV,
     append_cleanup_failures,
+    combined_failure,
     parse_snapshot_profile_line,
+    run_cleanup,
     snapshot_restore_command,
     workload_boot_command,
 )
@@ -66,7 +69,8 @@ def validate_requirements(backend: str, *, memory_mib: int, timeout: float) -> N
         raise ScriptError("snapshot-chain requires --memory-mib 128")
     if not math.isfinite(timeout) or timeout <= 0:
         raise ScriptError("snapshot-chain requires a finite positive --timeout")
-    missing = [name for name in ("strace", "debugfs") if shutil.which(name) is None]
+    tools = {name: shutil.which(name) for name in ("strace", "debugfs")}
+    missing = [name for name, path in tools.items() if path is None]
     if missing:
         raise ScriptError(
             "snapshot-chain requires tools on PATH: "
@@ -77,6 +81,33 @@ def validate_requirements(backend: str, *, memory_mib: int, timeout: float) -> N
         getattr(signal, "pidfd_send_signal", None)
     ):
         raise ScriptError("snapshot-chain requires Python with Linux pidfd support")
+    tracer = tools["strace"]
+    assert tracer is not None
+    try:
+        probe = subprocess.run(
+            [
+                tracer,
+                "--kill-on-exit",
+                "-e",
+                "trace=none",
+                "--",
+                sys.executable,
+                "-c",
+                "pass",
+            ],
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ScriptError(
+            "snapshot-chain could not verify strace --kill-on-exit support"
+        ) from error
+    if probe.returncode:
+        raise ScriptError(
+            "snapshot-chain requires working strace --kill-on-exit support; "
+            "provide a compatible strace or select other scenarios with --scenario"
+        )
 
 
 @dataclass(frozen=True)
@@ -353,12 +384,14 @@ class OwnedPid:
     executable: Path
 
 
-def pid_identity(pid: int) -> OwnedPid | None:
+def pid_identity(pid: int, *, parent_pid: int | None = None) -> OwnedPid | None:
     if not sys.platform.startswith("linux"):
         return None
     try:
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
-        if fields[0] == "Z":
+        if fields[0] == "Z" or (
+            parent_pid is not None and int(fields[1]) != parent_pid
+        ):
             return None
         return OwnedPid(
             pid, int(fields[19]), Path(f"/proc/{pid}/exe").resolve(strict=True)
@@ -382,7 +415,7 @@ def owned_children(pid: int) -> list[OwnedPid]:
         except FileNotFoundError:
             continue
     for child in sorted(children):
-        identity = pid_identity(child)
+        identity = pid_identity(child, parent_pid=pid)
         if identity is not None:
             result.append(identity)
             result.extend(owned_children(child))
@@ -551,8 +584,7 @@ class SnapshotChainRun:
             load_workload_artifacts().distro, "Ubuntu workload layer"
         )
         self.output.mkdir(parents=True, exist_ok=True)
-        self.root = self.output / f"chain-fixture-{uuid.uuid4().hex[:8]}"
-        self.root.mkdir()
+        self.root = Path(tempfile.mkdtemp(prefix="nvx-chain-")).resolve()
         self.summary: dict[str, Any] = {
             "status": "running",
             "fixture": str(self.root),
@@ -570,6 +602,48 @@ class SnapshotChainRun:
             json.dumps(self.summary, indent=2) + "\n",
             encoding="utf-8",
         )
+
+    def preserve_fixture_evidence(self) -> None:
+        destination = self.output / f"{self.root.name}-evidence"
+        destination.mkdir(parents=True, exist_ok=True)
+        inventory: list[dict[str, Any]] = []
+        for path in sorted(self.root.rglob("*")):
+            metadata = path.lstat()
+            relative = path.relative_to(self.root)
+            copied = False
+            diagnostic = path.name in ("manifest.bin", "state.bin", "resume.claim")
+            diagnostic = diagnostic or path.suffix in (".log", ".json")
+            if S_ISREG(metadata.st_mode) and diagnostic and metadata.st_size <= 1 << 20:
+                target = destination / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
+                copied = True
+            inventory.append(
+                {
+                    "path": str(relative),
+                    "bytes": metadata.st_size,
+                    "mode": metadata.st_mode,
+                    "copied": copied,
+                }
+            )
+        (destination / "fixture-inventory.json").write_text(
+            json.dumps(inventory, indent=2) + "\n", encoding="utf-8"
+        )
+        self.summary["fixture_evidence"] = str(destination)
+
+    def finish_fixture(self, error: BaseException | None = None) -> None:
+        failures = run_cleanup(self.preserve_fixture_evidence)
+        if error is None and not failures:
+            failures += run_cleanup(lambda: shutil.rmtree(self.root))
+        self.summary["fixture_removed"] = not self.root.exists()
+        if failures:
+            self.summary["status"] = "failed"
+            self.summary["cleanup_errors"] = [str(failure) for failure in failures]
+        failures += run_cleanup(self.save)
+        if failures:
+            if error is not None:
+                raise append_cleanup_failures(error, failures) from error
+            raise combined_failure(failures)
 
     def launch(
         self, command: list[str], label: str, *, trace_copy: bool = False
@@ -1042,9 +1116,10 @@ class SnapshotChainRun:
         self.summary["reusable"].append(row)
         self.save()
         if case.upper == "ram":
+            # Faulting a tmpfs source can allocate its holes after publication.
             growth = (
-                inventories["C"]["memory.bin"]["allocated_bytes"]
-                - inventories["B"]["memory.bin"]["allocated_bytes"]
+                hops[2]["artifacts"]["memory.bin"]["allocated_bytes"]
+                - hops[1]["artifacts"]["memory.bin"]["allocated_bytes"]
             )
             if growth < (WRITE_MIB - 2) << 20:
                 raise RuntimeError(
@@ -1265,6 +1340,9 @@ class SnapshotChainRun:
                         )
                 else:
                     vm.wait_for_line(b"NVX-CHAIN-ROLLBACK hop=1", self.timeout)
+                    vm.time_abi.require_restore(
+                        "raw publication rollback", online_cpus=1, generation=1
+                    )
                     vm.send_line("evidence")
                     vm.wait_for_line(EVIDENCE_END, self.timeout)
                     observations = field_records(
@@ -1333,6 +1411,9 @@ class SnapshotChainRun:
                     vm.send_line("release")
                 if rollback:
                     vm.wait_for_line(EVIDENCE_END, self.timeout)
+                    vm.time_abi.require_restore(
+                        "N1 rollback detector release", online_cpus=1, generation=1
+                    )
                     vm.send_line("stop")
                 result = vm.wait(self.timeout)
                 require_success(result)
@@ -1432,8 +1513,8 @@ class SnapshotChainRun:
         shutil.rmtree(directory)
 
     def run(self) -> None:
-        self.save()
         try:
+            self.save()
             for case in (
                 ChainCase("none", "untiered"),
                 ChainCase("ram", "workload-start"),
@@ -1458,12 +1539,10 @@ class SnapshotChainRun:
             self.summary.update(
                 status="failed", error=f"{type(error).__name__}: {error}"
             )
-            self.save()
+            self.finish_fixture(error)
             raise
         self.summary["status"] = "passed"
-        shutil.rmtree(self.root)
-        self.summary["fixture_removed"] = True
-        self.save()
+        self.finish_fixture()
 
 
 def ordering_evidence(output: bytes, point: str, *, rollback: bool) -> dict[str, Any]:

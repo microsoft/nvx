@@ -1868,7 +1868,14 @@ def run_workload_rooted_snapshot(
                     terminate_process_tree(process, process_group=False)
                     raise
         finally:
-            for name in (LOG, OUTCOME, "placement.txt", "guest.log", "evidence.json"):
+            for name in (
+                LOG,
+                OUTCOME,
+                "placement.txt",
+                "guest.log",
+                "evidence.json",
+                "adopted-rollback-guest.log",
+            ):
                 source = vm_dir / name
                 if source.is_file():
                     shutil.copyfile(source, output_dir / f"workload-rooted-{name}")
@@ -1878,6 +1885,7 @@ def run_workload_rooted_snapshot(
                     OUTCOME,
                     "placement.txt",
                     "guest.log",
+                    "adopted-rollback-guest.log",
                 ):
                     destination = (
                         output_dir
@@ -13110,6 +13118,18 @@ def run_scratch_snapshot(
         )
 
 
+def _snapshot_chain_script(upper: str, tier: str, barrier: str, dense_mib: int) -> str:
+    fixture = _read_script("workload-upper-fixture.sh.in").rstrip("\n")
+    return _render_script(
+        "snapshot-chain.sh.in",
+        UPPER=upper,
+        TIER=tier,
+        BARRIER=barrier,
+        DENSE_MIB=str(dense_mib),
+        WORKLOAD_FIXTURE=fixture.replace("\n", "\n        "),
+    )
+
+
 def run_snapshot_chain(
     executable: Path,
     kernel: Path,
@@ -13121,16 +13141,6 @@ def run_snapshot_chain(
     output_dir: Path,
     cpu_profile: str | None = None,
 ) -> None:
-    def script_factory(upper: str, tier: str, barrier: str, dense_mib: int) -> str:
-        return _render_script(
-            "snapshot-chain.sh.in",
-            UPPER=upper,
-            TIER=tier,
-            BARRIER=barrier,
-            DENSE_MIB=str(dense_mib),
-            WORKLOAD_FIXTURE=_read_script("workload-upper-fixture.sh.in"),
-        )
-
     _run_snapshot_chain(
         executable,
         kernel,
@@ -13140,7 +13150,7 @@ def run_snapshot_chain(
         timeout=timeout,
         output_dir=output_dir.resolve(),
         cpu_profile=cpu_profile,
-        script_factory=script_factory,
+        script_factory=_snapshot_chain_script,
     )
 
 

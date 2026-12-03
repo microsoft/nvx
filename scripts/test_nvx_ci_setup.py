@@ -880,9 +880,7 @@ class CiConfigurationTests(unittest.TestCase):
             calls = re.findall(
                 r"(?:TemporaryDirectory|mkdtemp)\((.*?)\)", source, re.DOTALL
             )
-            # The chain driver keeps explicit evidence roots, not tempfile allocations.
-            if module != "snapshot_chain_tests":
-                self.assertTrue(calls, module)
+            self.assertTrue(calls, module)
             for arguments in calls:
                 with self.subTest(module=module, arguments=arguments):
                     self.assertRegex(arguments, r'^\s*prefix=f?"(nvx|openvmm)-')

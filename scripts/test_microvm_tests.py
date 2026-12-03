@@ -26,7 +26,7 @@ import time
 import unittest
 import uuid
 import zlib
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 from datetime import datetime
 from pathlib import Path
@@ -5845,7 +5845,7 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                 snapshot_chain_tests, "load_workload_artifacts", return_value=artifacts
             ),
         ):
-            return snapshot_chain_tests.SnapshotChainRun(
+            run = snapshot_chain_tests.SnapshotChainRun(
                 Path("openvmm"),
                 Path("kernel"),
                 Path("initrd"),
@@ -5856,6 +5856,8 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                 cpu_profile="host",
                 script_factory=script_factory,
             )
+        self.addCleanup(shutil.rmtree, run.root, ignore_errors=True)
+        return run
 
     def write_artifact(self, path: Path, value: bytes = b"snapshot") -> None:
         path.mkdir()
@@ -6124,6 +6126,8 @@ class SnapshotChainScenarioTests(unittest.TestCase):
     def test_phase_failure_stops_the_chain_and_persists_prior_evidence(self):
         with tempfile.TemporaryDirectory() as temporary:
             run = self.make_run(Path(temporary))
+            (run.root / "capture.log").write_bytes(b"failure details")
+            (run.root / "memory.bin").write_bytes(b"guest RAM is not evidence copy")
             calls = 0
 
             def phase(_case: object):
@@ -6148,7 +6152,240 @@ class SnapshotChainScenarioTests(unittest.TestCase):
             )
             self.assertEqual(report["status"], "failed")
             self.assertEqual(report["reusable"], [{"completed": "A"}])
-            self.assertTrue(run.root.is_dir())
+            self.assertTrue(run.root.exists())
+            self.assertFalse(report["fixture_removed"])
+            evidence = Path(report["fixture_evidence"])
+            self.assertEqual(
+                (evidence / "capture.log").read_bytes(), b"failure details"
+            )
+            self.assertFalse((evidence / "memory.bin").exists())
+
+    def test_success_copies_diagnostics_before_removing_reclaimable_fixture(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run = self.make_run(Path(temporary))
+            (run.root / "manifest.bin").write_bytes(b"diagnostic metadata")
+            with (
+                patch.object(run, "reusable"),
+                patch.object(run, "instances"),
+                patch.object(run, "ordering"),
+                patch.object(run, "dense_ram"),
+            ):
+                run.run()
+            self.assertFalse(run.root.exists())
+            evidence = Path(run.summary["fixture_evidence"])
+            self.assertEqual(
+                (evidence / "manifest.bin").read_bytes(), b"diagnostic metadata"
+            )
+            self.assertTrue((evidence / "fixture-inventory.json").is_file())
+            self.assertEqual(run.summary["status"], "passed")
+
+    def test_ram_growth_uses_published_exports_before_source_holes_are_faulted(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run = self.make_run(Path(temporary))
+            case = snapshot_chain_tests.ChainCase("ram", "workload-start")
+
+            def cold(
+                _case: object, directory: Path, _label: str
+            ) -> tuple[snapshot_chain_tests.ChainArtifact, dict[str, Any], bytes]:
+                directory.mkdir()
+                self.write_artifact(directory / "A")
+                return (
+                    snapshot_chain_tests.ChainArtifact(
+                        directory / "A", "11" * 16, 0, 1
+                    ),
+                    {},
+                    b"",
+                )
+
+            def capture(
+                _source: object,
+                destination: snapshot_chain_tests.ChainArtifact,
+                _case: object,
+                _label: str,
+                **_kwargs: object,
+            ) -> dict[str, Any]:
+                if destination.path.name.startswith("clone-"):
+                    raise RuntimeError(
+                        "reached clone isolation after growth validation"
+                    )
+                self.write_artifact(destination.path)
+                return {
+                    "artifacts": {
+                        "memory.bin": {
+                            "allocated_bytes": (
+                                64 if destination.path.name == "B" else 72
+                            )
+                            << 20
+                        }
+                    }
+                }
+
+            def faulted(
+                path: Path, _selected: snapshot_chain_tests.ChainCase
+            ) -> dict[str, dict[str, int]]:
+                return {
+                    "memory.bin": {
+                        "st_dev": 1,
+                        "st_ino": {"A": 1, "B": 2, "C": 3}[path.name],
+                        "allocated_bytes": (72 if path.name == "C" else 128) << 20,
+                    }
+                }
+
+            with (
+                patch.object(run, "cold_capture", side_effect=cold),
+                patch.object(run, "capture_successor", side_effect=capture),
+                patch.object(
+                    snapshot_chain_tests, "artifact_facts", side_effect=faulted
+                ),
+                self.assertRaisesRegex(RuntimeError, "reached clone isolation"),
+            ):
+                run.reusable(case)
+            self.assertEqual(
+                run.summary["reusable"][0]["exported_B_to_C_growth_bytes"], 8 << 20
+            )
+
+    def test_failed_evidence_copy_preserves_phase_error_and_raw_fixture(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run = self.make_run(Path(temporary))
+            with (
+                patch.object(run, "reusable", side_effect=RuntimeError("phase failed")),
+                patch.object(
+                    run,
+                    "preserve_fixture_evidence",
+                    side_effect=OSError("diagnostic copy failed"),
+                ),
+                self.assertRaisesRegex(RuntimeError, "phase failed") as raised,
+            ):
+                run.run()
+            self.assertIn("diagnostic copy failed", str(raised.exception))
+            self.assertTrue(run.root.exists())
+
+    def test_descendant_identity_rejects_reuse_by_a_different_parent(self):
+        ticks = " ".join(["S", "999", *(["0"] * 17), "25"])
+        executable = Path("owned-openvmm")
+        observed: list[Path] = []
+
+        def read(path: Path) -> str:
+            observed.append(path)
+            if path.name == "children":
+                return "200"
+            return f"200 (reused child) {ticks}"
+
+        def tasks(path: Path) -> Iterator[Path]:
+            if path == Path("/proc/100/task"):
+                return iter([Path("/proc/100/task/100")])
+            return iter([])
+
+        with (
+            patch.object(snapshot_chain_tests.sys, "platform", "linux"),
+            patch.object(Path, "iterdir", tasks),
+            patch.object(Path, "read_text", read),
+            patch.object(Path, "resolve", return_value=executable) as resolved,
+        ):
+            self.assertEqual(snapshot_chain_tests.owned_children(100), [])
+            resolved.assert_not_called()
+        self.assertEqual(
+            [path for path in observed if path.name == "stat"],
+            [Path("/proc/200/stat")],
+        )
+        with (
+            patch.object(snapshot_chain_tests.sys, "platform", "linux"),
+            patch.object(
+                Path,
+                "read_text",
+                return_value=f"200 (owned child) {ticks.replace('S 999 ', 'S 100 ', 1)}",
+            ) as stat,
+            patch.object(Path, "resolve", return_value=executable),
+        ):
+            self.assertEqual(
+                snapshot_chain_tests.pid_identity(200, parent_pid=100),
+                snapshot_chain_tests.OwnedPid(200, 25, executable),
+            )
+            stat.assert_called_once()
+
+    def test_strace_preflight_rejects_unsupported_kill_on_exit_before_launch(self):
+        for result in (
+            subprocess.CompletedProcess(["strace"], 1, b"", b""),
+            subprocess.TimeoutExpired(["strace"], 5),
+        ):
+            with (
+                self.subTest(result=result),
+                patch.object(snapshot_chain_tests.sys, "platform", "linux"),
+                patch.object(
+                    snapshot_chain_tests.shutil, "which", return_value="strace"
+                ),
+                patch.object(snapshot_chain_tests.os, "pidfd_open", create=True),
+                patch.object(
+                    snapshot_chain_tests.signal, "pidfd_send_signal", create=True
+                ),
+                patch.object(snapshot_chain_tests.subprocess, "run") as probe,
+                patch.object(snapshot_chain_tests, "OpenvmmProcess") as launch,
+                self.assertRaisesRegex(common.ScriptError, "--kill-on-exit"),
+            ):
+                if isinstance(result, subprocess.TimeoutExpired):
+                    probe.side_effect = result
+                else:
+                    probe.return_value = result
+                snapshot_chain_tests.validate_requirements(
+                    "kvm", memory_mib=128, timeout=60
+                )
+            self.assertIn("--kill-on-exit", probe.call_args.args[0])
+            launch.assert_not_called()
+
+    def test_rollback_prints_time_status_on_the_console_before_its_marker(self):
+        shell = _posix_shell()
+        if shell is None:
+            self.skipTest("POSIX shell is unavailable")
+        source = microvm_tests._read_script("snapshot-chain.sh.in")
+        body = source.split("capture() {\n", 1)[1].split("\n}\n", 1)[0]
+        body = body.replace("/sbin/nvx-snapshot", "snapshot_request").replace(
+            "/sbin/nvx-time", "time_tool"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            result = subprocess.run(
+                [shell, "-s", "--", temporary],
+                input=(
+                    "set -eu\nstate=$1\nhop=1\nbarrier=none\n"
+                    "selected_tier=untiered\n"
+                    "observe() { :; }\nremember_release() { :; }\n"
+                    "snapshot_request() { :; }\n"
+                    'time_tool() { case "$1" in generation-id) echo same;; '
+                    "status) echo NVX-TIME-ABI-STATUS-TEST;; *) exit 44;; esac; }\n"
+                    "fail() { exit 42; }\ncapture() {\n" + body + "\n}\ncapture\n"
+                ),
+                text=True,
+                capture_output=True,
+                timeout=5,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            ["NVX-TIME-ABI-STATUS-TEST", "NVX-CHAIN-ROLLBACK hop=1"],
+        )
+
+    def test_publication_rollback_requires_a_host_monitored_restore_marker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run = self.make_run(Path(temporary))
+            case = snapshot_chain_tests.ChainCase("ram", "instance-checkpoint")
+            directory = run.root / f"{case.name}-rollback"
+            directory.mkdir()
+            source = snapshot_chain_tests.ChainArtifact(
+                directory / "A", "11" * 16, 0, 1
+            )
+            process = MagicMock()
+            process.__enter__.return_value = process
+            process.__exit__.return_value = False
+            process.vm.time_abi = time_abi.TimeAbiMonitor(
+                ["--restore-snapshot", str(source.path), "--hypervisor", "kvm"]
+            )
+            with (
+                patch.object(run, "cold_capture", return_value=(source, {}, b"")),
+                patch.object(run, "launch", return_value=process),
+                patch.object(run, "ready"),
+                self.assertRaises(time_abi.TimeAbiFailure),
+            ):
+                run.publication_failure(case, crash=False)
+            self.assertFalse((directory / "publication.pause").exists())
 
     def test_cleanup_signals_only_exact_owned_pid_generations(self):
         original = snapshot_chain_tests.OwnedPid(110, 10, Path("owned-openvmm"))
@@ -7269,6 +7506,7 @@ class WorkloadRootedSnapshotTests(unittest.TestCase):
                         "placement.txt",
                         "guest.log",
                         "evidence.json",
+                        "adopted-rollback-guest.log",
                     ):
                         (vm_dir / name).write_bytes(name.encode())
                     child = MagicMock()
@@ -7336,6 +7574,7 @@ class WorkloadRootedSnapshotTests(unittest.TestCase):
                     "placement.txt",
                     "guest.log",
                     "evidence.json",
+                    "adopted-rollback-guest.log",
                 ):
                     self.assertEqual(
                         (output / f"workload-rooted-{name}").read_bytes(), name.encode()

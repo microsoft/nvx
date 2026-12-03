@@ -198,6 +198,7 @@ capture() {
     if [ "$(/sbin/nvx-time generation-id)" = "$generation" ]; then
         observe rollback-usable
         remember_release rollback-usable
+        /sbin/nvx-time status
         echo "NVX-CHAIN-ROLLBACK hop=$hop"
         return
     fi
@@ -226,6 +227,7 @@ capture() {
             if [ "$(/sbin/nvx-time generation-id)" = "$before_contended" ]; then
                 observe rollback-usable
                 remember_release rollback-usable
+                /sbin/nvx-time status
                 echo "NVX-CHAIN-ROLLBACK hop=$hop"
             else
                 hop=$((hop + 1))
