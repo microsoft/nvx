@@ -292,6 +292,8 @@ const SNAPSHOT_MEMORY: &str = "memory.bin";
 /// Name of the saved state of a snapshot.
 const SNAPSHOT_STATE: &str = "state.bin";
 
+mod recapture_network;
+
 /// The stable ID of the attachment of the boot console in a snapshot's machine contract.
 const BOOT_CONSOLE: &str = "console:microvm-virtio0";
 /// The reconnect policy of a boot console that a capture attached to the terminal, with
@@ -1480,11 +1482,8 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         let name = argument.as_str();
         if name == "--single-process"
             || name == "--microvm-control-auth-stdin"
-            || ((run || capture)
-                && matches!(
-                    name,
-                    "--restore-network-policy" | "--restore-absent-scratch"
-                ))
+            || name == "--restore-absent-scratch"
+            || ((run || capture) && name == "--restore-network-policy")
         {
             flags.insert(name);
         } else if VALUED.contains(&name)
@@ -1501,6 +1500,9 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
     }
     let single = |name: &str| exactly_once(&values, name);
     let recapture = capture && values.contains_key("--restore-snapshot");
+    if flags.contains("--restore-absent-scratch") && !values.contains_key("--restore-snapshot") {
+        return Err("--restore-absent-scratch requires --restore-snapshot".to_owned());
+    }
     let live_capture = capture
         && !recapture
         && values.get("--snapshot-tier").map(Vec::as_slice) == Some(&["workload-start"][..]);
@@ -2250,6 +2252,9 @@ fn check_recapture(
     values: &BTreeMap<&str, Vec<&str>>,
     snapshot: &Path,
 ) -> Result<CaptureOptions, String> {
+    if values.contains_key("--cmdline") {
+        return Err("restore-time command-line overrides are not allowed".to_owned());
+    }
     for option in [
         "--mount",
         "--mount-aggregate",
@@ -2300,6 +2305,7 @@ fn check_recapture(
     if !length_delimited(contract, 15)?.is_empty() {
         return Err("recapturable microVM restore does not support host shares".to_owned());
     }
+    recapture_network::check(values, contract)?;
     let blocks = length_delimited(contract, 16)?;
     let supplied_blocks = values.get("--microvm-sandbox-block").map_or(0, Vec::len);
     if supplied_blocks != usize::from(!tier.is_empty()) {
@@ -2351,9 +2357,13 @@ fn check_recapture(
                 "--snapshot-scratch-restore-mode does not apply without scratch".to_owned(),
             );
         }
-        if !matches!(mode, "private-copy" | "copy-on-write")
-            && !(tier == b"instance-checkpoint" && mode == "direct-claimed")
-        {
+        let supported = match mode {
+            "private-copy" => true,
+            "copy-on-write" => cfg!(target_os = "linux") && tier == b"workload-start",
+            "direct-claimed" => tier == b"instance-checkpoint",
+            _ => false,
+        };
+        if !supported {
             return Err("the successor scratch restore mode is invalid for its tier".to_owned());
         }
     }

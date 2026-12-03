@@ -32,7 +32,7 @@ host = [
     "dep:windows-sys",
 ]
 # NVX's own `nvx-fake-openvmm` binary, a fake OpenVMM for tests. It adds no API.
-testing = ["dep:getrandom", "dep:serde", "dep:serde_json", "dep:nix", "dep:windows-sys"]
+testing = ["dep:getrandom", "dep:serde", "dep:serde_json", "dep:sha2", "dep:nix", "dep:windows-sys"]
 # NVX's own `nvx` binary, the command-line interface that runs NVX's microVMs and sandboxes,
 # compiles egress policies, looks up artifacts, and downloads releases. It adds no API.
 cli = ["host", "dep:crossterm"]
