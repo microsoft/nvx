@@ -114,7 +114,7 @@ changes only when the module's purpose does.
 | [`nvx::Error`](#nvxerror) | `Error`, `ErrorKind`, and `Result`: the crate's error, which only `nvx` makes, and whose kinds callers act on |
 | [`nvx::host::runtime`](#nvxhostruntime) | `Runtime`: what every launch shares, the runtime's files and their identity, the hypervisor and its probe, and the launch options |
 | [`nvx::host::vm`](#nvxhostvm) | A private VM directory, cold, capture and restore preparation, owned launch commands, verified detached launch, confirmed stop, and control and console connections |
-| [`nvx::host::agent`](#nvxhostagent) | `Agent`: the client of the guest agent that a layered root runs, which maps host paths and stops the VM, its `Workload`, and its `AgentError` |
+| [`nvx::host::agent`](#nvxhostagent) | `Agent`: the client of the guest agent that a layered root runs, which maps host paths, runs workloads, and stops the VM, its `Workload`, and its `AgentError` |
 | [`nvx::host::snapshot`](#nvxhostsnapshot) | Strict private snapshots, post-exit capture finishing, verified metadata, VM compatibility, captured NIC addresses, and time eligibility |
 | [`nvx::host::config`](#nvxhostconfig) | `VmConfig` and `CaptureConfig`: pure configuration, cold-boot kernel/OpenVMM arguments, portable length checks, and capture identity |
 | [`nvx::host::restore`](#nvxhostrestore) | A caller-driven restore to Ready without I/O or a clock, and its peer-verified restore-ready listener |
@@ -561,17 +561,17 @@ Feature `agent`. The guest agent that a layered root runs, nvx-init, serves
 NVX's control protocol over a VM's control `Connection`. An `Agent` owns that
 connection, speaks the protocol, whose frames, payload codecs, and session stay
 private to the crate, and asks the guest agent to map host paths
-(`map_host_paths`) and to stop the VM (`stop`), after a `ping` for its
-readiness; `Agent::new` takes the connection and `into_connection` returns it
-where the agent left its stream, which may have ended, or hold the unread
-answer of a request that timed out. The guest agent ends its session on data
-that is not a request of its protocol, so the caller sends nothing of its own
-on that connection. Every call takes a deadline. The guest agent serves one
-request at a time, so the agent is the connection's one client, and it is
-`Send`. An agent serves a VM that booted cold: a restored clone answers `ping`
-with a `READY` that reports its restore, which the agent does not interpret, so
-`ping` refuses it with `Protocol` rather than discard a report that a restore
-checks, and leaves the stream usable.
+(`map_host_paths`), to run a workload (`exec`), and to stop the VM (`stop`),
+after a `ping` for its readiness; `Agent::new` takes the connection and
+`into_connection` returns it where the agent left its stream, which may have
+ended, or hold the unread answer of a request that timed out. The guest agent
+ends its session on data that is not a request of its protocol, so the caller
+sends nothing of its own on that connection. Every call takes a deadline. The
+guest agent serves one request at a time, so the agent is the connection's one
+client, and it is `Send`. An agent serves a VM that booted cold: a restored
+clone answers `ping` with a `READY` that reports its restore, which the agent
+does not interpret, so `ping` refuses it with `Protocol` rather than discard a
+report that a restore checks, and leaves the stream usable.
 
 A `Workload` describes a program for the guest agent to run: its `argv`, whose
 first entry is an absolute guest path, an optional absolute `cwd`, an
@@ -584,23 +584,37 @@ environment, and the size of the request, and a timeout from 1 millisecond to
 `u32::MAX` milliseconds, a shorter time rounded up to a whole millisecond.
 A workload that fails is an `InvalidRequest`.
 
+`exec` sends a workload and returns an `Execution`, which borrows the agent: the
+guest agent runs one workload at a time, and the caller reads the execution to
+its end before it calls the agent again. `Execution::next_event` returns the
+`ExecEvent`s of the workload in order: `Stdout` and `Stderr` chunks,
+`StdinAcknowledged` counts, and the last event: `Exit`, whose `Outcome` is
+`Exit`, `Signal`, `Timeout`, `Cancelled`, or `Failed`, with the status that the
+guest agent reports, or `Rejected`, when the guest agent refused the workload,
+with its error number and category. Version 2 of the protocol caps no output, so
+the events stream without a total limit. A deadline that passes before an event
+arrives is a `TimedOut` poll: it leaves the execution running, and the next call
+receives what arrives later. After the last event, calls fail with `Finished`.
+
 A call fails with an `AgentError`, classified by its `AgentErrorKind`:
 `TimedOut`, a session that the VM `Closed` or `Reset`, the `Exited` VM process,
 another `Io` failure of the host, a `Protocol` failure, which includes the
 guest agent's refusal of a request and a foreign process at the control
 endpoint, an `InvalidRequest` that the protocol cannot carry, such as an empty
-mapping table or an invalid workload, and `Ended`. `map_host_paths` checks the
-table before it sends anything, so an invalid one leaves the agent usable. After any other failure
-the caller treats the agent as ended: a failure of the stream ends it, and
-later calls fail with `Ended`; a timeout may have ended it, or left its request
-outstanding, which the guest agent may still answer, or have sent nothing; and
-a refusal by the guest agent leaves the stream open, but the caller does not
-rely on the guest agent's state after it. `AgentError::is_lost` tells a closed
-or reset session, after which the caller may connect again. The error keeps its
-description and, where there is one, the I/O error that caused it, and converts
-into the crate's `Error`, whose source it then is: `TimedOut`, `Exited` and
-`Io` keep their kinds, `InvalidRequest` is `Unsupported`, and any other failure
-is `Protocol`.
+mapping table or an invalid workload, `Finished` for a call on an execution
+that ended, and `Ended`. `map_host_paths` and `exec` check their request before
+they send anything, so an invalid one leaves the agent usable. After any other
+failure the caller treats the agent as ended: a failure of the stream ends it,
+and later calls fail with `Ended`; a timeout may have ended it, or left its
+request outstanding, which the guest agent may still answer, or have sent
+nothing, except the poll of `next_event`; and a refusal by the guest agent
+leaves the stream open, but the caller does not rely on the guest agent's state
+after it. `AgentError::is_lost` tells a closed or reset session, after which the
+caller may connect again. The error keeps its description and, where there is
+one, the I/O error that caused it, and converts into the crate's `Error`, whose
+source it then is: `TimedOut`, `Exited` and `Io` keep their kinds,
+`InvalidRequest` and `Finished` are `Unsupported`, and any other failure is
+`Protocol`.
 
 ### `nvx::host::snapshot`
 
