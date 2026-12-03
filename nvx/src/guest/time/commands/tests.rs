@@ -71,6 +71,41 @@ fn fatal_preparation_preserves_the_original_exit_status_before_rollback() {
 }
 
 #[test]
+fn both_cli_cancellation_paths_use_a_rollback_violations_original_status() {
+    use crate::guest::time::Violation;
+    use crate::guest::time::events::{CheckId, ViolationCode};
+    use crate::guest::time::system::PowerOffStatus;
+    for automatic in [false, true] {
+        for status in [PowerOffStatus::Conformance, PowerOffStatus::Repair] {
+            let violation = Violation::new(
+                status,
+                ViolationCode::Conformance(CheckId::C7),
+                b"rollback check failed",
+            );
+            let mut err = Vec::new();
+            let mut exited = None;
+            assert_eq!(
+                finish_cancellation(
+                    Err(api::CancellationError::Violation(violation)),
+                    &mut err,
+                    automatic,
+                    |code| {
+                        exited = Some(code);
+                        CommandError::Operation
+                    },
+                ),
+                Err(CommandError::Operation)
+            );
+            assert_eq!(exited, Some(status.code()));
+            assert!(
+                err.is_empty(),
+                "the worker already emitted the violation event"
+            );
+        }
+    }
+}
+
+#[test]
 fn capture_requests_are_plain_decimal_zero_or_one() {
     for (text, expected) in [
         (b"0".as_slice(), Some(0)),

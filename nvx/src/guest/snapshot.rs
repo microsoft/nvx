@@ -88,7 +88,8 @@ use std::time::Instant;
 use super::restore::{System, capture_system};
 use super::sys;
 use super::time::{
-    CaptureOutcome, CaptureRequest, PreCaptureError, PreparationToken, ScratchPolicy, TimeError,
+    CancellationError, CaptureOutcome, CaptureRequest, PreCaptureError, PreparationToken,
+    ScratchPolicy, TimeError,
 };
 use crate::guest::parse::parse_decimal;
 use crate::protocol::status;
@@ -378,10 +379,13 @@ fn before(stage: CaptureStage, deadline: Instant) -> Result<(), CaptureFailure> 
 fn release(system: &mut dyn System, token: PreparationToken) -> Result<(), CaptureCause> {
     let result = system.cancel_capture(token);
     sys::check_released().map_err(|error| CaptureCause::Time(error.into()))?;
-    result.map_err(|detail| {
-        CaptureCause::Io(io::Error::other(
+    result.map_err(|error| match error {
+        CancellationError::Operation(detail) => CaptureCause::Io(io::Error::other(
             String::from_utf8_lossy(&detail).into_owned(),
-        ))
+        )),
+        CancellationError::Violation(violation) => {
+            CaptureCause::Time(TimeError::Violation(violation))
+        }
     })
 }
 

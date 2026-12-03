@@ -8636,6 +8636,7 @@ class MicrovmTests(unittest.TestCase):
         restored: bool = False,
         thaw_failure: bool = False,
         cancel_failure: bool = False,
+        cancel_status: int = 1,
     ) -> tuple[int, str, list[str], str | None]:
         shell = _posix_shell()
         if shell is None:
@@ -8682,7 +8683,9 @@ fsfreeze() {
     record "fsfreeze $1"
     [ "$1:$NVX_FIXTURE_THAW_FAILURE" != -u:true ]
 }
-nvx_exit() { record terminate; }
+nvx_exit() {
+    if [ "$1" = 1 ]; then record terminate; else record "terminate $1"; fi
+}
 nvx_reseed() { printf '112233445566778899aabbccddeeff00\n'; }
 hostname() { :; }
 nsenter() { record identity; }
@@ -8697,7 +8700,9 @@ nvx_time() {
         cancel-capture)
             [ "$2:$3" = '--owner:0:1:capture;-' ] || return 1
             record cancel
-            [ "$NVX_FIXTURE_CANCEL_FAILURE" = false ]
+            if [ "$NVX_FIXTURE_CANCEL_FAILURE" = true ]; then
+                return "$NVX_FIXTURE_CANCEL_STATUS"
+            fi
             ;;
         restore-finish) record acknowledge ;;
         capture)
@@ -8747,6 +8752,7 @@ nvx_time() {
                     "NVX_FIXTURE_TIMEOUT": str(timeout).lower(),
                     "NVX_FIXTURE_THAW_FAILURE": str(thaw_failure).lower(),
                     "NVX_FIXTURE_CANCEL_FAILURE": str(cancel_failure).lower(),
+                    "NVX_FIXTURE_CANCEL_STATUS": str(cancel_status),
                     "NVX_FIXTURE_METADATA": (
                         "1 4 0 0 112233445566778899aabbccddeeff00 - 0"
                         if restored
@@ -8843,6 +8849,22 @@ nvx_time() {
         self.assertIn("failed to complete time repair before rollback", stderr)
         self.assertEqual(calls[-2:], ["cancel freeze=1", "terminate freeze=1"])
         self.assertNotIn("fsfreeze -u freeze=1", calls)
+
+    def test_takeover_rollback_violation_keeps_its_time_status_before_any_thaw(self):
+        for expected in (193, 195):
+            with self.subTest(status=expected):
+                status, stderr, calls, freeze = self._run_workload_snapshot(
+                    "workload-start",
+                    scratch=True,
+                    cancel_failure=True,
+                    cancel_status=expected,
+                )
+                self.assertEqual((status, freeze), (expected, "1"))
+                self.assertIn("failed to complete time repair before rollback", stderr)
+                self.assertEqual(
+                    calls[-2:], ["cancel freeze=1", f"terminate {expected} freeze=1"]
+                )
+                self.assertNotIn("fsfreeze -u freeze=1", calls)
 
     def test_workload_snapshot_requires_runtime_hook_with_either_upper(self):
         for scratch in (False, True):

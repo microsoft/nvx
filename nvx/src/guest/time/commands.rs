@@ -199,11 +199,31 @@ fn cancel_preparation(
     token: PreparationToken,
     err: &mut dyn Write,
 ) -> Result<(), CommandError> {
-    abi.cancel_capture(token).unwrap_or_else(|detail| {
-        report(err, &[b"nvx-time: ", &detail, b"\n"]);
-        sys::power_off(crate::protocol::status::TIME_REPAIR)
-    });
-    Ok(())
+    finish_cancellation(abi.cancel_capture(token), err, true, |status| {
+        sys::power_off(status)
+    })
+}
+
+/// Uses a rollback violation's own status on both CLI paths. Automatic preparation cleanup
+/// terminates on operational failure too; explicit cancellation returns that failure normally.
+fn finish_cancellation(
+    result: Result<(), api::CancellationError>,
+    err: &mut dyn Write,
+    terminate_on_operation: bool,
+    end: impl FnOnce(u8) -> CommandError,
+) -> Result<(), CommandError> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(api::CancellationError::Violation(violation)) => Err(end(violation.status())),
+        Err(api::CancellationError::Operation(detail)) => {
+            report(err, &[b"nvx-time: ", &detail, b"\n"]);
+            Err(if terminate_on_operation {
+                end(crate::protocol::status::TIME_REPAIR)
+            } else {
+                CommandError::Operation
+            })
+        }
+    }
 }
 
 /// Reports why the preparation of a capture failed, such as `nvx-time: cannot suppress the stall
@@ -242,9 +262,8 @@ fn cmd_cancel_capture(
     let Some(token) = PreparationToken::parse(token) else {
         return usage(err, b"usage: nvx-time cancel-capture --owner TOKEN\n");
     };
-    abi.cancel_capture(token).map_err(|detail| {
-        report(err, &[b"nvx-time: ", &detail, b"\n"]);
-        CommandError::Operation
+    finish_cancellation(abi.cancel_capture(token), err, false, |status| {
+        sys::exit_immediately(status)
     })
 }
 

@@ -126,6 +126,44 @@ fn takeover_failure_keeps_rollback_obligation() {
 }
 
 #[test]
+fn strict_adopted_cancellation_returns_the_workers_original_conformance_violation() {
+    use crate::guest::time::system::tests::TestDetectors;
+    for id in [CheckId::C3, CheckId::C7] {
+        let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+        let detectors = test.detectors();
+        let suppression = test.suppression(&detectors);
+        suppression.restored();
+        let token = suppression.prepare(1);
+        let ops = FakeOps::new([]);
+        let runtime = Runtime::new(&ops, false)
+            .strict()
+            .with_restore_owner(&suppression, token.owner);
+        let failure = cancel_capture_with(&runtime, &suppression, token, None, |runtime, work| {
+            daemon::restore_work_with(runtime, work.owner, |worker| {
+                if id == CheckId::C7 {
+                    suppression
+                        .release_if_owner(work.owner, None, sys::write_number)
+                        .unwrap();
+                }
+                worker.conformance_failure(
+                    ViolationCode::Conformance(id),
+                    Phase::Restore,
+                    b"strict rollback check failed",
+                );
+                daemon::RestoreWork::Failed
+            }) == daemon::RestoreWork::Completed
+        })
+        .unwrap_err();
+        let CancellationError::Violation(violation) = failure else {
+            panic!("rollback discarded its worker violation");
+        };
+        assert_eq!(violation.status(), 193);
+        assert_eq!(violation.code(), ViolationCode::Conformance(id).to_string());
+        assert_eq!(ops.power.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
 fn report_only_takeover_msr_failure_is_reported_without_aborting_capture() {
     use crate::guest::time::system::tests::TestDetectors;
     let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
@@ -178,7 +216,7 @@ fn ordinary_duplicate_capture_still_reports_pending() {
 }
 
 #[test]
-fn successful_takeover_does_not_wait_for_rcu_or_deferral() {
+fn successful_takeover_does_not_wait_for_superseded_worker_release() {
     use crate::guest::time::system::tests::TestDetectors;
     use std::sync::mpsc;
     let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
@@ -194,10 +232,11 @@ fn successful_takeover_does_not_wait_for_rcu_or_deferral() {
     std::thread::scope(|scope| {
         let suppression = &suppression;
         let stalled = scope.spawn(move || {
-            daemon::tests::hold_grace_resource(old.owner, entered, wait);
+            entered.send(()).unwrap();
+            wait.recv().unwrap();
             suppression.release_if_owner(old.owner, None, |_, _| panic!("old release"))
         });
-        assert_eq!(entry.recv().unwrap(), 1);
+        entry.recv().unwrap();
         scope.spawn(move || {
             let ops = FakeOps::new([]);
             let mut probe = PreparationProbe {
@@ -211,7 +250,7 @@ fn successful_takeover_does_not_wait_for_rcu_or_deferral() {
         });
         let result = preparation.recv_timeout(std::time::Duration::from_secs(2));
         complete.send(()).unwrap();
-        let (token, calls) = result.expect("takeover waited for the held RCU lease/lock");
+        let (token, calls) = result.expect("takeover waited for the superseded worker's release");
         let token = token.unwrap();
         assert_eq!(token.superseded, Some(old));
         assert_eq!(calls, ["load", "msr", "capture", "record"]);
@@ -365,6 +404,15 @@ impl Restore {
 }
 
 impl Violation {
+    /// Returns the post-release restore-check violation used by rollback callers' tests.
+    pub(crate) fn of_restore_check() -> Self {
+        Self::new(
+            PowerOffStatus::Conformance,
+            ViolationCode::Conformance(CheckId::C7),
+            b"rollback timer_list failure",
+        )
+    }
+
     /// Returns the violation with which a strict call fails once the time ABI's part of a
     /// restore's repair failed, with `detail`, as the tests of the ABI's callers need one.
     pub(crate) fn of_repair(detail: &str) -> Self {

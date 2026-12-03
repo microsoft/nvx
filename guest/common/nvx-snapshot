@@ -41,12 +41,18 @@ console_status() {
     printf '%s\n' "$*" 2>/dev/null >/dev/console || true
 }
 
-fail_closed() {
+fail_closed_status() {
+    fatal_status=$1
+    shift
     post_restore_pending=true
     echo "nvx-snapshot: $*; terminating the VM" >&2
     console_status "NVX-SNAPSHOT-ERROR: $*"
-    /sbin/nvx-exit 1 2>/dev/null || true
-    exit 1
+    /sbin/nvx-exit "$fatal_status" 2>/dev/null || true
+    exit "$fatal_status"
+}
+
+fail_closed() {
+    fail_closed_status 1 "$@"
 }
 
 cleanup() {
@@ -57,9 +63,11 @@ cleanup() {
         exit 1
     fi
     if [ "$stall_detectors_suppressed" = true ]; then
-        /sbin/nvx-time cancel-capture --owner "$preparation_owner" ||
-            fail_closed "failed to complete time repair before rollback"
-        stall_detectors_suppressed=false
+        if /sbin/nvx-time cancel-capture --owner "$preparation_owner"; then
+            stall_detectors_suppressed=false
+        else
+            fail_closed_status "$?" "failed to complete time repair before rollback"
+        fi
     fi
     if [ "$scratch_frozen" = true ]; then
         fsfreeze -u "$scratch_mount" >/dev/null 2>&1 ||

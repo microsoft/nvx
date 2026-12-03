@@ -59,8 +59,8 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 pub(crate) use api::{
-    CaptureOutcome, CaptureRequest, CpuSet, MemoryRange, PreCaptureError, PreparationResult,
-    Restore, RestoreFinish, ScratchPolicy,
+    CancellationError, CaptureOutcome, CaptureRequest, CpuSet, MemoryRange, PreCaptureError,
+    PreparationResult, Restore, RestoreFinish, ScratchPolicy,
 };
 pub use api::{ColdBoot, TimeAbi, TimeError, Violation};
 pub(crate) use system::PreparationToken;
@@ -136,7 +136,8 @@ Use --owner-output whenever cancellation may be needed.
 "#;
 
 /// Runs `nvx-time` with the process's arguments. It exits with 0 on success, 1 when a command
-/// or a check fails, or 2 for an invalid command line.
+/// or a check fails, or 2 for an invalid command line. Explicit cancellation preserves a
+/// strict rollback violation's 193/195 status so its owner can terminate without thawing.
 #[doc(hidden)]
 pub fn main() -> ExitCode {
     run_main(|args| run(args, &mut sys::Stdout::new(), &mut io::stderr()))

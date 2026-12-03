@@ -105,8 +105,39 @@ impl Suppression<'_> {
     }
 }
 
+#[test]
+fn late_released_restore_cannot_release_a_fresh_capture() {
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let OwnerResult::Current(old) = suppression.claim_restore(suppression.restored()).unwrap()
+    else {
+        panic!("no running restore");
+    };
+    suppression
+        .release_if_owner(old.owner, None, sys::write_number)
+        .unwrap();
+    let fresh = suppression.prepare(1);
+    assert!(fresh.superseded.is_none());
+    let before = sys::read_file(&test.record).unwrap();
+    assert_eq!(
+        suppression.release_if_owner(old.owner, None, |_, _| panic!("late detector release")),
+        Ok(OwnerResult::Current(()))
+    );
+    assert_eq!(sys::read_file(&test.record).unwrap(), before);
+    assert_eq!(
+        test.settings(),
+        [Some("1".into()), Some("0".into()), Some("0".into())]
+    );
+    suppression
+        .begin_restore(2, CpuMask::EMPTY, 0)
+        .expect("the successor clone must still have its preparation record");
+}
+
 /// Privileged operations that record their requests and replay canned port input.
 pub(crate) struct FakeOps {
+    /// The generation read from the test's persisted state, independent of a worker runtime.
+    pub(crate) persisted_generation: AtomicU64,
     /// The error with which the kernel refuses to grant the port permission, if any.
     pub(crate) grant_error: Option<Errno>,
     /// Per-range grant results used before falling back to `grant_error`.
@@ -158,6 +189,7 @@ impl FakeOps {
     /// Returns a fake whose port reads return `input`.
     pub(crate) fn new(input: impl IntoIterator<Item = u32>) -> Self {
         Self {
+            persisted_generation: AtomicU64::new(1),
             grant_error: None,
             grant_errors: Mutex::new(VecDeque::new()),
             revoke_error: None,
@@ -267,6 +299,10 @@ impl PortBackend for FakeOps {
 }
 
 impl PrivilegedOps for FakeOps {
+    fn persisted_generation(&self) -> Result<u64, Errno> {
+        Ok(self.persisted_generation.load(Ordering::Relaxed))
+    }
+
     fn read_tsc(&self) -> u64 {
         self.tsc.fetch_add(Self::TSC_STEP, Ordering::Relaxed)
     }

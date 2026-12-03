@@ -337,7 +337,10 @@ pub(super) trait System: Send {
     fn pre_capture_until(&mut self, deadline: Instant) -> PreparationResult;
 
     /// Restores the stall detectors' settings, as [`TimeAbi::cancel_capture`] does.
-    fn cancel_capture(&mut self, token: PreparationToken) -> Result<(), Vec<u8>>;
+    fn cancel_capture(
+        &mut self,
+        token: PreparationToken,
+    ) -> Result<(), super::time::CancellationError>;
 
     /// Reads the VM generation ID, as [`TimeAbi::generation_id`] does.
     fn generation_id(&mut self) -> Result<GenerationId, TimeError>;
@@ -417,7 +420,10 @@ impl System for LiveSystem {
         self.abi.pre_capture_until(deadline)
     }
 
-    fn cancel_capture(&mut self, token: PreparationToken) -> Result<(), Vec<u8>> {
+    fn cancel_capture(
+        &mut self,
+        token: PreparationToken,
+    ) -> Result<(), super::time::CancellationError> {
         self.abi.cancel_capture_until(token, self.deadline)
     }
 

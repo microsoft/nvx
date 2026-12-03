@@ -26,6 +26,8 @@ struct CaptureSystem {
     preflight_error: Option<TimeError>,
     /// Whether detector restoration fails.
     release_fails: bool,
+    /// A strict time violation raised by synchronous rollback itself.
+    release_violation: Option<Violation>,
     /// Whether the generation read deliberately completes after the deadline.
     expire_generation: bool,
     /// Whether the unbounded request deliberately completes after the original deadline.
@@ -49,6 +51,7 @@ impl CaptureSystem {
             outcome: Some(Ok(CaptureOutcome::Continued)),
             preflight_error: None,
             release_fails: false,
+            release_violation: None,
             expire_generation: false,
             expire_request: false,
             expire_preflight: false,
@@ -78,17 +81,21 @@ impl System for CaptureSystem {
         self.preparation.take().expect("preparation runs once")
     }
 
-    fn cancel_capture(&mut self, token: PreparationToken) -> Result<(), Vec<u8>> {
+    fn cancel_capture(&mut self, token: PreparationToken) -> Result<(), CancellationError> {
         assert_eq!(token, self.token);
         self.calls.push("release");
         if token.superseded.is_some() {
             self.calls.push("superseded-step7");
         } else {
             sys::FileLock::check_deadline(self.deadline)
-                .map_err(|error| error.desc().as_bytes().to_vec())?;
+                .map_err(|error| CancellationError::Operation(error.desc().as_bytes().to_vec()))?;
         }
-        if self.release_fails {
-            Err(b"detector restore failed".to_vec())
+        if let Some(violation) = self.release_violation.take() {
+            Err(CancellationError::Violation(violation))
+        } else if self.release_fails {
+            Err(CancellationError::Operation(
+                b"detector restore failed".to_vec(),
+            ))
         } else {
             Ok(())
         }
@@ -300,6 +307,32 @@ fn an_in_process_takeover_rollback_finishes_before_reporting_and_fails_closed() 
         } else {
             assert_eq!(result.unwrap(), Captured::Continued);
         }
+    }
+}
+
+#[test]
+fn an_in_process_rollback_violation_keeps_the_deferred_workers_status() {
+    for before_request in [false, true] {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut system = CaptureSystem::new(deadline);
+        system.token = PreparationToken::adopted_fixture();
+        system.preparation = Some(Ok(system.token));
+        system.release_violation = Some(Violation::of_restore_check());
+        if before_request {
+            system.generation = Some(Err(TimeError::GenerationIdUnavailable));
+        }
+        let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
+        assert_eq!(failure.disposition, Disposition::MustEnd { status: 193 });
+        assert_eq!(failure.stage, CaptureStage::Release);
+        assert!(matches!(
+            failure.cause,
+            CaptureCause::Time(TimeError::Violation(violation))
+                if violation.status() == 193 && violation.code() == "G_CONFORMANCE_C7"
+        ));
+        assert_eq!(
+            &system.calls[system.calls.len() - 2..],
+            ["release", "superseded-step7"]
+        );
     }
 }
 

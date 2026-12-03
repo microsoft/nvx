@@ -214,7 +214,7 @@ pub(super) struct LiveRestoreOps<'a> {
 
 impl RestoreOps for LiveRestoreOps<'_> {
     fn suppression(&self) -> &system::Suppression<'_> {
-        &SUPPRESSION
+        self.runtime.suppression()
     }
 
     fn now_ns(&self) -> i64 {
@@ -268,7 +268,7 @@ impl RestoreOps for LiveRestoreOps<'_> {
 
     fn failure(&mut self, owner: SuppressionOwner, detail: &[u8]) {
         let runtime = Runtime::new(self.runtime.ops, self.runtime.report_only())
-            .with_restore_owner(&SUPPRESSION, owner);
+            .with_restore_owner(self.suppression(), owner);
         runtime.inherit_async_output(self.runtime);
         runtime.set_generation(owner.time_generation);
         runtime.repair_failure(ViolationCode::RepairSuppression, detail);

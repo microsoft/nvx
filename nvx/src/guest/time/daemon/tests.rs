@@ -546,7 +546,7 @@ fn an_unreadable_owner_during_child_collection_is_failure_not_supersession() {
 }
 
 #[test]
-fn released_restore_tail_commits_across_fresh_capture_and_rollback_without_status_wait() {
+fn released_restore_tail_commits_during_fresh_capture_without_status_wait() {
     use crate::guest::time::state::CheckStatus;
     for failed_c7 in [false, true] {
         let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
@@ -614,6 +614,97 @@ fn released_restore_tail_commits_across_fresh_capture_and_rollback_without_statu
             test.settings(),
             [Some("0".into()), Some("1".into()), Some("120".into())]
         );
+    }
+}
+
+#[test]
+fn released_restore_tail_commits_after_fresh_rollback_release() {
+    use crate::guest::time::state::CheckStatus;
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let OwnerResult::Current(old) = suppression.claim_restore(suppression.restored()).unwrap()
+    else {
+        panic!("no running restore");
+    };
+    suppression
+        .release_if_owner(old.owner, None, sys::write_number)
+        .unwrap();
+    let fresh = suppression.prepare(1);
+    assert!(fresh.superseded.is_none());
+    assert_eq!(
+        suppression.rollback(fresh, None).unwrap(),
+        OwnerResult::Current(None)
+    );
+    suppression
+        .release_if_owner(fresh.owner, None, sys::write_number)
+        .unwrap();
+    let ops = FakeOps::new([]);
+    let runtime = Runtime::new(&ops, true).with_restore_owner(&suppression, old.owner);
+    runtime.set_generation(1);
+    let mut state = TimeState::default();
+    state.generation = 1;
+    state.check_mut(Phase::Restore).unwrap().status = Some(CheckStatus::Pending);
+    let mut committed = false;
+    checks::record_check_with(
+        &runtime,
+        &Checks::empty(Phase::Restore),
+        71,
+        13,
+        0,
+        0,
+        |update| {
+            committed = true;
+            update(&mut state);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(
+        committed,
+        "fresh rollback replaced the released restore epoch"
+    );
+    assert_eq!(
+        state.check(Phase::Restore).unwrap().status,
+        Some(CheckStatus::Ok)
+    );
+    assert_eq!(
+        test.settings(),
+        [Some("0".into()), Some("1".into()), Some("120".into())]
+    );
+}
+
+#[test]
+fn captured_released_worker_cannot_report_after_persisted_generation_advances() {
+    use std::sync::atomic::Ordering;
+    for report_only in [false, true] {
+        let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+        let detectors = test.detectors();
+        let suppression = test.suppression(&detectors);
+        let old = suppression.restored();
+        suppression
+            .release_if_owner(old.owner, None, sys::write_number)
+            .unwrap();
+        suppression.prepare(1);
+        assert!(matches!(
+            suppression.lock_if_owner(old.owner, true, None).unwrap(),
+            OwnerResult::Current(_)
+        ));
+        let ops = FakeOps::new([]);
+        let runtime = Runtime::new(&ops, report_only).with_restore_owner(&suppression, old.owner);
+        runtime.set_generation(1);
+        ops.persisted_generation.store(2, Ordering::Relaxed);
+        runtime.conformance_failure(
+            ViolationCode::Conformance(CheckId::C7),
+            Phase::Restore,
+            b"captured C7 deadline expired",
+        );
+        runtime.repair_failure(ViolationCode::RepairSuppression, b"captured worker failure");
+        assert!(ops.console.lock().unwrap().is_empty());
+        assert!(ops.kernel_log.lock().unwrap().is_empty());
+        assert!(ops.output.lock().unwrap().is_empty());
+        assert_eq!(ops.power.load(Ordering::Relaxed), 0);
+        assert_eq!(runtime.take_violation(), None);
     }
 }
 
@@ -725,11 +816,14 @@ fn fenced_runtime_inherits_background_violation_newlines() {
     let suppression = test.suppression(&detectors);
     let old = suppression.restored();
     let ops = FakeOps::new([]);
-    let parent = Runtime::new(&ops, true);
+    let parent = Runtime::new(&ops, true).with_restore_owner(&suppression, old.owner);
     parent.set_async_output(true);
-    let child = Runtime::new(&ops, true).with_restore_owner(&suppression, old.owner);
-    child.inherit_async_output(&parent);
+    let child = restore_runtime(&parent, old.owner);
     child.repair_failure(ViolationCode::RepairSuppression, b"background failure");
+    assert!(ops.console.lock().unwrap().starts_with(b"\nNVX-TIME"));
+    ops.console.lock().unwrap().clear();
+    let mut live = LiveRestoreOps { runtime: &parent };
+    live.failure(old.owner, b"background daemon failure");
     assert!(ops.console.lock().unwrap().starts_with(b"\nNVX-TIME"));
 }
 
@@ -801,32 +895,6 @@ fn rollback_restarts_superseded_work_immediately_at_normal_priority() {
         |_| RestoreWork::Failed,
         |_| panic!("failed work notified")
     ));
-}
-
-/// Holds the actual temporary-policy lease and lock while a test enters takeover.
-pub(crate) fn hold_grace_resource(
-    owner: SuppressionOwner,
-    entered: std::sync::mpsc::Sender<i64>,
-    release: std::sync::mpsc::Receiver<()>,
-) {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    let directory = tempfile::tempdir().unwrap();
-    let path = |name| CString::new(directory.path().join(name).as_os_str().as_bytes()).unwrap();
-    let (setting, record, lock) = (path("normal"), path("lease"), path("lock"));
-    std::fs::write(directory.path().join("normal"), "0\n").unwrap();
-    let policy = rcu_setting::RcuSetting {
-        path: &setting,
-        record: &record,
-        lock: &lock,
-    };
-    policy.force(owner).unwrap();
-    let held = system::lock_file(&lock, None).unwrap();
-    entered.send(sys::read_number(&setting).unwrap()).unwrap();
-    release.recv().unwrap();
-    drop(held);
-    policy.restore(owner).unwrap();
-    assert_eq!(sys::read_number::<i64>(&setting), Ok(0));
 }
 
 #[test]

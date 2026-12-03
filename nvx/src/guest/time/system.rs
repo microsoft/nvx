@@ -140,6 +140,8 @@ pub(crate) const DEFAULT_STALL_TIMEOUT_S: i64 = 21;
 /// time sample, which a fake replaces in tests, so that their retry and failure paths are
 /// testable.
 pub(crate) trait PrivilegedOps: Sync {
+    /// Reads the persisted generation, rather than a worker's captured runtime generation.
+    fn persisted_generation(&self) -> Result<u64, Errno>;
     /// Reads the time-stamp counter after the instructions before it.
     fn read_tsc(&self) -> u64;
     /// Reads the realtime clock, in nanoseconds since the Unix epoch.
@@ -181,6 +183,10 @@ pub(crate) enum MsrDescriptor {
 pub(crate) struct RealOps;
 
 impl PrivilegedOps for RealOps {
+    fn persisted_generation(&self) -> Result<u64, Errno> {
+        state_load().map(|state| state.generation)
+    }
+
     fn read_tsc(&self) -> u64 {
         x86::rdtsc_lfence()
     }
@@ -338,6 +344,11 @@ impl<'a> Runtime<'a> {
         self
     }
 
+    /// Returns the parent's restore scope, or the live scope for a new daemon or rollback.
+    pub(crate) fn suppression(&self) -> &'a Suppression<'a> {
+        self.restore_owner.map_or(&SUPPRESSION, |(scope, _)| scope)
+    }
+
     /// Holds the epoch lock through a result write, or rejects a superseded worker.
     pub(crate) fn guard_restore(&self) -> Result<OwnerResult<Option<FileLock>>, Errno> {
         match self.restore_owner {
@@ -351,9 +362,19 @@ impl<'a> Runtime<'a> {
         }
     }
 
-    /// Suppresses stale diagnostics, but fails closed when the owner cannot be validated.
+    /// Suppresses stale diagnostics, including a released worker captured before the next
+    /// restore advanced persisted state. Unreadable ownership or generation fails closed.
     fn report_owner(&self) -> Option<Option<FileLock>> {
-        match self.guard_restore() {
+        let current = self.guard_restore().and_then(|current| {
+            if let OwnerResult::Current(_) = &current
+                && let Some((_, owner)) = self.restore_owner
+                && self.ops.persisted_generation()? != u64::from(owner.time_generation)
+            {
+                return Ok(OwnerResult::Superseded);
+            }
+            Ok(current)
+        });
+        match current {
             Ok(OwnerResult::Current(lock)) => Some(lock),
             Ok(OwnerResult::Superseded) => None,
             Err(error) => {
@@ -391,6 +412,24 @@ impl<'a> Runtime<'a> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+    }
+
+    /// Tests a strict failure without consuming the violation needed by the caller.
+    pub(crate) fn has_violation(&self) -> bool {
+        self.violation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Transfers a fenced worker's first strict violation to its synchronous caller.
+    pub(crate) fn inherit_violation(&self, child: &Runtime<'_>) {
+        if let Some(violation) = child.take_violation() {
+            self.violation
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert(violation);
+        }
     }
 
     /// Returns the current VM generation.

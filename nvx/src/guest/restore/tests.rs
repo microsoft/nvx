@@ -150,7 +150,10 @@ impl System for FakeSystem {
         unreachable!("the mount checks prepare no capture")
     }
 
-    fn cancel_capture(&mut self, _token: PreparationToken) -> Result<(), Vec<u8>> {
+    fn cancel_capture(
+        &mut self,
+        _token: PreparationToken,
+    ) -> Result<(), crate::guest::time::CancellationError> {
         unreachable!("the mount checks restore no stall detectors")
     }
 

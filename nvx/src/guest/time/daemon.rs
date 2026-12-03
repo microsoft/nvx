@@ -538,8 +538,8 @@ pub(crate) enum RestoreWork {
 
 /// Creates the worker's diagnostic and result fence without altering the daemon's runtime.
 fn restore_runtime<'a>(runtime: &'a Runtime<'_>, owner: SuppressionOwner) -> Runtime<'a> {
-    let fenced =
-        Runtime::new(runtime.ops, runtime.report_only()).with_restore_owner(&SUPPRESSION, owner);
+    let fenced = Runtime::new(runtime.ops, runtime.report_only())
+        .with_restore_owner(runtime.suppression(), owner);
     let fenced = if runtime.is_strict() {
         fenced.strict()
     } else {
@@ -579,8 +579,32 @@ pub(crate) fn restore_work(
     with_deadline: bool,
     timing: &RestoreTiming,
 ) -> RestoreWork {
+    restore_work_with(runtime, work.owner, |runtime| {
+        restore_work_owned(runtime, work, with_deadline, timing)
+    })
+}
+
+/// Keeps a fenced worker's strict violation for synchronous rollback instead of losing it
+/// with the worker runtime. The daemon retains its normal enforcing/report-only behavior.
+pub(super) fn restore_work_with(
+    runtime: &Runtime<'_>,
+    owner: SuppressionOwner,
+    run: impl FnOnce(&Runtime<'_>) -> RestoreWork,
+) -> RestoreWork {
+    let worker = restore_runtime(runtime, owner);
+    let result = run(&worker);
+    runtime.inherit_violation(&worker);
+    result
+}
+
+/// Runs full owner-fenced step 7 using the worker runtime constructed by `restore_work`.
+fn restore_work_owned(
+    runtime: &Runtime<'_>,
+    work: RestoreObligation,
+    with_deadline: bool,
+    timing: &RestoreTiming,
+) -> RestoreWork {
     let owner = work.owner;
-    let runtime = &restore_runtime(runtime, owner);
     match still_owned(runtime, owner, true) {
         Ok(true) => {}
         Ok(false) => return RestoreWork::Superseded,
@@ -673,7 +697,7 @@ pub(crate) fn restore_work(
             runtime.report_only(),
             released,
             checks.failures,
-            runtime.take_violation().is_some(),
+            runtime.has_violation(),
         ),
         Err(_) => RestoreWork::Failed,
     }

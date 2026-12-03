@@ -286,8 +286,9 @@ impl TimeAbi {
 
     /// Cancels only `token`'s preparation. A stale token touches nothing. An adopted token
     /// completes its superseded restore at once and notifies the daemon to restart its fast
-    /// cadence, before this call reports a usable guest.
-    pub(crate) fn cancel_capture(&self, token: PreparationToken) -> Result<(), Vec<u8>> {
+    /// cadence, before this call reports a usable guest. Strict rollback failures retain the
+    /// violation and its original terminal status.
+    pub(crate) fn cancel_capture(&self, token: PreparationToken) -> Result<(), CancellationError> {
         self.cancel_capture_until(token, None)
     }
 
@@ -297,33 +298,66 @@ impl TimeAbi {
         &self,
         token: PreparationToken,
         deadline: Option<Instant>,
-    ) -> Result<(), Vec<u8>> {
-        let failure = |error| system::describe(b"cancel capture: ", error);
-        let deadline = if token.superseded.is_some() {
-            None
-        } else {
-            deadline
-        };
-        match SUPPRESSION.rollback(token, deadline).map_err(failure)? {
-            OwnerResult::Current(Some(restore)) => {
-                if !daemon::rollback_restore(&self.runtime().strict(), restore) {
-                    return Err(b"the superseded restore did not complete".to_vec());
-                }
+    ) -> Result<(), CancellationError> {
+        cancel_capture_with(
+            &self.runtime().strict(),
+            &SUPPRESSION,
+            token,
+            deadline,
+            daemon::rollback_restore,
+        )
+    }
+}
+
+/// A cancellation failure, preserving a strict rollback violation separately from I/O detail.
+#[derive(Debug)]
+pub(crate) enum CancellationError {
+    /// Detector ownership or operational repair failed.
+    Operation(Vec<u8>),
+    /// Synchronous step 7 reported the same violation as a deferred worker would.
+    Violation(Violation),
+}
+
+/// Shares the owned cancellation transaction with isolated suppression/worker tests.
+fn cancel_capture_with(
+    runtime: &Runtime<'_>,
+    suppression: &system::Suppression<'_>,
+    token: PreparationToken,
+    deadline: Option<Instant>,
+    rollback: impl FnOnce(&Runtime<'_>, system::RestoreObligation) -> bool,
+) -> Result<(), CancellationError> {
+    let failure =
+        |error| CancellationError::Operation(system::describe(b"cancel capture: ", error));
+    let deadline = if token.superseded.is_some() {
+        None
+    } else {
+        deadline
+    };
+    match suppression.rollback(token, deadline).map_err(failure)? {
+        OwnerResult::Current(Some(restore)) => {
+            let completed = rollback(runtime, restore);
+            if let Some(violation) = runtime.take_violation() {
+                return Err(CancellationError::Violation(violation));
             }
-            OwnerResult::Superseded => {}
-            OwnerResult::Current(None) => {
-                if matches!(
-                    SUPPRESSION
-                        .release_if_owner(token.owner, deadline, sys::write_number)
-                        .map_err(failure)?,
-                    OwnerResult::Current(())
-                ) {
-                    super::test_mode::record_release(token.owner);
-                }
+            if !completed {
+                return Err(CancellationError::Operation(
+                    b"the superseded restore did not complete".to_vec(),
+                ));
             }
         }
-        Ok(())
+        OwnerResult::Superseded => {}
+        OwnerResult::Current(None) => {
+            if matches!(
+                suppression
+                    .release_if_owner(token.owner, deadline, sys::write_number)
+                    .map_err(failure)?,
+                OwnerResult::Current(())
+            ) {
+                super::test_mode::record_release(token.owner);
+            }
+        }
     }
+    Ok(())
 }
 
 impl Default for TimeAbi {

@@ -404,6 +404,11 @@ Adopted rollback runs the full time repair inline with a bounded grace-period
 helper. Like report-only repair without a daemon, it requires a single-threaded
 calling process and collects only its own child. nvx-init's coordinator is
 single-threaded; inability to complete this repair is terminal, not a reason to thaw.
+Strict violations raised inside rollback retain the deferred worker's terminal
+status, including 193 for a conformance failure. In-process cleanup returns that
+status in `MustEnd`; explicit `cancel-capture` exits with it and the shell trap
+passes it to `nvx-exit` before any thaw. Non-violation operational failures retain
+their existing fail-closed behavior.
 
 The shell helper preserves the same token across its separate time-tool processes:
 
