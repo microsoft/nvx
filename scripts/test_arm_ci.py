@@ -99,7 +99,7 @@ class ArmCiTests(unittest.TestCase):
         for job in jobs.values():
             labels = job.get("runs-on", [])
             if isinstance(labels, list):
-                self.assertFalse({"self-hosted", "ARM64"}.issubset(labels))
+                self.assertNotIn("ARM64", cast(list[object], labels))
             self.assertNotEqual(
                 job.get("uses"), "./.github/workflows/build-nvx-windows-arm64.yml"
             )
