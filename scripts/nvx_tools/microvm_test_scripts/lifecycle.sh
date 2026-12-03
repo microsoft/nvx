@@ -12,7 +12,8 @@ printf '\013' | dd of=/dev/port bs=1 seek=112 count=1 conv=notrunc 2>/dev/null
 rtc="$(dd if=/dev/port bs=1 skip=113 count=1 2>/dev/null | od -An -tu1 | tr -d '[:space:]')"
 [ "$rtc" = 2 ] || fail 40
 [ "$(date +%s)" -ge 1500000000 ] || fail 41
-local_timer="$(awk '/^LOC:/ { print $2; exit }' /proc/interrupts)"
+# Linux right-aligns the label of /proc/interrupts' local timer row.
+local_timer="$(awk '$1 == "LOC:" { print $2; exit }' /proc/interrupts)"
 [ "${local_timer:-0}" -gt 0 ] || fail 42
 uptime_before="$(awk '{ print int($1); exit }' /proc/uptime)"
 sleep 1

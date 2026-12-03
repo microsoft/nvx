@@ -6,7 +6,7 @@
 //! A reader that splits a command line by rules of its own may find parameters that the kernel
 //! never sees, or miss ones that it applies: the kernel splits at more bytes than ASCII
 //! whitespace, honors double quotes, and stops at `--`. This module reads a command line by the
-//! rules of Linux 6.18, the kernel of NVX's guests, for the readers that need the kernel's view of
+//! rules of Linux 7.3, the kernel of NVX's guests, for the readers that need the kernel's view of
 //! it:
 //!
 //! - [`parameters`] splits a command line as the kernel's `parse_args` and `next_arg` split it,
@@ -198,14 +198,15 @@ impl VirtioMmioDevice {
     /// value.
     ///
     /// The driver reads SIZE as `memparse` does, an integer with an optional suffix, `K`, `M`,
-    /// `G`, `T`, `P`, or `E` in either case, which it takes even without digits. The rest of the
+    /// `G`, `T`, `P`, or `E` in either case, which it takes only after digits. The rest of the
     /// value must then be what `sscanf` reads with `@%lli:%u%n:%d%n`, to its end: `@`; BASE, after
     /// any whitespace, with an optional minus sign that negates it at 64 bits; `:`; IRQ, a decimal
     /// integer after any whitespace, which keeps its low 32 bits and must not be 0; and, if more
     /// follows, `:` and ID, a decimal integer after any whitespace, with an optional minus sign,
     /// which keeps its low 32 bits. SIZE and BASE take C's prefixes, hexadecimal after `0x` or `0X`
-    /// and a hexadecimal digit and octal after any other leading `0`, and every integer wraps at
-    /// 64 bits.
+    /// and a hexadecimal digit and octal after any other leading `0`. An integer past 64 bits
+    /// reads as `u64::MAX`, before a minus sign negates it, and so does a SIZE that its suffix
+    /// scales past 64 bits.
     ///
     /// The kernel may still fail to add a device whose value the driver reads, if it cannot claim
     /// the device's region: one that is empty, one past the physical address space, or one that
@@ -213,14 +214,24 @@ impl VirtioMmioDevice {
     pub fn parse(value: &[u8]) -> Option<Self> {
         let (size, length) = integer(value, 0);
         let rest = &value[length..];
-        let (shift, rest) = match rest.first() {
-            Some(b'K' | b'k') => (10, &rest[1..]),
-            Some(b'M' | b'm') => (20, &rest[1..]),
-            Some(b'G' | b'g') => (30, &rest[1..]),
-            Some(b'T' | b't') => (40, &rest[1..]),
-            Some(b'P' | b'p') => (50, &rest[1..]),
-            Some(b'E' | b'e') => (60, &rest[1..]),
-            _ => (0, rest),
+        let shift = match rest.first() {
+            Some(b'K' | b'k') => 10,
+            Some(b'M' | b'm') => 20,
+            Some(b'G' | b'g') => 30,
+            Some(b'T' | b't') => 40,
+            Some(b'P' | b'p') => 50,
+            Some(b'E' | b'e') => 60,
+            _ => 0,
+        };
+        let (size, rest) = if shift > 0 && length > 0 {
+            let size = if size > u64::MAX >> shift {
+                u64::MAX
+            } else {
+                size << shift
+            };
+            (size, &rest[1..])
+        } else {
+            (size, rest)
         };
         let (base, rest) = scan_integer(rest.strip_prefix(b"@")?, 0, true)?;
         let (irq, rest) = scan_integer(rest.strip_prefix(b":")?, 10, false)?;
@@ -236,7 +247,7 @@ impl VirtioMmioDevice {
         // bits of the integers that `sscanf` reads.
         let irq = irq as u32;
         (irq != 0).then_some(Self {
-            size: size << shift,
+            size,
             base,
             irq,
             id: id.map(|id| id as i32),
@@ -431,8 +442,9 @@ fn scan_integer(text: &[u8], base: u32, signed: bool) -> Option<(u64, &[u8])> {
 
 /// Reads the integer that starts `text` as the kernel's `simple_strtoull` reads it in `base`, 10,
 /// or 0, which picks the base from C's prefixes: hexadecimal after `0x` or `0X` and a hexadecimal
-/// digit, octal after any other leading `0`, and decimal otherwise. The integer wraps at 64 bits.
-/// Returns the integer and the length of its text, which is 0 if `text` starts with no digit.
+/// digit, octal after any other leading `0`, and decimal otherwise. An integer past 64 bits reads
+/// as `u64::MAX`, at which `_parse_integer_limit` saturates it. Returns the integer and the length
+/// of its text, which is 0 if `text` starts with no digit.
 fn integer(text: &[u8], base: u32) -> (u64, usize) {
     let (radix, start) = if base != 0 {
         (base, 0)
@@ -450,8 +462,9 @@ fn integer(text: &[u8], base: u32) -> (u64, usize) {
         .and_then(|&byte| char::from(byte).to_digit(radix))
     {
         integer = integer
-            .wrapping_mul(u64::from(radix))
-            .wrapping_add(u64::from(digit));
+            .checked_mul(u64::from(radix))
+            .and_then(|integer| integer.checked_add(u64::from(digit)))
+            .unwrap_or(u64::MAX);
         end += 1;
     }
     (integer, end)

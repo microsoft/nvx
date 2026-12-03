@@ -6,7 +6,7 @@ the distribution tooling.
 
 | Component | Location | License and source |
 | --- | --- | --- |
-| Linux 6.18.38 | Generated under `.cache/linux` | GPL-2.0-only; the upstream archive and patch series are pinned in `SOURCE-MANIFEST.json` and `kernel/patches`. Each build exports its exact config, and `collect-sources` emits the complete patched tree. |
+| Linux 7.3.7 | Generated under `.cache/linux` | GPL-2.0-only; the upstream archive and patch series are pinned in `SOURCE-MANIFEST.json` and `kernel/patches`. Each build exports its exact config, and `collect-sources` emits the complete patched tree. |
 | OpenVMM | `openvmm` | MIT; see `openvmm/LICENSE`. Source is a private Git submodule and is available only to authorized users. |
 | NVX guest/build sources | `guest`, `nvx`, `ubuntu`, `kernel`, `scripts/nvx_tools` | MIT; see `LICENSE`. |
 | Rust core and standard libraries | linked into all ten Rust guest binaries listed in the musl row, and into `bin/nvx`, or `bin/nvx.exe`, of every release package | MIT OR Apache-2.0; the exact release is pinned by `rust-toolchain.toml`. Source and license files are under [`rust-lang/rust/library`](https://github.com/rust-lang/rust/tree/master/library), with `LICENSE-MIT` and `LICENSE-APACHE` at the repository root. |

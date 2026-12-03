@@ -54,7 +54,7 @@ kill "$busy"
 timer=$(cat "$year/timer" 2>/dev/null || echo none)
 uptime=$(cut -d' ' -f1 /proc/uptime)
 dmesg | tail -n "+$(($(cat "$year/dmesg") + 1))" | grep -v 'NVX-' |
-    grep -E 'WARNING|BUG|Oops|Call Trace|hrtimer: interrupt took|lockup|blocked for more than|stall' \
+    grep -E 'WARNING|BUG|Oops|Call Trace|hrtimer: interrupt took|lockup|blocked( in I/O wait)? for more than|stall' \
         >"$year/warnings" || true
 while IFS= read -r warning; do
     echo "NVX-RESTORE-YEAR-KERNEL: $warning"

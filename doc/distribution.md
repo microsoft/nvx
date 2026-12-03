@@ -60,7 +60,7 @@ The release contains:
 
 ```text
 source/nvx-project-source-0.1.0.tar.gz
-source/nvx-linux-source-6.18.38.tar.gz
+source/nvx-linux-source-7.3.7.tar.gz
 source/nvx-alpine-source-0.1.0.tar.gz
 source/nvx-ubuntu-source-0.1.0.tar.gz
 ```

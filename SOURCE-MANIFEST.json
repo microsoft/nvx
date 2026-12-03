@@ -16,11 +16,11 @@
     "target": "x86_64-unknown-linux-musl"
   },
   "linux": {
-    "version": "6.18.38",
-    "upstream_url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.38.tar.xz",
-    "upstream_archive_sha256": "ac26e508abd56e9f8b89872b6e10c49fc823bcc70d8068a5d8504c1a7c4ff045",
-    "source_cache": ".cache/linux/linux-6.18.38",
-    "source_archive": "build/sources/linux/nvx-linux-source-6.18.38.tar.gz",
+    "version": "7.3.7",
+    "upstream_url": "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.7.tar.xz",
+    "upstream_archive_sha256": "c4cbb90c12f90d59e49320b9ab0b5e7b7de0c15dd56ede5bc0c81ba16b30e59d",
+    "source_cache": ".cache/linux/linux-7.3.7",
+    "source_archive": "build/sources/linux/nvx-linux-source-7.3.7.tar.gz",
     "generated_final_config": "build/vmlinux.config",
     "input_config": "kernel/config-microvm",
     "patches": [

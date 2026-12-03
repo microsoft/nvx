@@ -240,6 +240,26 @@ def _and(left: Expr | None, right: Expr | None) -> Expr | None:
     return And(left, right)
 
 
+def _compare_with_n(expression: Expr, *, equal: bool) -> Expr:
+    """`expression = n`, or `expression != n` without `equal`, as the kernel's
+    expr_trans_compare() rewrites the comparison: through `&&`, `||`, and `!`
+    down to comparisons of symbols with n."""
+    match expression:
+        case And(left, right) | Or(left, right):
+            left = _compare_with_n(left, equal=True)
+            right = _compare_with_n(right, equal=True)
+            joined = (
+                Or(left, right) if isinstance(expression, And) else And(left, right)
+            )
+            return joined if equal else Not(joined)
+        case Not(operand):
+            return _compare_with_n(operand, equal=not equal)
+        case Compare():
+            return Not(expression) if equal else expression
+        case _:
+            return Compare("=" if equal else "!=", expression, Ref("n"))
+
+
 @dataclass(slots=True)
 class Definition:
     """One `config` or `menuconfig` entry of a symbol, with the conditions
@@ -606,7 +626,14 @@ class _Reader:
         if keyword == "depends":
             if not rest.startswith("on"):
                 raise ValueError("depends without on")
-            self._depends(entry, parse_expression(rest[2:]))
+            value, condition = _split_condition(rest[2:])
+            dependency = parse_expression(value)
+            if condition is not None:
+                # `depends on X if Y` constrains the entry by X only where Y
+                # is set, which the kernel's menu_add_dep() reads as
+                # X || (Y = n).
+                dependency = Or(dependency, _compare_with_n(condition, equal=True))
+            self._depends(entry, dependency)
         elif keyword == "visible":
             if not rest.startswith("if") or entry.block is None:
                 raise ValueError("visible without if, or outside a menu")

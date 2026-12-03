@@ -1,5 +1,5 @@
 //! Tests of the kernel command line as Linux and the guest's init read it, and of the DNS server
-//! that OpenVMM names in it. The expectations follow Linux 6.18: `lib/cmdline.c`,
+//! that OpenVMM names in it. The expectations follow Linux 7.3: `lib/cmdline.c`,
 //! `kernel/params.c`, `lib/vsprintf.c`, `lib/kstrtox.c`, and `drivers/virtio/virtio_mmio.c`; for
 //! the init's tokens, the field splitting of the shell with which NVX's init, `guest/common/init`,
 //! reads the command line, `for token in $cmdline` with the default `IFS`; and, for the DNS
@@ -303,21 +303,34 @@ fn device_values_read_as_the_driver_reads_them() {
         ("010@0xd0006000:11", device(8, SCRATCH, 11, None)),
         ("0x1000@ \t0xd0006000:11", device(0x1000, SCRATCH, 11, None)),
         ("0x1000@0xd0003000:4", device(0x1000, 0xd000_3000, 4, None)),
-        // `memparse` takes a suffix even without digits, and reads no size at all as 0. The
-        // kernel then fails to claim the empty region, which the driver's reading leaves to it.
-        ("K@0xd0006000:11", device(0, SCRATCH, 11, None)),
+        // `memparse` takes a suffix only after digits, and reads no size at all as 0. The kernel
+        // then fails to claim the empty region, which the driver's reading leaves to it.
+        ("K@0xd0006000:11", None),
         ("@0xd0006000:11", device(0, SCRATCH, 11, None)),
-        // A size wraps at 64 bits, and so does a base, which a minus sign negates.
-        ("16E@0xd0006000:11", device(0, SCRATCH, 11, None)),
+        // An integer past 64 bits reads as `u64::MAX`, and so does a size that its suffix scales
+        // past them; a minus sign then negates a base at 64 bits.
+        ("15E@0xd0006000:11", device(15 << 60, SCRATCH, 11, None)),
+        ("16E@0xd0006000:11", device(u64::MAX, SCRATCH, 11, None)),
+        (
+            "0x10000000000000000@0xd0006000:11",
+            device(u64::MAX, SCRATCH, 11, None),
+        ),
         (
             "0x1000@-0xffffffff2fffa000:11",
             device(0x1000, SCRATCH, 11, None),
         ),
         (
             "0x1000@0x100000000d0006000:11",
-            device(0x1000, SCRATCH, 11, None),
+            device(0x1000, u64::MAX, 11, None),
         ),
-        ("0x1000@0x10000000000000000:11", device(0x1000, 0, 11, None)),
+        (
+            "0x1000@0x10000000000000000:11",
+            device(0x1000, u64::MAX, 11, None),
+        ),
+        (
+            "0x1000@-0x10000000000000000:11",
+            device(0x1000, 1, 11, None),
+        ),
         ("0x1000@-1:11", device(0x1000, u64::MAX, 11, None)),
         // IRQ and ID are decimal, after any whitespace, and keep their low 32 bits.
         ("0x1000@0xd0006000: 11", device(0x1000, SCRATCH, 11, None)),
@@ -325,6 +338,10 @@ fn device_values_read_as_the_driver_reads_them() {
         (
             "0x1000@0xd0006000:4294967307",
             device(0x1000, SCRATCH, 11, None),
+        ),
+        (
+            "0x1000@0xd0006000:18446744073709551627",
+            device(0x1000, SCRATCH, u32::MAX, None),
         ),
         (
             "0x1000@0xd0006000:11:-2",
@@ -345,6 +362,10 @@ fn device_values_read_as_the_driver_reads_them() {
         (
             "0x1000@0xd0006000:11:2147483648",
             device(0x1000, SCRATCH, 11, Some(i32::MIN)),
+        ),
+        (
+            "0x1000@0xd0006000:11:18446744073709551623",
+            device(0x1000, SCRATCH, 11, Some(-1)),
         ),
         // The driver refuses an IRQ of 0, a value without an IRQ, and text after the last integer.
         ("0x1000@0xd0006000:0", None),

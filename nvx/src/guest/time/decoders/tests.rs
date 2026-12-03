@@ -601,15 +601,14 @@ fn watcher_ignores_its_own_event() {
 }
 
 #[test]
-fn watcher_rules_match_linux_6_18_messages() {
+fn watcher_rules_match_linux_7_3_messages() {
     let messages = [
         (
             "tsc: Marking TSC unstable due to clocksource watchdog",
             Some(ViolationCode::TscUnstable),
         ),
         (
-            "clocksource: timekeeping watchdog on CPU0: Marking clocksource \
-                 'tsc-early' as unstable because the skew is too large:",
+            "clocksource: Marking clocksource tsc-early unstable due to frequency skew",
             Some(ViolationCode::ClocksourceUnstable),
         ),
         (
@@ -617,11 +616,7 @@ fn watcher_rules_match_linux_6_18_messages() {
             Some(ViolationCode::ClocksourceSwitch),
         ),
         (
-            "clocksource:         CPUs 1 ahead of CPU 0 for clocksource tsc.",
-            Some(ViolationCode::ClocksourceSkew),
-        ),
-        (
-            "clocksource:         CPUs 2-3 behind CPU 0 for clocksource tsc.",
+            "clocksource: Marking clocksource tsc unstable due to inter CPU skew",
             Some(ViolationCode::ClocksourceSkew),
         ),
         (
@@ -674,6 +669,14 @@ fn watcher_rules_match_linux_6_18_messages() {
             Some(ViolationCode::HungTask),
         ),
         (
+            "INFO: task sh:123 blocked in I/O wait for more than 120 seconds.",
+            Some(ViolationCode::HungTask),
+        ),
+        (
+            "INFO: task sh:123 is blocked on a mutex likely owned by task sh:124.",
+            None,
+        ),
+        (
             "unchecked MSR access error: RDMSR from 0x1ad at rIP: \
                  0xffffffff816f11ee (__rdmsr_on_cpu+0x1e/0x30)",
             Some(ViolationCode::UncheckedMsr),
@@ -684,6 +687,10 @@ fn watcher_rules_match_linux_6_18_messages() {
         ),
         (
             "clocksource: tsc: mask: 0xffffffffffffffff max_cycles: 0x1fa3",
+            None,
+        ),
+        (
+            "clocksource: Watchdog hpet read timed out. Readout sequence took: 125000ns",
             None,
         ),
         ("Hyper-V: LAPIC Timer Frequency: 0x1e8480", None),
@@ -883,7 +890,7 @@ fn timer_list_requires_one_shot_lapic_ticks() {
 }
 
 #[test]
-fn timer_list_covers_two_cpu_linux_6_18_variants() {
+fn timer_list_covers_two_cpu_linux_7_3_variants() {
     fn cpu(cpu: usize, device: &str, state: i32, handler: &str, mode: i32) -> String {
         format!(
             "Tick Device: mode:     {mode}\n\

@@ -127,16 +127,19 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
     ),
     KernelFeature(
         name="scheduling",
-        summary="Voluntary preemption, cache-aware scheduling domains, and static branches",
+        summary="Lazy preemption, cache-aware scheduling domains, and static branches",
         rationale=(
-            "The kernel builds full preemption and runs voluntary preemption "
+            "The kernel builds full preemption and runs lazy preemption "
             "(PREEMPT_DYNAMIC), with preemptible RCU, whose grace periods the "
-            "time ABI's stall suppression follows. The multi-core and cluster "
-            "scheduling domains give the virtual processors that share a "
-            "cache a domain, without which a wakeup would not look for an "
-            "idle processor among them. Static branches and the scheduler's "
-            "omitted frame pointers keep the hot paths as fast as upstream's "
-            "defaults make them."
+            "time ABI's stall suppression follows. Lazy preemption, upstream's "
+            "default on x86, which no longer offers voluntary preemption, "
+            "defers preempting a normal task to its next return to user mode "
+            "or the next tick, and preempts an idle processor at once. The "
+            "multi-core and cluster scheduling domains give the virtual "
+            "processors that share a cache a domain, without which a wakeup "
+            "would not look for an idle processor among them. Static branches "
+            "and the scheduler's omitted frame pointers keep the hot paths as "
+            "fast as upstream's defaults make them."
         ),
         consumers=("every microVM", "the time ABI's stall suppression"),
         validation=(
@@ -145,7 +148,7 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
             "the benchmarks",
         ),
         settings=(
-            "CONFIG_PREEMPT_VOLUNTARY=y",
+            "CONFIG_PREEMPT_LAZY=y",
             "CONFIG_PREEMPT_DYNAMIC=y",
             "CONFIG_SCHED_MC=y",
             "CONFIG_SCHED_CLUSTER=y",
@@ -331,7 +334,7 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
             "CONFIG_INITRAMFS_PRESERVE_MTIME=y",
             "CONFIG_DEVTMPFS=y",
             "CONFIG_PROC_FS=y",
-            "CONFIG_PROC_SYSCTL=y",
+            "CONFIG_SYSCTL=y",
             "CONFIG_SYSFS=y",
             "CONFIG_TMPFS=y",
             "CONFIG_BINFMT_ELF=y",
@@ -360,8 +363,7 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
         summary="Compaction, page-table reclaim, and slab defaults",
         rationale=(
             "Long-running sandboxes keep memory compact and reclaim empty "
-            "page tables, and slabs merge and keep per-CPU partial lists, "
-            "as upstream defaults them."
+            "page tables, and slabs merge, as upstream defaults them."
         ),
         consumers=("every microVM",),
         validation=("the benchmarks' memory measurements",),
@@ -369,7 +371,6 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
             "CONFIG_COMPACTION=y",
             "CONFIG_PT_RECLAIM=y",
             "CONFIG_SLAB_MERGE_DEFAULT=y",
-            "CONFIG_SLUB_CPU_PARTIAL=y",
         ),
     ),
     KernelFeature(

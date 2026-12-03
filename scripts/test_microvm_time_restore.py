@@ -683,6 +683,30 @@ class TimeRestoreTests(unittest.TestCase):
                 if not warnings:
                     self._check_year(printed, host_utc_ns)
 
+    def test_simulated_year_report_counts_linux_7_3_hung_task_reports(self):
+        # Linux 7.3 reports a task that hung in I/O wait as blocked in I/O wait
+        # for more than the timeout (kernel/hung_task.c).
+        shell = _posix_shell()
+        if shell is None:
+            self.skipTest("POSIX shell is unavailable")
+        report, _ = self._year_report()
+        for warning in (
+            "INFO: task sh:42 blocked for more than 120 seconds.",
+            "INFO: task sh:42 blocked in I/O wait for more than 120 seconds.",
+        ):
+            with (
+                self.subTest(warning=warning),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                output = self._run_year_report_script(
+                    shell, Path(temporary), report, warning + "\n"
+                )
+                self.assertIn(
+                    f"NVX-RESTORE-YEAR-KERNEL: [ 9.0] {warning}", output.splitlines()
+                )
+                printed = microvm_tests.simulated_year_report(output.encode())
+                self.assertEqual(printed["kernel_warnings"], "1")
+
     def _run_year_report_script(
         self, shell: str, root: Path, report: dict[str, str], warning: str
     ) -> str:

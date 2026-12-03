@@ -6,6 +6,11 @@ microVM's byte channel, for the machine profile's earlycon=xe9. Each character
 is a single outb, which the VMM turns into one host write, where the 8250 early
 console would also poll the line-status register before every byte.
 
+Linux 7.3 has no console for this port. Its earlyprintk=serial,0xe9 would
+program an 8250 UART there, writing the divisor latch through port 0xE9 itself
+and the UART's other registers on ports 0xEA to 0xED, and Xen's boot console,
+which also writes port 0xE9, works only in a Xen guest.
+
 Register it from the earlycon= early parameter as an x86 boot console, as
 earlyprintk= registers its consoles. The earlycon framework would need the
 serial core and SERIAL_EARLYCON, which only serial drivers select; without

@@ -190,6 +190,55 @@ class KconfigReaderTests(unittest.TestCase):
             with self.assertRaisesRegex(common.ScriptError, "unclosed if"):
                 kconfig.read_kconfig(root)
 
+    def test_a_conditional_dependency_constrains_only_where_its_condition_holds(self):
+        # `depends on X if Y` constrains the entry by X only if Y is set
+        # (Documentation/kbuild/kconfig-language.rst): X || (Y = n), which a Y
+        # of m does not meet, where X || !Y would.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "Kconfig").write_text(
+                textwrap.dedent(
+                    """\
+                    config FOO
+                    \tbool "Foo"
+
+                    config BAR
+                    \ttristate "Bar"
+
+                    config BASIC
+                    \tbool "Basic"
+                    \tdepends on FOO if BAR
+
+                    config COMPLEX
+                    \tbool "Complex"
+                    \tdepends on (FOO && BAR) if (FOO || BAR)
+
+                    config NEGATED
+                    \tbool "Negated"
+                    \tdepends on FOO if !BAR
+                    """
+                ),
+                encoding="utf-8",
+            )
+            tree = kconfig.read_kconfig(root)
+        for name, values, expected in (
+            ("BASIC", {}, kconfig.YES),
+            ("BASIC", {"BAR": "y"}, kconfig.NO),
+            ("BASIC", {"BAR": "m"}, kconfig.NO),
+            ("BASIC", {"BAR": "y", "FOO": "y"}, kconfig.YES),
+            ("COMPLEX", {}, kconfig.YES),
+            ("COMPLEX", {"FOO": "y"}, kconfig.NO),
+            ("COMPLEX", {"FOO": "y", "BAR": "y"}, kconfig.YES),
+            ("NEGATED", {}, kconfig.NO),
+            ("NEGATED", {"FOO": "y"}, kconfig.YES),
+            ("NEGATED", {"BAR": "m"}, kconfig.YES),
+        ):
+            with self.subTest(name=name, values=values):
+                dependency = tree.symbols[name].definitions[0].dependency
+                self.assertEqual(
+                    kconfig.ConfigValues(tree, values).evaluate(dependency), expected
+                )
+
     def test_reads_the_pinned_kernel_where_it_is_prepared(self):
         source = (
             common.cache_root()
