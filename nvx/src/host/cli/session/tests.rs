@@ -12,7 +12,7 @@ use crate::host::transport::HostConnection;
 use crate::protocol::exec::{
     EXEC_CWD_PRESENT, EXEC_ENVIRONMENT_PRESENT, EXEC_EXTENDED, EXEC_INHERIT_DEFAULT_ENV,
 };
-use crate::protocol::v2::{Frame, STDIN_WINDOW, VERSION};
+use crate::protocol::v2::{Frame, Outcome, STDIN_WINDOW, VERSION};
 use crate::protocol::{
     OUTER_DATA, OUTER_HEADER_LEN, OUTER_HOST_ATTACH, OUTER_READY, OUTER_RESET, decode_outer_header,
     encode_outer,
@@ -38,7 +38,7 @@ const READY: Frame<'static> = Frame::Ready {
 impl Session {
     fn from_connection(connection: HostConnection) -> Self {
         Self {
-            inner: Some(connection.into()),
+            inner: Some(Agent::from_session(connection.into())),
             probe: Arc::new(Probe::default()),
         }
     }
@@ -615,6 +615,51 @@ fn a_failed_read_of_the_standard_input_cancels_the_workload() {
         |_, _| Ok(()),
     );
     assert_eq!(message(result), "cannot read standard input: read failed");
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_response_timeout_cancels_the_workload() {
+    let (mut session, worker) = session_with(|guest| {
+        let (_, request_id, _) = guest.request();
+        // No frame follows. The host gives up, which would leave the workload running in the guest
+        // for as long as the session lasts.
+        assert_eq!(guest.request(), (CANCEL, request_id, Vec::new()));
+    });
+    let (_input, receiver) = mpsc::channel();
+    let result = session.exec_with(
+        &request(&["/bin/sleep", "60"]),
+        0.3,
+        || receiver,
+        || false,
+        |_, _| Ok(()),
+    );
+    assert_eq!(message(result), "managed control response timed out");
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_response_timeout_stays_a_response_timeout_when_the_cancellation_cannot_be_sent() {
+    let (host, guest) = stream_pair(1);
+    let (release, released) = mpsc::channel::<()>();
+    let worker = thread::spawn(move || {
+        let mut guest = Guest::new(guest);
+        guest.accept();
+        // The guest reads nothing more, so the request fills the stream and the cancellation that
+        // follows the host's timeout finds it full.
+        let _ = released.recv_timeout(Duration::from_secs(10));
+    });
+    let mut session = Session::attach(Box::new(host), &CAPABILITY, 5.0, None).unwrap();
+    let (_input, receiver) = mpsc::channel();
+    let result = session.exec_with(
+        &request(&["/bin/sleep", "60"]),
+        0.3,
+        || receiver,
+        || false,
+        |_, _| Ok(()),
+    );
+    assert_eq!(message(result), "managed control response timed out");
+    release.send(()).unwrap();
     worker.join().unwrap();
 }
 
@@ -1414,6 +1459,22 @@ fn protocol_violations_keep_the_messages_of_python() {
         "managed guest did not acknowledge readiness"
     );
     worker.join().unwrap();
+}
+
+#[test]
+fn a_rejected_capability_keeps_the_message_of_python() {
+    let session = Session {
+        inner: None,
+        probe: Arc::new(Probe::default()),
+    };
+    let exit = session.failure(&AgentError::from(
+        crate::host::session::SessionError::AuthenticationFailed,
+    ));
+    assert_eq!(exit.code(), Some(ErrorCode::Protocol));
+    assert_eq!(
+        exit.message(),
+        Some("control capability authentication failed")
+    );
 }
 
 /// The endpoints of POSIX hosts: Unix-domain sockets that this process serves.
