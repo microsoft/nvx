@@ -53,6 +53,21 @@ fn oversized_workload_hooks_name_the_effective_encoding_limit() {
     assert!(error.message().contains("before hex encoding"));
 }
 
+#[test]
+fn live_capture_with_platform_tier_names_the_missing_workload_family() {
+    for ram in [true, false] {
+        let (mut context, _) = crate::host::snapshot::tests::workload_context(ram);
+        context.capture.check().unwrap();
+        let crate::host::config::DiskCapture::Live { tier, .. } = &mut context.capture.disks else {
+            unreachable!()
+        };
+        *tier = SnapshotTier::Platform;
+        let error = context.capture.check().unwrap_err();
+        assert_eq!(error.code(), crate::ErrorCode::Unsupported);
+        assert_eq!(error.message(), "a live capture requires a workload family");
+    }
+}
+
 #[cfg(any(target_os = "linux", windows))]
 #[test]
 fn lower_record_checks_metadata_without_replacing_its_authority() {

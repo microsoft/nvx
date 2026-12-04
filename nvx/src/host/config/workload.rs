@@ -445,10 +445,14 @@ impl WorkloadProjection {
     /// Checks the fixed family's scratch ownership, without preparing a restore.
     pub(in crate::host) fn check_tier(&self, tier: SnapshotTier) -> Result<()> {
         self.check()?;
-        if tier.workload_policy().is_none()
-            || matches!(self.root.upper, WorkloadUpper::Scratch { restore_mode, .. }
-                if (tier == SnapshotTier::InstanceCheckpoint)
-                    != (restore_mode == ScratchRestoreMode::DirectClaimed))
+        if tier.workload_policy().is_none() {
+            return Err(Error::unsupported(
+                "a live capture requires a workload family",
+            ));
+        }
+        if matches!(self.root.upper, WorkloadUpper::Scratch { restore_mode, .. }
+            if (tier == SnapshotTier::InstanceCheckpoint)
+                != (restore_mode == ScratchRestoreMode::DirectClaimed))
         {
             return Err(Error::unsupported(
                 "workload-start requires private scratch; instance-checkpoint requires \
