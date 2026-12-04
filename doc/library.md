@@ -56,11 +56,14 @@ A launch takes two values:
 4. The program speaks its own protocol with its guest, over the `Connection`
    that `Launched::connect` opens: it connects to the VM's control endpoint
    once it has checked that the VM's own process serves it, and authenticates
-   with the capability.
+   with the capability. With feature `agent`, a program whose guest is
+   nvx-init, the guest agent of a layered root, hands the connection to an
+   `agent::Agent` instead.
 5. `vm::stop` asks the guest to end the VM, through a callback that sends the
-   request in the program's protocol, terminates the process once a grace
-   deadline passed, and returns once the process exited, with the result of
-   reading OpenVMM's outcome report, which never hides the exit.
+   request in the program's protocol, or calls `Agent::stop`, terminates the
+   process once a grace deadline passed, and returns once the process exited,
+   with the result of reading OpenVMM's outcome report, which never hides the
+   exit.
 
 The example of the crate's documentation, in
 [`lib.rs`](../nvx/src/lib.rs), which rustdoc compiles, boots and stops a VM
@@ -68,6 +71,17 @@ this way, and so do `cold_boot` and `stop` in the compile-only
 [`host-workflows`](../nvx/examples/host-workflows.rs) example.
 [`external-launch`](../nvx/examples/external-launch.rs) runs a cold boot end
 to end, through a launcher of its own.
+
+A program that boots a layered root over nvx-init, as `nvx sandbox` does,
+needs no protocol of its own. `agent::compatibility` names the contracts that
+it drives the bundled guests through in its runtime's identity,
+`agent::boot_command_line` renders the boot tokens that hand nvx-init the
+boot, and an `Agent` pings the guest agent, maps host paths, runs workloads and
+streams their output, and stops the VM, from the callback of `vm::stop`.
+[`agent-workload`](../nvx/examples/agent-workload.rs) boots the Ubuntu layer of
+a release over a scratch upper this way, runs `/bin/sh -c 'echo out; echo err
+>&2; exit 3'`, receives its two streams and its exit status, and stops the VM
+through its guest.
 
 ## Restore from a snapshot
 

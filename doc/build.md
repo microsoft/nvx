@@ -598,9 +598,10 @@ The package's binaries build with these features, profiles, and targets:
 | `nvx-fake-openvmm` | `testing` | The tests' | `cargo test` with `testing`, for the crate's tests, which run it as OpenVMM | No package |
 | `nvx-console-pending`, `nvx-device-io`, `nvx-exit`, `nvx-ingress`, `nvx-init`, `nvx-managed-agent`, `nvx-mmio-write`, `nvx-reseed`, `nvx-time`, `nvx-time-probe` | `guest` | `guest`, static `x86_64-unknown-linux-musl` | [`build-guest-binaries`](usage.md#build-guest-binaries), for every guest image | `/sbin` of every initramfs; other guests [install them from the crate](distribution.md#the-guest-tools) |
 
-Its examples, `external-launch` and `host-workflows` with `host`, and
-`guest-workflows` with `guest`, build with the crate's checks of all targets;
-the [README](../nvx/README.md#testing) says what each shows.
+Its examples, `external-launch` and `host-workflows` with `host`,
+`agent-workload` with `agent`, and `guest-workflows` with `guest`, build with
+the crate's checks of all targets; the [README](../nvx/README.md#testing) says
+what each shows.
 
 The builds put their output here:
 
