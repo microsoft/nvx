@@ -10,7 +10,9 @@ use super::cpu_mask::CpuMask;
 use super::decoders::CpuInfo;
 use super::events::{CheckId, ViolationCode};
 use super::state::{CheckState, CheckStatus, StateReport};
-use super::system::{PrivilegedOps, Runtime, report_load, report_or_pending, report_try_apply_until};
+use super::system::{
+    PrivilegedOps, Runtime, report_load, report_or_pending, report_try_apply_until,
+};
 #[cfg(target_arch = "aarch64")]
 use crate::guest::counter::{ClockState, DeclaredGuestIsa, PublishedRateContext};
 #[cfg(target_arch = "x86_64")]

@@ -185,9 +185,8 @@ pub(crate) fn run_boot_checks(
     let source = read_kernel_file(runtime.ops, CheckId::C6, kernel::CURRENT_CLOCKSOURCE)
         .and_then(|source| clocksource_verdict(&source));
     checks.record(runtime, source);
-    let command =
-        read_kernel_file(runtime.ops, CheckId::C9, kernel::COMMAND_LINE)
-            .and_then(|text| cmdline_verdict(&text));
+    let command = read_kernel_file(runtime.ops, CheckId::C9, kernel::COMMAND_LINE)
+        .and_then(|text| cmdline_verdict(&text));
     checks.record(runtime, command);
     match read_boot_log(log) {
         Err(failure) => {
@@ -230,7 +229,10 @@ pub(crate) fn run_boot_checks(
         inventory_verdict(checks.possible, checks.online, &binding),
     ) {
         checks.record(runtime, check_counters(runtime, &binding, checks.online));
-        checks.record(runtime, check_timer_list(runtime, checks.online, TIMER_LIST_WAIT));
+        checks.record(
+            runtime,
+            check_timer_list(runtime, checks.online, TIMER_LIST_WAIT),
+        );
     }
 }
 
