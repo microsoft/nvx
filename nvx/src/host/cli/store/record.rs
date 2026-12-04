@@ -83,7 +83,7 @@ impl LaunchJournal {
         })
     }
 
-    pub(super) fn process(&self) -> Option<&ProcessRef> {
+    pub(in crate::host::cli) fn process(&self) -> Option<&ProcessRef> {
         self.process.as_ref()
     }
 }

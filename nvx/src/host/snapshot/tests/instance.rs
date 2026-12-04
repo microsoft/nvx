@@ -5,6 +5,14 @@ use crate::host::snapshot::StoredSnapshot;
 use crate::host::vm;
 
 impl SnapshotFixture {
+    pub(in crate::host) fn instance_metadata(&mut self, context: &CaptureContext) -> SnapshotKey {
+        let manifest = SnapshotManifest::parse(&self.spec.encode()).unwrap();
+        self.key = SnapshotKey::from_capture(context, &manifest).unwrap();
+        crate::host::platform::write_private(&self.dir.join(KEY_FILE), &self.key.to_bytes())
+            .unwrap();
+        self.key.clone()
+    }
+
     pub(in crate::host) fn instance(ram: bool) -> (Self, CaptureContext) {
         let (mut fixture, mut context) = Self::workload(ram);
         fixture.spec.tier = "instance-checkpoint".into();

@@ -17,6 +17,8 @@
 //! without a NIC takes none.
 
 pub(super) mod capture;
+#[cfg(target_os = "linux")]
+pub(in crate::host::cli) mod transfer;
 
 use std::fs;
 use std::io;
@@ -394,6 +396,8 @@ pub(super) struct Store {
     entries: StateDir,
     locks: StateDir,
     staging: StateDir,
+    /// Lifecycle-bound reservations, separate from the immutable artifact inventory.
+    transfers: StateDir,
 }
 
 impl Store {
@@ -413,6 +417,7 @@ impl Store {
             entries: StateDir::create(&root.dir().join("snapshots"))?,
             locks: StateDir::create(&root.dir().join("locks"))?,
             staging: StateDir::create(&root.dir().join("staging"))?,
+            transfers: StateDir::create(&root.dir().join("transfers"))?,
             root,
         })
     }
@@ -425,6 +430,7 @@ impl Store {
             entries: StateDir::open(&root.dir().join("snapshots"))?,
             locks: StateDir::open(&root.dir().join("locks"))?,
             staging: StateDir::open(&root.dir().join("staging"))?,
+            transfers: StateDir::open(&root.dir().join("transfers"))?,
             root,
         })
     }
@@ -441,7 +447,13 @@ impl Store {
     }
 
     fn check(&self) -> Result {
-        for directory in [&self.root, &self.entries, &self.locks, &self.staging] {
+        for directory in [
+            &self.root,
+            &self.entries,
+            &self.locks,
+            &self.staging,
+            &self.transfers,
+        ] {
             StateDir::open(directory.dir())?;
         }
         Ok(())
@@ -543,6 +555,8 @@ impl LockedSnapshot<'_> {
     }
 
     pub(super) fn require_absent(&self) -> Result {
+        #[cfg(target_os = "linux")]
+        self.require_unreserved()?;
         match fs::symlink_metadata(&self.dir) {
             Ok(_) => Err(Exit::error(
                 ErrorCode::Io,
@@ -561,6 +575,8 @@ impl LockedSnapshot<'_> {
     /// from publishing the snapshot meanwhile.
     pub(super) fn open(&self) -> Result<Snapshot> {
         self.store.check()?;
+        #[cfg(target_os = "linux")]
+        self.require_unreserved()?;
         if let Err(error) = fs::symlink_metadata(&self.dir)
             && error.kind() == io::ErrorKind::NotFound
         {

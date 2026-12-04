@@ -60,6 +60,24 @@ impl LockedState {
 }
 
 impl StateDir {
+    /// Takes a nonblocking inspection lock without recovering or signalling an unrelated launch.
+    #[cfg(target_os = "linux")]
+    pub(in crate::host::cli) fn inspect_lock(&self) -> Result<LockedState> {
+        let path = self.path(StateFile::Lock);
+        let file = open_lock(&path)?;
+        file.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => transition_in_progress(),
+            TryLockError::Error(error) => lock_failed(&path)(error),
+        })?;
+        if !names_locked_file(&path, &file)? {
+            return Err(transition_in_progress());
+        }
+        Ok(LockedState {
+            state: self.clone(),
+            lock: file,
+        })
+    }
+
     /// Takes the lock of the directory, trying it again every 25 ms until `deadline`.
     ///
     /// Fails with [`ErrorCode::SandboxBusy`] once the deadline has passed, after one try at least,
