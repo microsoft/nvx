@@ -56,8 +56,7 @@ adf166954
   -> FUSE open reply release [427]
   -> governed ARM64 cold boot, CPU/time admission, report sharing and host-rate hook [428-431]
   -> target-reaching TSC measurement test correction [432]
-  -> CI retrigger and revert, no net source change [433-434]
-  -> 248e44d57 (NVX pin)
+  -> c57971c7a (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -92,10 +91,9 @@ position 096.
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past the mapped tip, position 424, without merges, by 10 commits:
+The NVX pin extends the chain past the mapped tip, position 424, without merges, by 8 commits:
 position 425 fixes PR21's position 096, position 426 backports microsoft/openvmm#4267, and
-position 427 fixes upstream's FUSE open replies. Positions 428-432 propose ARM cold boot,
-and positions 433-434 retain a CI retrigger and its exact revert, not runtime features.
+position 427 fixes upstream's FUSE open replies. Positions 428-432 propose ARM cold boot.
 A later pin's commits go in the table below,
 unassigned to PRs unless they fix a commit that a PR maps, and this paragraph counts them. Positions
 127-424 were here until the v9.1 mapping assigned them to PRs: the [exact
@@ -113,8 +111,6 @@ what each needs.
 | 430 | `2ccdf6706` | microvm: preserve time ABI imports across report sharing (microsoft/openvmm#5045) |
 | 431 | `c3bddb3b0` | time_abi: allow ARM cold host-rate test hook (microsoft/openvmm#5045) |
 | 432 | `c57971c7a` | virt: accept target-reaching TSC measurement in tests (microsoft/openvmm#5045) |
-| 433 | `5baf7e90a` | ci: retrigger OpenVMM PR checks (microsoft/openvmm#5045; CI history only) |
-| 434 | `248e44d57` | Revert "ci: retrigger OpenVMM PR checks" (microsoft/openvmm#5045; restores position 432's tree) |
 
 Position 425 corrects the ARP request check that PR21's position 096 introduced. PR21's positions
 163, 169, and 192 also changed `egress.rs`. The regression uses position 163's port-rule fixture;
@@ -143,8 +139,3 @@ shared-file overlap with earlier microVM, CPU-profile and time-ABI infrastructur
 shared files alone establish neither a dependency nor a fixup assignment. Its
 unapplied merge against upstream main at `1d97ebff6` conflicts in 35 files.
 No standalone-upstream type check or acceptance is claimed.
-
-Positions 433-434 are the requested CI retrigger and its revert. The exact tree
-at 434 equals 432's, with the temporary marker absent. They preserve CI history
-only, add no runtime feature or roadmap PR assignment, and are not an additional
-qualification claim.
