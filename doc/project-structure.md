@@ -114,7 +114,7 @@ nvx/
 |   |   |-- testing/             Feature `testing`: NVX's hidden fake OpenVMM
 |   |   |-- guest/               Feature `guest`, on Linux: the libraries on which a guest init builds, such as its control connection, terminal, host mappings, time ABI steps, reseed, snapshot capture, and guest restore; NVX's hidden guest programs; and NVX's guest space, private to the crate
 |   |   `-- bin/                 One file per binary, which calls its program's hidden `main`: nvx, nvx-fake-openvmm, and the ten guest binaries
-|   |-- examples/                The external-launch example, and the documented host and guest workflows, which only compile
+|   |-- examples/                The external-launch and agent-workload examples, which run a cold boot, and the documented host and guest workflows, which only compile
 |   |-- tests/                   Integration tests of the CLI's scenarios, in cli/, the fake OpenVMM, the guest binaries, the layering of `nvx::host`, a VM's lifecycle on a hypervisor, the security checklist, and the copies of the OpenVMM submodule's data, with their fixtures and the conformance vectors of the wire formats
 |   |-- public-api/              The crate's public API on Linux and on Windows, which CI checks
 |   |-- Cargo.toml               Package manifest: features, binaries, examples, and the `guest` profile

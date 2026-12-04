@@ -653,6 +653,12 @@ other: it removes every passwd entry of the UID and adds `nvx`, with `/tmp` as
 its home. The function fails with `Unsupported` for a UID or GID that nvx-init
 refuses at boot: zero, or `u32::MAX`.
 
+The [`agent-workload`](examples/agent-workload.rs) example drives a cold VM with
+these: it boots the Ubuntu layer over a scratch upper with `boot_command_line`
+and `compatibility`, pings the guest agent, runs `/bin/sh -c 'echo out; echo
+err >&2; exit 3'` and reads its two streams and its exit status, and stops the
+VM with `Agent::stop` in the callback of `host::vm::stop`.
+
 ### `nvx::host::snapshot`
 
 `Snapshot::open` checks the one strict snapshot format: a private directory of
@@ -2502,7 +2508,10 @@ caller: the steps of NVX's reference space, as nvx-init takes them, compile
 in `guest::init::boot::tests::the_reference_space_steps_compile`. Clippy
 compiles the examples with the rest of the crate's targets, and
 [`external-launch`](examples/external-launch.rs) runs a cold boot end to end,
-or a restore up to its restore-ready event.
+or a restore up to its restore-ready event. [`agent-workload`](examples/agent-workload.rs),
+which needs feature `agent`, runs a cold boot over the Ubuntu layer and a
+scratch upper, a workload in its guest through `host::agent::Agent`, and the
+guest's stop of the VM.
 
 The [case matrix](../doc/acceptance-case-matrix.md) gives each test of the
 runtime adapter, of CI, and of the docs, and each microVM scenario, a fate:

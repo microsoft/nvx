@@ -471,7 +471,8 @@ their own. The tests that a step runs have rows of their own where they concern 
 Rustdoc checks the code of the crate's documentation, which these rows name as rustdoc does, by
 file and line: it compiles each, runs those that aren't `no_run`, and checks that those marked
 `compile_fail` don't compile. The examples compile with the crate's other targets;
-`host-workflows` and `guest-workflows`, which came with this matrix, are new, and have no row.
+`host-workflows` and `guest-workflows`, which came with this matrix, are new, and have no row, nor
+has `agent-workload`, which came after it.
 The code of `guest` and `guest::snapshot`, which the guest-agent guidelines quote, came after
 this matrix. The README's own code is no doctest.
 
