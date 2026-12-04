@@ -221,7 +221,8 @@ scenarios drive them as commands, compile egress policies with
 `nvx` unit test `src/host/session/tests/managed_lifecycle.rs`, which drives
 the guest, and the
 `vm-lifecycle` scenario runs the ignored test `tests/vm_lifecycle.rs`, which
-drives a VM through the public API of `nvx`. Add no
+drives a VM through the public API of `nvx`, its guest agent through the
+client of the `agent` feature. Add no
 Python client of the control protocol, lifecycle, or egress logic.
 
 The guest and sandbox jobs of the three backends run the acceptance of the

@@ -1524,15 +1524,18 @@ MANAGED_LIFECYCLE_TEST = (
 MANAGED_LIFECYCLE_TOKENS = "nvx_mode=managed nvx_identity=65534:65534"
 
 
-def ignored_nvx_test_command(cargo: str, test: str) -> list[str]:
+def ignored_nvx_test_command(
+    cargo: str, test: str, features: str | None = None
+) -> list[str]:
     """Return the Cargo command that runs the ignored tests of the nvx
-    test target ``test``."""
+    test target ``test``, built with ``features`` when given."""
     return [
         cargo,
         "test",
         "--manifest-path",
         os.fspath(nvx_cli.DIRECTORY / "Cargo.toml"),
         "--locked",
+        *(("--features", features) if features else ()),
         "--test",
         test,
         "--",
@@ -1723,8 +1726,10 @@ def run_managed_lifecycle(
 
 
 # The ignored nvx test of a cold VM's lifecycle through the public API of
-# `nvx`: nvx/tests/vm_lifecycle.rs.
+# `nvx`: nvx/tests/vm_lifecycle.rs, which drives its guest with the client of
+# the `agent` feature.
 VM_LIFECYCLE_TEST = "vm_lifecycle"
+VM_LIFECYCLE_FEATURES = "agent"
 VM_LIFECYCLE_EVIDENCE_PREFIX = "vm-lifecycle-"
 
 
@@ -1790,7 +1795,9 @@ def run_vm_lifecycle(
             "vm_dir": os.fspath(vm_dir),
             "timeout_seconds": timeout,
         }
-        test_command = ignored_nvx_test_command(cargo, VM_LIFECYCLE_TEST)
+        test_command = ignored_nvx_test_command(
+            cargo, VM_LIFECYCLE_TEST, VM_LIFECYCLE_FEATURES
+        )
         print(f">> {shlex.join(test_command)}", flush=True)
         process = subprocess.Popen(
             test_command,
