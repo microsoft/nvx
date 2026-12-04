@@ -1967,6 +1967,7 @@ flowchart TB
 
     P09 --> P10
     P10 --> P11
+    P33 --> P11
     P10 --> P12
     P11 --> P13
     P12 --> P13
@@ -2071,7 +2072,8 @@ For upstream review, PR01-PR03, PR05, PR06, PR14, PR32, and PR33 can be rebased 
 current upstream main; most of the commits of PR01-PR03, PR05, and PR06 were in upstream pull
 requests until 2026-12-02, when those were closed; see [Open upstream pull
 requests](#open-upstream-pull-requests). PR04, PR07, and PR08 have landed. PR09-PR13 form the
-generic dependency chain shown above, and PR31's fixes of upstream's FUSE, virtio-fs, and lxutil
+generic dependency chain shown above; PR11 also needs PR33's position 214, whose Windows
+`extended_length_path` helper its position 229 calls. PR31's fixes of upstream's FUSE, virtio-fs, and lxutil
 code follow PR13, whose FUSE session tests several of them extend. The recommended product queue
 then fans those foundations into PR15 and keeps PR15-PR26 ordered. PR21's generic enforcement
 commits can be prepared after PR13, and PR23's protocol and broker commits too, since the peer
@@ -2132,9 +2134,15 @@ A commit that changes lines of commits of later PRs names them in its [mapping
 entry](#exact-commit-to-pr-mapping): when the next reorganization moves it into its PR, its changes
 to those lines move into those commits. Position 223, for example, restructures the management
 RPC's microVM module after positions 142 and 156 change it, so moving it into PR25 moves its
-changes of their lines into PR28 and PR29. Likewise, tests of PR31's positions 352 and 387 and of
-PR32's position 256 need code of later PRs, so they move into those PRs, as the [PR
-summary](#pr-summary) says.
+changes of their lines into PR28 and PR29. Likewise, tests of PR31's positions 329, 331, 338,
+352, 361, and 387, of PR32's position 256, and of PR33's position 204 need code of later PRs,
+so those dependent portions move into those PRs, as the [PR summary](#pr-summary) says. PR31
+keeps the generic fixes and tests: position 331's inode test uses the infallible volume constructor
+until PR22's position 330 makes it fallible, and position 361's confinement call joins PR27's
+position 126. PR19's position 230 similarly keeps its kernel tuning checks and ordinary tuning
+tests, adapted to PR19's command-line helper, while its PR20-dependent test portions join
+position 092. These are splits for the next reorganization, not extra assignments or changes to
+the current positions and counts.
 
 Position 142, which makes the time ABI the only microVM time path, changes or removes 1,812 of the
 2,280 lines that PR10's positions 021-027 add, all those of position 021 among them, and 400 of the
@@ -6379,7 +6387,7 @@ mapping assigned to the PR, fixups among them; see
 | PR08 | U | Preparatory refactors | - | all landed upstream | 0 | Current upstream |
 | PR09 | U | Fallible VM lifecycle | 011-014, 205, 236, 415 | `4ffbfc24e..d99aac1c7`, `06c2e525a`, `9690bdd18`, `e8f39b0b4` | 7 | Current upstream |
 | PR10 | U | Portable CPU and clock state | 015-027, 195, 237 | `23334b931..5a3ca457b`, `c2f9be73f`, `c6d107ff3` | 15 | PR09 |
-| PR11 | U | Snapshot publication protocol | 028-031, 229 | `8d2177451..29fe9c7f8`, `12a24d7d2` | 5 | PR10 |
+| PR11 | U | Snapshot publication protocol | 028-031, 229 | `8d2177451..29fe9c7f8`, `12a24d7d2` | 5 | PR10 + PR33; position 229 uses the Windows path helper of 214 |
 | PR12 | U | Immutable private-CoW restore | 032-036 | `256f17e8d..f950462c4` | 5 | PR10 |
 | PR13 | U | Generic virtio persistence | 037-048, 207-209, 212-213, 233, 238, 306-307, 310, 422 | `6b403acb7..25a40460d`, `20a06606b..472f9da51`, `c7aba993f..ef8a544be`, `b43c9d67f`, `bd96ca323`, `b15daa960..8d1812bf0`, `b070aa372`, `6759958ec` | 23 | PR11 + PR12 |
 | PR14 | U | Firmware-less direct boot, loader half | 049 | `70d2e2699` | 1 | Current upstream |
@@ -6387,7 +6395,7 @@ mapping assigned to the PR, fixups among them; see
 | PR16 | P | Fixed virtio-MMIO ABI and shared interrupt status | 061-064, 178, 308, 311 | `70ae3ac12..9695507eb`, `ce8b410c5`, `a429eccbb`, `293b4cd2b` | 7 | PR15 |
 | PR17 | P | microVM snapshot capture and authoritative restore | 065-075, 224, 234-235, 312, 408 | `65822344b..113638a69`, `6e0162ef8`, `f93428e69..1cba99d89`, `a88605019`, `20bb087bc` | 16 | PR16 |
 | PR18 | P | microVM host attachments and device persistence | 076-085, 158-159, 166-167, 220, 309, 336, 341 | `ebde9ba72..ac10bbd8c`, `f2c1ad158..fec39e1bc`, `ad86c84a0..86b79ee86`, `4aa53b4c0`, `e6bb0eadb`, `fe6127b65`, `79eff2b81` | 18 | PR17 |
-| PR19 | N/P | Sandbox block roles and snapshot tiers | 086-088, 161-162, 171, 182-184, 186-187, 199, 210-211, 227, 230, 232, 239 | `776f10b90..31485283c`, `f399a8833..3f41353bf`, `e8c0eb824`, `37a002b69..2b5db242c`, `85d00de7d..9c99a6474`, `1ccc217cf`, `70728b2d2..29ebea857`, `f9821d031`, `66d344c34`, `3c5e1c71a`, `db18aa9b1` | 18 | PR18 |
+| PR19 | N/P | Sandbox block roles and snapshot tiers | 086-088, 161-162, 171, 182-184, 186-187, 199, 210-211, 227, 230, 232, 239 | `776f10b90..31485283c`, `f399a8833..3f41353bf`, `e8c0eb824`, `37a002b69..2b5db242c`, `85d00de7d..9c99a6474`, `1ccc217cf`, `70728b2d2..29ebea857`, `f9821d031`, `66d344c34`, `3c5e1c71a`, `db18aa9b1` | 18 | PR18; position 230's PR20-dependent test portions move into 092, keeping the tuning checks and ordinary tuning coverage here |
 | PR20 | P | Restore-time processor and memory activation | 089-095, 203, 221, 231, 373 | `2ce1c1a2f..9f83211df`, `aa6286c5c`, `cf0067074`, `4129f28ef`, `ef112b9d1` | 11 | PR19 |
 | PR21 | P/N | Network egress policy and published listeners | 096-101, 163, 169, 173-174, 192-193, 271 | `707a188ab..5bebad2f0`, `cc7b6fb54`, `800f7a019`, `ad8ca53ea..52494f0d6`, `33551a761..e24d4ee34`, `e45814f0d` | 13 | PR20; core can start after PR13 |
 | PR22 | P | Filesystem access policy and aggregate shares | 102-103, 160, 164-165, 168, 175, 194, 197, 330, 332-335, 339-340, 343, 345-350, 354-355, 362-364, 370, 381, 385, 390-391, 406 | `f1ef6d4eb..b87c53c5b`, `8b6bd0979`, `4670d9db7..53f9d847e`, `98d77f848`, `8b72df382`, `99a090a52`, `cdc2f2653`, `1244aee79`, `bbb8d6f79..472f99f3c`, `27f2c7631..e6651f51c`, `1b19f0ced`, `b3a177e92..08a738249`, `09ae50277..929b181c1`, `9ad7ef089..4ff262a94`, `84353b179`, `223b62a68`, `e3f04f11a`, `91b835ebb..c2984f7af`, `5a7bbaf49` | 34 | PR21 |
@@ -6399,9 +6407,9 @@ mapping assigned to the PR, fixups among them; see
 | PR28 | P | NVX time ABI and CPU profiles | 127-143, 151, 153-155, 176, 188-190, 196, 200, 206, 215, 225-226, 228, 240-243, 249, 313-314, 378, 393, 399, 409 | `ed825f867..22cb64b9d`, `4ed2723db`, `4c17e2c06..755744a24`, `e74b7c8d6`, `e91c3435c..ad234945a`, `23e4940f4`, `ed6352bae`, `15c44e135`, `be26d28fa`, `5d1bddcf4..fe60a6c17`, `febf3ec26`, `c6d756d05..4bb524e3b`, `058737c89`, `b357586d6..9c58136fe`, `3f26c0e77`, `787bb1846`, `8330c7147`, `b390d3cb9` | 43 | PR26 in the current stack |
 | PR29 | P | Pinned CPU profiles | 144-149, 156-157, 216-219, 257, 276, 280, 394, 407 | `65ff47415..f0aca53e9`, `fb92f712d..12299b087`, `30a7eecdc..bcc1a461f`, `0468d9d4f`, `ff1093441`, `a3d2f5f81`, `e187dfb82`, `af8adf373` | 17 | PR28 |
 | PR30 | U | VP state save and restore | 150, 244-248, 258-269, 272-275, 277-279, 281-305, 371-372, 375-377, 379, 382-384, 392, 400, 410, 413, 416, 418-421 | `8ac5c873e`, `96df62ced..c7959388b`, `fb8d725f8..fcb047016`, `a20a7b5bc..0445c3a92`, `f69ca724e..d22bf16d2`, `ad3443e0c..ee30b0a74`, `d1f8d61df..1cb756f3a`, `fb5acb225..0e4ad8f11`, `c1971ea68`, `49008395a..ae05eb426`, `4ccbafa01`, `4bf337aa8`, `968a90365`, `eb3b8dfd2`, `e668dbb1c`, `028fe3875..b1e6cbef8` | 68 | PR29; positions 247, 258, 262, and 264 can land independently |
-| PR31 | U | FUSE, virtio-fs, and lxutil fixes | 317-329, 331, 337-338, 342, 344, 351-352, 356, 358, 361, 365-368, 386-389 | `b4f22016c..4a1bd2558`, `ddf561b26`, `3ad20f625..a4e970ab1`, `0ad838934`, `1e706716d`, `8fc89af74..ec9b23350`, `f91821ef4`, `2f64e45b3`, `a30764dc4`, `4a7c9d0ca..44db9880d`, `e2b930b92..1852802f3` | 31 | PR13 in the current stack; positions 317-319, 337, 342, 351, 386, 388, and 389 can land independently, and the tests of 352 and 387, which need PR22's 160 and PR27's 125, move into those PRs |
+| PR31 | U | FUSE, virtio-fs, and lxutil fixes | 317-329, 331, 337-338, 342, 344, 351-352, 356, 358, 361, 365-368, 386-389 | `b4f22016c..4a1bd2558`, `ddf561b26`, `3ad20f625..a4e970ab1`, `0ad838934`, `1e706716d`, `8fc89af74..ec9b23350`, `f91821ef4`, `2f64e45b3`, `a30764dc4`, `4a7c9d0ca..44db9880d`, `e2b930b92..1852802f3` | 31 | PR13 in the current stack; positions 317-319, 337, 342, 351, 386, 388, and 389 can land independently. Keep the generic fixes and tests here; move 329/331's persistence tests into PR18's 083, 338/352's policy tests into PR22's 160, and 387's confinement tests into PR27's 125. Adapt 331's inode test to the infallible constructor, moving its fallible call into PR22's 330. Move 361's microVM test cases and alias preflight changes into PR18's 081, and its `validate_confined_object` call into PR27's 126 |
 | PR32 | U | Chipset and device-model fixes | 250-253, 255-256, 315-316, 357, 359-360, 369 | `96841bf0a..bf7f7d3bf`, `4f2ed4340..561dea8a1`, `0ca50a22e..c7102b3ec`, `906f7baea`, `7ef8e57f4..d01566ef9`, `ae3c41d86` | 12 | Current upstream; the first test of 256, which needs PR15's 185, moves into PR15, and the tests of 251 and 252 meet a test of PR28's 134 only in their file |
-| PR33 | U | Host and backend fixes | 152, 170, 172, 177, 204, 214, 270, 374, 380, 395-398, 401-405 | `d65e26dc8`, `ed38e04bd`, `6da3754dc`, `a7cb9c5c7`, `0ff0cdecf`, `81a8bfcff`, `58e14ad5a`, `e3bfba8e2`, `47ffccfce`, `80116d8bd..3d85399d3`, `ad9eac2ff..a5b7298ef` | 18 | Current upstream; the changes of 214 to PR24's 117 and of 396 to a test of PR32's 316 move into those commits, and 396-398, 401, and 403 otherwise meet chain commits only beside the lines that they change |
+| PR33 | U | Host and backend fixes | 152, 170, 172, 177, 204, 214, 270, 374, 380, 395-398, 401-405 | `d65e26dc8`, `ed38e04bd`, `6da3754dc`, `a7cb9c5c7`, `0ff0cdecf`, `81a8bfcff`, `58e14ad5a`, `e3bfba8e2`, `47ffccfce`, `80116d8bd..3d85399d3`, `ad9eac2ff..a5b7298ef` | 18 | Current upstream; 204's snapshot publication fixture and tests, which need PR11's APIs and PR19's paired scratch, move into PR19's 087, retaining the PAL implementation and tests here. The changes of 214 to PR24's 117 and of 396 to a test of PR32's 316 move into those commits, and 396-398, 401, and 403 otherwise meet chain commits only beside the lines that they change |
 | Fork tail | F | CI guards, NVX wire compatibility, and the KVP test | 122-124, 180-181 | `2365ebbda..b548adee3`, `ce5703c40..47157a30a` | 5 | PR30; do not submit upstream |
 
 ## Exact commit-to-PR mapping
@@ -6666,7 +6674,7 @@ Retired by the v4.0 and v5.0 reorganizations:
 - 029 `11fdfee43` - openvmm_helpers: version the snapshot manifest format and bound its decoding (v6.1 027, v6.0 031, v4.0 036, v3.0 045, v2.4 045)
 - 030 `9e466bfd4` - openvmm_helpers: publish snapshots atomically through durable staging (v6.1 028, v6.0 032, v4.0 037, v3.0 046, v2.4 046; folds v6.1 267 (part) and 269)
 - 031 `29fe9c7f8` - openvmm: publish the exact file-backed RAM handle (v6.1 029, v6.0 033, v4.0 038, v3.0 047, v2.4 047; folds v2.4 317 (part))
-- 229 `12a24d7d2` - openvmm_helpers: don't publish a snapshot over an empty directory (v6.1 227, v6.0 234; microsoft/openvmm#4997; changes 030; its changes to the lines of 071 move into that commit)
+- 229 `12a24d7d2` - openvmm_helpers: don't publish a snapshot over an empty directory (v6.1 227, v6.0 234; microsoft/openvmm#4997; changes 030; its Windows `rename_no_replace` needs `extended_length_path` from PR33's 214; its changes to the lines of 071 move into that commit)
 
 </details>
 
@@ -6824,7 +6832,7 @@ Landed upstream and dropped from the chain:
 - 210 `70728b2d2` - microVM: identify snapshot blocks only by storage generation (v6.1 208, v6.0 215, v5.1 216; microsoft/openvmm#4970; changes 033, 074, 087-088, 161, 171, 182, and 204; its changes to the lines of 111, 142, and 190 move into those commits)
 - 211 `29ebea857` - microVM: check the storage generation of a restore's sandbox blocks (v6.1 209, v6.0 216, v5.1 217; microsoft/openvmm#4970; changes 161 and 210; its changes to the lines of 173 move into that commit)
 - 227 `f9821d031` - openvmm_helpers: refuse an unknown paired-scratch restore mode (v6.1 225, v6.0 232; microsoft/openvmm#4995; changes 161)
-- 230 `66d344c34` - openvmm_helpers: admit kernel tuning on platform command lines (v6.1 228, v6.0 235; microsoft/openvmm#5001)
+- 230 `66d344c34` - openvmm_helpers: admit kernel tuning on platform command lines (v6.1 228, v6.0 235; microsoft/openvmm#5001; keep the tuning checks and ordinary tuning tests here, adapting their command-line construction to PR19's existing helper; the test portions that use `worker_platform_command_line` and `boot_online_vp_count`, including the boot-online tuning case, move into PR20's 092)
 - 232 `3c5e1c71a` - openvmm_helpers: refuse a FIFO artifact without waiting for a writer (v6.1 230, v6.0 237; microsoft/openvmm#5004; changes 030-031 and 088)
 - 239 `db18aa9b1` - microVM: attach direct-claimed scratch in place instead of linking it (v6.1 244, v6.0 251; microsoft/openvmm#5042; changes 030-031, 033, 087, 161, 171, 210, and 232)
 
@@ -6836,7 +6844,7 @@ Landed upstream and dropped from the chain:
 - 089 `2ce1c1a2f` - chipset: expose a stable generation ID and restore entropy on portb (v6.1 087, v6.0 094, v4.0 098, v3.0 107, v2.4 107)
 - 090 `13e5fc6ad` - openvmm: gate external input until post-restore repair completes (v6.1 088, v6.0 095, v4.0 099, v3.0 108, v2.4 108; folds v2.4 335 (part), v6.1 240 (part), and v8.1 375 (part) and 376 (part))
 - 091 `e0b4a4d6f` - vmm_core: instantiate an active VP prefix (v6.1 089, v6.0 096, v4.0 100, v3.0 109, v2.4 109)
-- 092 `22adc69c4` - openvmm: bring a restore-time processor prefix online (v6.1 090, v6.0 097, v4.0 101, v3.0 110, v2.4 110; folds v2.4 141, 142 (part), and 325 (part), v5.1 148, and v8.1 376 (part))
+- 092 `22adc69c4` - openvmm: bring a restore-time processor prefix online (v6.1 090, v6.0 097, v4.0 101, v3.0 110, v2.4 110; folds v2.4 141, 142 (part), and 325 (part), v5.1 148, and v8.1 376 (part); at the next reorganization, receives 230's test portions that use its `worker_platform_command_line` and `boot_online_vp_count`)
 - 093 `4ea4b035a` - openvmm_core: back expandable restore RAM with fresh private memory (v6.1 091, v6.0 098, v4.0 102, v3.0 111, v2.4 111; folds v6.1 242 (part), and v7.2 302 (part))
 - 094 `a83c4e8b0` - openvmm: add bounded restore-time memory expansion (v6.1 092, v6.0 099, v4.0 103, v3.0 112, v2.4 112; folds v2.4 320 (part))
 - 095 `9f83211df` - openvmm_entry: pre-expand the Linux descriptor table at startup (v6.1 093, v6.0 100, v4.0 104, v3.0 113, v2.4 113)
@@ -7130,23 +7138,23 @@ Landed upstream and dropped from the chain:
 - 326 `7e8d7b6e7` - fuse: fail a reply longer than the request allows with EIO (v7.2 328; microsoft/openvmm#5195)
 - 327 `0336ab0ce` - fuse: reply EIO when a write or copy count overflows u32 (v7.2 329; microsoft/openvmm#5198)
 - 328 `fcc6aaea8` - fuse: fail FUSE_INIT when init wants flags the client did not offer (v7.2 330; microsoft/openvmm#5200)
-- 329 `4a1bd2558` - virtiofs: deduplicate inodes by device and inode number (v7.2 331; microsoft/openvmm#5201)
-- 331 `ddf561b26` - virtiofs: saturate lookup counts rather than wrap them to zero (v7.2 334; microsoft/openvmm#5205)
+- 329 `4a1bd2558` - virtiofs: deduplicate inodes by device and inode number (v7.2 331; microsoft/openvmm#5201; its microVM persistence test moves into PR18's 083, retaining the generic fix and tests here)
+- 331 `ddf561b26` - virtiofs: saturate lookup counts rather than wrap them to zero (v7.2 334; microsoft/openvmm#5205; its microVM persistence test moves into PR18's 083; keep the generic fix and inode test here, adapting the test to the infallible `VirtioFsVolume::new`, and move the fallible-constructor adaptation into PR22's 330)
 - 337 `3ad20f625` - virtiofs: fail a synthetic root read too small for its next entry (v7.2 350; microsoft/openvmm#5216)
-- 338 `a4e970ab1` - virtiofs: refuse to link a node whose last name is gone (v7.2 352; microsoft/openvmm#5218)
+- 338 `a4e970ab1` - virtiofs: refuse to link a node whose last name is gone (v7.2 352; microsoft/openvmm#5218; its microVM policy test moves into PR22's 160, retaining the generic link fix here)
 - 342 `0ad838934` - virtiofs: accept FSYNCDIR through the synthetic root's handle (v7.2 356; microsoft/openvmm#5222)
 - 344 `1e706716d` - lxutil: report the names under which Windows stores an entry (v7.2 358; microsoft/openvmm#5224)
 - 351 `8fc89af74` - lxutil: keep O_TRUNC from making a Windows handle writable (v7.2 366; microsoft/openvmm#5226)
-- 352 `ec9b23350` - virtiofs: refuse a write through a handle not open for writing (v7.2 367; microsoft/openvmm#5226)
+- 352 `ec9b23350` - virtiofs: refuse a write through a handle not open for writing (v7.2 367; microsoft/openvmm#5226; its policy tests move into PR22's 160)
 - 356 `f91821ef4` - fuse: adopt a FUSE_INIT negotiation only once its reply is sent (microsoft/openvmm#5248)
 - 358 `2f64e45b3` - virtiofs: say that inodes deduplicate only within a volume (microsoft/openvmm#5251)
-- 361 `a30764dc4` - virtiofs: keep the node that a LINK returns until the guest forgets it (microsoft/openvmm#5253; its changes to the lines of 081 move into that commit)
+- 361 `a30764dc4` - virtiofs: keep the node that a LINK returns until the guest forgets it (microsoft/openvmm#5253; retain the generic lookup-reference fix and generic test cases here; its alias preflight changes and microVM test cases, with their profile helper and imports, move into PR18's 081; the `reference_inode` call to `validate_confined_object` moves into PR27's 126)
 - 365 `4a7c9d0ca` - fuse: fail FUSE_COPY_FILE_RANGE_64 with ENOSYS, not EINVAL (microsoft/openvmm#5255)
 - 366 `d75ba91d2` - fuse: let FUSE_INIT negotiate only once a session has ended (microsoft/openvmm#5257)
 - 367 `ff9f2f8ea` - fuse: call destroy after an init that the session does not adopt (microsoft/openvmm#5257)
 - 368 `44db9880d` - fuse: say which FUSE_INIT waits for the end of a session (microsoft/openvmm#5257)
 - 386 `e2b930b92` - lxutil: reject xattr names longer than an NTFS EA name allows (v9.0 387, v8.1 391, v8.0 391; microsoft/openvmm#5283)
-- 387 `56955ee8d` - lxutil: fail an empty symlink target with ENOENT on Windows (v9.0 388, v8.1 392, v8.0 392; microsoft/openvmm#5284)
+- 387 `56955ee8d` - lxutil: fail an empty symlink target with ENOENT on Windows (v9.0 388, v8.1 392, v8.0 392; microsoft/openvmm#5284; its confinement tests move into PR27's 125)
 - 388 `de033ac85` - lxutil: hard-link to one-character names on Windows (v9.0 389, v8.1 394, v8.0 394; microsoft/openvmm#5286)
 - 389 `1852802f3` - lxutil: refuse negative read_dir and pwrite offsets on Windows (v9.0 390, v8.1 395, v8.0 395; microsoft/openvmm#5287)
 
@@ -7177,8 +7185,8 @@ Landed upstream and dropped from the chain:
 - 170 `ed38e04bd` - disk_zerofill: present a fixed geometry over a shorter or absent disk (v6.1 168, v6.0 175, v5.1 176, v4.0 180, v3.0 189, v2.4 331)
 - 172 `6da3754dc` - disk_blob: bound, retry, and inspect HTTP blob requests (v6.1 170, v6.0 177, v5.1 178, v4.0 182, v3.0 191, v2.4 340, 341, and 342)
 - 177 `a7cb9c5c7` - guestmem, virtio: admit only a set of ranges to a device's memory (v6.1 175, v6.0 182, v5.1 183, v4.0 187, v3.0 196, v2.4 345 and 346)
-- 204 `0ff0cdecf` - pal: support long paths in secure file and directory creation (v6.1 202, v6.0 209, v5.1 210, v4.0 214; microsoft/openvmm#4916)
-- 214 `81a8bfcff` - microVM: publish the outcome report below long Windows paths (v6.1 212, v6.0 219, v5.1 220; microsoft/openvmm#4981; its changes to the lines of 117 move into that commit)
+- 204 `0ff0cdecf` - pal: support long paths in secure file and directory creation (v6.1 202, v6.0 209, v5.1 210, v4.0 214; microsoft/openvmm#4916; its snapshot publication fixture and tests need PR11's snapshot APIs and PR19's paired-scratch machinery and move into PR19's 087, retaining the PAL implementation and PAL tests here)
+- 214 `81a8bfcff` - microVM: publish the outcome report below long Windows paths (v6.1 212, v6.0 219, v5.1 220; microsoft/openvmm#4981; its PAL `extended_length_path` helper precedes PR11's 229; its changes to the lines of 117 move into that commit)
 - 270 `58e14ad5a` - consomme: relay ICMP echo replies on Linux hosts (v6.1 289; microsoft/openvmm#5108)
 - 374 `e3bfba8e2` - vm_topology: refuse host VPs per socket outside the builder's range (v9.0 375, v8.1 378, v8.0 378; microsoft/openvmm#5271)
 - 380 `47ffccfce` - pal_async: report why a driver cannot set up its io-uring (v9.0 381, v8.1 384, v8.0 384; microsoft/openvmm#5278)
