@@ -48,7 +48,7 @@ the commit beside it. Type-checking finds dependencies that replays miss, which 
 - The RTC and PIT persistence of 018-020 implements the time advance of 015 and uses the periodic
   timer deadline of 017, so S17 waits for S16 and S09.
 - The FUSE tests of 321-328, 356, 365, 366, and 368 use `test_with_tracing`, which 318 makes a
-  dev-dependency of `fuse` on every host, so S23 waits for S21.
+  dev-dependency of `fuse` on every host, so S23 waits for S11, which carries 318.
 - 036's test uses `test_with_tracing`, which only PR10's 026 makes a dev-dependency of `virt_whp`;
   S15 adds that dependency itself.
 - 045 and 046 add fields to `ConsommeHandle` and `VirtioNetHandle` that upstream's `virtio_bounce`
@@ -89,7 +89,7 @@ microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each decla
 | S08 | T1 | 047-048 (PR13) | FUSE session state and virtio-fs inode aliases | main | applies, applies | Windows and Linux pass | Nothing |
 | S09 | T1 | 016-017 (PR10), 152 (PR33) | Periodic timers that skip missed periods and start at a deadline, and VM times past the host clock | main | applies, applies | Windows and Linux pass | Nothing; 398 is withdrawn |
 | S10 | T1 | 247, 258, 262, 264 (PR30) | KVM interrupts held outside `KVM_RUN`, XSAVE bounds, and a backend's refusal to save what it cannot hold | main | applies, applies | Linux fails at 262 | Fold into 262 the `XsaveFeatures` masks that PR30's 413 gives it |
-| S11 | T1 | 010 (PR06) | Bounded virtio-fs guest payloads and rate-limited diagnostics | main | applies, applies | Windows and Linux pass | Nothing |
+| S11 | T1 | 010 (PR06), 318 (PR31) | Bounded virtio-fs guest payloads and rate-limited diagnostics, and FUSE request data checked against what the request carries before it is allocated | main | applies, applies | Windows and Linux pass | Nothing |
 | S12 | T1 | 038 (PR13) | Input gate through the virtio transports | S02, S06 | applies, applies | Fork base passes on Windows; fails on S02 | Follow S02's `InputGateWait` |
 | S13 | T1 | 004 (PR02), 039-041, 208 (PR13) | Console attachments, write failures, and buffered console I/O across a restore | S12 | applies, applies | Fork base passes on Windows | Follow S02's `InputGateWait` |
 | S14 | T1 | 046, 207, 238 (PR13) | Drained virtio-net queues across a restore | S07, S13 | applies, applies | Fails in `vmm_tests` | Move 407's `virtio_bounce` lines for 046 into it; follow S02's `InputGateWait`; agree it with microsoft/openvmm#4713 |
@@ -104,9 +104,9 @@ microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each decla
 | Pack | Tier | Positions | Topic | Base | Replay: fork base, main | Type-check | Before it goes up |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | S20 | T2 | 007 (PR05) | Race-free MSHV `RUN_VP` cancellation | main | applies, applies | Linux passes | Nothing |
-| S21 | T2 | 317-319, 337, 351, 386, 388-389 (PR31) | Request bounds in FUSE and virtio-fs, and Windows `lxutil` fixes | main | applies, applies | Windows and Linux pass | Nothing |
+| S21 | T2 | 317, 319, 337, 351, 386, 388-389 (PR31) | Request checks in FUSE and virtio-fs, and Windows `lxutil` fixes | main | applies, applies | Windows and Linux pass | Nothing |
 | S22 | T2 | 320 (PR31) | SETATTR times with out-of-range nanoseconds | main | fails at 320 | Not checked | Rebase it without the confinement check that PR27's 126 adds beside its line |
-| S23 | T2 | 321-328, 356, 365-366, 368 (PR31) | FUSE reply lengths, error codes, and `FUSE_INIT` | S08, S21 | applies, applies | Windows and Linux pass | Nothing |
+| S23 | T2 | 321-328, 356, 365-366, 368 (PR31) | FUSE reply lengths, error codes, and `FUSE_INIT` | S08, S11 | applies, applies | Windows and Linux pass | Nothing |
 | S24 | T2 | 250-253, 255, 315-316, 357, 359-360, 369 (PR32) | PIT, RTC, and IOAPIC fixes, and device wiring and range checks | main | applies, applies | Windows and Linux pass | Nothing |
 | S25 | T2 | 170, 172, 270, 374, 380, 395, 402, 404-405 (PR33) | Disk, network, topology, io-uring, VPCI, and fault-handler fixes | main | applies, applies | Windows and Linux pass | Nothing |
 | S26 | T2 | 396-397 (PR33) | A unit's references and dependency cycles, checked when it is added | S24 | applies, applies | Fails in 397's test on Windows | 397's test drops `.unwrap()` from `start`, `start_stopped_units`, and `stop`, as [PR33](prs/pr33.md) says, and its `unwrap_err`, which needs the `Debug` of `SpawnedUnit` that microsoft/openvmm#5365 removed |
