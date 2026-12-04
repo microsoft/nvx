@@ -142,6 +142,7 @@ class ProcessorTests(unittest.TestCase):
                 for line in script.splitlines()
                 if line.strip().startswith(f"{variable}=")
                 and "/proc/interrupts" in line
+                and (variable != "local_timer" or '$1 == "LOC:"' in line)
             )
             return line
 
@@ -151,12 +152,13 @@ class ProcessorTests(unittest.TestCase):
         )
         total = interrupt_map[interrupt_map.index("interrupt_total() {") :]
         total = total[: total.index("\n}\n") + 2]
-        report = interrupt_map[interrupt_map.index('echo "NVX-INTERRUPT-MAP-ERRORS"') :]
+        report = interrupt_map[interrupt_map.index("# The APIC errors") :]
         report = report[: report.index("\n# The whole map")]
         program = "\n".join(
             (
                 "expected=2",
                 "cpu=1",
+                "architecture=x86_64",
                 reader(probe, "loc_before"),
                 reader(probe, "ipi"),
                 reader(microvm_tests._read_script("lifecycle.sh"), "local_timer"),
