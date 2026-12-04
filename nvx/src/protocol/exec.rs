@@ -10,7 +10,7 @@
 
 use std::collections::BTreeSet;
 
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 use super::{APP_HEADER_LEN, OUTER_MAX_PAYLOAD};
 use super::{ProtocolError, violation};
 #[cfg(any(
@@ -40,7 +40,7 @@ pub(crate) const EXEC_ENVIRONMENT_PRESENT: u16 = 1 << 1;
 pub(crate) const EXEC_INHERIT_DEFAULT_ENV: u16 = 1 << 2;
 
 /// The environment that the guest agent gives a workload.
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkloadEnvironment<'a> {
     /// The guest's default environment.
@@ -53,7 +53,7 @@ pub(crate) enum WorkloadEnvironment<'a> {
 }
 
 /// A workload that an `EXEC` request asks the guest agent to run.
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Workload<'a> {
     /// The program, an absolute guest path, followed by its arguments.
@@ -75,7 +75,7 @@ pub(crate) struct Workload<'a> {
 /// `KEY=VALUE` environment entries with unique names. It accepts any value of the 32-bit
 /// timeout, and zero disables it. A workload without a working directory or an explicit
 /// environment keeps the legacy payload.
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 pub(crate) fn encode_exec_payload(workload: &Workload<'_>) -> Result<Vec<u8>, ProtocolError> {
     let argv = &workload.argv;
     if argv.is_empty() || argv.len() > MAX_ARGUMENTS {
@@ -165,7 +165,7 @@ pub(crate) fn encode_exec_payload(workload: &Workload<'_>) -> Result<Vec<u8>, Pr
 /// Appends `bytes`, an argument or environment entry, to `payload` after their `u32` length, as
 /// [`prefixed_string`] reads them. Its callers bound `bytes` by [`MAX_ARGUMENT_BYTES`], so the
 /// length fits.
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 fn push_prefixed(payload: &mut Vec<u8>, bytes: &[u8]) {
     let length = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
     payload.extend_from_slice(&length.to_le_bytes());

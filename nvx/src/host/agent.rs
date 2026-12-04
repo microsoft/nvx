@@ -4,9 +4,11 @@
 //! [`Agent`] speaks that protocol, whose frames, payload codecs, and session stay private to this
 //! crate. A program that launches VMs with [`vm`](super::vm) opens a [`Connection`] once the guest
 //! acknowledged the session, wraps it in an [`Agent`], and from then on asks the guest agent to
-//! map host paths, and to stop the VM. Every call takes a deadline, and fails with an
-//! [`AgentError`], whose [`AgentErrorKind`] tells a timeout, a session that the VM closed or
-//! reset, the exit of the VM's process, and a refusal or violation of the protocol apart.
+//! map host paths, and to stop the VM. A [`Workload`] describes a program for the guest agent to
+//! run, and [`Workload::validate`] checks it against what the guest agent accepts. Every call
+//! takes a deadline, and fails with an [`AgentError`], whose [`AgentErrorKind`] tells a timeout, a
+//! session that the VM closed or reset, the exit of the VM's process, and a refusal or violation
+//! of the protocol apart.
 //!
 //! The guest agent serves one request at a time, and an agent is the one client of its
 //! connection: while an [`Agent`] holds a [`Connection`], the program sends and receives nothing
@@ -20,6 +22,10 @@ use super::session::{ControlSession, SessionError};
 use super::vm::{Connection, ConnectionErrorKind, io_kind};
 use crate::protocol::{self, HostMap, v2};
 use crate::{Error, ErrorKind};
+
+mod workload;
+
+pub use workload::{Environment, Workload};
 
 /// A client of the guest agent of a VM, over the VM's authenticated control [`Connection`].
 ///
@@ -113,11 +119,8 @@ impl Agent {
         maps: &[HostMap],
         deadline: Instant,
     ) -> Result<(), AgentError> {
-        protocol::encode_maps_payloads(maps, v2::MAX_PAYLOAD).map_err(|error| AgentError {
-            kind: AgentErrorKind::InvalidRequest,
-            message: error.into_message(),
-            source: None,
-        })?;
+        protocol::encode_maps_payloads(maps, v2::MAX_PAYLOAD)
+            .map_err(|error| AgentError::invalid_request(error.into_message()))?;
         self.call(|session| session.map_host_paths(maps, deadline))
     }
 
@@ -191,6 +194,15 @@ pub struct AgentError {
 }
 
 impl AgentError {
+    /// Returns the failure of a request that the protocol cannot carry.
+    fn invalid_request(message: impl Into<String>) -> Self {
+        Self {
+            kind: AgentErrorKind::InvalidRequest,
+            message: message.into(),
+            source: None,
+        }
+    }
+
     /// Returns the classification of this failure.
     pub fn kind(&self) -> AgentErrorKind {
         self.kind
