@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use super::files;
 use super::locked::LockedState;
-use super::record::{LaunchJournal, RuntimeRecord};
+use super::record::LaunchJournal;
 use super::{CapturePlan, StateFile};
 use crate::host::config::DiskCapture;
 use crate::host::process::{BootId, KILL_TIMEOUT, Opened, Process, ProcessRef};
@@ -23,6 +23,11 @@ pub(in crate::host::cli) struct Launch<'a> {
 impl LockedState {
     /// Resolves only an uncommitted journal, before the next command can mutate state.
     pub(in crate::host::cli) fn recover(&mut self, deadline: Instant) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        let instance = crate::host::cli::snapshots::transfer::is_instance(self)
+            .map_err(|error| Error::io(error.to_string()))?;
+        #[cfg(not(target_os = "linux"))]
+        let instance = false;
         if self.runtime()?.is_some() {
             return Ok(());
         }
@@ -30,6 +35,13 @@ impl LockedState {
             return Ok(());
         };
         self.check_journal(&journal)?;
+        #[cfg(target_os = "linux")]
+        crate::host::cli::snapshots::transfer::check_journal(
+            self,
+            journal.transaction,
+            journal.log_identity,
+        )
+        .map_err(|error| Error::io(error.to_string()))?;
         match journal.process() {
             Some(reference) => self.end_recorded(&journal, reference, deadline)?,
             None if !self.released_claim(&journal, deadline)? => {
@@ -37,6 +49,9 @@ impl LockedState {
                 end_process(&process, deadline)?;
             }
             None => {}
+        }
+        if instance {
+            return Ok(());
         }
         if self.capability()?.is_some() {
             files::remove(self, StateFile::Capability)?;
@@ -86,6 +101,9 @@ impl LockedState {
         prepared: &Prepared,
         runtime: &RuntimeIdentity,
     ) -> Result<Launch<'_>> {
+        #[cfg(target_os = "linux")]
+        crate::host::cli::snapshots::transfer::check_launch(self, prepared)
+            .map_err(|error| Error::io(error.to_string()))?;
         if self.journal()?.is_some() || self.runtime()?.is_some() {
             return Err(Error::other(
                 "the sandbox already has a runtime record or an interrupted launch",
@@ -102,6 +120,7 @@ impl LockedState {
                 self,
                 context.clone(),
                 journal.log_identity,
+                journal.transaction,
             )?)?;
         }
         files::replace(self, StateFile::Capability, &journal.capability)?;
@@ -171,6 +190,14 @@ impl Launch<'_> {
             self.locked.write_capture_plan(&plan)?;
         }
         self.journal = journal;
+        #[cfg(target_os = "linux")]
+        if let Some(mut anchor) = crate::host::cli::snapshots::transfer::anchor(self.locked)
+            .map_err(|error| Error::io(error.to_string()))?
+        {
+            anchor
+                .record_process(self.locked, process)
+                .map_err(|error| Error::io(error.to_string()))?;
+        }
         Ok(())
     }
 
@@ -190,7 +217,7 @@ impl Launch<'_> {
             ));
         }
         self.locked
-            .write_record(StateFile::Runtime, &RuntimeRecord::from(saved))?;
+            .commit_runtime(saved, self.journal.transaction)?;
         files::remove(self.locked, StateFile::Journal).map_err(|error| {
             Error::io(format!(
                 "the VM runtime was committed but its launch journal could not be removed: {error}"

@@ -207,6 +207,7 @@ MICROVM_TEST_SCENARIOS = (
     "instance-checkpoint-chain",
     "snapshot-private-runtime",
     "instance-family-snapshot",
+    "owned-instance-checkpoint",
     "snapshot-core",
     "snapshot-rollback",
     "snapshot-tiers",
@@ -245,6 +246,7 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "instance-checkpoint-chain",
         "snapshot-private-runtime",
         "instance-family-snapshot",
+        "owned-instance-checkpoint",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -273,6 +275,7 @@ PUBLIC_SANDBOX_SCENARIOS = frozenset(
         "instance-checkpoint-chain",
         "snapshot-private-runtime",
         "instance-family-snapshot",
+        "owned-instance-checkpoint",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -1819,6 +1822,37 @@ WORKLOAD_ROOTED_SNAPSHOT_TEST = (
 INSTANCE_FAMILY_SNAPSHOT_TEST = (
     "host::session::tests::workload_rooted_snapshot::instance::instance_family_snapshot"
 )
+OWNED_INSTANCE_CHECKPOINT_TEST = "host::session::tests::workload_rooted_snapshot::instance::owned::owned_instance_checkpoint"
+
+
+def run_owned_instance_checkpoint(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
+) -> None:
+    """Run internal ownership, consuming chains and receipt retirement through Rust."""
+    if sys.platform != "linux" or backend != "kvm":
+        raise ScriptError(
+            "owned-instance-checkpoint requires Linux/KVM "
+            f"(host={sys.platform}, backend={backend})"
+        )
+    run_workload_rooted_snapshot(
+        executable,
+        kernel,
+        initrd,
+        backend,
+        memory_mib=memory_mib,
+        timeout=timeout,
+        output_dir=output_dir,
+        cpu_profile=cpu_profile,
+        owned_instance=True,
+    )
 
 
 def run_instance_family_snapshot(
@@ -1862,12 +1896,23 @@ def run_workload_rooted_snapshot(
     output_dir: Path,
     cpu_profile: str | None = None,
     instance_family: bool = False,
+    owned_instance: bool = False,
 ) -> None:
     """Prove rooted workload capture, rollback and per-clone repair through Rust."""
     scenario = (
-        "instance-family-snapshot" if instance_family else "workload-rooted-snapshot"
+        "owned-instance-checkpoint"
+        if owned_instance
+        else "instance-family-snapshot"
+        if instance_family
+        else "workload-rooted-snapshot"
     )
-    prefix = "instance-family" if instance_family else "workload-rooted"
+    prefix = (
+        "owned-instance"
+        if owned_instance
+        else "instance-family"
+        if instance_family
+        else "workload-rooted"
+    )
     cargo = shutil.which("cargo")
     if cargo is None:
         raise ScriptError(f"{scenario} requires Cargo on PATH")
@@ -1890,7 +1935,7 @@ def run_workload_rooted_snapshot(
             "memory_mib": memory_mib,
             "timeout_seconds": timeout,
         }
-        if instance_family:
+        if instance_family or owned_instance:
             inputs["cli"] = nvx_cli.command_line(())
         command = [
             cargo,
@@ -1905,7 +1950,9 @@ def run_workload_rooted_snapshot(
             "--ignored",
             "--nocapture",
             "--exact",
-            INSTANCE_FAMILY_SNAPSHOT_TEST
+            OWNED_INSTANCE_CHECKPOINT_TEST
+            if owned_instance
+            else INSTANCE_FAMILY_SNAPSHOT_TEST
             if instance_family
             else WORKLOAD_ROOTED_SNAPSHOT_TEST,
         ]
@@ -13774,6 +13821,7 @@ def run(args: argparse.Namespace) -> int:
         unsupported_scenarios.add("instance-checkpoint-chain")
         unsupported_scenarios.add("snapshot-private-runtime")
         unsupported_scenarios.add("instance-family-snapshot")
+        unsupported_scenarios.add("owned-instance-checkpoint")
     managed_chain_error = workload_chain_support_error(args.backend)
     if managed_chain_error is not None:
         unsupported_scenarios.add("workload-snapshot-chain")
@@ -13823,6 +13871,15 @@ def run(args: argparse.Namespace) -> int:
                 raise ScriptError(
                     chain_support_error.replace(
                         "snapshot-chain", "snapshot-private-runtime"
+                    )
+                )
+            if (
+                "owned-instance-checkpoint" in unsupported
+                and chain_support_error is not None
+            ):
+                raise ScriptError(
+                    chain_support_error.replace(
+                        "snapshot-chain", "owned-instance-checkpoint"
                     )
                 )
             if (
@@ -14180,6 +14237,21 @@ def _run_scenarios(
             f"Running fixed instance families and resume repair on OpenVMM/{args.backend}",
         )
         run_instance_family_snapshot(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+            **launch_options,
+        )
+    if "owned-instance-checkpoint" in scenarios:
+        report.start(
+            "owned-instance-checkpoint",
+            f"Running internal consuming ownership on OpenVMM/{args.backend}",
+        )
+        run_owned_instance_checkpoint(
             executable,
             kernel,
             initrd,

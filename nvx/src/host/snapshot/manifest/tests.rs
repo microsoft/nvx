@@ -1065,6 +1065,8 @@ fn the_manifests_that_openvmm_writes_are_read() {
         let cpu = spec.cpu();
         cpu.digest = machine.cpu.digest.to_vec();
         cpu.effective_cpuid = machine.cpu.effective_cpuid.clone();
+        cpu.document = manifest.cpu_document.clone();
+        spec.contract().state_units = manifest.state_units.clone();
         if let Some(nic) = &machine.nic {
             spec.network().policy_digest = nic.policy.digest.to_vec();
             spec.contract().source_hypervisor = "mshv".to_owned();
@@ -1076,10 +1078,25 @@ fn the_manifests_that_openvmm_writes_are_read() {
 /// Returns what a restore reads of the attachment of the device `stable_id`, which `policy`
 /// reconnects.
 fn attachment(stable_id: &str, policy: &str) -> Attachment {
+    let (kind, identity_kind, identity) = match stable_id {
+        "net:microvm0" => ("virtio-net", "user-mode-nat", b"consomme".to_vec()),
+        "console:microvm-control0" => (
+            "virtio-control-console",
+            "unix-socket",
+            b"/run/nvx/control.sock".to_vec(),
+        ),
+        _ => ("virtio-console", "disconnected", b"discard".to_vec()),
+    };
     Attachment {
         stable_id: stable_id.to_owned(),
         reconnect_policy: policy.to_owned(),
         is_filesystem: false,
+        kind: kind.to_owned(),
+        identity_kind: identity_kind.to_owned(),
+        identity,
+        required: false,
+        length: 0,
+        reconnect_timeout_ms: 0,
     }
 }
 

@@ -83,6 +83,7 @@ fn start_locked(
     timeout: f64,
     forward_status: bool,
 ) -> Result {
+    lock.require_startable()?;
     let config_path = state_dir.join(CONFIG_NAME);
     require_config(state_dir)?;
     let config = read_config(&config_path)?;

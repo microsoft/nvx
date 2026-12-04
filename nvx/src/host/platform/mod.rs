@@ -30,6 +30,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::error::{Error, Result};
+pub(in crate::host) mod durability;
 #[cfg(any(target_os = "linux", windows))]
 use crate::hex::parse_hex;
 
@@ -269,7 +270,7 @@ pub(in crate::host) fn write_private(path: &Path, contents: &[u8]) -> Result<()>
     let written = (|| -> io::Result<()> {
         let mut file = create_new(&temporary)?;
         file.write_all(contents)?;
-        file.sync_all()?;
+        durability::sync(&file, "file")?;
         drop(file);
         fs::rename(&temporary, path)
     })();
@@ -291,7 +292,7 @@ pub(in crate::host) fn sync_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         File::open(dir)
-            .and_then(|directory| directory.sync_all())
+            .and_then(|directory| durability::sync(&directory, "directory"))
             .map_err(|error| {
                 Error::io(format!("cannot sync the directory {}", dir.display())).with_source(error)
             })

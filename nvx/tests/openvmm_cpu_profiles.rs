@@ -91,3 +91,45 @@ fn the_copy_matches_the_submodules_profiles() {
          the order in which nvx run lists the generations"
     );
 }
+
+#[test]
+#[ignore = "needs the OpenVMM submodule, which the NVX CLI jobs check out"]
+fn the_consuming_profile_digests_match_the_submodules_pinned_data() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = fs::read_to_string(root.join("src/host/cli/cpu_profile.rs")).unwrap();
+    let entries = source
+        .split_once("const PROFILE_DIGESTS:")
+        .expect("NVX declares its consuming profile digests")
+        .1
+        .split_once("];")
+        .expect("the digest array is terminated")
+        .0;
+    let strings = entries.split('"').skip(1).step_by(2).collect::<Vec<_>>();
+    assert!(strings.len().is_multiple_of(2));
+    let copy = strings
+        .chunks_exact(2)
+        .map(|pair| {
+            assert_eq!(pair[1].len(), 64, "{}", pair[0]);
+            (pair[0].to_owned(), pair[1].to_owned())
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(copy.len() * 2, strings.len(), "duplicate NVX profile ID");
+    let source =
+        fs::read_to_string(root.join("../openvmm/vmm_core/cpu_profile/src/pinned_data.rs"))
+            .expect("the OpenVMM submodule provides pinned_data.rs");
+    let mut pinned = BTreeMap::new();
+    let mut id = None;
+    for line in source.lines().map(str::trim) {
+        if line.starts_with("id: \"") {
+            assert!(id.is_none(), "pinned profile has no digest");
+            id = Some(line.split('"').nth(1).unwrap().to_owned());
+        } else if line.starts_with("digest: digest(\"") {
+            let id = id.take().expect("pinned digest follows its profile ID");
+            let digest = line.split('"').nth(1).unwrap().to_owned();
+            assert!(pinned.insert(id, digest).is_none(), "duplicate pinned ID");
+        }
+    }
+    assert!(id.is_none());
+    assert!(!pinned.is_empty());
+    assert_eq!(copy, pinned, "update PROFILE_DIGESTS with the OpenVMM pin");
+}

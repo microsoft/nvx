@@ -671,11 +671,31 @@ impl Config {
         hypervisor: &str,
     ) -> Result<Self> {
         source.check_snapshot(snapshot)?;
-        let key = snapshot.key();
-        let workload = key
-            .workload()
-            .filter(|_| source.is_workload())
-            .ok_or_else(malformed)?;
+        Self::restored_workload_key(snapshot.key(), snapshot.nic(), source, hypervisor)
+    }
+
+    /// Imports exactly the consumed artifact, not the current holder of its former name.
+    pub(super) fn restored_instance(
+        snapshot: &crate::host::snapshot::StoredSnapshot,
+        source: &Source,
+        hypervisor: &str,
+    ) -> Result<Self> {
+        if !matches!(source.mode, SourceMode::Instance { artifact_id, .. }
+            if snapshot.key().tier() == SnapshotTier::InstanceCheckpoint
+                && snapshot.key().workload().is_some_and(|w| w.artifact_id == artifact_id))
+        {
+            return Err(malformed());
+        }
+        Self::restored_workload_key(snapshot.key(), snapshot.nic(), source, hypervisor)
+    }
+
+    fn restored_workload_key(
+        key: &crate::host::snapshot::SnapshotKey,
+        nic: Option<crate::host::config::NicConfig>,
+        source: &Source,
+        hypervisor: &str,
+    ) -> Result<Self> {
+        let workload = key.workload().ok_or_else(malformed)?;
         let projection = &workload.projection;
         let distro = RecordedDistro::from_snapshot(&projection.lower)?;
         let record = Self {
@@ -700,7 +720,7 @@ impl Config {
             export_pins: None,
             distro_binding: distro.binding,
             scratch_binding: None,
-            network: match (&projection.network, snapshot.nic()) {
+            network: match (&projection.network, nic) {
                 (Some(policy), Some(nic)) => Some(NetworkRecord::captured(policy, nic)),
                 (None, None) => None,
                 _ => return Err(malformed()),
@@ -715,10 +735,14 @@ impl Config {
             }),
         };
         record.check()?;
-        record
-            .vm_config()?
-            .check()
-            .map_err(super::error_with_cause)?;
+        let vm = match &source.mode {
+            SourceMode::Instance {
+                artifact_id,
+                transfer_id,
+            } => record.owned_vm_config(*artifact_id, *transfer_id)?,
+            _ => record.vm_config()?,
+        };
+        vm.check().map_err(super::error_with_cause)?;
         Ok(record)
     }
 
@@ -1019,6 +1043,28 @@ impl Config {
             source.require_clone()?;
         }
         let resumed = self.source()?.is_some_and(|source| source.is_workload());
+        self.vm_config_with(resumed)
+    }
+
+    /// Only transaction-bound internal preparation may lower a consuming configuration.
+    pub(super) fn owned_vm_config(
+        &self,
+        artifact: WorkloadArtifactId,
+        transaction: StorageGenerationId,
+    ) -> Result<VmConfig> {
+        if !self.source()?.is_some_and(|source| {
+            source.mode
+                == (SourceMode::Instance {
+                    artifact_id: artifact,
+                    transfer_id: transaction,
+                })
+        }) {
+            return Err(malformed());
+        }
+        self.vm_config_with(true)
+    }
+
+    fn vm_config_with(&self, resumed: bool) -> Result<VmConfig> {
         let identity = Some(Uuid::parse(&self.image.identity).ok_or_else(malformed)?);
         let format = match self.image.format {
             DistroFormat::Erofs => RootImage::erofs(identity),

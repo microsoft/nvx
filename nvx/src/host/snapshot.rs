@@ -38,6 +38,7 @@ mod capture;
 pub(super) mod eligibility;
 pub(super) mod key;
 pub(super) mod manifest;
+pub(in crate::host) mod saved_state;
 #[cfg(test)]
 pub(crate) mod tests;
 mod wire;
@@ -59,10 +60,13 @@ use crate::host::{filesystem, platform, sandbox, seal};
 use crate::net::Ipv4Cidr;
 use crate::{Error, Result};
 
+pub(in crate::host) use self::capture::InstanceOutputIdentity;
 pub(super) use self::capture::check_snapshot;
 pub use self::capture::{
     CapturedSnapshot, WORKLOAD_OUTPUT_DIR, finish_capture, finish_workload_capture,
 };
+#[cfg(all(feature = "cli", target_os = "linux"))]
+pub(in crate::host) use self::capture::{InstanceOutput, finish_instance_capture};
 pub use self::eligibility::{Downtime, DowntimeSource, Eligibility, HostTime, MAX_DOWNTIME_NS};
 pub use self::key::{Invariants, KeyIdentity, SnapshotKey};
 pub use self::manifest::{
@@ -157,14 +161,32 @@ impl StoredSnapshot {
         Self::open_with(dir, false)
     }
 
+    /// Inspects the transferred wrapper and its unpacked raw child, without clone authority.
+    pub(in crate::host) fn open_instance(wrapper: &Path, raw: &Path) -> Result<Self> {
+        check_directory(wrapper, &[KEY_FILE, DESCRIPTION_FILE])?;
+        let opened = Self::read_parts(wrapper.to_owned(), raw, false)?;
+        if opened.key.tier() != SnapshotTier::InstanceCheckpoint {
+            return Err(Error::unsupported(
+                "owned restore requires instance-checkpoint",
+            ));
+        }
+        Ok(opened)
+    }
+
     /// Shares strict inventory checks, optionally rejecting resume before materialization parsing.
     fn open_with(dir: &Path, clone_only: bool) -> Result<Self> {
         let dir = absolute(&normalized(dir)).map_err(|error| entry_error(dir, error))?;
         check_directory(&dir, &[KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR])?;
+        let raw = dir.join(OPENVMM_DIR);
+        Self::read_parts(dir, &raw, clone_only)
+    }
+
+    /// Both inspectors use the same bounded metadata and fixed raw inventory.
+    fn read_parts(dir: PathBuf, raw: &Path, clone_only: bool) -> Result<Self> {
         for path in [dir.join(KEY_FILE), dir.join(DESCRIPTION_FILE)] {
             check_file(&path)?;
         }
-        let manifest = check_openvmm_with(&dir.join(OPENVMM_DIR), clone_only)?;
+        let manifest = check_openvmm_with(raw, clone_only)?;
         let path = dir.join(KEY_FILE);
         let bytes = platform::open_regular(&path)
             .and_then(|file| {
@@ -203,6 +225,40 @@ impl StoredSnapshot {
     /// Returns the strictly parsed manifest.
     pub fn manifest(&self) -> &SnapshotManifest {
         &self.manifest
+    }
+
+    /// The fixed captured address, without admitting network replacement.
+    pub(in crate::host) fn nic(&self) -> Option<NicConfig> {
+        self.nic
+    }
+
+    /// The consuming path's configuration/runtime equivalence, not a clone-type conversion.
+    pub(in crate::host) fn accepts_instance(
+        &self,
+        config: &VmConfig,
+        runtime: &Runtime,
+        now: &HostTime,
+    ) -> Result<()> {
+        if self.key.tier() != SnapshotTier::InstanceCheckpoint {
+            return Err(Error::unsupported(
+                "owned restore requires instance-checkpoint",
+            ));
+        }
+        config.check()?;
+        let RootConfig::Layered(root) = &config.root else {
+            return Err(Error::unsupported(
+                "an instance restore requires its captured layered root",
+            ));
+        };
+        accepts_workload(&self.key, self.nic, config, root)?;
+        if captured_console(&self.manifest)? == ConsoleAttachment::Listener
+            && config.console != ConsoleAttachment::Listener
+        {
+            return Err(Error::unsupported(
+                "instance boot console attachment policy changed",
+            ));
+        }
+        accepts_runtime(&self.key, &self.manifest, runtime, now)
     }
 
     /// Converts metadata into clone-only authority, never for a resume tier.
@@ -323,29 +379,7 @@ impl Snapshot {
     /// time contract, and with [`ErrorKind::Io`](crate::ErrorKind::Io) for disk I/O failures.
     pub fn accepts(&self, config: &VmConfig, runtime: &Runtime, now: &HostTime) -> Result<()> {
         self.accepts_configuration(config)?;
-        self.accepts_hypervisor(runtime.hypervisor)?;
-        let profile = self.key.cpu_profile();
-        if !key::cpu_profile_matches(
-            &self.manifest.machine.cpu,
-            runtime.cpu_profile.as_deref().unwrap_or("auto"),
-        ) {
-            return Err(Error::unsupported(format!(
-                "snapshot CPU profile must remain {profile}"
-            )));
-        }
-        if &runtime.identity != self.key.runtime() {
-            return Err(Error::unsupported(format!(
-                "snapshot runtime identity differs in {:?}",
-                self.key.runtime().differences(&runtime.identity)
-            )));
-        }
-        let eligibility = self.manifest.time().eligibility(now);
-        if !eligibility.is_eligible() {
-            return Err(Error::unavailable(format!(
-                "snapshot time contract is {eligibility}"
-            )));
-        }
-        Ok(())
+        accepts_runtime(&self.key, &self.manifest, runtime, now)
     }
 
     /// Checks whether this snapshot can restore `config` as [`accepts`](Self::accepts) checks it,
@@ -453,80 +487,7 @@ impl Snapshot {
 
     /// Checks exact workload settings without opening any caller-provided scratch.
     fn accepts_workload(&self, config: &VmConfig, root: &LayeredRoot) -> Result<()> {
-        let workload = self.key.workload().ok_or_else(|| {
-            Error::io("a workload snapshot requires its authoritative key section")
-        })?;
-        let projection = &workload.projection;
-        if config.boot.is_some() || config.filesystem.is_some() {
-            return Err(Error::unsupported(
-                "workload restores take neither Boot nor host shares",
-            ));
-        }
-        if config.processors != self.key.processors()
-            || mib_bytes(config.memory_mib) != Some(self.key.memory())
-        {
-            return Err(Error::unsupported(
-                "workload restore processors and memory must exactly match the capture",
-            ));
-        }
-        let upper = matches!(
-            (&root.upper, projection.root.upper),
-            (UpperConfig::Ram { .. }, WorkloadUpper::Ram { .. })
-                | (
-                    UpperConfig::PairedSnapshot { .. },
-                    WorkloadUpper::Scratch { .. }
-                )
-        );
-        if !upper || !projection.root.matches(&projection.lower, root)? {
-            return Err(Error::unsupported(
-                "workload restore must keep the captured bound root and upper",
-            ));
-        }
-        if config.view.hostname != projection.hostname
-            || config.view.machine_id != crate::protocol::view::MachineIdMode::Generated
-        {
-            return Err(Error::unsupported(
-                "workload restores refuse captured identity overrides",
-            ));
-        }
-        let policy = config
-            .network
-            .as_ref()
-            .map(|network| CapturedNetworkPolicy::from_policy(&network.policy))
-            .transpose()?;
-        if policy != projection.network {
-            return Err(Error::unsupported(
-                "workload restore must keep the original captured egress policy",
-            ));
-        }
-        match (&config.network, self.nic) {
-            (Some(network), Some(nic))
-                if network
-                    .guest_network
-                    .is_none_or(|address| address == nic.guest_network) => {}
-            (None, None) => {}
-            _ => {
-                return Err(Error::unsupported(
-                    "workload restore NIC address must match the capture",
-                ));
-            }
-        }
-        let image = absolute(&normalized(&root.image)).map_err(|error| {
-            Error::io("cannot resolve the workload restore lower").with_source(error)
-        })?;
-        if image != normalized(&projection.lower.path) {
-            return Err(Error::unsupported(
-                "workload restore must keep the captured lower binding",
-            ));
-        }
-        let lower = projection.lower.check()?;
-        let geometry = sandbox::block_geometry(&lower, &image, "bound workload lower")?;
-        if geometry != self.key.distro() {
-            return Err(Error::unsupported(
-                "workload restore lower geometry must exactly match the capture",
-            ));
-        }
-        Ok(())
+        accepts_workload(&self.key, self.nic, config, root)
     }
 
     /// Returns the saved policy, which a substituted listener does not change on recapture.
@@ -536,8 +497,6 @@ impl Snapshot {
 
     /// Checks the boot-console attachment policy shared by all supported tiers.
     fn accepts_console(&self, config: &VmConfig) -> Result<()> {
-        // OpenVMM attaches a restore's listener to a console captured disconnected, whose device
-        // keeps discarding the guest's output while no client is connected.
         if self.captured_console()? == ConsoleAttachment::Listener
             && config.console != ConsoleAttachment::Listener
         {
@@ -548,23 +507,135 @@ impl Snapshot {
         Ok(())
     }
 
-    /// Checks whether this snapshot restores under `hypervisor`, as [`accepts`](Self::accepts)
-    /// checks the runtime's: only under the backend that captured it, which its key records,
-    /// whatever the configuration and the time of the restore.
-    ///
-    /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), naming both
-    /// backends, for another one.
+    /// Checks the captured backend without reading runtime artifacts.
     pub(in crate::host) fn accepts_hypervisor(&self, hypervisor: Hypervisor) -> Result<()> {
-        let captured = self.key.hypervisor();
-        if hypervisor != captured {
-            return Err(Error::unsupported(format!(
-                "snapshot backend {captured} differs from the runtime's hypervisor {hypervisor}"
-            )));
-        }
-        Ok(())
+        accepts_hypervisor(&self.key, hypervisor)
     }
 }
 
+/// Shared fixed-workload checks; neither caller gains the other's launch authority.
+fn accepts_workload(
+    key: &SnapshotKey,
+    nic: Option<NicConfig>,
+    config: &VmConfig,
+    root: &LayeredRoot,
+) -> Result<()> {
+    let workload = key
+        .workload()
+        .ok_or_else(|| Error::io("a workload snapshot requires its authoritative key section"))?;
+    let projection = &workload.projection;
+    if config.boot.is_some() || config.filesystem.is_some() {
+        return Err(Error::unsupported(
+            "workload restores take neither Boot nor host shares",
+        ));
+    }
+    if config.processors != key.processors() || mib_bytes(config.memory_mib) != Some(key.memory()) {
+        return Err(Error::unsupported(
+            "workload restore processors and memory must exactly match the capture",
+        ));
+    }
+    let upper = matches!(
+        (&root.upper, projection.root.upper),
+        (UpperConfig::Ram { .. }, WorkloadUpper::Ram { .. })
+            | (
+                UpperConfig::PairedSnapshot { .. },
+                WorkloadUpper::Scratch { .. }
+            )
+    );
+    if !upper || !projection.root.matches(&projection.lower, root)? {
+        return Err(Error::unsupported(
+            "workload restore must keep the captured bound root and upper",
+        ));
+    }
+    if config.view.hostname != projection.hostname
+        || config.view.machine_id != crate::protocol::view::MachineIdMode::Generated
+    {
+        return Err(Error::unsupported(
+            "workload restores refuse captured identity overrides",
+        ));
+    }
+    let policy = config
+        .network
+        .as_ref()
+        .map(|network| CapturedNetworkPolicy::from_policy(&network.policy))
+        .transpose()?;
+    if policy != projection.network {
+        return Err(Error::unsupported(
+            "workload restore must keep the original captured egress policy",
+        ));
+    }
+    match (&config.network, nic) {
+        (Some(network), Some(nic))
+            if network
+                .guest_network
+                .is_none_or(|address| address == nic.guest_network) => {}
+        (None, None) => {}
+        _ => {
+            return Err(Error::unsupported(
+                "workload restore NIC address must match the capture",
+            ));
+        }
+    }
+    let image = absolute(&normalized(&root.image)).map_err(|error| {
+        Error::io("cannot resolve the workload restore lower").with_source(error)
+    })?;
+    if image != normalized(&projection.lower.path) {
+        return Err(Error::unsupported(
+            "workload restore must keep the captured lower binding",
+        ));
+    }
+    let lower = projection.lower.check()?;
+    let geometry = sandbox::block_geometry(&lower, &image, "bound workload lower")?;
+    if geometry != key.distro() {
+        return Err(Error::unsupported(
+            "workload restore lower geometry must exactly match the capture",
+        ));
+    }
+    Ok(())
+}
+
+/// Shared backend equivalence for clone and consuming preparation.
+fn accepts_hypervisor(key: &SnapshotKey, hypervisor: Hypervisor) -> Result<()> {
+    let captured = key.hypervisor();
+    if hypervisor != captured {
+        return Err(Error::unsupported(format!(
+            "snapshot backend {captured} differs from the runtime's hypervisor {hypervisor}"
+        )));
+    }
+    Ok(())
+}
+
+/// Shares runtime, requested profile and fresh time eligibility without changing family authority.
+fn accepts_runtime(
+    key: &SnapshotKey,
+    manifest: &SnapshotManifest,
+    runtime: &Runtime,
+    now: &HostTime,
+) -> Result<()> {
+    accepts_hypervisor(key, runtime.hypervisor)?;
+    if !key::cpu_profile_matches(
+        &manifest.machine.cpu,
+        runtime.cpu_profile.as_deref().unwrap_or("auto"),
+    ) {
+        return Err(Error::unsupported(format!(
+            "snapshot CPU profile must remain {}",
+            key.cpu_profile()
+        )));
+    }
+    if &runtime.identity != key.runtime() {
+        return Err(Error::unsupported(format!(
+            "snapshot runtime identity differs in {:?}",
+            key.runtime().differences(&runtime.identity)
+        )));
+    }
+    let eligibility = manifest.time().eligibility(now);
+    if !eligibility.is_eligible() {
+        return Err(Error::unavailable(format!(
+            "snapshot time contract is {eligibility}"
+        )));
+    }
+    Ok(())
+}
 /// Returns the immutable boot-console policy, not a restore's substituted endpoint.
 pub(in crate::host) fn captured_console(manifest: &SnapshotManifest) -> Result<ConsoleAttachment> {
     let console = manifest

@@ -159,6 +159,8 @@ pub(crate) enum ErrorCode {
     ExecRefused,
     /// `endpoint-closed`: OpenVMM closed the control endpoint, as it does when the VM shuts down.
     EndpointClosed,
+    /// `instance-cpu-profile-rejected`: a D13 CPU-metadata exception forfeited an armed source.
+    InstanceCpuProfileRejected,
 }
 
 impl ErrorCode {
@@ -192,6 +194,7 @@ impl ErrorCode {
             Self::ScratchClaimed => "scratch-claimed",
             Self::ExecRefused => "exec-refused",
             Self::EndpointClosed => "endpoint-closed",
+            Self::InstanceCpuProfileRejected => "instance-cpu-profile-rejected",
         }
     }
 
@@ -203,7 +206,9 @@ impl ErrorCode {
             | Self::ArgumentUnrecognized
             | Self::ArgumentMissing
             | Self::ArgumentInvalid => ErrorKind::Unsupported,
-            Self::Exited | Self::SandboxExited => ErrorKind::Exited,
+            Self::Exited | Self::SandboxExited | Self::InstanceCpuProfileRejected => {
+                ErrorKind::Exited
+            }
             Self::StillRunning => ErrorKind::StillRunning,
             Self::Io | Self::FormatUnsupported => ErrorKind::Io,
             Self::NotFound | Self::SandboxNotProvisioned => ErrorKind::NotFound,

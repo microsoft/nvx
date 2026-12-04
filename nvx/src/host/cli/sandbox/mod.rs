@@ -17,10 +17,92 @@
 
 mod capture;
 mod checkpoint;
+#[cfg(target_os = "linux")]
+pub(in crate::host::cli) mod instance;
 mod lifecycle;
 mod lock;
 mod options;
 pub(super) mod state;
+
+/// Internal consuming driver route; deliberately absent from the public command dispatcher.
+#[cfg(target_os = "linux")]
+#[allow(
+    dead_code,
+    reason = "exercised by the ignored consuming driver before public exposure"
+)]
+pub(super) fn consume_instance(
+    store_path: &Path,
+    name: &str,
+    state: &Path,
+    runtime: &crate::host::runtime::Runtime,
+    timeout: f64,
+) -> Result<crate::host::vm::SavedVm> {
+    use crate::host::cli::deadline::Deadline;
+    use crate::host::cli::snapshots::{Name, Store};
+    let resolved_state = paths::resolve_to_create(state).map_err(Exit::from_os_error)?;
+    let state = resolved_state.as_path();
+    let name = Name::try_from(name.to_owned())?;
+    let store = Store::open(store_path)?;
+    crate::host::cli::snapshots::outside_store(store_path, state)?;
+    store.reconcile_transfer(&name)?;
+    {
+        let named = store.lock(&name, Deadline::after(timeout))?;
+        named.inspect_instance()?;
+    }
+    let mut lock = lock::LifecycleLock::acquire(state, timeout, true)?;
+    lock.require_startable()?;
+    crate::host::platform::durability::phase("transfer");
+    let owned = {
+        let named = store.lock(&name, Deadline::after(timeout))?;
+        match named.transfer(lock.locked()) {
+            Ok(owned) => owned,
+            Err(error) => {
+                drop(named);
+                let reconciliation = crate::host::cli::snapshots::transfer::anchor(lock.locked())?;
+                if reconciliation.is_some() {
+                    let _ = crate::host::cli::snapshots::transfer::reconcile(lock.locked());
+                }
+                drop(lock);
+                let _ = store.reconcile_transfer(&name);
+                return Err(error);
+            }
+        }
+    };
+    instance::prepare(owned, lock.locked(), runtime)?.launch(
+        &mut lock,
+        runtime,
+        timeout,
+        crate::host::vm::spawn,
+    )
+}
+
+/// Internal publication route used by the consuming Rust driver, never CLI-dispatched.
+#[cfg(target_os = "linux")]
+#[allow(
+    dead_code,
+    reason = "exercised by the ignored consuming driver before public exposure"
+)]
+pub(super) fn checkpoint_instance(
+    state: &Path,
+    store: &Path,
+    name: &str,
+    root: Option<&str>,
+    timeout: f64,
+    before_staging: impl FnOnce(&Path, &Path) -> crate::Result<()>,
+) -> Result {
+    let name = crate::host::cli::snapshots::Name::try_from(name.to_owned())?;
+    instance::checkpoint::run_with(
+        &path_string(state)?,
+        &path_string(store)?,
+        &name,
+        &Artifacts { root },
+        timeout,
+        true,
+        (checkpoint::request_and_wait, |state, staging| {
+            before_staging(state.dir(), staging).map_err(Into::into)
+        }),
+    )
+}
 
 use std::path::{Path, PathBuf};
 

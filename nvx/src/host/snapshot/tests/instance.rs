@@ -5,12 +5,75 @@ use crate::host::snapshot::StoredSnapshot;
 use crate::host::vm;
 
 impl SnapshotFixture {
+    pub(in crate::host) fn capture_manifest(&self, context: &CaptureContext) -> Vec<u8> {
+        let mut spec = self.spec.clone();
+        let DiskCapture::Live {
+            image,
+            scratch,
+            generation_id,
+            ..
+        } = context.capture.disks
+        else {
+            unreachable!()
+        };
+        for block in &mut spec.contract().blocks {
+            block.identity = generation_id.as_bytes().to_vec();
+        }
+        spec.contract().blocks[0].physical_block_size = image.physical_block_size;
+        if let Some(scratch) = scratch {
+            spec.contract().blocks[1].physical_block_size = scratch.physical_block_size;
+        }
+        spec.encode()
+    }
+
+    pub(in crate::host) fn preflight_state(
+        &mut self,
+        context: &CaptureContext,
+        now: crate::host::snapshot::HostTime,
+    ) {
+        let time = self.spec.time();
+        time.capture_utc_ns = now.utc_ns;
+        time.capture_monotonic_ns = now.monotonic_ns;
+        time.host_clock = now.clock.as_str().to_owned();
+        time.host_id = now.host_id.to_vec();
+        time.boot_id = now.boot_id.as_bytes().to_vec();
+        time.cut_to_anchor_ns = Some(0);
+        time.apic_hz = 1_000_000_000;
+        self.spec.cpu().effective_cpuid = vec![0; 44];
+        self.spec.cpu().effective_cpuid[0] = 1;
+        self.spec.contract().state_units = vec!["clock".into(), "cpu0".into()];
+        let bytes = Proto::default().text(2, "clock").text(2, "cpu0").finish();
+        self.spec.state_size = bytes.len() as u64;
+        crate::host::platform::write_private(&self.dir.join(OPENVMM_DIR).join("state.bin"), &bytes)
+            .unwrap();
+        crate::host::platform::write_private(
+            &self.dir.join(OPENVMM_DIR).join(MANIFEST_NAME),
+            &self.spec.encode(),
+        )
+        .unwrap();
+        self.instance_metadata(context);
+    }
+
     pub(in crate::host) fn instance_metadata(&mut self, context: &CaptureContext) -> SnapshotKey {
         let manifest = SnapshotManifest::parse(&self.spec.encode()).unwrap();
         self.key = SnapshotKey::from_capture(context, &manifest).unwrap();
         crate::host::platform::write_private(&self.dir.join(KEY_FILE), &self.key.to_bytes())
             .unwrap();
         self.key.clone()
+    }
+
+    pub(in crate::host) fn edit_instance_manifest(
+        &mut self,
+        context: &CaptureContext,
+        edit: impl FnOnce(&mut ManifestSpec),
+    ) {
+        edit(&mut self.spec);
+        crate::host::platform::write_private(
+            &self.dir.join(OPENVMM_DIR).join(MANIFEST_NAME),
+            &self.spec.encode(),
+        )
+        .unwrap();
+        self.instance_metadata(context);
     }
 
     pub(in crate::host) fn instance(ram: bool) -> (Self, CaptureContext) {

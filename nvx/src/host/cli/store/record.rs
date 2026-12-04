@@ -12,6 +12,7 @@ use super::locked::LockedState;
 use crate::host::platform;
 use crate::host::process::ProcessRef;
 use crate::host::runtime::RuntimeIdentity;
+use crate::host::snapshot::StorageGenerationId;
 use crate::host::vm::{Prepared, SavedVm, VmDir, VmOutputs};
 use crate::protocol::CAPABILITY_LEN;
 use crate::{Error, Result};
@@ -28,6 +29,9 @@ pub(in crate::host::cli) struct LaunchJournal {
     pub(super) console: Option<String>,
     pub(super) runtime: RuntimeIdentity,
     pub(super) process: Option<ProcessRef>,
+    /// Consuming launch identity, absent for cold and clone launches.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub(in crate::host::cli) transaction: Option<StorageGenerationId>,
 }
 
 impl fmt::Debug for LaunchJournal {
@@ -80,6 +84,7 @@ impl LaunchJournal {
             console: console.clone(),
             runtime: runtime.clone(),
             process: None,
+            transaction: prepared.instance_transaction(),
         })
     }
 
@@ -96,6 +101,9 @@ pub(super) struct RuntimeRecord {
     capability: [u8; CAPABILITY_LEN],
     process: ProcessRef,
     runtime: RuntimeIdentity,
+    /// The consuming launch's transaction, not its former source name.
+    #[serde(deserialize_with = "Option::deserialize")]
+    transaction: Option<StorageGenerationId>,
 }
 
 impl From<&SavedVm> for RuntimeRecord {
@@ -106,6 +114,7 @@ impl From<&SavedVm> for RuntimeRecord {
             capability: saved.capability,
             process: saved.process.clone(),
             runtime: saved.runtime.clone(),
+            transaction: None,
         }
     }
 }
@@ -120,9 +129,26 @@ impl LockedState {
             return Ok(None);
         };
         let vm_dir = VmDir::open(self.dir())?;
-        if record.vm_dir != vm_dir.path() {
+        #[cfg(target_os = "linux")]
+        let instance = crate::host::cli::snapshots::transfer::anchor(self)
+            .map_err(|error| Error::io(error.to_string()))?;
+        #[cfg(target_os = "linux")]
+        let moved = instance.as_ref().is_some_and(|instance| {
+            record.vm_dir == instance.state && record.transaction == Some(instance.transaction)
+        });
+        #[cfg(not(target_os = "linux"))]
+        let moved = false;
+        if record.vm_dir != vm_dir.path() && !moved {
             return Err(Error::io(
                 "the runtime record belongs to another sandbox directory",
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(anchor) = instance
+            && record.transaction != Some(anchor.transaction)
+        {
+            return Err(Error::io(
+                "the instance runtime belongs to another transaction",
             ));
         }
         Ok(Some(SavedVm {
@@ -132,6 +158,16 @@ impl LockedState {
             process: record.process,
             runtime: record.runtime,
         }))
+    }
+
+    pub(super) fn commit_runtime(
+        &self,
+        saved: &SavedVm,
+        transaction: Option<StorageGenerationId>,
+    ) -> Result<()> {
+        let mut record = RuntimeRecord::from(saved);
+        record.transaction = transaction;
+        self.write_record(StateFile::Runtime, &record)
     }
 
     pub(super) fn capability(&self) -> Result<Option<[u8; CAPABILITY_LEN]>> {

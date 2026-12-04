@@ -17,7 +17,56 @@ use crate::host::vm::VmDir;
 
 /// Called only after the launch journal or the verified process has proved exit.
 pub(super) fn cleanup(state: &LockedState) -> Result {
+    #[cfg(target_os = "linux")]
+    if crate::host::cli::snapshots::transfer::is_instance(state)? {
+        let abandoned = state
+            .capture_plan()?
+            .and_then(|plan| plan.publication)
+            .and_then(|publication| publication.owned)
+            .is_some_and(|owned| owned.abandoned);
+        crate::host::cli::snapshots::transfer::reconcile(state)?;
+        if abandoned {
+            crate::host::cli::output::print_stderr(
+                "warning: instance continuation was lost; no named checkpoint was published",
+            );
+        }
+        return Ok(());
+    }
     let plan = state.capture_plan().map_err(error_with_cause)?;
+    if let Some(plan) = &plan
+        && matches!(
+            plan.context.capture.disks,
+            crate::host::config::DiskCapture::Live {
+                tier: crate::host::snapshot::SnapshotTier::InstanceCheckpoint,
+                ..
+            }
+        )
+    {
+        plan.prove_exit(state).map_err(error_with_cause)?;
+        if let Some(owned) = plan
+            .publication
+            .as_ref()
+            .and_then(|publication| publication.owned.as_ref())
+        {
+            if platform::file_identity(state.dir()).map_err(Exit::from_os_error)?
+                != owned.output.state
+            {
+                return Err(foreign(state.dir(), "is not the reserved STATE"));
+            }
+            let output = state.dir().join(crate::host::snapshot::WORKLOAD_OUTPUT_DIR);
+            match fs::symlink_metadata(&output) {
+                Ok(_)
+                    if platform::file_identity(&output).map_err(Exit::from_os_error)?
+                        != owned.output.output =>
+                {
+                    return Err(foreign(&output, "is not the reserved finished output"));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(Exit::from_os_error(error)),
+            }
+        }
+    }
     let mut inventory = Inventory::default();
     let mut private_scratch = false;
     for entry in fs::read_dir(state.dir()).map_err(Exit::from_os_error)? {
@@ -78,7 +127,15 @@ pub(super) fn cleanup(state: &LockedState) -> Result {
             let named = store.lock(&publication.name, Deadline::after(10.0))?;
             let staged = named.staging_path(&publication.staging)?;
             match fs::symlink_metadata(&staged) {
-                Ok(_) => inventory.snapshot(&staged)?,
+                Ok(_) => {
+                    if let Some(owned) = &publication.owned
+                        && platform::file_identity(&staged).map_err(Exit::from_os_error)?
+                            != owned.staging
+                    {
+                        return Err(foreign(&staged, "is not the reserved store staging"));
+                    }
+                    inventory.snapshot(&staged)?;
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(io_error(ErrorCode::Io, &error, &staged)),
             }
@@ -94,6 +151,16 @@ pub(super) fn cleanup(state: &LockedState) -> Result {
     platform::sync_dir(state.dir()).map_err(error_with_cause)?;
     if plan.is_some() {
         state.remove_capture_plan().map_err(error_with_cause)?;
+    }
+    if plan
+        .as_ref()
+        .and_then(|plan| plan.publication.as_ref())
+        .and_then(|publication| publication.owned.as_ref())
+        .is_some_and(|owned| owned.abandoned)
+    {
+        crate::host::cli::output::print_stderr(
+            "warning: instance continuation was lost; no named checkpoint was published",
+        );
     }
     Ok(())
 }
@@ -203,6 +270,10 @@ impl Inventory {
     }
 
     fn remove(self) -> Result {
+        self.remove_preserving(None)
+    }
+
+    fn remove_preserving(mut self, preserve: Option<&Path>) -> Result {
         // A cold capture can hard-link its shared RAM into its own output. No link outside the
         // complete owned inventory may make cleanup claim a caller's file for its own.
         let mut identities = BTreeMap::new();
@@ -219,15 +290,59 @@ impl Inventory {
                 ));
             }
         }
-        for path in self.files {
+        self.files.sort_by_key(
+            |path| match path.file_name().and_then(|name| name.to_str()) {
+                Some(crate::host::snapshot::MANIFEST_NAME) => 0,
+                Some("resume.claim") => 2,
+                _ => 1,
+            },
+        );
+        for path in self
+            .files
+            .into_iter()
+            .filter(|path| preserve.is_none_or(|preserve| !path.starts_with(preserve)))
+        {
             fs::remove_file(&path).map_err(|error| io_error(ErrorCode::Io, &error, &path))?;
+            if path
+                .file_name()
+                .is_some_and(|name| name == crate::host::snapshot::MANIFEST_NAME)
+            {
+                platform::sync_dir(path.parent().expect("artifact has a parent"))
+                    .map_err(error_with_cause)?;
+            }
         }
-        for path in self.directories {
+        for path in self
+            .directories
+            .into_iter()
+            .filter(|path| preserve.is_none_or(|preserve| !path.starts_with(preserve)))
+        {
             platform::sync_dir(&path).map_err(error_with_cause)?;
             fs::remove_dir(&path).map_err(|error| io_error(ErrorCode::Io, &error, &path))?;
         }
         Ok(())
     }
+}
+
+/// Cold instance publication retires only owned automatic aliases, never caller scratch.
+#[cfg(target_os = "linux")]
+pub(super) fn retire_cold_instance(state: &LockedState, output: &Path) -> Result {
+    let plan = state
+        .capture_plan()?
+        .ok_or_else(|| foreign(state.dir(), "has no capture ownership"))?;
+    plan.prove_exit(state)?;
+    if plan.transaction.is_some() {
+        return Err(foreign(state.dir(), "is not a cold instance launch"));
+    }
+    let mut inventory = Inventory::default();
+    inventory.snapshot(output)?;
+    for entry in fs::read_dir(state.dir()).map_err(Exit::from_os_error)? {
+        let entry = entry.map_err(Exit::from_os_error)?;
+        if entry.file_name().to_str().and_then(CaptureEntry::named) == Some(CaptureEntry::Memory) {
+            inventory.file(&entry.path())?;
+        }
+    }
+    inventory.remove_preserving(Some(output))?;
+    platform::sync_dir(state.dir()).map_err(error_with_cause)
 }
 
 fn link_count(path: &Path) -> Result<u64> {

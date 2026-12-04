@@ -1932,7 +1932,7 @@ fn restore_arguments_use_snapshot_capacity_current_policy_and_no_cold_inputs() {
             let arguments = restore_arguments(
                 &fixture.runtime,
                 &fixture.config,
-                &snapshot,
+                RestoreSource::Clone(&snapshot),
                 &vm,
                 &outputs,
                 &ready,

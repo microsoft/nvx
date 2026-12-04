@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
@@ -22,6 +22,116 @@ use crate::{Error, ErrorKind, Result};
 const MAX_REPORT_LEN: u64 = 1024 * 1024;
 /// The finished workload artifact directory beneath its exited VM's directory.
 pub const WORKLOAD_OUTPUT_DIR: &str = "capture";
+
+/// Persisted reservation metadata, not permission to finish an abandoned command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::host) struct InstanceOutputIdentity {
+    /// The original STATE, preventing publication into a substituted sandbox.
+    pub(in crate::host) state: (u64, u64),
+    /// The reserved finished-output directory.
+    pub(in crate::host) output: (u64, u64),
+    /// The empty key placeholder, never a precomputed image hash.
+    key: (u64, u64),
+    /// The empty description placeholder.
+    description: (u64, u64),
+}
+
+/// The live command's non-cloneable output reservation.
+pub(in crate::host) struct InstanceOutput(InstanceOutputIdentity);
+
+#[cfg(all(feature = "cli", target_os = "linux"))]
+impl InstanceOutput {
+    /// Creates and syncs exact empty output before the capture request.
+    pub(in crate::host) fn reserve(dir: &VmDir) -> Result<Self> {
+        let output = dir.path().join(WORKLOAD_OUTPUT_DIR);
+        match fs::symlink_metadata(&output) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(super::entry_error(&output, error)),
+            Ok(_) => {
+                return Err(Error::io(
+                    "the instance finished-output reservation already exists",
+                ));
+            }
+        }
+        crate::host::vm_directory::create_private_dir(&output)?;
+        for name in [KEY_FILE, DESCRIPTION_FILE] {
+            platform::create_new(&output.join(name))
+                .and_then(|file| file.sync_all())
+                .map_err(|error| super::entry_error(&output.join(name), error))?;
+        }
+        let identity = |path: &Path| {
+            platform::file_identity(path).map_err(|error| super::entry_error(path, error))
+        };
+        let reservation = Self(InstanceOutputIdentity {
+            state: identity(dir.path())?,
+            output: identity(&output)?,
+            key: identity(&output.join(KEY_FILE))?,
+            description: identity(&output.join(DESCRIPTION_FILE))?,
+        });
+        sync_dir(&output)?;
+        sync_dir(dir.path())?;
+        Ok(reservation)
+    }
+
+    /// Returns journal data, not a second finishing permit.
+    pub(in crate::host) fn identity(&self) -> InstanceOutputIdentity {
+        self.0
+    }
+}
+
+#[cfg(all(feature = "cli", target_os = "linux"))]
+impl InstanceOutputIdentity {
+    /// Checks the original directory and both untouched zero-length placeholders.
+    pub(in crate::host) fn check_empty(&self, dir: &VmDir) -> Result<()> {
+        let output = dir.path().join(WORKLOAD_OUTPUT_DIR);
+        if platform::file_identity(dir.path()).ok() != Some(self.state)
+            || platform::file_identity(&output).ok() != Some(self.output)
+        {
+            return Err(Error::io(
+                "the instance output or STATE reservation was replaced",
+            ));
+        }
+        check_owned_output(&output)?;
+        let entries = fs::read_dir(&output)
+            .map_err(|error| super::entry_error(&output, error))?
+            .count();
+        if entries != 2 {
+            return Err(Error::io(
+                "the instance output reservation is not empty metadata",
+            ));
+        }
+        for (name, identity) in [(KEY_FILE, self.key), (DESCRIPTION_FILE, self.description)] {
+            let path = output.join(name);
+            let file = open_regular(&path).map_err(|error| super::entry_error(&path, error))?;
+            if platform::file_identity(&path).ok() != Some(identity)
+                || file
+                    .metadata()
+                    .map_err(|error| super::entry_error(&path, error))?
+                    .len()
+                    != 0
+            {
+                return Err(Error::io(
+                    "reserved instance metadata was replaced or populated",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Cancels only a conclusively unused, still-empty reservation.
+    pub(in crate::host) fn cancel(&self, dir: &VmDir) -> Result<()> {
+        self.check_empty(dir)?;
+        let output = dir.path().join(WORKLOAD_OUTPUT_DIR);
+        for name in [KEY_FILE, DESCRIPTION_FILE] {
+            fs::remove_file(output.join(name))
+                .map_err(|error| super::entry_error(&output, error))?;
+        }
+        sync_dir(&output)?;
+        fs::remove_dir(&output).map_err(|error| super::entry_error(&output, error))?;
+        sync_dir(dir.path())
+    }
+}
 
 /// The metadata of a finished capture, whose files the caller may now publish.
 #[derive(Debug)]
@@ -139,6 +249,27 @@ pub fn finish_workload_capture(
     context: &CaptureContext,
     _exited: &Exited,
 ) -> Result<CapturedSnapshot> {
+    finish_live_capture(dir, context, _exited, None)
+}
+
+/// Only the observing command holds this reservation; recovery has no finishing entry point.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+pub(in crate::host) fn finish_instance_capture(
+    dir: &VmDir,
+    context: &CaptureContext,
+    exited: &Exited,
+    reservation: InstanceOutput,
+) -> Result<CapturedSnapshot> {
+    finish_live_capture(dir, context, exited, Some(reservation.0))
+}
+
+/// Finishes ordinary live output or the observing instance command's exact reservation.
+fn finish_live_capture(
+    dir: &VmDir,
+    context: &CaptureContext,
+    _exited: &Exited,
+    reservation: Option<InstanceOutputIdentity>,
+) -> Result<CapturedSnapshot> {
     let DiskCapture::Live { workload, .. } = &context.capture.disks else {
         return Err(Error::unsupported(
             "a workload capture requires a live capture context",
@@ -157,7 +288,12 @@ pub fn finish_workload_capture(
         Err(error) => return Err(super::entry_error(&source, error)),
     };
     let path = if source_exists {
+        #[cfg(all(feature = "cli", target_os = "linux"))]
+        if let Some(reservation) = reservation {
+            reservation.check_empty(dir)?;
+        }
         match fs::symlink_metadata(&output) {
+            Ok(_) if reservation.is_some() => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(super::entry_error(&output, error)),
             Ok(_) => {
@@ -174,7 +310,9 @@ pub fn finish_workload_capture(
     let manifest = check_openvmm(path)?;
     let key = SnapshotKey::from_capture(context, &manifest)?;
     if source_exists {
-        crate::host::vm_directory::create_private_dir(&output)?;
+        if reservation.is_none() {
+            crate::host::vm_directory::create_private_dir(&output)?;
+        }
         if let Err(error) = fs::rename(&source, &target) {
             let cleanup = fs::remove_dir(&output).err();
             return Err(Error::io(format!(

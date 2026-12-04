@@ -22,6 +22,8 @@ pub(super) struct LifecycleLock {
     state_dir: PathBuf,
     /// The sandbox's locked store.
     locked: LockedState,
+    /// Recovery cannot be mistaken for the initial consuming preparation.
+    recovered_instance: bool,
 }
 
 impl LifecycleLock {
@@ -47,10 +49,17 @@ impl LifecycleLock {
             .and_then(|state| state.lock(deadline));
             let error = match taken {
                 Ok(locked) => {
+                    #[cfg(target_os = "linux")]
+                    let recovered_instance =
+                        crate::host::cli::snapshots::transfer::is_instance(&locked)?;
+                    #[cfg(not(target_os = "linux"))]
+                    let recovered_instance = false;
                     let lock = Self {
                         state_dir: state_dir.to_path_buf(),
                         locked,
+                        recovered_instance,
                     };
+                    #[cfg(not(target_os = "linux"))]
                     if let Ok(config) = super::state::read_config(&state_dir.join(CONFIG_NAME))
                         && config
                             .get("source_mode")
@@ -72,9 +81,17 @@ impl LifecycleLock {
                         })?;
                     }
                     if lock.locked.runtime().map_err(error_with_cause)?.is_none()
-                        && lock.locked.journal().map_err(error_with_cause)?.is_none()
+                        && (recovered_instance
+                            || lock.locked.journal().map_err(error_with_cause)?.is_none())
                     {
                         super::capture::cleanup(&lock.locked)?;
+                        if recovered_instance {
+                            lock.remove_files(&[
+                                StateFile::Capability,
+                                StateFile::Socket,
+                                StateFile::Journal,
+                            ])?;
+                        }
                     }
                     return Ok(lock);
                 }
@@ -115,6 +132,31 @@ impl LifecycleLock {
         &mut self.locked
     }
 
+    pub(super) fn require_startable(&self) -> Result {
+        if self.recovered_instance {
+            if let Some(saved) = self.locked.runtime().map_err(error_with_cause)? {
+                match crate::host::process::Process::open(&saved.process)
+                    .map_err(Exit::from_os_error)?
+                {
+                    crate::host::process::Opened::Running(_) => {
+                        return Err(Exit::error(
+                            ErrorCode::SandboxRunning,
+                            "instance sandbox is already running; no second launch is permitted",
+                        ));
+                    }
+                    crate::host::process::Opened::Exited(_) => self.clear_runtime()?,
+                }
+            }
+            return Err(Exit::error(
+                ErrorCode::SandboxExited,
+                "instance source was reconciled and is spent, returned or released; explicitly restore a successor",
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        crate::host::cli::snapshots::transfer::refuse_restart(&self.locked)?;
+        Ok(())
+    }
+
     /// Called only after exit proof, retaining the previous launch's log and outcome.
     pub(super) fn clear_runtime(&self) -> Result {
         super::capture::cleanup(&self.locked)?;
@@ -127,6 +169,8 @@ impl LifecycleLock {
     }
 
     pub(super) fn clear_outputs(&self) -> Result {
+        #[cfg(target_os = "linux")]
+        crate::host::cli::snapshots::transfer::refuse_restart(&self.locked)?;
         self.remove_files(&[
             StateFile::Socket,
             StateFile::Log,
@@ -186,6 +230,13 @@ impl LifecycleLock {
     /// OpenVMM of the sandbox can run, waiting up to `timeout` seconds for open files, such as the
     /// lock files of other transitions, that keep the emptied directory, and releases the lock.
     pub(super) fn remove(self, timeout: f64) -> Result {
+        #[cfg(target_os = "linux")]
+        if crate::host::cli::snapshots::transfer::is_instance(&self.locked)? {
+            return Err(Exit::error(
+                ErrorCode::Io,
+                "instance deprovision requires STATE-side terminal release first",
+            ));
+        }
         let directory = self.locked.directory()?;
         for name in [StateFile::Journal, StateFile::Runtime] {
             if directory
@@ -224,13 +275,25 @@ impl LifecycleLock {
         loop {
             match platform::file_id(&state_dir) {
                 Ok(current) if current == identity => {}
-                Ok(_) => return Ok(()),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Ok(_) => {
+                    return platform::sync_dir(state_dir.parent().expect("STATE has a parent"))
+                        .map_err(error_with_cause);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return platform::sync_dir(state_dir.parent().expect("STATE has a parent"))
+                        .map_err(error_with_cause);
+                }
                 Err(error) => return Err(Exit::from_os_error(error)),
             }
             match std::fs::remove_dir(&state_dir) {
-                Ok(()) => return Ok(()),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Ok(()) => {
+                    return platform::sync_dir(state_dir.parent().expect("STATE has a parent"))
+                        .map_err(error_with_cause);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return platform::sync_dir(state_dir.parent().expect("STATE has a parent"))
+                        .map_err(error_with_cause);
+                }
                 Err(error) => {
                     if state_dir.join(CONFIG_NAME).exists() {
                         return Err(Exit::error(

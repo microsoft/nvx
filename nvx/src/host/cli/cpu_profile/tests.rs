@@ -428,3 +428,58 @@ fn served_cpus_explicit_profiles_and_unknown_cpus_get_none() {
     }
     assert_eq!(guidance(None, None, "/nvx/openvmm", "kvm"), None);
 }
+#[test]
+fn consuming_restore_checks_host_and_pinned_generation_without_hashing_or_policy_derivation() {
+    let host = super::HostCpu {
+        vendor: "GenuineIntel".into(),
+        family: 6,
+        model: 106,
+        stepping: 6,
+        brand: String::new(),
+    };
+    let document = br#"{"vendor":"GenuineIntel","generation":{"cpus":[{"family":6,"model":106,"steppings":[0,15]}],"name":"host"},"id":"deliberately-not-checked","cpuid":"not-a-derived-profile"}"#;
+    super::check_restore_generation("intel.host.v1", &[0; 32], document, &host).unwrap();
+    assert!(
+        super::check_restore_generation(
+            "intel.host.v1",
+            &[0; 32],
+            document,
+            &super::HostCpu {
+                stepping: 16,
+                ..host.clone()
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        super::check_restore_generation(
+            "intel.host.v1",
+            &[0; 32],
+            document,
+            &super::HostCpu {
+                vendor: "AuthenticAMD".into(),
+                ..host.clone()
+            }
+        )
+        .is_err()
+    );
+    assert!(super::check_restore_generation("intel.host.v01", &[0; 32], document, &host).is_err());
+    assert!(
+        super::check_restore_generation("intel.not-pinned.v1", &[0; 32], document, &host).is_err()
+    );
+    let digest = crate::hex::parse_hex::<32>(super::PROFILE_DIGESTS[1].1).unwrap();
+    super::check_restore_generation("intel.icelake-sp.v1", &digest, b"not hashed", &host).unwrap();
+    assert!(
+        super::check_restore_generation("intel.icelake-sp.v1", &[0; 32], b"not hashed", &host)
+            .is_err()
+    );
+    assert!(
+        super::check_restore_generation(
+            "intel.icelake-sp.v1",
+            &digest,
+            b"",
+            &super::HostCpu { model: 173, ..host }
+        )
+        .is_err()
+    );
+}

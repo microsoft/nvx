@@ -23,7 +23,7 @@ mod socket;
 pub(crate) use nix::errno::Errno;
 
 #[cfg(all(feature = "cli", target_os = "linux"))]
-pub(crate) use fs::rename_no_replace;
+pub(crate) use fs::{instance_page_size, rename_no_replace};
 #[cfg(all(feature = "cli", target_os = "linux"))]
 pub(crate) use interrupt::read_interruptibly;
 #[cfg(feature = "cli")]

@@ -70,7 +70,13 @@ fn not_armed_transfer_returns_the_real_inode_and_releases_last_for_both_uppers()
     for ram in [true, false] {
         let fixture = Fixture::new(ram);
         let state = fixture.state.inspect_lock().unwrap();
+        let trace = crate::host::platform::durability::SyncTrace::start();
         let owned = fixture.take(&state);
+        let syncs = trace.finish();
+        eprintln!(
+            "instance-transfer-syncs ram={ram}: {}",
+            serde_json::to_string(&syncs).unwrap()
+        );
         let record = owned.transfer;
         let named = fixture
             .store
@@ -184,6 +190,14 @@ fn a_durable_arm_on_either_side_forfeits_even_before_spawn_or_claim() {
                 .unwrap()
                 .is_some()
         );
+        assert!(
+            release.release().is_err(),
+            "R1 must keep the receipt until STATE removal"
+        );
+        let path = state.dir().to_owned();
+        drop(state);
+        fs::remove_dir_all(&path).unwrap();
+        platform::sync_dir(path.parent().unwrap()).unwrap();
         release.release().unwrap();
         fixture
             .store
@@ -192,6 +206,19 @@ fn a_durable_arm_on_either_side_forfeits_even_before_spawn_or_claim() {
             .require_absent()
             .unwrap();
     }
+}
+
+#[test]
+fn read_only_snapshot_inspection_has_no_receipt_absence_sync() {
+    let fixture = Fixture::new(true);
+    let named = fixture
+        .store
+        .lock(&fixture.name, Deadline::after(0.0))
+        .unwrap();
+    let trace = crate::host::platform::durability::SyncTrace::start();
+    named.inspect_instance().unwrap();
+    assert!(named.open().is_err());
+    assert!(trace.finish().is_empty());
 }
 
 #[test]
@@ -325,6 +352,43 @@ fn r3_requires_an_accessible_same_device_parent_and_no_live_transaction() {
 }
 
 #[test]
+fn r3_keeps_retired_transactions_carried_only_by_config_or_launch_records() {
+    for file in [
+        StateFile::Config,
+        StateFile::Journal,
+        StateFile::Runtime,
+        StateFile::CapturePlan,
+    ] {
+        let fixture = Fixture::new(true);
+        let state = fixture.state.inspect_lock().unwrap();
+        let record = fixture.take(&state).transfer;
+        let armed = fixture.arm(&state, &record);
+        cleanup(&state, &armed).unwrap();
+        let directory = HeldDir::open(state.dir()).unwrap();
+        super::fs::remove_record(&directory, RECORD, &armed).unwrap();
+        platform::write_private(
+            &state.path(file),
+            &serde_json::to_vec(
+                &serde_json::json!({"source": {"transfer_id": record.transaction}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        drop(state);
+        fixture.store.reconcile_transfer(&fixture.name).unwrap();
+        assert!(
+            fixture
+                .store
+                .lock(&fixture.name, Deadline::after(0.0))
+                .unwrap()
+                .receipt()
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[test]
 fn state_records_and_directory_substitution_are_not_cleanup_authority() {
     let fixture = Fixture::new(true);
     let state = fixture.state.inspect_lock().unwrap();
@@ -406,6 +470,7 @@ fn retirement_counts_source_and_successor_aliases_then_ignores_a_running_success
             "format": 1, "vm_dir": state.dir(),
             "log_identity": match armed.arm { Arm::LaunchArmed { log } => log, _ => unreachable!() },
             "process": null, "context": context, "publication": null,
+            "transaction": record.transaction,
         });
         platform::write_private(
             &state.path(StateFile::CapturePlan),
@@ -500,7 +565,7 @@ fn r3_busy_and_malformed_evidence_preserve_the_receipt() {
     let fixture = Fixture::new(true);
     let state = fixture.state.inspect_lock().unwrap();
     fixture.take(&state);
-    assert!(fixture.store.reconcile_transfer(&fixture.name).is_err());
+    fixture.store.reconcile_transfer(&fixture.name).unwrap();
     drop(state);
     platform::write_private(&fixture.state.dir().join(RECORD), b"{broken").unwrap();
     assert!(fixture.store.reconcile_transfer(&fixture.name).is_err());
@@ -509,4 +574,75 @@ fn r3_busy_and_malformed_evidence_preserve_the_receipt() {
         .lock(&fixture.name, Deadline::after(0.0))
         .unwrap();
     assert!(named.receipt().unwrap().is_some());
+}
+
+#[test]
+fn each_transfer_sync_failure_reconciles_identity_without_arming_or_copying() {
+    let count = {
+        let fixture = Fixture::new(false);
+        let state = fixture.state.inspect_lock().unwrap();
+        let trace = crate::host::platform::durability::SyncTrace::start();
+        fixture.take(&state);
+        trace.finish().len()
+    };
+    for ordinal in 1..=count {
+        let fixture = Fixture::new(false);
+        let state = fixture.state.inspect_lock().unwrap();
+        let before = {
+            let named = fixture
+                .store
+                .lock(&fixture.name, Deadline::after(0.0))
+                .unwrap();
+            platform::file_identity(&named.dir.join(OPENVMM_DIR).join("memory.bin")).unwrap()
+        };
+        let failed = crate::host::platform::durability::tests::FailSync::at("transfer", ordinal);
+        let result = fixture
+            .store
+            .lock(&fixture.name, Deadline::after(0.0))
+            .unwrap()
+            .transfer(&state);
+        assert!(result.is_err(), "sync {ordinal} was not exercised");
+        drop(failed);
+        if anchor(&state).unwrap().is_some() {
+            reconcile(&state).unwrap();
+        }
+        drop(state);
+        fixture.store.reconcile_transfer(&fixture.name).unwrap();
+        let named = fixture
+            .store
+            .lock(&fixture.name, Deadline::after(0.0))
+            .unwrap();
+        assert!(named.receipt().unwrap().is_none(), "sync {ordinal}");
+        assert_eq!(
+            platform::file_identity(&named.dir.join(OPENVMM_DIR).join("memory.bin")).unwrap(),
+            before
+        );
+        assert!(!named.dir.join(OPENVMM_DIR).join("resume.claim").exists());
+    }
+}
+
+#[test]
+fn moved_state_has_cleanup_only_rights_and_does_not_inspect_a_reused_name() {
+    let fixture = Fixture::new(false);
+    let state = fixture.state.inspect_lock().unwrap();
+    fixture.take(&state);
+    drop(state);
+    let moved = fixture._root.path().join("moved");
+    fs::rename(fixture.state.dir(), &moved).unwrap();
+    fixture.store.reconcile_transfer(&fixture.name).unwrap();
+    let named = fixture
+        .store
+        .lock(&fixture.name, Deadline::after(0.0))
+        .unwrap();
+    crate::host::vm::create_private_dir(&named.dir).unwrap();
+    platform::write_private(&named.dir.join("foreign-new-artifact"), b"keep").unwrap();
+    drop(named);
+    let state = StateDir::open(&moved).unwrap().inspect_lock().unwrap();
+    assert_eq!(reconcile(&state).unwrap(), Reconciled::Spent);
+    assert!(!moved.join(OPENVMM_DIR).exists());
+    assert_eq!(
+        fs::read(fixture.store.entries.dir().join("41/foreign-new-artifact")).unwrap(),
+        b"keep"
+    );
+    assert!(anchor(&state).unwrap().is_some());
 }

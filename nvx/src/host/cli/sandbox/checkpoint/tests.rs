@@ -24,7 +24,7 @@ use crate::host::runtime::{Hypervisor, LaunchOptions, Runtime};
 use crate::host::sandbox::distro::DistroBinding;
 use crate::host::sandbox::layer::{LayerRole, SandboxLayer};
 use crate::host::snapshot::MANIFEST_NAME;
-use crate::host::snapshot::tests::{SnapshotFixture, workload_context};
+use crate::host::snapshot::tests::SnapshotFixture;
 use crate::host::vm::{self, SavedVm, VmDir};
 use crate::protocol::v2::{self, Frame};
 use crate::protocol::{
@@ -34,16 +34,32 @@ use crate::protocol::{
 const HELPER: &str = "host::cli::sandbox::checkpoint::tests::checkpoint_helper";
 const COMMAND_HELPER: &str = "host::cli::sandbox::checkpoint::tests::checkpoint_command_helper";
 
-struct Fixture {
-    root: tempfile::TempDir,
+pub(in crate::host::cli::sandbox) struct Fixture {
+    pub(in crate::host::cli::sandbox) root: tempfile::TempDir,
     _snapshot: SnapshotFixture,
-    saved: SavedVm,
+    pub(in crate::host::cli::sandbox) saved: SavedVm,
 }
 
 impl Fixture {
     fn new(ram: bool, behavior: &str) -> Self {
+        Self::new_tier(ram, behavior, SnapshotTier::WorkloadStart, false)
+    }
+
+    pub(in crate::host::cli::sandbox) fn instance(ram: bool, behavior: &str) -> Self {
+        Self::new_tier(ram, behavior, SnapshotTier::InstanceCheckpoint, false)
+    }
+
+    pub(in crate::host::cli::sandbox) fn owned(ram: bool, behavior: &str) -> Self {
+        Self::new_tier(ram, behavior, SnapshotTier::InstanceCheckpoint, true)
+    }
+
+    fn new_tier(ram: bool, behavior: &str, tier: SnapshotTier, owned: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let (snapshot, context) = SnapshotFixture::workload(ram);
+        let (mut snapshot, mut context) = if tier == SnapshotTier::InstanceCheckpoint {
+            SnapshotFixture::instance(ram)
+        } else {
+            SnapshotFixture::workload(ram)
+        };
         let DiskCapture::Live {
             generation_id,
             workload,
@@ -110,7 +126,7 @@ impl Fixture {
             hostname: "workload",
             workload_identity: (1000, 1001),
             workload_snapshot_hook: Some(&workload.hook),
-            workload_tier: SnapshotTier::WorkloadStart,
+            workload_tier: tier,
             export: None,
             network: None,
         };
@@ -120,35 +136,74 @@ impl Fixture {
         .unwrap();
         record["workload"]["generation_id"] = serde_json::to_value(generation_id).unwrap();
         let config = Config::new(record.as_object().unwrap().clone()).unwrap();
-        let state = StateDir::create(&root.path().join("state")).unwrap();
-        platform::write_private(
-            &state.path(StateFile::Config),
-            &serde_json::to_vec(&record).unwrap(),
-        )
-        .unwrap();
-        let dir = VmDir::open(state.dir()).unwrap();
-        let prepared = vm::create(&runtime, &config.vm_config().unwrap(), None, &dir).unwrap();
-        let (_, mut manifest) = workload_context(ram);
-        let DiskCapture::Live { image, scratch, .. } =
-            prepared.capture_context().unwrap().capture.disks
-        else {
-            unreachable!()
+        let source = if owned {
+            context.runtime = runtime.identity.clone();
+            snapshot.preflight_state(&context, crate::host::snapshot::HostTime::now().unwrap());
+            let store = Store::create(&root.path().join("store")).unwrap();
+            let named = store
+                .lock(
+                    &Name::try_from("A".to_owned()).unwrap(),
+                    Deadline::after(5.0),
+                )
+                .unwrap();
+            let staged = named.stage().unwrap();
+            for name in [
+                crate::host::snapshot::KEY_FILE,
+                crate::host::snapshot::DESCRIPTION_FILE,
+                "openvmm",
+            ] {
+                fs::rename(snapshot.dir.join(name), staged.dir().join(name)).unwrap();
+            }
+            named.publish(staged).unwrap();
+            drop(named);
+            Some(store)
+        } else {
+            None
         };
-        manifest.contract().blocks[0].physical_block_size = image.physical_block_size;
-        if let Some(scratch) = scratch {
-            manifest.contract().blocks[1].physical_block_size = scratch.physical_block_size;
+        let trace = owned.then(crate::host::platform::durability::SyncTrace::start);
+        let state = StateDir::create(&root.path().join("state")).unwrap();
+        if !owned {
+            platform::write_private(
+                &state.path(StateFile::Config),
+                &serde_json::to_vec(&record).unwrap(),
+            )
+            .unwrap();
+        }
+        let dir = VmDir::open(state.dir()).unwrap();
+        let mut lock = state.lock(Deadline::after(5.0)).unwrap();
+        let prepared = if let Some(store) = source {
+            let named = store
+                .lock(
+                    &Name::try_from("A".to_owned()).unwrap(),
+                    Deadline::after(5.0),
+                )
+                .unwrap();
+            let transferred = named.transfer(&lock).unwrap();
+            drop(named);
+            crate::host::cli::sandbox::instance::tests::arm_prepared(transferred, &lock, &runtime)
+        } else {
+            vm::create(&runtime, &config.vm_config().unwrap(), None, &dir).unwrap()
+        };
+        if let Some(trace) = trace {
+            eprintln!(
+                "owned-pre-begin-syncs ram={ram}: {}",
+                serde_json::to_string(&trace.finish()).unwrap()
+            );
         }
         let manifest_path = root.path().join("manifest.bin");
-        fs::write(&manifest_path, manifest.encode()).unwrap();
+        fs::write(
+            &manifest_path,
+            snapshot.capture_manifest(prepared.capture_context().unwrap()),
+        )
+        .unwrap();
         let recipe = json!({
             "endpoint": prepared.outputs().endpoint,
-            "state": state.dir(), "behavior": behavior,
+            "state": state.dir(), "behavior": behavior, "owned": owned,
             "manifest": manifest_path,
             "trace": root.path().join("requests"), "ready": root.path().join("ready"),
         });
         let recipe_path = root.path().join("recipe.json");
         fs::write(&recipe_path, serde_json::to_vec(&recipe).unwrap()).unwrap();
-        let mut lock = state.lock(Deadline::after(5.0)).unwrap();
         let mut launch = lock.begin_launch(&prepared, &runtime.identity).unwrap();
         let mut arguments = ["--exact", HELPER, "--ignored", "--nocapture"]
             .map(OsString::from)
@@ -191,18 +246,18 @@ impl Fixture {
         )
     }
 
-    fn requests(&self) -> String {
+    pub(in crate::host::cli::sandbox) fn requests(&self) -> String {
         fs::read_to_string(self.root.path().join("requests")).unwrap_or_default()
     }
 
-    fn live(&self) -> bool {
+    pub(in crate::host::cli::sandbox) fn live(&self) -> bool {
         matches!(
             Process::open(&self.saved.process).unwrap(),
             Opened::Running(_)
         )
     }
 
-    fn ping(&self) {
+    pub(in crate::host::cli::sandbox) fn ping(&self) {
         let Opened::Running(process) = Process::open(&self.saved.process).unwrap() else {
             panic!("source ended")
         };
@@ -961,6 +1016,9 @@ fn checkpoint_helper() {
     let mut capability = Vec::new();
     std::io::stdin().read_to_end(&mut capability).unwrap();
     let server = UnixListener::bind(recipe["endpoint"].as_str().unwrap()).unwrap();
+    if recipe["owned"].as_bool().unwrap_or(false) {
+        platform::write_private(&state.join("openvmm/resume.claim"), b"owned fake claim").unwrap();
+    }
     fs::write(recipe["ready"].as_str().unwrap(), b"ready").unwrap();
     for epoch in 1.. {
         let mut stream = server.accept().unwrap().0;
@@ -1031,12 +1089,26 @@ fn checkpoint_helper() {
                 let path = output.dir().join(artifact.name);
                 if artifact.name == MANIFEST_NAME {
                     platform::write_private(&path, &manifest_bytes).unwrap();
+                } else if recipe["owned"].as_bool().unwrap_or(false)
+                    && ["memory.bin", "scratch.img"].contains(&artifact.name)
+                {
+                    fs::hard_link(state.join("openvmm").join(artifact.name), &path).unwrap();
+                } else if recipe["owned"].as_bool().unwrap_or(false) && artifact.name == "state.bin"
+                {
+                    fs::copy(state.join("openvmm/state.bin"), &path).unwrap();
                 } else {
                     platform::create_new(&path)
                         .unwrap()
                         .set_len(artifact.length.unwrap())
                         .unwrap();
                 }
+            }
+            if behavior == "alias" {
+                fs::hard_link(
+                    output.dir().join("memory.bin"),
+                    state.join(".openvmm-microvm-memory-Ab3xY9"),
+                )
+                .unwrap();
             }
         }
         let operation = if behavior == "wrong-outcome" {

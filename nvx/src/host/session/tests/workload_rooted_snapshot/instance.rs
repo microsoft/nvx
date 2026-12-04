@@ -5,6 +5,9 @@ use crate::host::snapshot::{SnapshotTier, StoredSnapshot};
 use std::ffi::OsString;
 use std::process::{Command, Output, Stdio};
 
+#[cfg(target_os = "linux")]
+mod owned;
+
 struct Cli<'a> {
     inputs: &'a Inputs,
     receipts: Vec<Value>,

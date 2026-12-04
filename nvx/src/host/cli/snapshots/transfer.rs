@@ -1,6 +1,6 @@
 //! Instance ownership transactions. Location is discovered, never recorded as a mutable phase.
 
-mod fs;
+pub(in crate::host::cli) mod fs;
 mod retire;
 #[cfg(test)]
 mod tests;
@@ -55,6 +55,12 @@ pub(in crate::host::cli) struct Transfer {
     raw_id: FileIdentity,
     files: Vec<OwnedFile>,
     pub(in crate::host::cli) arm: Arm,
+    /// Retained after runtime cleanup so retirement always names the original launch.
+    #[serde(deserialize_with = "Option::deserialize")]
+    process: Option<crate::host::process::ProcessRef>,
+    /// Assigned with the arm, so released recovery can remove even unreadable owned config.
+    #[serde(deserialize_with = "Option::deserialize")]
+    configuration: Option<OwnedFile>,
 }
 
 impl Transfer {
@@ -108,6 +114,10 @@ impl Transfer {
         let mut right = other.clone();
         left.arm = Arm::NotArmed;
         right.arm = Arm::NotArmed;
+        left.process = None;
+        right.process = None;
+        left.configuration = None;
+        right.configuration = None;
         left == right
     }
 
@@ -124,18 +134,48 @@ impl Transfer {
             (_, Arm::LaunchArmed { .. }) => self.arm = other.arm.clone(),
             _ => {}
         }
+        match (&self.process, &other.process) {
+            (Some(a), Some(b)) if a != b => {
+                return Err(invalid(
+                    "the transfer records name different original processes",
+                ));
+            }
+            (None, Some(process)) => self.process = Some(process.clone()),
+            _ => {}
+        }
+        match (&self.configuration, &other.configuration) {
+            (Some(a), Some(b)) if a != b => {
+                return Err(invalid(
+                    "the transfer records name different imported configurations",
+                ));
+            }
+            (None, Some(configuration)) => self.configuration = Some(configuration.clone()),
+            _ => {}
+        }
         Ok(())
     }
 
     fn state_directory(&self, state: &LockedState) -> Result<HeldDir> {
-        state.directory()?;
         if state.dir() != self.state {
             return Err(invalid("the transfer belongs to another sandbox"));
         }
-        let directory = HeldDir::open(state.dir())?;
-        directory.require(self.state_id)?;
+        let directory = self.local_directory(state)?;
         let parent = HeldDir::open_parent(&self.parent)?;
         parent.require(self.parent_id)?;
+        Ok(directory)
+    }
+
+    /// A moved original directory may only forfeit/clean locally; its canonical rights stay gone.
+    fn local_directory(&self, state: &LockedState) -> Result<HeldDir> {
+        state.directory()?;
+        let directory = HeldDir::open(state.dir())?;
+        directory.require(self.state_id)?;
+        let parent = HeldDir::open_parent(state.dir().parent().expect("STATE has a parent"))?;
+        if parent.identity()?.0 != self.store_id.0 {
+            return Err(invalid(
+                "the local instance STATE parent is on a different device",
+            ));
+        }
         Ok(directory)
     }
 
@@ -164,11 +204,23 @@ pub(in crate::host::cli) enum Reconciled {
 #[derive(Debug)]
 pub(in crate::host::cli) struct OwnedInstance {
     pub(in crate::host::cli) transfer: Transfer,
+    /// Only the initial move constructs this authority; records cannot reconstruct it.
+    _initial: (),
 }
 
 impl LockedSnapshot<'_> {
+    /// The initial transaction inspects metadata without clone authority, before creating STATE.
+    pub(in crate::host::cli) fn inspect_instance(&self) -> Result<StoredSnapshot> {
+        self.require_unreserved()?;
+        let snapshot = StoredSnapshot::open(&self.dir)?;
+        if snapshot.key().tier() != SnapshotTier::InstanceCheckpoint {
+            return Err(invalid("consuming restore requires instance-checkpoint"));
+        }
+        Ok(snapshot)
+    }
+
     fn receipts(&self) -> Result<HeldDir> {
-        self.store.check()?;
+        self.check()?;
         HeldDir::open(self.store.transfers.dir())
     }
 
@@ -190,7 +242,7 @@ impl LockedSnapshot<'_> {
         Ok(record)
     }
 
-    /// Absence is synced under the same name lock before it grants name reuse (R7).
+    /// Read-only inspection grants neither reuse nor a new reservation.
     pub(in crate::host::cli) fn require_unreserved(&self) -> Result {
         if let Some(record) = self.receipt()? {
             return Err(Exit::error(
@@ -202,6 +254,12 @@ impl LockedSnapshot<'_> {
                 ),
             ));
         }
+        Ok(())
+    }
+
+    /// Absence is synced under the same name lock before it grants name reuse (R7).
+    pub(in crate::host::cli) fn sync_unreserved(&self) -> Result {
+        self.require_unreserved()?;
         self.receipts()?.sync()
     }
 
@@ -218,6 +276,7 @@ impl LockedSnapshot<'_> {
 
     /// Called only after terminal STATE-side work, or with R3's narrowly scoped gone proof.
     fn release(&self, expected: &Transfer) -> Result {
+        HeldDir::open(self.store.root.dir())?.require(expected.store_id)?;
         let Some(current) = self.compare(expected)? else {
             return self.receipts()?.sync();
         };
@@ -226,15 +285,16 @@ impl LockedSnapshot<'_> {
         if self.receipt()?.as_ref() != Some(&current) {
             return Err(invalid("the consumed-name receipt changed during release"));
         }
-        fs::remove_record(&directory, &current.receipt_name(), &current)?;
-        directory.sync()
+        fs::remove_record(&directory, &current.receipt_name(), &current)
     }
 
     /// Creates both NotArmed records before moving the whole real artifact. Never copies.
     pub(in crate::host::cli) fn transfer(&self, state: &LockedState) -> Result<OwnedInstance> {
+        platform::durability::phase("transfer");
         self.require_unreserved()?;
         let state_directory = HeldDir::open(state.dir())?;
         state.directory()?;
+        state_directory.inventory(&[StateFile::Lock.name()])?;
         for name in [
             RECORD,
             SOURCE,
@@ -286,9 +346,12 @@ impl LockedSnapshot<'_> {
             raw_id: raw.identity()?,
             files,
             arm: Arm::NotArmed,
+            process: None,
+            configuration: None,
         };
         record.check()?;
-        self.require_unreserved()?;
+        parent.sync()?;
+        self.sync_unreserved()?;
         write_record(&self.receipts()?, &record.receipt_name(), None, &record)?;
         write_record(&state_directory, RECORD, None, &record)?;
         record.state_directory(state)?;
@@ -305,7 +368,10 @@ impl LockedSnapshot<'_> {
         wrapper.rename(OPENVMM_DIR.as_ref(), &state_directory, OPENVMM_DIR.as_ref())?;
         wrapper.sync()?;
         state_directory.sync()?;
-        Ok(OwnedInstance { transfer: record })
+        Ok(OwnedInstance {
+            transfer: record,
+            _initial: (),
+        })
     }
 }
 
@@ -315,9 +381,104 @@ pub(in crate::host::cli) fn anchor(state: &LockedState) -> Result<Option<Transfe
     let record: Option<Transfer> = read_record(&directory, RECORD)?;
     if let Some(record) = &record {
         record.check()?;
-        record.state_directory(state)?;
+        record.local_directory(state)?;
     }
     Ok(record)
+}
+
+/// Classifies before legacy recovery, including unreadable config and missing-anchor evidence.
+pub(in crate::host::cli) fn is_instance(state: &LockedState) -> Result<bool> {
+    if anchor(state)?.is_some() {
+        return Ok(true);
+    }
+    let directory = HeldDir::open(state.dir())?;
+    if directory
+        .names()?
+        .iter()
+        .any(|name| name == SOURCE || name.starts_with(&format!(".{RECORD}.")))
+    {
+        return Err(invalid(
+            "instance ownership evidence has no readable transaction anchor",
+        ));
+    }
+    if let Some(config) = fs::optional_json(&directory, StateFile::Config.name())?
+        && config
+            .get("source_mode")
+            .and_then(|mode| mode.get("Instance"))
+            .is_some()
+    {
+        return Err(invalid(
+            "instance-checkpoint configuration has no transaction anchor; source is spent or released",
+        ));
+    }
+    for name in [
+        StateFile::Journal.name(),
+        StateFile::Runtime.name(),
+        StateFile::CapturePlan.name(),
+    ] {
+        if fs::optional_json(&directory, name)?
+            .and_then(|value| value.get("transaction").cloned())
+            .is_some_and(|transaction| !transaction.is_null())
+        {
+            return Err(invalid(
+                "instance launch evidence has no transaction anchor; legacy cleanup is forbidden",
+            ));
+        }
+    }
+    if std::fs::symlink_metadata(directory.child(OPENVMM_DIR).join("resume.claim")).is_ok() {
+        return Err(invalid(
+            "a claimed instance source has no transaction anchor",
+        ));
+    }
+    Ok(false)
+}
+
+/// Generic restart never reacquires a consuming source or silently boots cold.
+pub(in crate::host::cli) fn refuse_restart(state: &LockedState) -> Result {
+    if is_instance(state)? {
+        return Err(Exit::error(
+            ErrorCode::SandboxExited,
+            "instance source is spent; explicitly restore a successor checkpoint",
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::host::cli) fn check_launch(
+    state: &LockedState,
+    prepared: &crate::host::vm::Prepared,
+) -> Result {
+    match (anchor(state)?, prepared.instance_transaction()) {
+        (None, None) => Ok(()),
+        (Some(record), Some(transaction))
+            if record.transaction == transaction
+                && matches!(record.arm, Arm::LaunchArmed { log }
+                if platform::opened_file_identity(prepared.log()).is_ok_and(|id| id == log)) =>
+        {
+            Ok(())
+        }
+        _ => Err(invalid(
+            "only an initial typed instance preparation may begin an armed launch",
+        )),
+    }
+}
+
+pub(in crate::host::cli) fn check_journal(
+    state: &LockedState,
+    transaction: Option<StorageGenerationId>,
+    log: (u64, u64),
+) -> Result {
+    match (anchor(state)?, transaction) {
+        (Some(record), Some(transaction))
+            if transaction == record.transaction && record.arm == (Arm::LaunchArmed { log }) =>
+        {
+            Ok(())
+        }
+        (None, None) => Ok(()),
+        _ => Err(invalid(
+            "instance launch journal contradicts its transaction or original log",
+        )),
+    }
 }
 
 /// A return is possible only with two complete NotArmed records and never-launched evidence.
@@ -325,6 +486,14 @@ pub(in crate::host::cli) fn reconcile(state: &LockedState) -> Result<Reconciled>
     let Some(mut record) = anchor(state)? else {
         return Err(invalid("instance ownership has no transaction anchor"));
     };
+    if state.dir() != record.state {
+        cleanup(state, &record)?;
+        return Ok(Reconciled::Spent);
+    }
+    if record.arm != Arm::NotArmed {
+        cleanup(state, &record)?;
+        return Ok(Reconciled::Spent);
+    }
     let store = match Store::open(&record.store) {
         Ok(store) => store,
         Err(_) => {
@@ -339,6 +508,16 @@ pub(in crate::host::cli) fn reconcile(state: &LockedState) -> Result<Reconciled>
     }
     if record.arm != Arm::NotArmed || own.is_none() {
         drop(named);
+        if let Some(previous) = anchor(state)?
+            && previous != record
+        {
+            write_record(
+                &record.state_directory(state)?,
+                RECORD,
+                Some(&previous),
+                &record,
+            )?;
+        }
         cleanup(state, &record)?;
         return Ok(Reconciled::Spent);
     }
@@ -410,6 +589,118 @@ pub(in crate::host::cli) fn reconcile(state: &LockedState) -> Result<Reconciled>
     Ok(Reconciled::Returned)
 }
 
+impl OwnedInstance {
+    /// Reopens only the transferred STATE identities; never a source-name lookup.
+    pub(in crate::host::cli) fn metadata(&self, state: &LockedState) -> Result<StoredSnapshot> {
+        let record = &self.transfer;
+        let directory = record.state_directory(state)?;
+        let wrapper = HeldDir::open(&directory.child(SOURCE))?;
+        let raw = HeldDir::open(&directory.child(OPENVMM_DIR))?;
+        verify_complete(record, &wrapper, Some(&raw))?;
+        StoredSnapshot::open_instance(&wrapper.path, &raw.path).map_err(Into::into)
+    }
+
+    /// Rechecks the original name's receipt, never its current artifact.
+    pub(in crate::host::cli) fn require_reservation(&self) -> Result {
+        self.transfer.require_reservation()
+    }
+
+    /// Only Preflight can construct the private arming authority.
+    pub(in crate::host::cli) fn arm(
+        &mut self,
+        state: &LockedState,
+        log: &std::fs::File,
+        _: &crate::host::cli::sandbox::instance::ArmAuthority,
+    ) -> Result {
+        let record = &self.transfer;
+        if record.arm != Arm::NotArmed || anchor(state)?.as_ref() != Some(record) {
+            return Err(invalid("instance transfer was already armed or changed"));
+        }
+        let store = Store::open(&record.store)?;
+        let named = store.lock(&record.name, Deadline::after(10.0))?;
+        if named.receipt()?.as_ref() != Some(record) {
+            return Err(invalid(
+                "instance transfer reservation was released or changed",
+            ));
+        }
+        let mut armed = record.clone();
+        let log_identity = platform::opened_file_identity(log).map_err(Exit::from_os_error)?;
+        if platform::file_identity(&state.path(StateFile::Log)).map_err(Exit::from_os_error)?
+            != log_identity
+        {
+            return Err(invalid(
+                "the original instance launch log was substituted before arm",
+            ));
+        }
+        armed.arm = Arm::LaunchArmed { log: log_identity };
+        armed.configuration = Some(OwnedFile::inspect(
+            &record.state_directory(state)?,
+            StateFile::Config.name(),
+            None,
+        )?);
+        write_record(
+            &named.receipts()?,
+            &record.receipt_name(),
+            Some(record),
+            &armed,
+        )?;
+        write_record(
+            &record.state_directory(state)?,
+            RECORD,
+            Some(record),
+            &armed,
+        )?;
+        self.transfer = armed;
+        Ok(())
+    }
+}
+
+impl Transfer {
+    pub(in crate::host::cli) fn require_reservation(&self) -> Result {
+        let store = Store::open(&self.store)?;
+        let named = store.lock(&self.name, Deadline::after(10.0))?;
+        let receipt = named
+            .compare(self)?
+            .ok_or_else(|| invalid("instance source reservation is released"))?;
+        let mut merged = self.clone();
+        merged.merge(&receipt)?;
+        Ok(())
+    }
+
+    pub(in crate::host::cli) fn source(&self) -> crate::host::cli::sandbox::state::Source {
+        crate::host::cli::sandbox::state::Source {
+            snapshot: self.name.clone(),
+            store: self.store.clone(),
+            mode: crate::host::cli::sandbox::state::SourceMode::Instance {
+                artifact_id: self.artifact,
+                transfer_id: self.transaction,
+            },
+        }
+    }
+
+    pub(in crate::host::cli) fn upper(&self, name: &str) -> Option<&OwnedFile> {
+        self.files.iter().find(|file| file.name == name)
+    }
+
+    pub(in crate::host::cli) fn record_process(
+        &mut self,
+        state: &LockedState,
+        process: &crate::host::process::ProcessRef,
+    ) -> Result {
+        let previous = anchor(state)?.ok_or_else(|| invalid("instance launch lost its anchor"))?;
+        if &previous != self || self.arm == Arm::NotArmed || self.process.is_some() {
+            return Err(invalid(
+                "instance launch process cannot be recorded twice or before arm",
+            ));
+        }
+        let mut next = self.clone();
+        next.process = Some(process.clone());
+        write_record(&self.state_directory(state)?, RECORD, Some(self), &next)?;
+        *self = next;
+        Ok(())
+    }
+}
+
 fn verify_complete(record: &Transfer, wrapper: &HeldDir, unpacked: Option<&HeldDir>) -> Result {
     wrapper.require(record.wrapper_id)?;
     if !record.key_matches(wrapper)? {
@@ -449,9 +740,18 @@ fn verify_complete(record: &Transfer, wrapper: &HeldDir, unpacked: Option<&HeldD
 
 /// Removes only this transaction's launchable configuration and anchors, STATE-side first.
 pub(in crate::host::cli) fn finish_state(state: &LockedState, record: &Transfer) -> Result {
-    let directory = record.state_directory(state)?;
-    let config = fs::optional_json(&directory, StateFile::Config.name())?;
-    if let Some(config) = config {
+    let directory = record.local_directory(state)?;
+    cleanup_endpoints(state, record, record.arm == Arm::NotArmed)?;
+    if let Some(expected) = &record.configuration {
+        match directory.open_file(StateFile::Config.name(), false) {
+            Ok(file) => {
+                expected.verify_file(&file, 1)?;
+                directory.remove(StateFile::Config.name())?;
+            }
+            Err(error) if error.code() == Some(ErrorCode::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    } else if let Some(config) = fs::optional_json(&directory, StateFile::Config.name())? {
         if !carries(&config, record.transaction)? {
             return Err(invalid(
                 "the sandbox configuration belongs to a different transaction",
@@ -459,13 +759,64 @@ pub(in crate::host::cli) fn finish_state(state: &LockedState, record: &Transfer)
         }
         directory.remove(StateFile::Config.name())?;
     }
-    fs::remove_record(&directory, RECORD, record)?;
+    fs::remove_record(&directory, RECORD, record)
+}
+
+/// Fixed endpoints belong to this transaction's private, never-shared STATE namespace.
+pub(in crate::host::cli) fn cleanup_endpoints(
+    state: &LockedState,
+    record: &Transfer,
+    never_launched: bool,
+) -> Result {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let directory = record.local_directory(state)?;
+    for name in ["restore-ready.sock", "console.sock"] {
+        let metadata = match std::fs::symlink_metadata(directory.child(name)) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(Exit::from_os_error(error)),
+        };
+        if !metadata.file_type().is_socket()
+            || metadata.uid() != nix::unistd::Uid::effective().as_raw()
+            || metadata.nlink() != 1
+        {
+            return Err(invalid("a substituted instance endpoint is retained"));
+        }
+        directory.remove(name)?;
+    }
+    let probe = format!(".nvx-instance-link-probe-{}", record.transaction);
+    if std::fs::symlink_metadata(directory.child(&probe)).is_ok() {
+        OwnedFile::inspect(&directory, &probe, Some(0))?.verify(&directory, 1)?;
+        directory.remove(&probe)?;
+    }
+    if never_launched {
+        match directory.open_file(StateFile::Log.name(), false) {
+            Ok(log) => {
+                let id = platform::opened_file_identity(&log).map_err(Exit::from_os_error)?;
+                if platform::log_claim_held(&state.path(StateFile::Log), id)
+                    .map_err(Exit::from_os_error)?
+                {
+                    return Err(Exit::error(
+                        ErrorCode::StillRunning,
+                        "unarmed instance's launch log is unexpectedly held",
+                    ));
+                }
+                OwnedFile::inspect(&directory, StateFile::Log.name(), None)?;
+                directory.remove(StateFile::Log.name())?;
+            }
+            Err(error) if error.code() == Some(ErrorCode::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
     directory.sync()
 }
 
 /// Retained outside STATE until the final matched release (also after local deprovision).
 pub(in crate::host::cli) struct Release {
     record: Transfer,
+    local_state: PathBuf,
+    local_parent: PathBuf,
+    parent_identity: FileIdentity,
 }
 
 impl Release {
@@ -475,12 +826,31 @@ impl Release {
         };
         cleanup(state, &record)?;
         finish_state(state, &record)?;
-        Ok(Some(Self { record }))
+        let local_state = state.dir().to_owned();
+        let local_parent = local_state.parent().expect("STATE has a parent").to_owned();
+        let parent_identity = HeldDir::open_parent(&local_parent)?.identity()?;
+        Ok(Some(Self {
+            record,
+            local_state,
+            local_parent,
+            parent_identity,
+        }))
     }
 
     /// Never recreates STATE if the store is unavailable (R10).
-    pub(in crate::host::cli) fn release(self) -> Result {
+    pub(in crate::host::cli) fn release(&self) -> Result {
+        platform::durability::phase("receipt-release");
         let result = (|| {
+            let parent = HeldDir::open_parent(&self.local_parent)?;
+            parent.require(self.parent_identity)?;
+            parent.absent(
+                self.local_state
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .ok_or_else(|| invalid("STATE basename is not Unicode"))?,
+            )?;
+            parent.sync()?;
             let store = Store::open(&self.record.store)?;
             store
                 .lock(&self.record.name, Deadline::after(10.0))?
@@ -518,7 +888,11 @@ impl Store {
             }
             Err(error) => Err(Exit::from_os_error(error)),
             Ok(_) => {
-                let state = StateDir::open(&record.state)?.inspect_lock()?;
+                let state = match StateDir::open(&record.state)?.inspect_lock() {
+                    Ok(state) => state,
+                    Err(error) if error.code() == Some(ErrorCode::SandboxBusy) => return Ok(()),
+                    Err(error) => return Err(error),
+                };
                 let named = self.lock(name, Deadline::after(10.0))?;
                 if named.compare(&record)?.is_none() {
                     return Ok(());
@@ -535,6 +909,7 @@ impl Store {
                 for name in [
                     StateFile::Config.name(),
                     StateFile::Journal.name(),
+                    StateFile::Runtime.name(),
                     StateFile::CapturePlan.name(),
                     RECORD,
                 ] {

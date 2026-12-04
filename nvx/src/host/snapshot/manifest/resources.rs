@@ -141,23 +141,22 @@ pub(super) fn decode_attachment(data: &[u8], index: usize) -> Result<Attachment,
         match field.number {
             1 => attachment.stable_id = field.text().map_err(&wire)?.to_owned(),
             4 => attachment.reconnect_policy = field.text().map_err(&wire)?.to_owned(),
-            2 => attachment.is_filesystem = field.text().map_err(&wire)? == "virtio-fs",
-            5 => {
-                field.text().map_err(&wire)?;
+            2 => {
+                attachment.kind = field.text().map_err(&wire)?.to_owned();
+                attachment.is_filesystem = attachment.kind == "virtio-fs";
             }
-            3 => {
-                field.boolean().map_err(&wire)?;
-            }
+            5 => attachment.identity_kind = field.text().map_err(&wire)?.to_owned(),
+            3 => attachment.required = field.boolean().map_err(&wire)?,
             6 => {
                 if field.bytes().map_err(&wire)?.len() > MAX_ATTACHMENT_IDENTITY_LEN {
                     return Err(format!(
                         "{what} has an identity of more than {MAX_ATTACHMENT_IDENTITY_LEN} bytes"
                     ));
                 }
+                attachment.identity = field.bytes().map_err(&wire)?.to_vec();
             }
-            7 | 8 => {
-                field.uint64().map_err(&wire)?;
-            }
+            7 => attachment.length = field.uint64().map_err(&wire)?,
+            8 => attachment.reconnect_timeout_ms = field.uint64().map_err(&wire)?,
             _ => unreachable!("the message refuses unknown fields"),
         }
         Ok(())

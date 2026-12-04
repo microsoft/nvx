@@ -72,6 +72,43 @@ use crate::hex::hex;
 use crate::host::platform;
 use crate::uuid::Uuid;
 
+/// Internal consuming driver route, deliberately absent from the command dispatcher.
+#[cfg(target_os = "linux")]
+#[allow(
+    dead_code,
+    reason = "internal consuming-driver coverage before public CLI exposure"
+)]
+pub(in crate::host) fn consume_instance(
+    store: &Path,
+    name: &str,
+    state: &Path,
+    runtime: &crate::host::runtime::Runtime,
+    timeout: f64,
+) -> crate::Result<crate::host::vm::SavedVm> {
+    sandbox::consume_instance(store, name, state, runtime, timeout).map_err(|error| {
+        crate::Error::new(error.code().unwrap_or(ErrorCode::Io), error.to_string())
+    })
+}
+
+/// Internal publication route; callers outside the CLI receive the library's error type.
+#[cfg(target_os = "linux")]
+#[allow(
+    dead_code,
+    reason = "internal consuming-driver coverage before public CLI exposure"
+)]
+pub(in crate::host) fn checkpoint_instance(
+    state: &Path,
+    store: &Path,
+    name: &str,
+    root: Option<&str>,
+    timeout: f64,
+    before_staging: impl FnOnce(&Path, &Path) -> crate::Result<()>,
+) -> crate::Result<()> {
+    sandbox::checkpoint_instance(state, store, name, root, timeout, before_staging).map_err(
+        |error| crate::Error::new(error.code().unwrap_or(ErrorCode::Io), error.to_string()),
+    )
+}
+
 /// Returns the name of a temporary file next to `path`: `.NAME.UUID.tmp`, with a fresh UUID4 in
 /// hexadecimal.
 fn temporary_path(path: &Path) -> Result<PathBuf> {

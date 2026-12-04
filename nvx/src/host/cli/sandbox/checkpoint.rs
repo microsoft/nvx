@@ -36,9 +36,9 @@ enum PublicationBoundary {
 }
 
 #[derive(Debug)]
-struct CaptureFailure {
-    error: Exit,
-    conclusive: bool,
+pub(super) struct CaptureFailure {
+    pub(super) error: Exit,
+    pub(super) conclusive: bool,
 }
 
 impl From<Exit> for CaptureFailure {
@@ -50,7 +50,7 @@ impl From<Exit> for CaptureFailure {
     }
 }
 
-type CaptureResult = std::result::Result<Exited, CaptureFailure>;
+pub(super) type CaptureResult = std::result::Result<Exited, CaptureFailure>;
 
 pub(super) fn run(
     state_path: &str,
@@ -60,6 +60,20 @@ pub(super) fn run(
     artifacts: &Artifacts<'_>,
     timeout: f64,
 ) -> Result {
+    #[cfg(target_os = "linux")]
+    if tier == SnapshotTier::InstanceCheckpoint {
+        return super::instance::checkpoint::run(
+            state_path, store_path, name, artifacts, timeout, false,
+        );
+    }
+    #[cfg(target_os = "linux")]
+    crate::host::cli::snapshots::outside_store(Path::new(store_path), Path::new(state_path))?;
+    #[cfg(target_os = "linux")]
+    match Store::open(Path::new(store_path)) {
+        Ok(store) => store.reconcile_transfer(name)?,
+        Err(error) if error.code() == Some(ErrorCode::NotFound) => {}
+        Err(error) => return Err(error),
+    }
     run_with(
         state_path,
         store_path,
@@ -238,6 +252,7 @@ fn probe_rename(
         store: store.to_owned(),
         name: name.clone(),
         staging: staging.clone(),
+        owned: None,
     });
     lock.locked()
         .write_capture_plan(plan)
@@ -296,6 +311,7 @@ fn publish_capture(
         store,
         name: named.name().clone(),
         staging: staging.clone(),
+        owned: None,
     });
     lock.locked()
         .write_capture_plan(plan)
@@ -358,7 +374,7 @@ fn with_cleanup(error: Exit, cleanup: Result) -> Exit {
     }
 }
 
-fn request_and_wait(
+pub(super) fn request_and_wait(
     endpoint: &str,
     capability: &[u8; crate::protocol::CAPABILITY_LEN],
     process: &Process,
@@ -462,4 +478,4 @@ fn control_error(error: SessionError) -> Exit {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

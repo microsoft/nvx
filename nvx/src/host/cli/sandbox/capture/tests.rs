@@ -103,6 +103,7 @@ fn state() -> (tempfile::TempDir, StateDir) {
         "process": null,
         "context": context,
         "publication": null,
+        "transaction": null,
     });
     platform::write_private(
         &state.path(StateFile::CapturePlan),
@@ -198,6 +199,7 @@ fn cleanup_after_the_named_commit_preserves_the_committed_successor() {
         store: store_path,
         name: name.clone(),
         staging: reserved,
+        owned: None,
     });
     locked.write_capture_plan(&plan).unwrap();
     let committed = named.publish(staged).unwrap();
@@ -287,6 +289,7 @@ fn crash_during_store_staging_removes_only_the_recorded_entry() {
         store: root.path().join("store"),
         name,
         staging: reserved,
+        owned: None,
     });
     locked.write_capture_plan(&plan).unwrap();
     drop((locked, named));
@@ -316,6 +319,7 @@ fn missing_store_or_staging_does_not_block_local_capture_cleanup() {
             store: store_path.clone(),
             name,
             staging: reserved,
+            owned: None,
         });
         locked.write_capture_plan(&plan).unwrap();
         drop((locked, named));

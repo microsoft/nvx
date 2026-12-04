@@ -343,6 +343,8 @@ pub(super) fn restore_source(
         inherit_default_environment: false,
     })?;
     let snapshots = Store::open(&store)?;
+    #[cfg(target_os = "linux")]
+    snapshots.reconcile_transfer(&snapshot)?;
     let held = snapshots.lock(&snapshot, Deadline::after(options.timeout))?;
     let opened = held.open()?;
     let nic = opened.nic();
@@ -413,13 +415,18 @@ impl Store {
 
     pub(super) fn create(root: &Path) -> Result<Self> {
         let root = StateDir::create(&std::path::absolute(root).map_err(Exit::from_os_error)?)?;
-        Ok(Self {
+        let store = Self {
             entries: StateDir::create(&root.dir().join("snapshots"))?,
             locks: StateDir::create(&root.dir().join("locks"))?,
             staging: StateDir::create(&root.dir().join("staging"))?,
             transfers: StateDir::create(&root.dir().join("transfers"))?,
             root,
-        })
+        };
+        platform::sync_dir(store.root.dir())?;
+        if let Some(parent) = store.root.dir().parent() {
+            platform::sync_dir(parent)?;
+        }
+        Ok(store)
     }
 
     /// Opens an existing store, private to the current user, as [`create`](Self::create) makes
@@ -530,6 +537,12 @@ fn require_checkpoint_filesystem(state_device: u64, staging_device: u64) -> Resu
 }
 
 impl LockedSnapshot<'_> {
+    fn check(&self) -> Result {
+        self.store.check()?;
+        self._lock.directory()?;
+        Ok(())
+    }
+
     pub(super) fn name(&self) -> &Name {
         &self.name
     }
@@ -556,7 +569,7 @@ impl LockedSnapshot<'_> {
 
     pub(super) fn require_absent(&self) -> Result {
         #[cfg(target_os = "linux")]
-        self.require_unreserved()?;
+        self.sync_unreserved()?;
         match fs::symlink_metadata(&self.dir) {
             Ok(_) => Err(Exit::error(
                 ErrorCode::Io,
@@ -599,6 +612,21 @@ impl LockedSnapshot<'_> {
     /// anything, a VM directory in the store, whose view could be a snapshot's own files.
     pub(super) fn remove_view(&self, vm: &VmDir) -> Result {
         outside_store(self.store.root.dir(), vm.path())?;
+        #[cfg(target_os = "linux")]
+        {
+            for name in [transfer::RECORD, transfer::SOURCE] {
+                match fs::symlink_metadata(vm.path().join(name)) {
+                    Ok(_) => {
+                        return Err(Exit::error(
+                            ErrorCode::Unsupported,
+                            "instance ownership cannot use clone-view cleanup",
+                        ));
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(Exit::from_os_error(error)),
+                }
+            }
+        }
         let manifest = SnapshotManifest::read(&vm.path().join(OPENVMM_DIR));
         if let Ok(manifest) = &manifest {
             manifest.tier().require_clone()?;
@@ -665,17 +693,47 @@ impl LockedSnapshot<'_> {
         &self,
         staged: StateDir,
     ) -> std::result::Result<StoredSnapshot, PublicationFailure> {
+        self.publish_checked(staged, None)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(in crate::host::cli) fn publish_instance(
+        &self,
+        staged: StateDir,
+        identity: (u64, u64),
+        artifact: crate::host::snapshot::WorkloadArtifactId,
+    ) -> std::result::Result<StoredSnapshot, PublicationFailure> {
+        self.publish_checked(staged, Some((identity, artifact)))
+    }
+
+    fn publish_checked(
+        &self,
+        staged: StateDir,
+        owned: Option<((u64, u64), crate::host::snapshot::WorkloadArtifactId)>,
+    ) -> std::result::Result<StoredSnapshot, PublicationFailure> {
         let mut renamed = false;
         let mut durable = false;
         let result = (|| {
-            self.store.check()?;
+            self.check()?;
             if staged.dir().parent() != Some(self.store.staging.dir()) {
                 return Err(Exit::error(
                     ErrorCode::Io,
                     "only a private staging directory can publish a named snapshot",
                 ));
             }
-            StoredSnapshot::open(staged.dir())?;
+            let checked = StoredSnapshot::open(staged.dir())?;
+            if let Some((identity, artifact)) = owned
+                && (platform::file_identity(staged.dir()).map_err(Exit::from_os_error)? != identity
+                    || checked
+                        .key()
+                        .workload()
+                        .is_none_or(|workload| workload.artifact_id != artifact))
+            {
+                return Err(Exit::error(
+                    ErrorCode::Io,
+                    "instance publication staging identity or artifact changed",
+                ));
+            }
             self.require_absent()?;
             platform::sync_dir(staged.dir())?;
             platform::rename_no_replace(staged.dir(), &self.dir)
@@ -684,7 +742,20 @@ impl LockedSnapshot<'_> {
             platform::sync_dir(self.store.entries.dir())?;
             platform::sync_dir(self.store.staging.dir())?;
             durable = true;
-            StoredSnapshot::open(&self.dir).map_err(Into::into)
+            let published = StoredSnapshot::open(&self.dir)?;
+            if let Some((identity, artifact)) = owned
+                && (platform::file_identity(&self.dir).map_err(Exit::from_os_error)? != identity
+                    || published
+                        .key()
+                        .workload()
+                        .is_none_or(|workload| workload.artifact_id != artifact))
+            {
+                return Err(Exit::error(
+                    ErrorCode::Io,
+                    "the named instance publication identity changed",
+                ));
+            }
+            Ok(published)
         })();
         result.map_err(|error| PublicationFailure {
             error,

@@ -38,8 +38,82 @@ pub(in crate::host::cli) struct HeldDir {
 }
 
 impl HeldDir {
+    /// Performs OpenVMM's exact O_TMPFILE/link operation through the retained source directory.
+    pub(in crate::host::cli) fn probe_publication(
+        &self,
+        destination: &Self,
+        name: &str,
+        uppers: &[&File],
+    ) -> Result {
+        use nix::fcntl::AtFlags;
+        use nix::unistd::linkat;
+        self.check()?;
+        destination.absent(name)?;
+        let temporary = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .custom_flags(OFlag::O_TMPFILE.bits())
+            .open(self.child("."))
+            .map_err(opened)?;
+        let mount = Self::mount_id(&temporary)?;
+        for file in uppers {
+            if Self::mount_id(file)? != mount {
+                return Err(invalid("instance publication crosses a mount boundary"));
+            }
+        }
+        let linked = linkat(
+            &temporary,
+            "",
+            &destination.file,
+            name,
+            AtFlags::AT_EMPTY_PATH,
+        )
+        .or_else(|_| {
+            linkat(
+                nix::fcntl::AT_FDCWD,
+                &PathBuf::from("/proc/self/fd").join(temporary.as_raw_fd().to_string()),
+                &destination.file,
+                name,
+                AtFlags::AT_SYMLINK_FOLLOW,
+            )
+        });
+        linked.map_err(|error| {
+            invalid(format!(
+                "instance exact-file publication is unavailable: {error}"
+            ))
+        })?;
+        let metadata = temporary.metadata().map_err(Exit::from_os_error)?;
+        let owned = OwnedFile {
+            name: name.to_owned(),
+            identity: (metadata.dev(), metadata.ino()),
+            length: 0,
+        };
+        owned.verify(destination, 1)?;
+        destination.remove(name)?;
+        destination.sync()
+    }
+
     pub(in crate::host::cli) fn open(path: &Path) -> Result<Self> {
         Self::open_with(path, true)
+    }
+
+    /// The descriptor's kernel mount ID, the same namespace as STATX_MNT_ID.
+    fn mount_id(file: &File) -> Result<u64> {
+        let path = PathBuf::from("/proc/self/fdinfo").join(file.as_raw_fd().to_string());
+        let bytes = platform::read_at_most(
+            File::open(path).map_err(opened)?,
+            4096,
+            "descriptor mount identity",
+        )
+        .map_err(opened)?;
+        std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix("mnt_id:")?.trim().parse().ok())
+            })
+            .ok_or_else(|| invalid("cannot identify the instance descriptor's mount"))
     }
 
     pub(super) fn open_parent(path: &Path) -> Result<Self> {
@@ -167,6 +241,8 @@ impl HeldDir {
 
     pub(in crate::host::cli) fn remove(&self, name: &str) -> Result {
         self.check()?;
+        #[cfg(test)]
+        platform::durability::tests::before_operation("unlink").map_err(Exit::from_os_error)?;
         match nix::unistd::unlinkat(&self.file, name, nix::unistd::UnlinkatFlags::NoRemoveDir) {
             Ok(()) | Err(nix::errno::Errno::ENOENT) => Ok(()),
             Err(error) => Err(Exit::from_os_error(error.into())),
@@ -175,7 +251,7 @@ impl HeldDir {
 
     pub(in crate::host::cli) fn sync(&self) -> Result {
         self.check()?;
-        self.file.sync_all().map_err(Exit::from_os_error)
+        platform::durability::sync(&self.file, "directory").map_err(Exit::from_os_error)
     }
 }
 
@@ -233,7 +309,12 @@ fn temporary(name: &str, record: &Transfer) -> String {
 }
 
 pub(super) fn optional_json(directory: &HeldDir, name: &str) -> Result<Option<serde_json::Value>> {
-    match directory.read(name, MAX_RECORD) {
+    // Classification reads do not grant deletion authority. The private parent also protects
+    // ordinary configuration files whose owner did not restrict their individual mode.
+    let read = platform::open_regular(&directory.child(name))
+        .and_then(|file| platform::read_at_most(file, 1024 * 1024, "lifecycle evidence"))
+        .map_err(opened);
+    match read {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
             .map_err(|error| invalid(format!("malformed ownership evidence {name}: {error}"))),
@@ -291,7 +372,7 @@ pub(super) fn write_record(
     let mut file =
         platform::create_new(&directory.child(&temporary)).map_err(Exit::from_os_error)?;
     file.write_all(&bytes)
-        .and_then(|()| file.sync_all())
+        .and_then(|()| platform::durability::sync(&file, "file"))
         .map_err(Exit::from_os_error)?;
     directory.check()?;
     if expected.is_some() {

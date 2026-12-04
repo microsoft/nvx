@@ -8136,6 +8136,109 @@ class WorkloadRootedSnapshotTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
 
 
+class OwnedInstanceCheckpointTests(unittest.TestCase):
+    def test_scenario_inventory_dispatch_and_platform_fence(self):
+        name = "owned-instance-checkpoint"
+        self.assertIn(name, microvm_tests.MICROVM_TEST_SCENARIOS)
+        self.assertIn(name, microvm_tests.PUBLIC_SANDBOX_SCENARIOS)
+        self.assertIn(name, microvm_tests.SANDBOX_CONTROL_SCENARIOS)
+        self.assertNotIn(name, microvm_tests.default_suite())
+        args = nvx.parse_args(
+            ["test-microvm", "--backend", "kvm", "--cpu-profile", "host"]
+        )
+        with (
+            patch.object(sys, "platform", "linux"),
+            patch.object(microvm_tests, "run_owned_instance_checkpoint") as run,
+        ):
+            microvm_tests._run_scenarios(
+                MagicMock(),
+                args,
+                (name,),
+                descriptor=microvm_tests.guest_descriptor("alpine"),
+                executable=Path("openvmm"),
+                kernel=Path("kernel"),
+                initrd=Path("initrd"),
+                output_dir=Path("results"),
+            )
+        run.assert_called_once()
+        self.assertEqual(run.call_args.kwargs["cpu_profile"], "host")
+        for platform, backend in [("win32", "kvm"), ("linux", "whp")]:
+            with patch.object(sys, "platform", platform):
+                with self.assertRaisesRegex(common.ScriptError, "requires Linux/KVM"):
+                    microvm_tests.run_owned_instance_checkpoint(
+                        Path("openvmm"),
+                        Path("kernel"),
+                        Path("initrd"),
+                        backend,
+                        memory_mib=128,
+                        timeout=60,
+                        output_dir=Path("results"),
+                    )
+
+    def test_ignored_consuming_rust_route_preserves_receipts_without_cli_exposure(self):
+        with tempfile.TemporaryDirectory(prefix="nvx-owned-test-") as directory:
+            root = Path(directory).resolve()
+            artifacts = managed_exec_tests.WorkloadArtifacts(
+                root / "distro.erofs", str(uuid.UUID(int=1)), root / "scratch.ext4"
+            )
+            calls: list[tuple[list[str], dict[str, str]]] = []
+
+            def start(command: list[str], **options: Any) -> MagicMock:
+                env = cast(dict[str, str], options["env"])
+                calls.append((command, env))
+                vm = Path(json.loads(env["NVX_WORKLOAD_ROOTED_SNAPSHOT"])["vm_dir"])
+                vm.mkdir()
+                (vm / "evidence.json").write_text("owned-chain", encoding="ascii")
+                (vm / "cli-receipts.json").write_text("receipts", encoding="ascii")
+                child = MagicMock()
+                child.wait.return_value = 0
+                return child
+
+            with (
+                patch.object(sys, "platform", "linux"),
+                patch.object(microvm_tests.shutil, "which", return_value="cargo"),
+                patch.object(
+                    microvm_tests, "load_workload_artifacts", return_value=artifacts
+                ),
+                patch.object(
+                    microvm_tests.nvx_cli,
+                    "command_line",
+                    return_value=["nvx", "--root", "checkout"],
+                ),
+                patch.object(microvm_tests.subprocess, "Popen", side_effect=start),
+                patch.object(microvm_tests, "end_openvmm_processes", return_value=()),
+                redirect_stdout(io.StringIO()),
+            ):
+                microvm_tests.run_owned_instance_checkpoint(
+                    root / "openvmm",
+                    root / "kernel",
+                    root / "initrd",
+                    "kvm",
+                    memory_mib=128,
+                    timeout=60,
+                    output_dir=root / "results",
+                    cpu_profile="host",
+                )
+            [(command, env)] = calls
+            self.assertEqual(command[-1], microvm_tests.OWNED_INSTANCE_CHECKPOINT_TEST)
+            self.assertIn("--ignored", command)
+            inputs = json.loads(env["NVX_WORKLOAD_ROOTED_SNAPSHOT"])
+            self.assertEqual(inputs["cli"], ["nvx", "--root", "checkout"])
+            self.assertEqual(inputs["cpu_profile"], "host")
+            self.assertEqual(
+                (root / "results/owned-instance-evidence.json").read_text(
+                    encoding="ascii"
+                ),
+                "owned-chain",
+            )
+            self.assertEqual(
+                (root / "results/owned-instance-cli-receipts.json").read_text(
+                    encoding="ascii"
+                ),
+                "receipts",
+            )
+
+
 class InstanceFamilySnapshotTests(unittest.TestCase):
     def test_scenario_is_explicit_platform_guarded_and_dispatches_host_profile(self):
         name = "instance-family-snapshot"

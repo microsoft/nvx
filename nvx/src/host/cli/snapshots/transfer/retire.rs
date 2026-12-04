@@ -34,7 +34,7 @@ struct Inventory {
 }
 
 fn exited(state: &LockedState, record: &Transfer) -> Result {
-    record.state_directory(state)?;
+    record.local_directory(state)?;
     for reference in state
         .runtime()?
         .map(|saved| saved.process)
@@ -44,6 +44,7 @@ fn exited(state: &LockedState, record: &Transfer) -> Result {
                 .journal()?
                 .and_then(|journal| journal.process().cloned()),
         )
+        .chain(record.process.clone())
     {
         if matches!(
             Process::open(&reference).map_err(Exit::from_os_error)?,
@@ -109,6 +110,11 @@ impl Inventory {
             directory.require(record.raw_id)?;
         }
         for name in directory.names()? {
+            if name == "resume.claim" && record.is_none() {
+                return Err(invalid(
+                    "an unpublished successor has been claimed; its files are retained",
+                ));
+            }
             if !SnapshotArtifact::NAMES.contains(&name.as_str()) && name != "resume.claim" {
                 return Err(invalid(format!("foreign instance raw artifact {name}")));
             }
@@ -165,39 +171,63 @@ impl Inventory {
         Ok(())
     }
 
-    fn remove(mut self) -> Result {
+    fn remove(self) -> Result {
         self.verify()?;
-        // All manifests are removed and synced before deleting any payload; all claims go last.
-        self.entries
-            .sort_by_key(|entry| match entry.owned.name.as_str() {
-                MANIFEST_NAME => 0,
-                "resume.claim" => 2,
-                _ => 1,
-            });
-        for entry in self.entries.iter().filter(|entry| !entry.preserve) {
-            let metadata = entry
-                .parent
-                .open_file(&entry.owned.name, false)?
-                .metadata()
-                .map_err(Exit::from_os_error)?;
-            if (metadata.dev(), metadata.ino()) != entry.owned.identity
-                || metadata.len() != entry.owned.length
+        let phase = |name: &str| match name {
+            MANIFEST_NAME => 0,
+            KEY_FILE | DESCRIPTION_FILE => 2,
+            "resume.claim" => 3,
+            _ => 1,
+        };
+        // A phase is durable before the next may invalidate its recovery evidence.
+        for current in 0..4 {
+            let mut parents = BTreeMap::new();
+            for entry in self
+                .entries
+                .iter()
+                .filter(|entry| !entry.preserve && phase(&entry.owned.name) == current)
             {
-                return Err(invalid("an instance cleanup entry was replaced"));
+                let metadata = entry
+                    .parent
+                    .open_file(&entry.owned.name, false)?
+                    .metadata()
+                    .map_err(Exit::from_os_error)?;
+                if (metadata.dev(), metadata.ino()) != entry.owned.identity
+                    || metadata.len() != entry.owned.length
+                {
+                    return Err(invalid("an instance cleanup entry was replaced"));
+                }
+                entry.parent.remove(&entry.owned.name)?;
+                parents.insert(entry.parent.identity()?, &entry.parent);
             }
-            entry.parent.remove(&entry.owned.name)?;
-            entry.parent.sync()?;
+            for parent in parents.into_values() {
+                parent.sync()?;
+            }
         }
-        for (directory, preserve) in self.directories {
-            if !preserve {
-                directory.check()?;
-                fs::remove_dir(&directory.path).map_err(Exit::from_os_error)?;
-                let parent = directory
+        let mut directories = self
+            .directories
+            .into_iter()
+            .filter_map(|(directory, preserve)| (!preserve).then_some(directory))
+            .collect::<Vec<_>>();
+        directories.sort_by_key(|directory| std::cmp::Reverse(directory.path.components().count()));
+        let mut parents: BTreeMap<_, HeldDir> = BTreeMap::new();
+        for directory in directories {
+            directory.check()?;
+            // A parent removed in this phase must sync its children before its own removal.
+            if let Some(parent) = parents.remove(&directory.identity()?) {
+                parent.sync()?;
+            }
+            let parent = HeldDir::open(
+                directory
                     .path
                     .parent()
-                    .expect("an owned child has a parent");
-                HeldDir::open(parent)?.sync()?;
-            }
+                    .expect("an owned child has a parent"),
+            )?;
+            fs::remove_dir(&directory.path).map_err(Exit::from_os_error)?;
+            parents.insert(parent.identity()?, parent);
+        }
+        for parent in parents.into_values() {
+            parent.sync()?;
         }
         Ok(())
     }
@@ -218,7 +248,23 @@ fn inventory(
     publication_locked: bool,
 ) -> Result<Inventory> {
     exited(state, record)?;
-    let directory = record.state_directory(state)?;
+    let directory = record.local_directory(state)?;
+    let wrapper = directory.path.join(SOURCE);
+    let key_present = present(&wrapper.join(KEY_FILE))?;
+    if !key_present {
+        for raw in [directory.path.join(OPENVMM_DIR), wrapper.join(OPENVMM_DIR)] {
+            if present(&raw)?
+                && HeldDir::open(&raw)?
+                    .names()?
+                    .iter()
+                    .any(|name| name != "resume.claim")
+            {
+                return Err(invalid(
+                    "source payload has no associated artifact key; identities alone grant no cleanup authority",
+                ));
+            }
+        }
+    }
     let mut inventory = Inventory::default();
     for name in [SOURCE, OPENVMM_DIR] {
         let path = directory.path.join(name);
@@ -232,6 +278,10 @@ fn inventory(
     }
     let plan = state.capture_plan()?;
     if let Some(plan) = &plan {
+        let Arm::LaunchArmed { log } = record.arm else {
+            return Err(invalid("an unarmed source cannot own a capture plan"));
+        };
+        plan.check_instance(record.transaction, log)?;
         for name in directory.names()? {
             let path = directory.path.join(&name);
             let keep = preserve == Some(path.as_path());
@@ -272,6 +322,17 @@ fn inventory(
             ));
         }
     }
+    for entry in &inventory.entries {
+        if ["memory.bin", "scratch.img"].contains(&entry.owned.name.as_str())
+            && record.upper(&entry.owned.name).is_none_or(|expected| {
+                expected.identity != entry.owned.identity || expected.length != entry.owned.length
+            })
+        {
+            return Err(invalid(
+                "a successor upper is not this transaction's claimed inode",
+            ));
+        }
+    }
     Ok(inventory)
 }
 
@@ -281,9 +342,26 @@ pub(in crate::host::cli) fn retire_source(
     record: &Transfer,
     successor: &Path,
 ) -> Result {
-    let all = inventory(state, record, Some(successor), false)?;
-    all.remove()?;
-    record.state_directory(state)?.sync()
+    platform::durability::phase("retire-source");
+    record.state_directory(state)?;
+    if let Some(publication) = state.capture_plan()?.and_then(|plan| plan.publication) {
+        let owned = publication
+            .owned
+            .ok_or_else(|| invalid("instance publication has no pre-contact reservation"))?;
+        if owned.abandoned {
+            return Err(invalid("an abandoned instance capture cannot publish"));
+        }
+        let staging = HeldDir::open(
+            &publication
+                .store
+                .join("staging")
+                .join(publication.staging.as_str()),
+        )?;
+        staging.require(owned.staging)?;
+        staging.inventory(&[])?;
+    }
+    let all = inventory(state, record, Some(successor), true)?;
+    all.remove()
 }
 
 /// Cleanup-only recovery never promotes an abandoned B and never looks up A by name.
@@ -291,12 +369,34 @@ pub(in crate::host::cli) fn cleanup(state: &LockedState, record: &Transfer) -> R
     if let Some(plan) = state.capture_plan()?
         && let Some(publication) = plan.publication
     {
-        let store = Store::open(&publication.store)?;
+        let store = match Store::open(&publication.store) {
+            Ok(store) => store,
+            Err(error) => {
+                // B's raw directory moves whole, only after A retirement: no upper alias is
+                // split between STATE and store staging. Retain unreachable remote data.
+                inventory(state, record, None, true)?.remove()?;
+                record.local_directory(state)?.sync()?;
+                super::cleanup_endpoints(state, record, false)?;
+                state.remove_capture_plan()?;
+                crate::host::cli::output::print_stderr(&format!(
+                    "warning: owned unpublished staging retained at {} in unreachable store: {error}",
+                    publication
+                        .store
+                        .join("staging")
+                        .join(publication.staging.as_str())
+                        .display(),
+                ));
+                return Ok(());
+            }
+        };
         let named = store.lock(&publication.name, Deadline::after(10.0))?;
         let staged = named.staging_path(&publication.staging)?;
         // Include staging with all local aliases before testing global link counts.
         let mut local = inventory(state, record, None, true)?;
         if present(&staged)? {
+            if let Some(owned) = &publication.owned {
+                HeldDir::open(&staged)?.require(owned.staging)?;
+            }
             local.wrapper(&staged, None, false)?;
         }
         local.remove()?;
@@ -304,7 +404,8 @@ pub(in crate::host::cli) fn cleanup(state: &LockedState, record: &Transfer) -> R
     } else {
         inventory(state, record, None, false)?.remove()?;
     }
-    record.state_directory(state)?.sync()?;
+    record.local_directory(state)?.sync()?;
+    super::cleanup_endpoints(state, record, false)?;
     if state.capture_plan()?.is_some() {
         state.remove_capture_plan()?;
     }

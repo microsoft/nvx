@@ -13,6 +13,15 @@ use crate::{Error, Result};
 impl LockedState {
     /// Refuses a journal whose VM directory or log is not this sandbox's.
     pub(super) fn check_journal(&self, journal: &LaunchJournal) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(record) = crate::host::cli::snapshots::transfer::anchor(self)
+            .map_err(|error| Error::io(error.to_string()))?
+            && journal.vm_dir == record.state
+            && journal.transaction == Some(record.transaction)
+            && journal.log == record.state.join(StateFile::Log.name())
+        {
+            return Ok(());
+        }
         if journal.vm_dir != self.dir() || journal.log != self.path(StateFile::Log) {
             return Err(Error::io(
                 "the launch journal belongs to another sandbox directory",

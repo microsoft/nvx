@@ -227,6 +227,8 @@ pub(crate) fn deprovision(state_path: &str, artifacts: &Artifacts<'_>, timeout: 
         }
     }
     lock.leave_state_directory()?;
+    #[cfg(target_os = "linux")]
+    let release = crate::host::cli::snapshots::transfer::Release::after_cleanup(lock.locked())?;
     // The store accepts a state directory that a VM directory would not, such as an earlier
     // release's, so deprovision requires a VM directory only to remove a view from one.
     if fs::symlink_metadata(state_dir.join(OPENVMM_DIR)).is_ok()
@@ -241,5 +243,10 @@ pub(crate) fn deprovision(state_path: &str, artifacts: &Artifacts<'_>, timeout: 
     // removes the sandbox: its files and the configuration, then refuses files that are not
     // NVX's, and otherwise removes its lock file, while it still holds the lock, and the
     // directory.
-    lock.remove(timeout)
+    lock.remove(timeout)?;
+    #[cfg(target_os = "linux")]
+    if let Some(release) = release {
+        release.release()?;
+    }
+    Ok(())
 }

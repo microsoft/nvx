@@ -10,6 +10,7 @@ use crate::host::config::DiskCapture;
 use crate::host::platform;
 use crate::host::process::ProcessRef;
 use crate::host::snapshot::CaptureContext;
+use crate::host::snapshot::StorageGenerationId;
 use crate::host::vm::SavedVm;
 use crate::{Error, Result};
 
@@ -24,6 +25,9 @@ pub(in crate::host::cli) struct CapturePlan {
     pub(in crate::host::cli) context: CaptureContext,
     #[serde(deserialize_with = "Option::deserialize")]
     pub(in crate::host::cli) publication: Option<CapturePublication>,
+    /// The original consuming launch, absent for cold/clone captures.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub(in crate::host::cli) transaction: Option<StorageGenerationId>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -32,6 +36,17 @@ pub(in crate::host::cli) struct CapturePublication {
     pub(in crate::host::cli) store: PathBuf,
     pub(in crate::host::cli) name: Name,
     pub(in crate::host::cli) staging: StagingName,
+    /// Only instance publication reserves these identities before guest contact.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub(in crate::host::cli) owned: Option<CaptureOwnership>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::host::cli) struct CaptureOwnership {
+    pub(in crate::host::cli) staging: (u64, u64),
+    pub(in crate::host::cli) output: crate::host::snapshot::InstanceOutputIdentity,
+    pub(in crate::host::cli) abandoned: bool,
 }
 
 impl CapturePlan {
@@ -39,6 +54,7 @@ impl CapturePlan {
         state: &LockedState,
         context: CaptureContext,
         log_identity: (u64, u64),
+        transaction: Option<StorageGenerationId>,
     ) -> Result<Self> {
         let plan = Self {
             format: 1,
@@ -47,14 +63,23 @@ impl CapturePlan {
             process: None,
             context,
             publication: None,
+            transaction,
         };
         plan.check(state)?;
         Ok(plan)
     }
 
     fn check(&self, state: &LockedState) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        let moved = crate::host::cli::snapshots::transfer::anchor(state)
+            .map_err(|error| Error::io(error.to_string()))?
+            .is_some_and(|record| {
+                self.vm_dir == record.state && self.transaction == Some(record.transaction)
+            });
+        #[cfg(not(target_os = "linux"))]
+        let moved = false;
         if self.format != 1
-            || self.vm_dir != state.dir()
+            || self.vm_dir != state.dir() && !moved
             || !matches!(self.context.capture.disks, DiskCapture::Live { .. })
         {
             return Err(Error::io("the sandbox capture plan is malformed"));
@@ -69,6 +94,48 @@ impl CapturePlan {
             ));
         }
         self.context.capture.check()
+    }
+
+    pub(in crate::host::cli) fn check_instance(
+        &self,
+        transaction: StorageGenerationId,
+        log: (u64, u64),
+    ) -> Result<()> {
+        if self.transaction != Some(transaction) || self.log_identity != log {
+            return Err(Error::io(
+                "the instance capture plan belongs to another launch",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(in crate::host::cli) fn prove_exit(&self, state: &LockedState) -> Result<()> {
+        if self.vm_dir != state.dir() {
+            return Err(Error::io("the capture plan is not this STATE's"));
+        }
+        if let Some(process) = &self.process
+            && matches!(
+                crate::host::process::Process::open(process)
+                    .map_err(
+                        |error| Error::io("cannot check the capture producer").with_source(error)
+                    )?,
+                crate::host::process::Opened::Running(_)
+            )
+        {
+            return Err(Error::new(
+                crate::ErrorKind::StillRunning,
+                "the capture producer is still running",
+            ));
+        }
+        if platform::log_claim_held(&state.path(StateFile::Log), self.log_identity).map_err(
+            |error| Error::io("cannot check the original capture log").with_source(error),
+        )? {
+            return Err(Error::new(
+                crate::ErrorKind::StillRunning,
+                "the original capture log is still held",
+            ));
+        }
+        Ok(())
     }
 
     pub(in crate::host::cli) fn check_live(&self, saved: &SavedVm) -> Result<()> {

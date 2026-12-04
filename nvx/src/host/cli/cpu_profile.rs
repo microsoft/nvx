@@ -125,6 +125,129 @@ fn catalog() -> Vec<Profile> {
     serde_json::from_str(CATALOG).expect("cpu_generations.json lists the built-in CPU profiles")
 }
 
+/// Pinned profile digests; `openvmm_cpu_profiles` checks drift at submodule pin promotion.
+const PROFILE_DIGESTS: [(&str, &str); 10] = [
+    (
+        "intel.skylake-sp.v1",
+        "b36ef861ffec67350a28faff8c446d5a19f78d6d58862378fa9d2282dad87492",
+    ),
+    (
+        "intel.icelake-sp.v1",
+        "a35f3bb9bc30337b8b76af4939d5914f878ac7dc2a2d6d9d6bf4d8278b91f301",
+    ),
+    (
+        "intel.emeraldrapids.v1",
+        "73c084783f26df29871c72200ea34470e4afec6187bf96de6ac051dbaed6727d",
+    ),
+    (
+        "intel.graniterapids.v1",
+        "362212bdc29d955b02f294878cc3a9f7a557572c5e36dc2710ecd4790e9c71f1",
+    ),
+    (
+        "intel.alderlake.v1",
+        "2dfb6ccfd5a195b1614e6d963615c3372f40806b8f19b0d8425142f8c18a0c2e",
+    ),
+    (
+        "amd.milan.v1",
+        "463ee0368dc01bf56a3ab1157d62b21b51d11b3dcccb46c804864748ef696543",
+    ),
+    (
+        "amd.genoa.v1",
+        "894ac647399039242eb0f0e6582e91691234446ebc9362576d7c5613f34b966b",
+    ),
+    (
+        "amd.genoa.v2",
+        "8ee00e9ee8fd5defe3eebdc343733195d477f5f3449defa403f616d530a84839",
+    ),
+    (
+        "amd.turin.v1",
+        "0d9d044922eae3f27442178249f0b60feb0db07efe446e6641a1fcbfbb3a04ff",
+    ),
+    (
+        "amd.turin.v2",
+        "a02762733623b106eb9b2a801006dab41088315ca2708f0e0f5ddee19900d731",
+    ),
+];
+
+/// Checks exactly the destination inputs of OpenVMM's check_generation, without derivation.
+pub(super) fn restore_generation(
+    id: &str,
+    digest: &[u8; 32],
+    document: &[u8],
+) -> crate::Result<()> {
+    let host = HostCpu::current()
+        .ok_or_else(|| crate::Error::unsupported("the destination CPU cannot be identified"))?;
+    check_restore_generation(id, digest, document, &host)
+}
+
+fn check_restore_generation(
+    id: &str,
+    digest: &[u8; 32],
+    document: &[u8],
+    host: &HostCpu,
+) -> crate::Result<()> {
+    let mut parts = id.split('.');
+    let host_profile = matches!((parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(vendor), Some("host"), Some(revision), None)
+            if !vendor.is_empty() && vendor.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && revision.strip_prefix('v').is_some_and(|r| !r.is_empty() && !r.starts_with('0') && r.bytes().all(|b| b.is_ascii_digit())));
+    if host_profile {
+        let value: serde_json::Value = serde_json::from_slice(document).map_err(|error| {
+            crate::Error::io("the host CPU-profile generation is malformed").with_source(error)
+        })?;
+        let vendor = value
+            .get("vendor")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| crate::Error::io("the host CPU-profile vendor is missing"))?;
+        let cpus: Vec<CpuModel> = serde_json::from_value(
+            value
+                .get("generation")
+                .and_then(|g| g.get("cpus"))
+                .cloned()
+                .ok_or_else(|| crate::Error::io("the host CPU-profile CPU models are missing"))?,
+        )
+        .map_err(|error| {
+            crate::Error::io("the host CPU-profile CPU models are malformed").with_source(error)
+        })?;
+        if vendor == host.vendor
+            && cpus.iter().any(|cpu| {
+                cpu.family == host.family
+                    && cpu.model == host.model
+                    && (cpu.steppings[0]..=cpu.steppings[1]).contains(&host.stepping)
+            })
+        {
+            return Ok(());
+        }
+    } else {
+        let profile = catalog()
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .ok_or_else(|| {
+                crate::Error::unsupported(
+                    "the recorded CPU profile is neither a host profile nor pinned in this build",
+                )
+            })?;
+        let expected = PROFILE_DIGESTS
+            .iter()
+            .find(|(profile, _)| *profile == id)
+            .map(|(_, digest)| *digest)
+            .ok_or_else(|| {
+                crate::Error::unsupported("the recorded pinned CPU profile is unknown")
+            })?;
+        if crate::hex::hex(digest) != expected {
+            return Err(crate::Error::unsupported(
+                "the recorded pinned CPU-profile digest differs from this build",
+            ));
+        }
+        if profile.serves(host) {
+            return Ok(());
+        }
+    }
+    Err(crate::Error::unsupported(
+        "the destination CPU is not in the recorded profile's generation",
+    ))
+}
+
 /// Returns why `profile` is no `--cpu-profile` that every cold boot of a sandbox can take, or
 /// `None` for one: [`AUTO_PROFILE`], [`HOST_PROFILE`], or the ID of a built-in profile of
 /// [`CATALOG`], as the [module](self) describes. The message lists the built-in IDs, as

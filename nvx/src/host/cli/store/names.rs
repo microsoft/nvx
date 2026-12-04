@@ -65,6 +65,8 @@ pub(in crate::host::cli) enum StateFile {
     ActivationRecord,
     /// The checked capture output and its cleanup ownership for this launch.
     CapturePlan,
+    /// The instance transaction anchor, retired only by owned lifecycle code.
+    Transfer,
 }
 
 impl StateFile {
@@ -85,7 +87,7 @@ impl StateFile {
     }
 
     /// Every file that the sandbox commands keep in a state directory.
-    pub(in crate::host::cli) const ALL: [Self; 10] = [
+    pub(in crate::host::cli) const ALL: [Self; 11] = [
         Self::Config,
         Self::Lock,
         Self::Journal,
@@ -96,6 +98,7 @@ impl StateFile {
         Self::Outcome,
         Self::ActivationRecord,
         Self::CapturePlan,
+        Self::Transfer,
     ];
 
     /// Returns the name of the file in the state directory.
@@ -111,6 +114,7 @@ impl StateFile {
             Self::Outcome => vm_directory::OUTCOME,
             Self::ActivationRecord => vm::ACTIVATION_RECORD,
             Self::CapturePlan => "capture-plan.json",
+            Self::Transfer => "restore-transfer.json",
         }
     }
 }

@@ -41,8 +41,8 @@ use crate::host::restore::ReadyListener;
 use crate::host::runtime::{Hypervisor, Runtime, RuntimeIdentity};
 use crate::host::snapshot::{
     CaptureContext, HostTime, ScratchRestoreMode, Snapshot, SnapshotKey, SnapshotTier,
-    StorageGenerationId, WORKLOAD_CAPTURE_DIR, WORKLOAD_OUTPUT_DIR, WorkloadArtifactId,
-    WorkloadUpper, mib_bytes,
+    StorageGenerationId, StoredSnapshot, WORKLOAD_CAPTURE_DIR, WORKLOAD_OUTPUT_DIR,
+    WorkloadArtifactId, WorkloadUpper, mib_bytes,
 };
 use crate::host::spawn;
 #[cfg(feature = "cli")]
@@ -409,9 +409,17 @@ pub struct Prepared {
     ready: Option<ReadyListener>,
     /// The restored tier, absent for cold boots.
     restored_tier: Option<SnapshotTier>,
+    /// Only the internal consuming preparation may bind a launch to an ownership transaction.
+    instance_transaction: Option<StorageGenerationId>,
 }
 
 impl Prepared {
+    /// Used by the CLI journal, never inferred from a shared upper inode.
+    #[cfg(feature = "cli")]
+    pub(crate) fn instance_transaction(&self) -> Option<StorageGenerationId> {
+        self.instance_transaction
+    }
+
     /// Returns the effective NIC, or none when the launch attaches no NIC.
     ///
     /// A cold launch resolves an omitted address to
@@ -721,7 +729,7 @@ pub fn create(
     from: Option<&Snapshot>,
     dir: &VmDir,
 ) -> Result<Prepared> {
-    prepare(runtime, config, from, dir, None)
+    prepare(runtime, config, from.map(RestoreSource::Clone), dir, None)
 }
 
 /// Prepares a workload restore with its checked, independently planned successor.
@@ -743,19 +751,78 @@ pub fn create_with_capture(
     dir: &VmDir,
     capture: CapturePlan,
 ) -> Result<Prepared> {
-    prepare(runtime, config, Some(from), dir, Some(capture))
+    prepare(
+        runtime,
+        config,
+        Some(RestoreSource::Clone(from)),
+        dir,
+        Some(capture),
+    )
+}
+
+/// Internal instance preparation never creates, links or removes a restore view.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+pub(in crate::host) fn create_instance(
+    runtime: &Runtime,
+    config: &VmConfig,
+    from: &StoredSnapshot,
+    dir: &VmDir,
+    capture: CapturePlan,
+    transaction: StorageGenerationId,
+) -> Result<Prepared> {
+    let mut prepared = prepare(
+        runtime,
+        config,
+        Some(RestoreSource::Instance(from)),
+        dir,
+        Some(capture),
+    )?;
+    prepared.instance_transaction = Some(transaction);
+    Ok(prepared)
+}
+
+/// Metadata references are not ownership permits; the consuming caller supplies that authority.
+#[derive(Clone, Copy)]
+enum RestoreSource<'a> {
+    /// A clone-only source, linked into a new restore view.
+    Clone(&'a Snapshot),
+    /// Already-transferred metadata; the initial caller holds its ownership permit.
+    #[cfg(all(feature = "cli", target_os = "linux"))]
+    Instance(&'a StoredSnapshot),
+}
+
+impl RestoreSource<'_> {
+    /// The common immutable resource and family projection.
+    fn key(&self) -> &SnapshotKey {
+        match self {
+            Self::Clone(s) => s.key(),
+            #[cfg(all(feature = "cli", target_os = "linux"))]
+            Self::Instance(s) => s.key(),
+        }
+    }
+
+    /// The captured address, without policy replacement.
+    fn nic(&self) -> Option<NicConfig> {
+        match self {
+            Self::Clone(s) => s.nic(),
+            #[cfg(all(feature = "cli", target_os = "linux"))]
+            Self::Instance(s) => s.nic(),
+        }
+    }
 }
 
 /// Shares output ownership and rollback without deriving a restore's capture from Boot.
 fn prepare(
     runtime: &Runtime,
     config: &VmConfig,
-    from: Option<&Snapshot>,
+    from: Option<RestoreSource<'_>>,
     dir: &VmDir,
     recapture: Option<CapturePlan>,
 ) -> Result<Prepared> {
     if let Some(snapshot) = from {
-        snapshot.require_clone()?;
+        if let RestoreSource::Clone(snapshot) = snapshot {
+            snapshot.require_clone()?;
+        }
         if recapture
             .as_ref()
             .is_some_and(|plan| &plan.source != snapshot.key())
@@ -769,7 +836,15 @@ fn prepare(
                 "restoring a Snapshot does not take Boot",
             ));
         }
-        snapshot.accepts(config, runtime, &HostTime::now()?)?;
+        match snapshot {
+            RestoreSource::Clone(snapshot) => {
+                snapshot.accepts(config, runtime, &HostTime::now()?)?
+            }
+            #[cfg(all(feature = "cli", target_os = "linux"))]
+            RestoreSource::Instance(snapshot) => {
+                snapshot.accepts_instance(config, runtime, &HostTime::now()?)?
+            }
+        }
     } else if config.boot.is_none() {
         return Err(Error::unsupported("creating a cold VM needs Boot"));
     }
@@ -855,7 +930,9 @@ fn prepare(
         }
         let capability = Capability(generate_capability()?);
         if let Some(snapshot) = from {
-            unused_output(&view)?;
+            if matches!(snapshot, RestoreSource::Clone(_)) {
+                unused_output(&view)?;
+            }
             if recapture.is_some() {
                 unused_output(&dir.path().join(WORKLOAD_CAPTURE_DIR))?;
                 unused_output(&dir.path().join(WORKLOAD_OUTPUT_DIR))?;
@@ -864,9 +941,11 @@ fn prepare(
                 unused_output(Path::new(endpoint))?;
             }
             // The private directory stays caller-stable; setup can fail after creating it.
-            created_view = true;
-            create_private_dir(&view)?;
-            snapshot.link_restore_view(&view, &mut created)?;
+            if let RestoreSource::Clone(snapshot) = snapshot {
+                created_view = true;
+                create_private_dir(&view)?;
+                snapshot.link_restore_view(&view, &mut created)?;
+            }
             // Binding can leave its new socket if later listener setup fails.
             if let Some(endpoint) = &ready_endpoint {
                 created.push(PathBuf::from(endpoint));
@@ -980,6 +1059,7 @@ fn prepare(
             capture_context,
             ready,
             restored_tier: from.map(|snapshot| snapshot.key().tier()),
+            instance_transaction: None,
         }),
         Err(mut error) => {
             drop(log);
@@ -1075,12 +1155,14 @@ fn live_capture_context(
 fn restore_arguments(
     runtime: &Runtime,
     config: &VmConfig,
-    snapshot: &Snapshot,
+    snapshot: RestoreSource<'_>,
     dir: &VmDir,
     outputs: &VmOutputs,
     ready: &str,
     recapture: Option<&CapturePlan>,
 ) -> Result<Vec<OsString>> {
+    let key = snapshot.key();
+    let nic = snapshot.nic();
     check_endpoint(&outputs.endpoint, "endpoint")?;
     check_endpoint(ready, "restore-ready endpoint")?;
     for (name, path) in [
@@ -1103,12 +1185,11 @@ fn restore_arguments(
         }
     }
     let console = config.console_backend(runtime, &outputs.endpoint, outputs.console.as_deref())?;
-    let key = snapshot.key();
     let workload = key.workload();
     let mut arguments = if workload.is_some() {
-        config.workload_restore_device_arguments(snapshot.nic())?
+        config.workload_restore_device_arguments(nic)?
     } else {
-        config.restore_device_arguments(key.processors(), snapshot.nic())?
+        config.restore_device_arguments(key.processors(), nic)?
     };
     arguments.extend([
         "--single-process".into(),
@@ -1117,6 +1198,12 @@ fn restore_arguments(
         "--restore-snapshot".into(),
         dir.path().join(OPENVMM).into_os_string(),
     ]);
+    if key.tier() == SnapshotTier::InstanceCheckpoint {
+        arguments.extend([
+            "--snapshot-memory-restore-mode".into(),
+            "direct-claimed".into(),
+        ]);
+    }
     if workload.is_none() && key.boot_processors() != 0 {
         arguments.extend([
             "--restore-processors".into(),

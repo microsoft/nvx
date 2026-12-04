@@ -2110,6 +2110,20 @@ or hostname, or running the captured hook; clone repair remains unchanged.
 `instance-family-snapshot` tests that guest path through a test-only raw
 direct-claimed restore, not a public consumption option.
 
+The explicit Linux/KVM scenario `owned-instance-checkpoint` exercises the
+internal consuming path: real-artifact transfer, pre-arm checks, resumed
+workload continuity, A→B→C RAM/scratch inode continuity, fresh scratch
+generations, predecessor retirement before publication and lifecycle-bound
+name receipts. It uses an ignored Rust driver, not a new CLI restore option.
+Deprovision of a retired predecessor must succeed while its successor runs;
+reusing a released name never grants the old sandbox rights over that name.
+
+Instance-family publication reserves empty finished output and store staging
+before contacting the guest. After OpenVMM commits, a failed or abandoned
+command discards unpublished output after writer exit; recovery never promotes
+it. Lost observation retains the VM and its evidence until exit is proved.
+The reusable workload-start family's late-exit behavior is unchanged.
+
 The opt-in refuses host shares, ingress, explicit `--host-loopback allow`,
 loopback forwards, and the image's own machine ID. Egress, including
 `--network-egress allow` and the default outbound-only host-loopback posture,

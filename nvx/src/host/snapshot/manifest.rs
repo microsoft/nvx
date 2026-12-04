@@ -700,6 +700,10 @@ pub struct SnapshotManifest {
     pub(super) machine: Machine,
     /// The captured host attachments, retained by the same strict manifest parse.
     pub(super) attachments: Vec<Attachment>,
+    /// Ordered state-unit inventory, retained for pre-arm framing checks.
+    pub(in crate::host) state_units: Vec<String>,
+    /// The bounded embedded document supplies only host-generation inputs before arm (D13).
+    pub(in crate::host) cpu_document: Vec<u8>,
 }
 
 /// One fixed-name artifact authorized by the strict manifest.
@@ -788,6 +792,96 @@ impl SnapshotManifest {
     /// Returns the length of the snapshot's RAM, `memory.bin`, in bytes: the RAM at boot.
     pub fn memory_len(&self) -> u64 {
         self.machine.memory.boot
+    }
+
+    /// Only the destination-generation projection is interpreted before arm; see D13.
+    pub(in crate::host) fn profile_record(&self) -> (String, [u8; 32], &[u8]) {
+        (
+            self.machine.cpu.id(),
+            self.machine.cpu.digest,
+            &self.cpu_document,
+        )
+    }
+
+    /// The pre-claim schema and effective-CPUID framing, not the worker's opaque device state.
+    pub(in crate::host) fn check_instance_abi(&self) -> Result<()> {
+        if self.device_state_schema != 1 {
+            return Err(Error::unsupported("instance saved-state schema is not 1"));
+        }
+        for entry in self
+            .machine
+            .cpu
+            .effective_cpuid
+            .chunks_exact(CPUID_ENTRY_LEN)
+        {
+            let flag = u32::from_le_bytes(entry[4..8].try_into().expect("fixed CPUID entry"));
+            let index = u32::from_le_bytes(entry[8..12].try_into().expect("fixed CPUID entry"));
+            if !matches!((flag, index), (0, 0) | (1, _)) {
+                return Err(Error::io(
+                    "instance effective CPUID has an invalid subleaf encoding",
+                ));
+            }
+        }
+        let expected = if self.machine.nic.is_some() {
+            &[
+                "net:microvm0",
+                "console:microvm-virtio0",
+                "console:microvm-control0",
+            ][..]
+        } else {
+            &["console:microvm-virtio0", "console:microvm-control0"][..]
+        };
+        if self
+            .attachments
+            .iter()
+            .map(|attachment| attachment.stable_id.as_str())
+            .collect::<Vec<_>>()
+            != expected
+        {
+            return Err(Error::io(
+                "instance host-attachment inventory is not canonical",
+            ));
+        }
+        for attachment in &self.attachments {
+            if attachment.required
+                || attachment.length != 0
+                || attachment.reconnect_timeout_ms != 0
+                || std::str::from_utf8(&attachment.identity).is_err()
+            {
+                return Err(Error::io("instance host-attachment shape is invalid"));
+            }
+            let valid = match attachment.stable_id.as_str() {
+                "console:microvm-control0" => {
+                    attachment.kind == "virtio-control-console"
+                        && attachment.reconnect_policy == "broker-authenticated-listener"
+                        && attachment.identity_kind == "unix-socket"
+                }
+                "console:microvm-virtio0" => {
+                    attachment.kind == "virtio-console"
+                        && match attachment.reconnect_policy.as_str() {
+                            "recreate-listener" => attachment.identity_kind == "unix-socket",
+                            "discard-while-disconnected" => {
+                                attachment.identity_kind == "disconnected"
+                                    && attachment.identity == b"discard"
+                            }
+                            _ => false,
+                        }
+                }
+                "net:microvm0" => {
+                    attachment.kind == "virtio-net"
+                        && attachment.reconnect_policy == "recreate-endpoint"
+                        && attachment.identity_kind == "user-mode-nat"
+                        && attachment.identity == b"consomme"
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(Error::unsupported(
+                    "instance host-attachment policy or namespace is unsupported",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Returns the captured tier.
@@ -890,6 +984,12 @@ impl SnapshotManifest {
             return Err(invalid("has no machine contract"));
         };
         let attachments = std::mem::take(&mut contract.attachments);
+        let state_units = std::mem::take(&mut contract.state_units);
+        let cpu_document = contract
+            .cpu_profile
+            .as_ref()
+            .map(|cpu| cpu.document.clone())
+            .unwrap_or_default();
         if tier != SnapshotTier::Platform
             && attachments.iter().any(|attachment| {
                 attachment.is_filesystem || attachment.stable_id.starts_with("fs:")
@@ -910,6 +1010,8 @@ impl SnapshotManifest {
             time,
             machine,
             attachments,
+            state_units,
+            cpu_document,
         })
     }
 }
@@ -925,6 +1027,18 @@ pub(crate) struct Attachment {
     pub(crate) reconnect_policy: String,
     /// Whether this is an attached host filesystem rather than the dormant device slot.
     pub(crate) is_filesystem: bool,
+    /// Full non-hashed attachment contract needed for consuming preflight.
+    pub(crate) kind: String,
+    /// Whether this host attachment is required for restoration.
+    pub(crate) required: bool,
+    /// Backend namespace, such as a Unix listener or disconnected console.
+    pub(crate) identity_kind: String,
+    /// Opaque endpoint identity; consuming preflight validates only its contract.
+    pub(crate) identity: Vec<u8>,
+    /// Declared attachment length, zero for managed consoles and networking.
+    pub(crate) length: u64,
+    /// Captured reconnection timeout, zero for managed listeners.
+    pub(crate) reconnect_timeout_ms: u64,
 }
 
 /// What a template's capture mends of a manifest of a format that this build does not read.
@@ -1172,7 +1286,7 @@ struct RawContract {
     /// Field 8: each device and its order.
     devices: Vec<(Device, u32)>,
     /// Field 9: how many names it holds.
-    state_units: usize,
+    state_units: Vec<String>,
     /// Field 10.
     attachments: Vec<Attachment>,
     /// Field 11.
@@ -1242,13 +1356,16 @@ fn decode_contract(data: &[u8]) -> Result<RawContract, String> {
                     push_bounded(&mut raw.devices, device, MAX_DEVICES, "its devices")?;
                 }
                 9 => {
-                    field.text().map_err(&wire)?;
-                    if raw.state_units == MAX_STATE_UNITS {
+                    let name = field.text().map_err(&wire)?;
+                    if name.is_empty()
+                        || name.len() > MAX_TEXT_LEN
+                        || raw.state_units.len() == MAX_STATE_UNITS
+                    {
                         return Err(format!(
                             "its state units hold more than {MAX_STATE_UNITS} items"
                         ));
                     }
-                    raw.state_units += 1;
+                    raw.state_units.push(name.to_owned());
                 }
                 10 => {
                     let attachment =
@@ -1473,6 +1590,8 @@ struct RawCpuProfile {
     id: String,
     /// Field 2.
     digest: Vec<u8>,
+    /// Field 3; never hashed here.
+    document: Vec<u8>,
     /// Field 4.
     effective_cpuid: Vec<u8>,
 }
@@ -1488,9 +1607,7 @@ fn decode_cpu_profile(data: &[u8]) -> Result<RawCpuProfile, String> {
         match field.number {
             1 => raw.id = field.text().map_err(&wire)?.to_owned(),
             2 => raw.digest = field.bytes().map_err(&wire)?.to_vec(),
-            3 => {
-                field.bytes().map_err(&wire)?;
-            }
+            3 => raw.document = field.bytes().map_err(&wire)?.to_vec(),
             4 => raw.effective_cpuid = field.bytes().map_err(&wire)?.to_vec(),
             6 => {
                 field.uint32().map_err(&wire)?;
