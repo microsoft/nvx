@@ -53,7 +53,8 @@ adf166954
   -> 916843541 (mapped tip)
   -> PR21 fixup [425]
   -> packed virtqueue completion notification [426]
-  -> 82db10a24 (NVX pin)
+  -> FUSE open reply release [427]
+  -> 3eb55b25b (NVX pin)
 ```
 
 For upstream review, PR01-PR03, PR05, PR06, PR14, PR32, and PR33 can be rebased independently onto
@@ -87,9 +88,9 @@ position 096.
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past the mapped tip, position 424, without merges, by 2 commits:
-position 425 fixes PR21's position 096, and position 426 backports microsoft/openvmm#4267.
-A later pin's commits go in the table below,
+The NVX pin extends the chain past the mapped tip, position 424, without merges, by 3 commits:
+position 425 fixes PR21's position 096, position 426 backports microsoft/openvmm#4267, and
+position 427 fixes upstream's FUSE open replies. A later pin's commits go in the table below,
 unassigned to PRs unless they fix a commit that a PR maps, and this paragraph counts them. Positions
 127-424 were here until the v9.1 mapping assigned them to PRs: the [exact
 mapping](prs/README.md#exact-commit-to-pr-mapping) gives each of them the earlier positions that
@@ -100,6 +101,7 @@ what each needs.
 | ---: | --- | --- |
 | 425 | `64d6d9c81` | net_backend_resources: admit unicast ARP neighbor probes (microsoft/openvmm#5391); fold into 096 |
 | 426 | `82db10a24` | virtio: notify when a packed completion passes the armed position (microsoft/openvmm#5403) |
+| 427 | `3eb55b25b` | fuse: release handles when open replies cannot be delivered (microsoft/openvmm#5407) |
 
 Position 425 corrects the ARP request check that PR21's position 096 introduced. PR21's positions
 163, 169, and 192 also changed `egress.rs`. The regression uses position 163's port-rule fixture;
@@ -110,3 +112,12 @@ Position 426 fixes upstream's packed queue, not a change introduced by the micro
 chain commit touches `queue/packed.rs`; positions 037, 063, 177, 212, 213, 233, and 307 touch the
 same `virtio` test file but not this notification check. The patch applies cleanly to upstream main
 at `14276bd15` and has the same stable patch ID as microsoft/openvmm#4267 at `c8b2d5aeb`.
+
+Position 427 fixes upstream's FUSE session, which since OpenVMM's initial commit released the handle
+of an OPEN, OPENDIR, or CREATE whose reply it could not send only when the request was interrupted.
+PR13's position 047 and PR31's positions 321-328, 356, and 365-368 also change `session.rs`,
+`lib.rs`, or the session tests, but not the open replies. Position 427 moves the failing sender that
+PR31's position 356 added to `init.rs`, and that the tests of 356 and 367 call, into the session's
+test harness of PR31's positions 321 and 325, so it revisits PR31 and belongs with PR31's FUSE
+fixes. It conflicts in `session.rs`, `harness.rs`, and `init.rs` on upstream main at `66aa5ddd7` and
+at `1d97ebff6`, which lack PR31's session tests, and cannot go upstream alone.
