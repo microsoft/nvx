@@ -65,8 +65,10 @@ counts in `feature/microvm/dev` at `fe61f9cbf`, whose first 269 commits are thos
 rebase started from, `microvm/v2.1`, `feature/microvm/release/v2.2`, `feature/microvm/release/v2.3`,
 `feature/microvm/release/v2.4`, `feature/microvm/release/v3.0`, `feature/microvm/dev` at
 `e1ca353eb`, or `feature/microvm/dev` at `5ca20ee08`, and the counts exclude them. Partial upstream
-overlap is called out without striking the remaining fork work, and **not upstream** names an
-upstream pull request that carried a commit and was closed without merging.
+overlap is called out without striking the remaining fork work, **not upstream** names an upstream
+pull request that carried a commit and was closed without merging, **open upstream** an open one
+that carries its change, and **landed upstream past the fork base** an upstream commit newer than the
+fork base that lands it, so that the next rebase drops the commit.
 
 ## How positions 127-424 were assigned
 

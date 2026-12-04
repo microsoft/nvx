@@ -187,22 +187,50 @@ Upstream also landed parts of commits that remain in the chain:
 
 ## Open upstream pull requests
 
-As of 2026-12-03, no commit of the chain is in an open upstream pull request. Until 2026-12-02,
-every commit of PR01-PR03, PR05, PR06, and PR09 except positions 001, 003, 004, and 012 was in one,
-one commit to each of 10 pull requests, which the table lists; that day, their author closed all of
-them without merging, none with an approving review, and microsoft/openvmm#4937 too. The commits
-that upstream has merged are under [Landed upstream](#landed-upstream), and PR04, PR07, and PR08
-have landed whole. microsoft/openvmm#4451, which proposed position 001, was closed without merging,
-and the remainder of position 004 has not been proposed. microsoft/openvmm#4615, which proposed
-position 003, was closed on 2026-11-10, since a Windows servicing release fixes the WHP behavior
-that it works around; the chain keeps it. PR14's remaining commit, position 049, is in no pull
-request either: microsoft/openvmm#4611, which proposed it, was closed on 2026-11-10, after review
-suggested combining it with the commit that needs it. microsoft/openvmm#4619,
-microsoft/openvmm#4622, and microsoft/openvmm#4623, which proposed the fallible unit start, device
-start, and VM resume of v3.0 positions 026-028, were closed in favor of microsoft/nvx#1232: position
-011 now only rolls back a partial start, v3.0 position 027 is retired, and position 012's resume
-stays fallible; see [The v4.0 reorganization](releases/v4.0.md) and [The device restore
-contract](device-restore-contract.md). PR10-PR13 and PR15-PR33 have no upstream pull requests yet.
+As of 2026-12-04, two pull requests to upstream main carry commits of the chain, both based on
+upstream main at `ef6b89ef5` and both clean against upstream main `1d97ebff6`.
+microsoft/openvmm#4872, which its author reopened that day, carries position 011's rollback of a
+partial start, with review changes that the chain lacks, and makes `VmRpc::Resume` failable, as
+position 012 does. microsoft/openvmm#5404, which its author opened that day in place of
+microsoft/openvmm#4626, carries position 014's input gate without needing microsoft/openvmm#4872,
+and makes a device's `quiesce_input` and `resume_input` synchronous calls that return an
+`InputGateWait` for the caller to await, where 014 made them async. The two conflict only where each
+declares its module of `state_unit`. Their builds, Clippy, and unit tests pass on every target.
+microsoft/openvmm#4872's VMM tests pass on every target but AMD SNP, a job that fails on upstream
+main too. There, two forced-bounce virtio tests fail as they do on upstream main, three tests time
+out, as three others do on upstream main, and one Hyper-V VM's worker process did not start on the
+job's runner, where that test failed the same way in microsoft/openvmm#5403's run, while upstream
+main's run passed it on another runner. microsoft/openvmm#5404's Linux VMM-test artifacts failed to
+install their build packages, since another process held the package manager's lock, as happened
+to upstream main's builds that day. Neither has an approving review; on 2026-11-05, before it was
+closed, a maintainer commented that microsoft/openvmm#4872 looked good apart from a needed rebase.
+The [submission plan](plan.md#wave-0-open-upstream-pull-requests) stacks the chain's other
+lifecycle commits on them, and lists the open upstream pull requests of other authors that overlap
+the chain.
+
+Two pull requests to `feature/microvm/dev` are open too: microsoft/openvmm#5045, ARM64 microVM cold
+boot on WHP, and the draft microsoft/openvmm#5096, an NVIDIA N1X CPU profile, carry five and seven
+commits on a v9.0 revision of the chain, so each needs a rebase onto the v9.1 chain before it can
+merge. A third, microsoft/openvmm#5403, merged on 2026-12-04 as position 426: it cherry-picks the
+open upstream microsoft/openvmm#4267, which notifies a guest when a packed virtqueue completion
+passes its armed position, unchanged, so the rebase after microsoft/openvmm#4267 merges drops it.
+
+Until 2026-12-02, every commit of PR01-PR03, PR05, PR06, and PR09 except positions 001, 003, 004,
+and 012 was in an upstream pull request, one commit to each of 10 pull requests, which the table
+lists; that day, their author closed all of them without merging, none with an approving review,
+and microsoft/openvmm#4937 too. The commits that upstream has merged are under [Landed
+upstream](#landed-upstream), and PR04, PR07, and PR08 have landed whole. microsoft/openvmm#4451,
+which proposed position 001, was closed without merging, and the remainder of position 004 has not
+been proposed. microsoft/openvmm#4615, which proposed position 003, was closed on 2026-11-10, since a
+Windows servicing release fixes the WHP behavior that it works around; the chain keeps it. PR14's
+remaining commit, position 049, is in no pull request either: microsoft/openvmm#4611, which proposed
+it, was closed on 2026-11-10, after review suggested combining it with the commit that needs it.
+microsoft/openvmm#4619, microsoft/openvmm#4622, and microsoft/openvmm#4623, which proposed the
+fallible unit start, device start, and VM resume of v3.0 positions 026-028, were closed in favor of
+microsoft/nvx#1232: position 011 now only rolls back a partial start, v3.0 position 027 is retired,
+and position 012's resume stays fallible; see [The v4.0 reorganization](releases/v4.0.md) and [The
+device restore contract](device-restore-contract.md). PR10-PR13 and PR15-PR33 have no upstream pull
+requests yet.
 
 On 2026-11-04, microsoft/nvx#1260 withdrew v4.0 position 021 from PR09, since the deadline of the
 snapshot quiesce added no safety: microsoft/openvmm#4625, which proposed its bounded quiesce
@@ -255,14 +283,14 @@ manifest, which refuses fields that it does not know, accept field 18. Positions
 the field map that the two manifests share, and refuse a field 18 that is not a GUID of 16 bytes by
 its field; see [Remarks on positions 127-424](prs/README.md#remarks-on-positions-127-424).
 
-| Roadmap PR | Positions | Upstream pull requests, closed on 2026-12-02, in position order |
+| Roadmap PR | Positions | Upstream pull requests in position order, all closed on 2026-12-02 |
 | --- | ---: | --- |
 | PR01 | 002 | microsoft/openvmm#4618 |
 | PR02 | 005 | microsoft/openvmm#4558 |
 | PR03 | 006 | microsoft/openvmm#4589 |
 | PR05 | 007-009 | microsoft/openvmm#4536, microsoft/openvmm#4607, microsoft/openvmm#4613 |
 | PR06 | 010 | microsoft/openvmm#4597 |
-| PR09 | 011, 013, 014 | microsoft/openvmm#4872, microsoft/openvmm#4624, microsoft/openvmm#4626 |
+| PR09 | 011, 013, 014 | microsoft/openvmm#4872, reopened on 2026-12-04, microsoft/openvmm#4624, microsoft/openvmm#4626, replaced by microsoft/openvmm#5404 on 2026-12-04 |
 
 Stacked pull requests carried their prerequisites' commits: microsoft/openvmm#4613 built on
 microsoft/openvmm#4536, and microsoft/openvmm#4626 on microsoft/openvmm#4872. Most of these pull
@@ -283,11 +311,33 @@ microsoft/openvmm#4591; see [Conflicts of the v6.1 rebase](releases/v6.1.md).
 
 ## Upstream main past the fork base
 
-As of 2026-12-03, upstream main is `66aa5ddd7` (microsoft/openvmm#4725), one commit past the v9.1
-base, `adf166954`. It fixes the delivery of MSI-X interrupts across a save, reset, and restore,
+As of 2026-12-04, upstream main is `1d97ebff6` (microsoft/openvmm#5386), 18 commits past the v9.1
+base, `adf166954`. Merged with NVX's pin, they conflict with the chain in six files:
+
+| File | Upstream commits | Chain positions whose lines conflict |
+| --- | --- | --- |
+| `openvmm_core`'s `worker/dispatch.rs` | `3de1a1b56` (microsoft/openvmm#5313), `1d97ebff6` (microsoft/openvmm#5386) | 011, 058, 067, 090, 134, and 236 |
+| `openvmm_defs`'s `rpc.rs` | `c486e1634` (microsoft/openvmm#5365) | 067 |
+| `pci_core`'s `capabilities/msix.rs` | `66aa5ddd7` (microsoft/openvmm#4725) | 307 |
+| `guestmem`'s `lib.rs` | `c486e1634` (microsoft/openvmm#5365) | 177 |
+| `vmcore`'s `vmtime.rs` | `d7544f9c7` (microsoft/openvmm#5385) | 398 |
+| `virt_mshv`'s `x86_64/vp_state.rs` | `ef6b89ef5` (microsoft/openvmm#5399) | 138 |
+
+microsoft/openvmm#4725 fixes the delivery of MSI-X interrupts across a save, reset, and restore,
 which position 307 also fixes by programming the delivery of restored MSI-X vectors: both change
 `pci_core`'s MSI-X capability, and they conflict there. The next rebase must reconcile them,
 dropping what microsoft/openvmm#4725 covers of position 307 and keeping only what upstream lacks.
+microsoft/openvmm#5385 fixes the panic that position 398 fixes, in the same way: a VM time source
+built while VM time runs from a nonzero time starts at the time from which its keeper runs. So the
+next rebase drops position 398, which the [submission plan](plan.md#withdrawn-from-the-upstream-plan)
+withdraws, keeping only tests that upstream lacks. microsoft/openvmm#5386 refuses an unsupported
+reset before it changes the VM's state, and microsoft/openvmm#5313 adds an orderly ACPI PCIe eject,
+in the dispatch code that positions 011, 058, 067, 090, 134, and 236 change, microsoft/openvmm#5365
+replaces manual `Debug` implementations beside lines of positions 067 and 177, and
+microsoft/openvmm#5399 refuses encrypted VP state access on isolated MSHV partitions beside a line of
+position 138. The other 12 commits merge with the chain without a textual conflict.
+microsoft/openvmm#5365 also removes the `Debug` implementation of `state_unit`'s `SpawnedUnit`, which
+the cycle test of position 397 needs for its `unwrap_err`, so the next rebase adapts that test.
 
 Of the 66 commits that upstream main had past the v9.0 base, `de11aa1b6`, three land changes of the
 chain, so the v9.1 rebase dropped the commits that made them: `06c5d08bf` (microsoft/openvmm#5291)
