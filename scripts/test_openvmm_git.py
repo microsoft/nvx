@@ -143,8 +143,45 @@ class ScopeTests(unittest.TestCase):
             openvmm_git.read_scope("# Roadmap\n\n## Upstream status\n")
 
     def test_the_repository_roadmap_has_a_complete_scope(self):
-        scope = openvmm_git.read_scope(openvmm_git.ROADMAP.read_text(encoding="utf-8"))
+        pages = openvmm_git.roadmap_pages(openvmm_git.ROADMAP)
+        scope = openvmm_git.read_scope(
+            openvmm_git.roadmap_page(pages, openvmm_git.ROADMAP_INDEX)
+        )
         self.assertLessEqual(scope.mapped_tip_position, scope.pin_position)
+
+
+class RoadmapPagesTests(unittest.TestCase):
+    def test_the_work_tree_and_a_revision_hold_the_same_pages(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        repository = Repository(Path(directory.name) / "nvx")
+        roadmap = repository.path / "pages" / "roadmap"
+        for name, text in (
+            ("pages/roadmap/README.md", "# Roadmap\n\n## Scope\n"),
+            ("pages/roadmap/prs/pr01.md", "# PR01\n\n## Commits\n"),
+            ("pages/roadmap/prs/notes.txt", "not a page\n"),
+            ("pages/roadmap.md", "# The former page\n"),
+        ):
+            path = repository.path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        _git(repository.path, "add", "pages")
+        _git(repository.path, "commit", "--quiet", "-m", "add the roadmap")
+        expected = {
+            "README.md": "# Roadmap\n\n## Scope\n",
+            "prs/pr01.md": "# PR01\n\n## Commits\n",
+        }
+        self.assertEqual(openvmm_git.roadmap_pages(roadmap), expected)
+        self.assertEqual(
+            openvmm_git.roadmap_pages_at(repository.path, "HEAD", "pages/roadmap"),
+            expected,
+        )
+        with self.assertRaisesRegex(GitError, "no roadmap pages"):
+            openvmm_git.roadmap_pages_at(repository.path, "HEAD", "pages/missing")
+        with self.assertRaisesRegex(GitError, "not a directory"):
+            openvmm_git.roadmap_pages(repository.path / "pages" / "roadmap.md")
+        with self.assertRaisesRegex(GitError, "has no chain.md"):
+            openvmm_git.roadmap_page(expected, "chain.md")
 
 
 class HistoryTests(unittest.TestCase):

@@ -3,9 +3,10 @@
 openvmm_pin.py promotes one OpenVMM revision into NVX, and openvmm_release.py
 moves the microVM chain onto a newer upstream main. Both read the history of
 the openvmm/ submodule, check that its remotes name microsoft/openvmm, and read
-the Scope of doc/openvmm-upstream-roadmap.md, which names the fork base, the
-mapped tip, and NVX's pin with their positions. A commit's position is its
-distance from the fork base, so position 001 is the chain's first commit.
+the pages of doc/openvmm-upstream-roadmap/, whose README.md has the Scope that
+names the fork base, the mapped tip, and NVX's pin with their positions. A
+commit's position is its distance from the fork base, so position 001 is the
+chain's first commit.
 """
 
 from __future__ import annotations
@@ -17,7 +18,15 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OPENVMM_DIR = REPO_ROOT / "openvmm"
-ROADMAP = REPO_ROOT / "doc" / "openvmm-upstream-roadmap.md"
+ROADMAP = REPO_ROOT / "doc" / "openvmm-upstream-roadmap"
+# The roadmap's pages that the tools read, by their paths in its directory:
+# the Scope, the chain's DAG and the commits after the mapped tip, the upstream
+# pull requests, and the directory of the PR pages, whose Commits list the
+# positions of each PR.
+ROADMAP_INDEX = "README.md"
+ROADMAP_CHAIN = "chain.md"
+ROADMAP_UPSTREAM = "upstream.md"
+ROADMAP_PRS = "prs"
 NVX_REPOSITORY = "microsoft/nvx"
 OPENVMM_REPOSITORY = "microsoft/openvmm"
 OPENVMM_URL = f"https://github.com/{OPENVMM_REPOSITORY}.git"
@@ -274,6 +283,45 @@ def scope_section(text: str) -> str:
     if match is None:
         raise GitError("the roadmap has no Scope section")
     return match.group(1)
+
+
+def roadmap_pages(directory: Path) -> dict[str, str]:
+    """Return the Markdown pages under a roadmap directory, by their POSIX
+    paths relative to it."""
+    if not directory.is_dir():
+        raise GitError(f"the roadmap {directory} is not a directory")
+    return {
+        path.relative_to(directory).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(directory.rglob("*.md"))
+        if path.is_file()
+    }
+
+
+def roadmap_pages_at(repo: Path, revision: str, directory: str) -> dict[str, str]:
+    """Return the Markdown pages under directory, a path from the top of repo,
+    as revision has them, by their POSIX paths relative to directory."""
+    prefix = f"{directory.rstrip('/')}/"
+    tree = ("ls-tree", "-r", "-z", "--full-name", "--name-only", revision)
+    listing = git(repo, *tree, "--", prefix)
+    pages: dict[str, str] = {}
+    for name in listing.split("\0"):
+        if not name.startswith(prefix) or not name.endswith(".md"):
+            continue
+        shown = _run(repo, ("show", f"{revision}:{name}"))
+        if shown.returncode != 0:
+            raise GitError(f"git show {revision}:{name} failed: {shown.stderr.strip()}")
+        pages[name.removeprefix(prefix)] = shown.stdout
+    if not pages:
+        raise GitError(f"{revision} has no roadmap pages under {prefix}")
+    return pages
+
+
+def roadmap_page(pages: dict[str, str], name: str) -> str:
+    """Return the text of one of the roadmap's pages."""
+    try:
+        return pages[name]
+    except KeyError:
+        raise GitError(f"the roadmap has no {name}") from None
 
 
 def read_scope(text: str) -> RoadmapScope:

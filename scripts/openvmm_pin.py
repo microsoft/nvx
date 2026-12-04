@@ -27,6 +27,9 @@ from openvmm_git import (
     OPENVMM_REPOSITORY,
     REPO_ROOT,
     ROADMAP,
+    ROADMAP_CHAIN,
+    ROADMAP_INDEX,
+    ROADMAP_PRS,
     GitError,
     RoadmapScope,
     Signature,
@@ -40,6 +43,9 @@ from openvmm_git import (
     require_complete_history,
     require_remote,
     resolve_commit,
+    roadmap_page,
+    roadmap_pages,
+    roadmap_pages_at,
     scope_section,
 )
 
@@ -451,11 +457,11 @@ def _log_commits(repo: Path, revision_range: str) -> list[dict[str, object]]:
     return commits
 
 
-def _section_bounds(lines: list[str], heading: str) -> tuple[int, int]:
+def _section_bounds(lines: list[str], heading: str, page: str) -> tuple[int, int]:
     try:
         start = lines.index(heading)
     except ValueError as error:
-        raise GitError(f"the roadmap has no {heading} section") from error
+        raise GitError(f"the roadmap's {page} has no {heading} section") from error
     end = len(lines)
     for index in range(start + 1, len(lines)):
         if lines[index].startswith("## "):
@@ -473,13 +479,16 @@ def _pipe_cells(line: str) -> list[str]:
 
 def _commits_table_header(text: str) -> list[str]:
     lines = text.splitlines()
-    start, end = _section_bounds(lines, "## Commits after the mapped tip")
+    start, end = _section_bounds(
+        lines, "## Commits after the mapped tip", ROADMAP_CHAIN
+    )
     for line in lines[start + 1 : end]:
         cells = _pipe_cells(line)
         if len(cells) >= 3 and cells[0] == "Position" and cells[1] == "Commit":
             return cells
     raise GitError(
-        "the roadmap's Commits after the mapped tip section has no commit table"
+        f"the roadmap's {ROADMAP_CHAIN} has no commit table in its Commits after "
+        "the mapped tip section"
     )
 
 
@@ -599,8 +608,8 @@ def roadmap_report(
 ) -> Report:
     """Derive the Git facts and ready-to-fill rows for a roadmap update."""
     require_complete_history(openvmm)
-    text = roadmap.read_text(encoding="utf-8")
-    roadmap_scope = _scope(text)
+    pages = roadmap_pages(roadmap)
+    roadmap_scope = _scope(roadmap_page(pages, ROADMAP_INDEX))
     commit = resolve_commit(openvmm, revision)
     previous_pin = nvx_pin(target, nvx)
     warnings: list[str] = []
@@ -670,11 +679,11 @@ def roadmap_report(
         raise PinError("the roadmap Scope has no upstream main; pass --upstream-main")
     upstream_commit = resolve_commit(openvmm, selected_upstream)
     applicability = _merge_tree(openvmm, previous_pin, upstream_commit, commit)
-    header = _commits_table_header(text)
+    header = _commits_table_header(roadmap_page(pages, ROADMAP_CHAIN))
     rows = _markdown_rows(new_commits, header, pr)
     fill_note = (
         "Fill every generated '-' column according to the existing table header "
-        f"({', '.join(header)}) before committing the roadmap."
+        f"({', '.join(header)}) of {ROADMAP_CHAIN} before committing the roadmap."
     )
     type_check_note = (
         "A clean merge only shows that the commits apply. Before saying they can "
@@ -753,6 +762,17 @@ def _roadmap_git_path(roadmap: Path, nvx: Path) -> str:
         ) from error
 
 
+def _roadmap_change_problem(paths: list[str], roadmap_path: str) -> str | None:
+    """Say how a roadmap commit's paths break the rule that it changes only
+    pages of the roadmap, or return None when they keep it."""
+    if not paths:
+        return "changes no paths"
+    outside = [path for path in paths if not path.startswith(f"{roadmap_path}/")]
+    if outside:
+        return f"changes {', '.join(outside)}, outside {roadmap_path}/"
+    return None
+
+
 def _parents(repo: Path, commit: str) -> list[str]:
     return git(repo, "rev-list", "--parents", "-n1", commit).split()
 
@@ -804,7 +824,7 @@ def _diff_check(repo: Path, revision_range: str) -> list[str]:
 
 
 def _scope_at_head(nvx: Path, roadmap_path: str) -> RoadmapScope:
-    return _scope(git(nvx, "show", f"HEAD:{roadmap_path}"))
+    return _scope(git(nvx, "show", f"HEAD:{roadmap_path}/{ROADMAP_INDEX}"))
 
 
 def check_branch_report(
@@ -894,14 +914,13 @@ def check_branch_report(
         )
         roadmap_commits = roadmap_output.splitlines() if roadmap_output else []
         if not roadmap_commits:
-            failures.append(f"no commit in the topic changes {roadmap_path}")
+            failures.append(f"no commit in the topic changes {roadmap_path}/")
         for roadmap_commit in roadmap_commits:
-            paths = _commit_paths(nvx, roadmap_commit)
-            if paths != [roadmap_path]:
-                failures.append(
-                    f"roadmap commit {roadmap_commit} changes "
-                    f"{', '.join(paths) or 'no paths'}, not only {roadmap_path}"
-                )
+            problem = _roadmap_change_problem(
+                _commit_paths(nvx, roadmap_commit), roadmap_path
+            )
+            if problem is not None:
+                failures.append(f"roadmap commit {roadmap_commit} {problem}")
     else:
         if len(commits) != 2:
             failures.append(
@@ -941,12 +960,11 @@ def check_branch_report(
                     f"first commit {gitlink_commit} changes paths outside the "
                     f"coordinated set: {', '.join(outside)}"
                 )
-            second_paths = _commit_paths(nvx, roadmap_commit)
-            if second_paths != [roadmap_path]:
-                failures.append(
-                    f"second commit {roadmap_commit} changes "
-                    f"{', '.join(second_paths) or 'no paths'}, not only {roadmap_path}"
-                )
+            problem = _roadmap_change_problem(
+                _commit_paths(nvx, roadmap_commit), roadmap_path
+            )
+            if problem is not None:
+                failures.append(f"second commit {roadmap_commit} {problem}")
     try:
         roadmap_scope = _scope_at_head(nvx, roadmap_path)
         head_pin = nvx_pin("HEAD", nvx)
@@ -1020,6 +1038,53 @@ def _worktree_pin(nvx: Path) -> tuple[str, str]:
     return head_pin, "HEAD:openvmm"
 
 
+def _roadmap_display(roadmap: Path, nvx: Path) -> str:
+    try:
+        return roadmap.resolve().relative_to(nvx.resolve()).as_posix()
+    except ValueError:
+        return roadmap.as_posix()
+
+
+def _pr_pages(pages: dict[str, str]) -> list[str]:
+    """The PR pages: the pages of the PR directory other than its README."""
+    prefix = f"{ROADMAP_PRS}/"
+    return sorted(
+        name
+        for name in pages
+        if name.startswith(prefix)
+        and "/" not in name.removeprefix(prefix)
+        and name != f"{prefix}README.md"
+    )
+
+
+def _positions_phrase(positions: list[int]) -> str:
+    """Name sorted positions with their runs as ranges, such as positions
+    001-003 and 007."""
+    runs: list[tuple[int, int]] = []
+    for item in positions:
+        if runs and item == runs[-1][1] + 1:
+            runs[-1] = (runs[-1][0], item)
+        else:
+            runs.append((item, item))
+    names = [
+        f"{first:03d}" if first == last else f"{first:03d}-{last:03d}"
+        for first, last in runs
+    ]
+    if len(positions) == 1:
+        return f"position {names[0]}"
+    if len(names) == 1:
+        return f"positions {names[0]}"
+    if len(names) == 2:
+        return f"positions {names[0]} and {names[1]}"
+    return f"positions {', '.join(names[:-1])}, and {names[-1]}"
+
+
+def _mismatch_text(item: dict[str, object]) -> str:
+    line = cast(int, item["line"])
+    where = f"{item['path']}:{line}" if line else str(item["path"])
+    return f"- {where}: {item['message']}"
+
+
 def check_roadmap_report(
     openvmm: Path,
     roadmap: Path,
@@ -1027,30 +1092,38 @@ def check_roadmap_report(
     revision: str,
     worktree: bool,
 ) -> Report:
-    """Check only the roadmap sections that describe the current chain."""
+    """Check the roadmap's pages that describe the current chain: the Scope,
+    the chain's DAG and the commits after the mapped tip, and the Commits of
+    each PR page, and that each position of the chain is in exactly one place."""
     require_complete_history(openvmm)
     if worktree:
-        text = roadmap.read_text(encoding="utf-8")
+        pages = roadmap_pages(roadmap)
         pin, pin_source = _worktree_pin(nvx)
         roadmap_source = f"working tree {roadmap}"
+        display = _roadmap_display(roadmap, nvx)
     else:
         roadmap_path = _roadmap_git_path(roadmap, nvx)
-        text = git(nvx, "show", f"{revision}:{roadmap_path}")
+        pages = roadmap_pages_at(nvx, revision, roadmap_path)
         pin = nvx_pin(revision, nvx)
         pin_source = f"{revision}:openvmm"
         roadmap_source = f"{revision}:{roadmap_path}"
-    lines = text.splitlines()
-    roadmap_scope = _scope(text)
-    pin_line = _line_number(lines, "- NVX's pinned OpenVMM revision:")
-    mapped_line = _line_number(lines, "- Mapped fork tip:")
-    fork_line = _line_number(lines, "- OpenVMM fork base:")
+        display = roadmap_path
+    index_text = roadmap_page(pages, ROADMAP_INDEX)
+    index_lines = index_text.splitlines()
+    roadmap_scope = _scope(index_text)
+    pin_line = _line_number(index_lines, "- NVX's pinned OpenVMM revision:")
+    mapped_line = _line_number(index_lines, "- Mapped fork tip:")
+    fork_line = _line_number(index_lines, "- OpenVMM fork base:")
     mismatches: list[dict[str, object]] = []
 
-    def mismatch(line: int, message: str) -> None:
-        mismatches.append({"line": line, "message": message})
+    def mismatch(page: str, line: int, message: str) -> None:
+        mismatches.append(
+            {"path": f"{display}/{page}", "line": line, "message": message}
+        )
 
     if pin != roadmap_scope.pin:
         mismatch(
+            ROADMAP_INDEX,
             pin_line,
             f"Scope pin {roadmap_scope.pin} does not match {pin_source} {pin}",
         )
@@ -1058,6 +1131,7 @@ def check_roadmap_report(
         openvmm, "merge-base", "--is-ancestor", roadmap_scope.fork_base, pin
     ):
         mismatch(
+            ROADMAP_INDEX,
             fork_line,
             f"pin {pin} does not descend from fork base {roadmap_scope.fork_base}",
         )
@@ -1066,6 +1140,7 @@ def check_roadmap_report(
         commit_chain = chain(openvmm, roadmap_scope.fork_base, pin)
     if roadmap_scope.pin_position != len(commit_chain):
         mismatch(
+            ROADMAP_INDEX,
             pin_line,
             f"Scope pin position {roadmap_scope.pin_position} does not equal "
             f"the chain length {len(commit_chain)}",
@@ -1075,10 +1150,11 @@ def check_roadmap_report(
             openvmm, roadmap_scope.fork_base, roadmap_scope.mapped_tip
         )
     except GitError as error:
-        mismatch(mapped_line, str(error))
+        mismatch(ROADMAP_INDEX, mapped_line, str(error))
     else:
         if roadmap_scope.mapped_tip_position != mapped_position:
             mismatch(
+                ROADMAP_INDEX,
                 mapped_line,
                 f"Scope mapped-tip position {roadmap_scope.mapped_tip_position} "
                 f"does not equal Git position {mapped_position}",
@@ -1088,6 +1164,7 @@ def check_roadmap_report(
     )
     if expected_mapped != roadmap_scope.mapped_tip:
         mismatch(
+            ROADMAP_INDEX,
             mapped_line,
             f"chain position {roadmap_scope.mapped_tip_position:03d} is "
             f"{expected_mapped or 'missing'}, not mapped tip "
@@ -1096,19 +1173,37 @@ def check_roadmap_report(
     checked_references = 0
     dag_marker_lines: dict[str, list[int]] = {"mapped tip": [], "NVX pin": []}
     dag_heading_line = 1
-    section_headings = (
-        "## Actual branch DAG",
-        "## Commits after the mapped tip",
-        "## Exact commit-to-PR mapping",
-    )
-    for heading in section_headings:
+    after_tip_heading_line = 1
+    # Where the PR pages and the table of the commits after the mapped tip
+    # name each position of the chain.
+    mapped_places: dict[int, list[tuple[str, int]]] = {}
+    after_tip_places: dict[int, list[tuple[str, int]]] = {}
+    sections: list[tuple[str, str]] = []
+    if ROADMAP_CHAIN in pages:
+        sections.append((ROADMAP_CHAIN, "## Actual branch DAG"))
+        sections.append((ROADMAP_CHAIN, "## Commits after the mapped tip"))
+    else:
+        mismatch(ROADMAP_CHAIN, 0, f"the roadmap has no {ROADMAP_CHAIN}")
+    pr_pages = _pr_pages(pages)
+    if not pr_pages:
+        mismatch(ROADMAP_PRS, 0, f"the roadmap has no PR pages in {ROADMAP_PRS}/")
+    sections.extend((page, "## Commits") for page in pr_pages)
+    for page, heading in sections:
+        lines = pages[page].splitlines()
         try:
-            start, end = _section_bounds(lines, heading)
+            start, end = _section_bounds(lines, heading, page)
         except GitError as error:
-            mismatch(1, str(error))
+            mismatch(page, 1, str(error))
             continue
         if heading == "## Actual branch DAG":
             dag_heading_line = start + 1
+        elif heading == "## Commits after the mapped tip":
+            after_tip_heading_line = start + 1
+        places = (
+            after_tip_places
+            if heading == "## Commits after the mapped tip"
+            else mapped_places
+        )
         for index in range(start + 1, end):
             line = lines[index]
             line_number = index + 1
@@ -1121,6 +1216,7 @@ def check_roadmap_report(
                 marker_match = _DAG_MARKER.search(stripped)
                 if marker_match is None:
                     mismatch(
+                        page,
                         line_number,
                         "DAG marker has no 9-character hexadecimal commit",
                     )
@@ -1136,6 +1232,7 @@ def check_roadmap_report(
                 named = marker_match["sha"].lower()
                 if not expected.startswith(named):
                     mismatch(
+                        page,
                         line_number,
                         f"DAG {marker} names {named}, expected {expected[:9]}",
                     )
@@ -1153,28 +1250,80 @@ def check_roadmap_report(
             expected = _expected_chain_commit(commit_chain, named_position)
             if expected is None:
                 mismatch(
+                    page,
                     line_number,
                     f"position {named_position:03d} is outside the "
                     f"{len(commit_chain)}-commit chain",
                 )
-            elif not expected.startswith(named_sha):
+                continue
+            places.setdefault(named_position, []).append((page, line_number))
+            if not expected.startswith(named_sha):
                 mismatch(
+                    page,
                     line_number,
                     f"position {named_position:03d} names {named_sha}, "
                     f"expected {expected[:9]}",
                 )
-    for marker, marker_lines in dag_marker_lines.items():
-        if not marker_lines:
-            mismatch(dag_heading_line, f"Actual branch DAG has no ({marker}) line")
-        elif len(marker_lines) > 1:
-            mismatch(
-                marker_lines[1],
-                f"Actual branch DAG has more than one ({marker}) line",
-            )
-    if mismatches:
-        details = "\n".join(
-            f"- line {item['line']}: {item['message']}" for item in mismatches
+    if ROADMAP_CHAIN in pages:
+        for marker, marker_lines in dag_marker_lines.items():
+            if not marker_lines:
+                mismatch(
+                    ROADMAP_CHAIN,
+                    dag_heading_line,
+                    f"Actual branch DAG has no ({marker}) line",
+                )
+            elif len(marker_lines) > 1:
+                mismatch(
+                    ROADMAP_CHAIN,
+                    marker_lines[1],
+                    f"Actual branch DAG has more than one ({marker}) line",
+                )
+    # A position up to the mapped tip is on exactly one PR page. A later one is
+    # in the table of the commits after the mapped tip, and on at most one PR
+    # page, which lists a fixup of one of its commits.
+    tip = min(roadmap_scope.mapped_tip_position, len(commit_chain))
+    unmapped = [item for item in range(1, tip + 1) if item not in mapped_places]
+    if unmapped and pr_pages:
+        mismatch(
+            ROADMAP_PRS,
+            0,
+            f"{_positions_phrase(unmapped)}, at or before the mapped tip, "
+            f"{'is' if len(unmapped) == 1 else 'are'} on no PR page",
         )
+    untabled = [
+        item
+        for item in range(tip + 1, len(commit_chain) + 1)
+        if item not in after_tip_places
+    ]
+    if untabled and ROADMAP_CHAIN in pages:
+        mismatch(
+            ROADMAP_CHAIN,
+            after_tip_heading_line,
+            f"{_positions_phrase(untabled)}, past the mapped tip, "
+            f"{'is' if len(untabled) == 1 else 'are'} not in the table of the "
+            "commits after the mapped tip",
+        )
+    for named_position, places in sorted(after_tip_places.items()):
+        if named_position <= tip:
+            for page, line_number in places:
+                mismatch(
+                    page,
+                    line_number,
+                    f"position {named_position:03d} is at or before the mapped tip, "
+                    f"{tip:03d}, so a PR page lists it instead",
+                )
+    for registry in (mapped_places, after_tip_places):
+        for named_position, places in sorted(registry.items()):
+            first_page, first_line = places[0]
+            for page, line_number in places[1:]:
+                mismatch(
+                    page,
+                    line_number,
+                    f"position {named_position:03d} is also at "
+                    f"{display}/{first_page}:{first_line}",
+                )
+    if mismatches:
+        details = "\n".join(_mismatch_text(item) for item in mismatches)
         raise PinError(f"roadmap check failed:\n{details}")
     data: dict[str, object] = {
         "command": "check-roadmap",
@@ -1183,6 +1332,7 @@ def check_roadmap_report(
         "pin": pin,
         "scope": _scope_data(roadmap_scope),
         "chain_length": len(commit_chain),
+        "pr_pages": len(pr_pages),
         "references_checked": checked_references,
         "mismatches": [],
     }
@@ -1190,6 +1340,7 @@ def check_roadmap_report(
         f"roadmap check passed\nroadmap: {roadmap_source}\n"
         f"pin: {pin} (from {pin_source})\n"
         f"chain positions: {len(commit_chain)}\n"
+        f"PR pages: {len(pr_pages)}\n"
         f"references checked: {checked_references}"
     )
     return Report(data, text)
@@ -1288,7 +1439,7 @@ def _common_parser(*, suppress_defaults: bool) -> PinArgumentParser:
         "--roadmap",
         type=Path,
         default=default_roadmap,
-        help="OpenVMM roadmap path (default: doc/openvmm-upstream-roadmap.md)",
+        help="OpenVMM roadmap directory (default: doc/openvmm-upstream-roadmap)",
     )
     parser.add_argument(
         "--nvx",

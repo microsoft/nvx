@@ -1773,11 +1773,11 @@ escape all of this.
 ## OpenVMM CI
 
 NVX pins a revision of `feature/microvm/dev` in `microsoft/openvmm` (see the
-[OpenVMM upstream roadmap](openvmm-upstream-roadmap.md)), whose own checkin
-gates test it: since OpenVMM's `c2722fbcd` of October 21, 2026, the OpenVMM PR
-workflow runs them on each pull request into the branch that is ready for
-review, and the OpenVMM CI workflow on each push to it but those that change
-only its `Guide/` and `petri/logview/`. On OpenVMM's own
+[OpenVMM upstream roadmap](openvmm-upstream-roadmap/README.md)), whose own
+checkin gates test it: since OpenVMM's `c2722fbcd` of October 21, 2026, the
+OpenVMM PR workflow runs them on each pull request into the branch that is
+ready for review, and the OpenVMM CI workflow on each push to it but those that
+change only its `Guide/` and `petri/logview/`. On OpenVMM's own
 runners, they run OpenVMM's unit and documentation tests on x86-64 and AArch64
 Linux, Linux musl, and Windows, and its VMM tests on Windows Intel and AMD
 hosts, where the WHP tests run, on Linux KVM and MSHV hosts, and on TDX,

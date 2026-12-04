@@ -88,7 +88,8 @@ nvx/
 |   |-- guest-agent-guidelines.md Contract of a guest's init agent, with nvx-init as its example
 |   |-- guests/                  Guest userland chapters (Ubuntu and Azure Linux)
 |   |-- modules/                 Module diagrams of the nvx crate
-|   |-- openvmm-upstream-roadmap.md Plan for upstreaming the OpenVMM fork's microVM commits
+|   |-- openvmm-upstream-roadmap/ Plan for upstreaming the OpenVMM fork's microVM commits
+|   |-- openvmm-upstream-roadmap.md Former single-page roadmap, mapping its sections to pages
 |   |-- project-structure.md     This guide
 |   |-- run.md                   Guest launch and host mapping
 |   |-- setup.md                 Initialization and development prerequisites
@@ -447,7 +448,7 @@ host can run NVX and `host_worktree.py` adds temporary worktrees.
 `benchmark_series.py` runs a benchmark series into a fresh result directory
 with the validation of CI's benchmark jobs. `openvmm_pin.py` checks and lands
 an OpenVMM pin promotion and derives the
-[roadmap](openvmm-upstream-roadmap.md)'s positions from Git, and
+[roadmap](openvmm-upstream-roadmap/README.md)'s positions from Git, and
 `openvmm_release.py` does the same for a release of the OpenVMM chain; both
 build on `openvmm_git.py`.
 

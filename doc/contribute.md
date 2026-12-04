@@ -488,8 +488,9 @@ the reviewed revision into NVX.
 
 `feature/microvm/dev` carries the microVM commits on top of the `main` branch
 of `microsoft/openvmm`. The
-[OpenVMM upstream roadmap](openvmm-upstream-roadmap.md) groups those commits
-into planned pull requests to `main` and marks those that stay fork-only.
+[OpenVMM upstream roadmap](openvmm-upstream-roadmap/README.md) groups those
+commits into planned pull requests to `main` and marks those that stay
+fork-only.
 
 ### Pin promotion
 
@@ -499,9 +500,9 @@ A pin promotion moves the `openvmm` gitlink to a reviewed OpenVMM revision:
   `dev`. The first commit should change only the gitlink unless the revision
   needs coordinated NVX changes, with a subject such as `openvmm: pin auto's
   fallback to host CPU profiles`. The second maps the pinned commits in the
-  [OpenVMM upstream roadmap](openvmm-upstream-roadmap.md) and changes nothing
-  else, with a subject such as `doc: map the VM time fixes in the OpenVMM
-  roadmap`. Never merge OpenVMM history into NVX.
+  pages of the [OpenVMM upstream roadmap](openvmm-upstream-roadmap/README.md)
+  and changes nothing outside them, with a subject such as `doc: map the VM
+  time fixes in the OpenVMM roadmap`. Never merge OpenVMM history into NVX.
 - After committing, run `scripts/nvx.py verify`, which checks that the
   submodule checkout matches the recorded pin.
 - `nvx` checks copies of OpenVMM's control-session protocol vectors, which
@@ -536,6 +537,6 @@ previous release branch is fast-forwarded to the head of `feature/microvm/dev`,
 so that it keeps every revision of the old line that NVX pinned, and only then
 does `feature/microvm/dev` move to the new release, by a push with a lease. The
 NVX pull request that pins the release remaps the whole
-[OpenVMM upstream roadmap](openvmm-upstream-roadmap.md). The
+[OpenVMM upstream roadmap](openvmm-upstream-roadmap/README.md). The
 [nvx-rebase-openvmm-chain](../.github/skills/nvx-rebase-openvmm-chain/SKILL.md) skill gives
 the complete procedure.
