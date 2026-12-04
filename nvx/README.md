@@ -594,7 +594,25 @@ guest agent reports, or `Rejected`, when the guest agent refused the workload,
 with its error number and category. Version 2 of the protocol caps no output, so
 the events stream without a total limit. A deadline that passes before an event
 arrives is a `TimedOut` poll: it leaves the execution running, and the next call
-receives what arrives later. After the last event, calls fail with `Finished`.
+receives what arrives later. After the last event, only `cancel`, which does
+nothing, succeeds: every other call fails with `Finished`.
+
+`Execution::send_stdin` sends the next bytes of the workload's standard input
+and returns how many it took, at most one request's payload and none while the
+guest agent holds 64 KiB that it has not acknowledged; the caller then reads
+`next_event` until a `StdinAcknowledged` reopens the window. `close_stdin` ends
+the input, and ending it again does nothing; a later `send_stdin` is an
+`InvalidRequest`.
+
+`Execution::cancel` asks the guest agent to end the workload, which `next_event`
+then reports as `Exit` with `Outcome::Cancelled`, unless the workload ended
+first. Dropping an execution before its last event abandons it: the drop sends
+the cancellation, within 250 milliseconds, and the agent's next `ping`,
+`map_host_paths` or `exec` first discards the abandoned execution's remaining
+events, within its deadline, up to its `Exit`, so that they do not answer the
+next request. `stop` does not wait for them: the guest agent ends a workload
+that runs before it stops the VM. A timeout while it discards them leaves the
+execution abandoned for the next call.
 
 A call fails with an `AgentError`, classified by its `AgentErrorKind`:
 `TimedOut`, a session that the VM `Closed` or `Reset`, the `Exited` VM process,
