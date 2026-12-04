@@ -135,6 +135,7 @@ from .time_abi import (
 )
 
 MICROVM_TEST_SCENARIOS = (
+    "agent-workload",
     "command-line-limit",
     "console-exit",
     "console-snapshot",
@@ -191,6 +192,7 @@ MICROVM_TEST_SCENARIOS = (
 UBUNTU_UNSUPPORTED_SCENARIOS = frozenset(("console-snapshot",))
 SANDBOX_CONTROL_SCENARIOS = frozenset(
     (
+        "agent-workload",
         "interrupt-map",
         "managed-exec-config",
         "platform-aggregate-export",
@@ -212,12 +214,14 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
     )
 )
 # The public scenarios, of `nvx sandbox`, of its named snapshots, and of
-# the public API's VM lifecycle, which also read the Ubuntu distro layer and
-# the sandbox scratch template that `nvx download` installs. A default run
-# runs them, but CI runs them in its guest and sandbox jobs, which take those
-# Ubuntu artifacts, rather than in the shards of the default suite.
+# the public API's VM lifecycle and agent client, which also read the Ubuntu
+# distro layer and the sandbox scratch template that `nvx download` installs.
+# A default run runs them, but CI runs them in its guest and sandbox jobs,
+# which take those Ubuntu artifacts, rather than in the shards of the default
+# suite.
 PUBLIC_SANDBOX_SCENARIOS = frozenset(
     (
+        "agent-workload",
         "managed-exec-config",
         "sandbox-gpt-layer",
         "sandbox-lifecycle",
@@ -1544,6 +1548,26 @@ def ignored_nvx_test_command(
     ]
 
 
+def nvx_example_command(
+    cargo: str, example: str, features: str, arguments: Sequence[str]
+) -> list[str]:
+    """Return the Cargo command that runs the nvx example ``example``, built
+    with ``features``, with ``arguments``."""
+    return [
+        cargo,
+        "run",
+        "--manifest-path",
+        os.fspath(nvx_cli.DIRECTORY / "Cargo.toml"),
+        "--locked",
+        "--features",
+        features,
+        "--example",
+        example,
+        "--",
+        *arguments,
+    ]
+
+
 def managed_lifecycle_test_command(cargo: str) -> list[str]:
     """Return the Cargo command that runs MANAGED_LIFECYCLE_TEST, an ignored
     unit test of nvx's library, with the cli feature."""
@@ -1730,7 +1754,24 @@ def run_managed_lifecycle(
 # the `agent` feature.
 VM_LIFECYCLE_TEST = "vm_lifecycle"
 VM_LIFECYCLE_FEATURES = "agent"
-VM_LIFECYCLE_EVIDENCE_PREFIX = "vm-lifecycle-"
+# The nvx example that runs a workload in a cold VM through that client:
+# nvx/examples/agent-workload.rs, whose arguments are these inputs, in order.
+AGENT_WORKLOAD_EXAMPLE = "agent-workload"
+AGENT_WORKLOAD_FEATURES = "agent"
+AGENT_WORKLOAD_ARGUMENTS = (
+    "backend",
+    "openvmm",
+    "kernel",
+    "initramfs",
+    "vm_dir",
+    "openvmm_sha256",
+    "kernel_sha256",
+    "initramfs_sha256",
+    "image",
+    "image_uuid",
+    "scratch",
+    "timeout_seconds",
+)
 
 
 def end_openvmm_processes(marker: str, timeout: float) -> tuple[int, ...]:
@@ -1748,7 +1789,12 @@ def end_openvmm_processes(marker: str, timeout: float) -> tuple[int, ...]:
     return processes
 
 
-def run_vm_lifecycle(
+def run_cold_vm_program(
+    scenario: str,
+    program: str,
+    launch: Callable[
+        [str, Mapping[str, str | float]], tuple[list[str], dict[str, str]]
+    ],
     executable: Path,
     kernel: Path,
     initrd: Path,
@@ -1757,26 +1803,27 @@ def run_vm_lifecycle(
     timeout: float,
     output_dir: Path,
 ) -> None:
-    """Run a cold VM's lifecycle through the public API of `nvx`.
+    """Run ``program``, which the scenario ``scenario`` names, an nvx test or
+    example that boots a VM of nvx-init over the Ubuntu EROFS layer and a new
+    copy of the sandbox scratch template through the public API of `nvx`.
 
-    The nvx test VM_LIFECYCLE_TEST creates and spawns a VM of nvx-init over
-    the Ubuntu EROFS layer and a new copy of the sandbox scratch template,
-    lets the launch go, reattaches to the VM from the values that it saved,
-    and stops it through its guest. This gives the test its inputs, then
-    checks what it leaves: OpenVMM's outcome report, and no OpenVMM process.
+    ``launch`` takes the path of Cargo and the program's inputs, and returns
+    the Cargo command that runs the program with those inputs and the
+    environment variables that it adds. This gives the program its inputs,
+    then checks what it leaves: OpenVMM's outcome report, and no OpenVMM
+    process.
     """
     cargo = shutil.which("cargo")
     if cargo is None:
         raise ScriptError(
-            "the vm-lifecycle scenario runs the nvx test "
-            f"{VM_LIFECYCLE_TEST} with Cargo, which is not on PATH; "
-            "install Rust (https://rustup.rs)"
+            f"the {scenario} scenario runs {program} with Cargo, which is not "
+            "on PATH; install Rust (https://rustup.rs)"
         )
     artifacts = load_workload_artifacts()
-    # Cargo runs the test in the nvx directory, so every path is absolute.
+    # The program may run in another directory, so every path is absolute.
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix="nvx-vm-lifecycle-")).resolve()
+    root = Path(tempfile.mkdtemp(prefix=f"nvx-{scenario}-")).resolve()
     vm_dir = root / "vm"
     try:
         scratch = root / "scratch.ext4"
@@ -1795,14 +1842,12 @@ def run_vm_lifecycle(
             "vm_dir": os.fspath(vm_dir),
             "timeout_seconds": timeout,
         }
-        test_command = ignored_nvx_test_command(
-            cargo, VM_LIFECYCLE_TEST, VM_LIFECYCLE_FEATURES
-        )
-        print(f">> {shlex.join(test_command)}", flush=True)
+        command, environment = launch(cargo, inputs)
+        print(f">> {shlex.join(command)}", flush=True)
         process = subprocess.Popen(
-            test_command,
+            command,
             cwd=BuildConstants.REPO_ROOT,
-            env=dict(os.environ, NVX_VM_LIFECYCLE=json.dumps(inputs)),
+            env=dict(os.environ, **environment),
         )
         try:
             returncode = process.wait()
@@ -1819,27 +1864,108 @@ def run_vm_lifecycle(
                     size = stream.seek(0, os.SEEK_END)
                     stream.seek(max(0, size - EVIDENCE_LIMIT))
                     data = stream.read(EVIDENCE_LIMIT)
-                (output_dir / f"{VM_LIFECYCLE_EVIDENCE_PREFIX}{name}").write_bytes(
+                (output_dir / f"{scenario}-{name}").write_bytes(
                     bounded_evidence(data, size - len(data))
                 )
         if returncode != 0:
             raise RuntimeError(
-                f"the VM lifecycle test {VM_LIFECYCLE_TEST} failed with exit "
-                f"status {returncode}; see its output above and "
-                f"{output_dir / (VM_LIFECYCLE_EVIDENCE_PREFIX + LOG)}"
+                f"{program} failed with exit status {returncode}; see its "
+                f"output above and {output_dir / f'{scenario}-{LOG}'}"
             )
         check_managed_report(managed_report(vm_dir), backend)
     finally:
-        # The test stops its VM even when it fails, but not once it is ended,
-        # and the VM's arguments name the fixture.
+        # The program stops its VM even when it fails, but not once it is
+        # ended, and the VM's arguments name the fixture.
         survivors = end_openvmm_processes(root.name, timeout)
         shutil.rmtree(root, ignore_errors=True)
     if survivors:
-        raise RuntimeError(
-            f"OpenVMM processes {list(survivors)} outlived the VM lifecycle test"
-        )
+        raise RuntimeError(f"OpenVMM processes {list(survivors)} outlived {program}")
     if root.exists():
-        raise RuntimeError(f"the VM lifecycle's fixture {root} could not be removed")
+        raise RuntimeError(
+            f"the {scenario} scenario's fixture {root} could not be removed"
+        )
+
+
+def run_vm_lifecycle(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    timeout: float,
+    output_dir: Path,
+) -> None:
+    """Run a cold VM's lifecycle through the public API of `nvx`.
+
+    The nvx test VM_LIFECYCLE_TEST creates and spawns a VM of nvx-init over
+    the Ubuntu EROFS layer and a new copy of the sandbox scratch template,
+    lets the launch go, reattaches to the VM from the values that it saved,
+    and stops it through its guest. It takes its inputs as a JSON object.
+    """
+
+    def launch(
+        cargo: str, inputs: Mapping[str, str | float]
+    ) -> tuple[list[str], dict[str, str]]:
+        return (
+            ignored_nvx_test_command(cargo, VM_LIFECYCLE_TEST, VM_LIFECYCLE_FEATURES),
+            {"NVX_VM_LIFECYCLE": json.dumps(inputs)},
+        )
+
+    run_cold_vm_program(
+        "vm-lifecycle",
+        f"the nvx test {VM_LIFECYCLE_TEST}",
+        launch,
+        executable,
+        kernel,
+        initrd,
+        backend,
+        timeout=timeout,
+        output_dir=output_dir,
+    )
+
+
+def run_agent_workload(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    timeout: float,
+    output_dir: Path,
+) -> None:
+    """Run a workload in a cold VM through the public API of `nvx`.
+
+    The nvx example AGENT_WORKLOAD_EXAMPLE boots a VM of nvx-init over the
+    Ubuntu EROFS layer and a new copy of the sandbox scratch template, runs a
+    shell command in it with the client of the `agent` feature, and stops the
+    VM through its guest. It fails unless the command's two streams and its
+    exit status are those that it expects. It takes its inputs as arguments.
+    """
+
+    def launch(
+        cargo: str, inputs: Mapping[str, str | float]
+    ) -> tuple[list[str], dict[str, str]]:
+        return (
+            nvx_example_command(
+                cargo,
+                AGENT_WORKLOAD_EXAMPLE,
+                AGENT_WORKLOAD_FEATURES,
+                [str(inputs[name]) for name in AGENT_WORKLOAD_ARGUMENTS],
+            ),
+            {},
+        )
+
+    run_cold_vm_program(
+        "agent-workload",
+        f"the nvx example {AGENT_WORKLOAD_EXAMPLE}",
+        launch,
+        executable,
+        kernel,
+        initrd,
+        backend,
+        timeout=timeout,
+        output_dir=output_dir,
+    )
 
 
 # The sandbox-gpt-layer scenario's GPT disk, which it lays out as UEFI does and
@@ -13147,6 +13273,19 @@ def _run_scenarios(
             f"Running the public API's cold VM lifecycle on OpenVMM/{args.backend}",
         )
         run_vm_lifecycle(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            timeout=args.timeout,
+            output_dir=output_dir,
+        )
+    if "agent-workload" in scenarios:
+        report.start(
+            "agent-workload",
+            f"Running a workload through the agent client on OpenVMM/{args.backend}",
+        )
+        run_agent_workload(
             executable,
             kernel,
             initrd,

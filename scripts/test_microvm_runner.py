@@ -313,6 +313,48 @@ class RunnerTests(unittest.TestCase):
             )
             gpt_layer.assert_not_called()
 
+    def test_runner_dispatches_public_agent_workload(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary)
+            args = nvx.parse_args(
+                [
+                    "test-microvm",
+                    "--backend",
+                    "whp",
+                    "--scenario",
+                    "agent-workload",
+                    "--output-dir",
+                    str(output_dir),
+                ]
+            )
+
+            def require(path: Path, _description: str) -> Path:
+                return path
+
+            with (
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "run_agent_workload") as run,
+                patch.object(microvm_tests, "run_vm_lifecycle") as vm_lifecycle,
+            ):
+                self.assertEqual(microvm_tests.run(args), 0)
+            # The VM of the nvx example boots the run's artifacts.
+            run.assert_called_once_with(
+                microvm_tests.openvmm_binary_path(),
+                microvm_tests.artifact_path("vmlinux"),
+                microvm_tests.artifact_path("initramfs.cpio.gz"),
+                "whp",
+                timeout=args.timeout,
+                output_dir=output_dir,
+            )
+            vm_lifecycle.assert_not_called()
+        # CI runs it in its guest and sandbox jobs, which take the Ubuntu
+        # artifacts, and not on the debug kernel, which the CLI never boots.
+        self.assertIn("agent-workload", microvm_tests.PUBLIC_SANDBOX_SCENARIOS)
+        self.assertIn("agent-workload", microvm_tests.SANDBOX_CONTROL_SCENARIOS)
+        self.assertNotIn("agent-workload", microvm_tests.default_suite())
+        self.assertNotIn("agent-workload", microvm_tests.DEBUG_KERNEL_SCENARIOS)
+
     def test_runner_dispatches_public_snapshot_scenarios(self):
         with tempfile.TemporaryDirectory() as temporary:
             output_dir = Path(temporary)

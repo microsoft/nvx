@@ -222,12 +222,15 @@ scenarios drive them as commands, compile egress policies with
 the guest, and the
 `vm-lifecycle` scenario runs the ignored test `tests/vm_lifecycle.rs`, which
 drives a VM through the public API of `nvx`, its guest agent through the
-client of the `agent` feature. Add no
+client of the `agent` feature, and the `agent-workload` scenario runs the
+example `examples/agent-workload.rs`, which runs a workload in such a VM through
+that client. Add no
 Python client of the control protocol, lifecycle, or egress logic.
 
 The guest and sandbox jobs of the three backends run the acceptance of the
 library and the CLI on real VMs: the smoke tests `vm-lifecycle`, which
-creates, spawns, reattaches to, and stops a VM through the public API, and
+creates, spawns, reattaches to, and stops a VM through the public API,
+`agent-workload`, which runs a workload in one through its `agent` client, and
 `snapshot-core` and `snapshot-tiers`, which capture named snapshots with
 nvx-init as the guest and restore them, concurrently too, under the CLI's lock
 of the snapshot; and the CLI's twelve cold cells, each image format, an EROFS
@@ -319,7 +322,7 @@ The microVM harness tests are grouped by responsibility:
 - [Scenario selection, orchestration, and progress](../scripts/test_microvm_runner.py).
 - [Public managed execution and workload configuration](../scripts/test_microvm_public_managed_exec.py).
 - [Public sandbox lifecycle, networking, and storage](../scripts/test_microvm_public_sandbox.py).
-- [Public VM lifecycle and failure cleanup](../scripts/test_microvm_public_vm_lifecycle.py).
+- [Public VM lifecycle, agent workload, and failure cleanup](../scripts/test_microvm_public_vm_lifecycle.py).
 - [Public snapshot capture and restoration](../scripts/test_microvm_public_snapshot.py).
 - [Guest identity, file ownership, and symbolic links](../scripts/test_microvm_filesystem_identity.py).
 - [Shared folders, write policies, and unusual paths](../scripts/test_microvm_filesystem_shares.py).

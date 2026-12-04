@@ -81,7 +81,8 @@ streams their output, and stops the VM, from the callback of `vm::stop`.
 [`agent-workload`](../nvx/examples/agent-workload.rs) boots the Ubuntu layer of
 a release over a scratch upper this way, runs `/bin/sh -c 'echo out; echo err
 >&2; exit 3'`, receives its two streams and its exit status, and stops the VM
-through its guest.
+through its guest. The `agent-workload` scenario of `scripts/nvx.py test-microvm`
+runs it on each backend in CI.
 
 ## Restore from a snapshot
 

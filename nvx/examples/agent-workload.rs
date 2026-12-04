@@ -8,7 +8,8 @@
 //! each step in seconds, in that order. It fails unless the workload,
 //! `/bin/sh -c 'echo out; echo err >&2; exit 3'`, writes `out` to its standard output and `err`
 //! to its standard error and exits with status 3, and the guest stops the VM on its own, with a
-//! report of success.
+//! report of success. `scripts/nvx.py test-microvm --scenario agent-workload` runs it with the
+//! artifacts of a run, which CI does on every backend.
 //!
 //! The guest is nvx-init, NVX's reference init, which [`boot_command_line`] hands the boot, as
 //! `nvx sandbox start` does, and the runtime names the contracts through which the example drives
