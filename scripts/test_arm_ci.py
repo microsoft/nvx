@@ -414,7 +414,11 @@ class ArmCiTests(unittest.TestCase):
                 self.assertFalse(labels.issubset(x86_runner))
             else:
                 selected.append(name)
-                self.assertTrue(labels.issubset(x86_runner))
+                self.assertTrue(
+                    labels.issubset(x86_runner | {"intel"})
+                    or labels.issubset(x86_runner | {"amd"}),
+                    name,
+                )
                 self.assertFalse(labels.issubset(arm_runner), name)
         self.assertCountEqual(
             selected,
@@ -424,6 +428,7 @@ class ArmCiTests(unittest.TestCase):
                 "nvx-microvm-guests-whp",
                 "nvx-microvm-debug-whp",
                 "platform-whp",
+                "platform-whp-amd",
             ],
         )
 

@@ -5,6 +5,9 @@ import argparse
 import io
 import itertools
 import json
+import re
+import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,15 +20,20 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent))
 import nvx  # noqa: E402
 from microvm_testing import (
+    posix_shell as _posix_shell,
+)
+from microvm_testing import (
     read_report as _read_report,
 )
 from microvm_testing import (
     scenario_runners as _scenario_runners,
 )
 from nvx_tools import (  # noqa: E402
+    benchmark,
     common,
     microvm_durations,
     microvm_tests,
+    openvmm_process,
 )
 from nvx_tools.build_constants import (  # noqa: E402
     BuildConstants,
@@ -1121,6 +1129,326 @@ class RunnerTests(unittest.TestCase):
             [record.get("error") for record in records],
             [None, None, None, error, error],
         )
+
+
+class LayeredBootScenarioTests(unittest.TestCase):
+    def _run(
+        self, *, ignored: bool = False, wrong_name: bool = False
+    ) -> list[list[str]]:
+        commands: list[list[str]] = []
+        scripts: list[str] = []
+
+        class FakeProcess:
+            def __init__(
+                self, command: list[str], _path: Path, **options: object
+            ) -> None:
+                self.command = command
+                commands.append(command)
+                self.options = options
+
+            def __enter__(self) -> "FakeProcess":
+                return self
+
+            def __exit__(self, *_exception: object) -> None:
+                pass
+
+            def wait_for(self, marker: bytes, _timeout: float) -> None:
+                if marker != b"# ":
+                    raise AssertionError(marker)
+
+            def send_bytes(self, data: bytes) -> None:
+                scripts.append(data.decode())
+
+            def wait(self, _timeout: float) -> openvmm_process.OpenvmmProcessResult:
+                script = scripts[-1]
+                report_path = Path(
+                    self.command[self.command.index("--microvm-report") + 1]
+                )
+                report_path.write_text("{}", encoding="utf-8")
+                found = re.search(r"--exact (guest::init::boot::tests::\w+)", script)
+                if found is None:
+                    raise AssertionError(script)
+                name = "another_test" if wrong_name else found.group(1)
+                result = (
+                    "test result: ok. 0 passed; 0 failed; 1 ignored;"
+                    if ignored
+                    else "test result: ok. 1 passed; 0 failed; 0 ignored;"
+                )
+                return openvmm_process.OpenvmmProcessResult(
+                    0,
+                    (
+                        f"test {name} ... ok\n{result}\n"
+                        "NVX-GUEST-RESOURCES online=1 memtotal_kib=500000 kernel_memory=524288K\n"
+                    ).encode(),
+                )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            elf, distro, scratch = (
+                root / name for name in ("test-elf", "distro", "scratch")
+            )
+            for path in (elf, distro, scratch):
+                path.write_bytes(b"owned unit fixture")
+            output = root / "logs"
+            output.mkdir()
+            artifacts = microvm_tests.WorkloadArtifacts(
+                distro, "1af08ed4-4bd0-41a3-a6c1-7f6a90d4345b", scratch
+            )
+            with (
+                patch.object(microvm_tests, "check_static_executables") as check_elf,
+                patch.object(
+                    microvm_tests, "load_workload_artifacts", return_value=artifacts
+                ),
+                patch.object(microvm_tests, "OpenvmmProcess", FakeProcess),
+                patch.object(microvm_tests, "_read_outcome_report") as report,
+                patch.object(microvm_tests, "check_run_report") as check_report,
+            ):
+                microvm_tests.run_layered_boot(
+                    Path("openvmm"),
+                    Path("Image"),
+                    Path("initrd"),
+                    "whp",
+                    test_elf=elf,
+                    timeout=30,
+                    output_dir=output,
+                    architecture="aarch64",
+                )
+                check_elf.assert_called_once_with([elf], expected_machine=183)
+                self.assertEqual(report.call_count, 4)
+                self.assertEqual(check_report.call_count, 4)
+            self.assertEqual(len(list(output.glob("*.inputs.json"))), 4)
+        self.assertEqual(len(commands), 4)
+        self.assertEqual(
+            len(
+                {
+                    Path(command[command.index("--microvm-report") + 1]).name
+                    for command in commands
+                }
+            ),
+            4,
+        )
+        for command, script in zip(commands, scripts, strict=True):
+            self.assertEqual(command[command.index("--processors") + 1], "1")
+            self.assertEqual(command[command.index("--memory") + 1], "512M")
+            self.assertEqual(
+                command[command.index("--microvm-control-console") + 1], "none"
+            )
+            self.assertIn("rdinit=/bin/sh", command[command.index("--cmdline") + 1])
+            self.assertNotIn("--restore-snapshot", command)
+            self.assertIn("NVX_LAYERED_BOOT_TEST=1", script)
+            self.assertIn(
+                "--ignored --exact guest::init::boot::tests::layered_cold_boot_", script
+            )
+            self.assertIn("/sbin/nvx-time boot", script)
+            self.assertIn("/sbin/nvx-time status", script)
+        return commands
+
+    def test_explicit_fixture_keeps_both_real_tests_and_separate_roots(self):
+        commands = self._run()
+        scratch = [
+            command
+            for command in commands
+            if "nvx_scratch=" in command[command.index("--cmdline") + 1]
+        ]
+        ram = [command for command in commands if command not in scratch]
+        self.assertEqual(len(scratch), 2)
+        self.assertEqual(len(ram), 2)
+        self.assertTrue(
+            all(command.count("--microvm-sandbox-block") == 2 for command in scratch)
+        )
+        self.assertTrue(
+            all(
+                microvm_tests.SCRATCH_UPPER_TOKEN
+                in command[command.index("--cmdline") + 1].split()
+                for command in scratch
+            )
+        )
+        self.assertTrue(
+            all(command.count("--microvm-sandbox-block") == 1 for command in ram)
+        )
+        self.assertEqual(sum("--mount-aggregate" in command for command in commands), 2)
+        self.assertEqual(sum("--mount" in command for command in commands), 2)
+        self.assertIn("layered-boot", microvm_tests.MICROVM_EXPLICIT_SCENARIOS)
+        self.assertNotIn("layered-boot", microvm_tests.MICROVM_TEST_SCENARIOS)
+        self.assertIn("layered-boot", microvm_tests.COLD_EXPLICIT_SCENARIOS)
+        self.assertNotIn("layered-boot", microvm_tests.COLD_ONLY_SCENARIOS)
+
+    def test_an_ignored_test_is_not_an_executed_pass(self):
+        with self.assertRaisesRegex(RuntimeError, "did not execute and pass"):
+            self._run(ignored=True)
+
+    def test_a_different_test_name_is_not_the_requested_test(self):
+        with self.assertRaisesRegex(RuntimeError, "did not execute and pass"):
+            self._run(wrong_name=True)
+
+
+class RawArmEvidenceTests(unittest.TestCase):
+    def test_explicit_arm_capture_binds_inputs_and_requests_a_fresh_report(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            executable = root / "openvmm.exe"
+            kernel = root / "Image"
+            initrd = root / "initramfs.cpio.gz"
+            for path in (executable, kernel, initrd):
+                path.write_bytes(path.name.encode())
+            command = [
+                str(executable),
+                "--kernel",
+                str(kernel),
+                f"--initrd={initrd}",
+            ]
+            log = root / "evidence" / "guest.log"
+            captured = benchmark.prepare_arm_vm_evidence(command, log, "aarch64")
+            self.assertEqual(list(captured[:-2]), command)
+            self.assertEqual(captured[-2], "--microvm-report")
+            report = Path(captured[-1])
+            self.assertEqual(report.parent, log.parent)
+            self.assertFalse(report.exists())
+            record = json.loads(next(log.parent.glob("*.launch.json")).read_bytes())
+            self.assertEqual(record["command"], captured)
+            self.assertEqual(record["report_path"], str(report))
+            for role, path in (
+                ("executable", executable),
+                ("kernel", kernel),
+                ("initrd", initrd),
+            ):
+                self.assertEqual(
+                    record["inputs"][role],
+                    {
+                        "path": str(path.resolve()),
+                        "sha256": benchmark.sha256_file(path),
+                    },
+                )
+            again = benchmark.prepare_arm_vm_evidence(command, log, "aarch64")
+            self.assertNotEqual(again[-1], captured[-1])
+
+    def test_capture_preserves_x86_and_scenario_owned_report_commands(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / "evidence" / "guest.log"
+            command = ["openvmm", "--kernel", "deliberately-missing"]
+            self.assertIs(
+                benchmark.prepare_arm_vm_evidence(command, log, "x86_64"), command
+            )
+            for report in (
+                ["--microvm-report", "scenario-owned.json"],
+                ["--microvm-report=scenario-owned.json"],
+            ):
+                owned = [*command, *report]
+                self.assertIs(
+                    benchmark.prepare_arm_vm_evidence(owned, log, "aarch64"), owned
+                )
+            self.assertFalse(log.parent.exists())
+
+
+class LayeredBootBootstrapTests(unittest.TestCase):
+    def setUp(self):
+        shell = _posix_shell()
+        if shell is None:
+            self.skipTest("POSIX shell is unavailable")
+        self.shell = shell
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        device = shlex.quote((Path(temporary.name) / "device").as_posix())
+        probe = subprocess.run(
+            [
+                shell,
+                "-c",
+                f"ln -s /dev/null {device} && [ -c {device} ] && : >{device}",
+            ],
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        if probe.returncode:
+            self.skipTest(
+                "POSIX character-device link/open is unavailable: " + probe.stderr
+            )
+
+    def _run(
+        self, failed: str = "", *, architecture: str = "aarch64", fallback: bool = False
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        rendered = microvm_tests._render_script(
+            "layered-boot.sh.in",
+            TEST_ELF="/test-elf",
+            TEST_NAME="test",
+            RESOURCE_SCRIPT=":",
+        )
+        # Stop before kernel settings or guest programs could touch the host.
+        bootstrap = rendered.split(
+            "\nif [ -e /proc/sys/kernel/modules_disabled ]; then", 1
+        )[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            device = shlex.quote((root / "nvx-platform").as_posix())
+            mounts = root / "mounts"
+            script = (
+                f"uname() {{ echo {shlex.quote(architecture)}; }}\n"
+                "expose_device() {\n"
+                f"  ln -s /dev/null {device} && [ -c {device} ] && : >{device} "
+                "|| return 89\n"
+                "  echo DEVICE-READY\n"
+                "}\n"
+                "mount() {\n"
+                f"  printf '%s\\n' \"$2\" >>{shlex.quote(mounts.as_posix())}\n"
+                '  if [ "$2" = devtmpfs ]; then\n'
+                f"    {'return 1' if fallback else 'expose_device'}\n"
+                "    return\n"
+                "  fi\n"
+                f'  [ "$2" != {shlex.quote(failed)} ]\n'
+                "}\n"
+                "mdev() { expose_device; }\n"
+                "stat() { echo tmpfs; }\n"
+                "test_exit() {\n"
+                f"  device={device if architecture == 'aarch64' else '/dev/null'}\n"
+                '  [ -c "$device" ] && : >"$device" || {\n'
+                "    echo PLATFORM-DEVICE-MISSING\n"
+                "    return 89\n"
+                "  }\n"
+                '  echo "EXIT $1"\n'
+                '  exit "$1"\n'
+                "}\n"
+                + bootstrap.replace("/bin/busybox uname", "uname").replace(
+                    "/sbin/nvx-exit", "test_exit"
+                )
+                + "\necho CONTINUED\n"
+            )
+            result = subprocess.run(
+                [self.shell, "-c", script],
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            return result, mounts.read_text(encoding="utf-8").splitlines()
+
+    def test_arm_early_failures_expose_a_character_device_before_shutdown(self):
+        for failed in ("proc", "sysfs"):
+            for fallback in (False, True):
+                with self.subTest(filesystem=failed, mdev_fallback=fallback):
+                    result, mounts = self._run(failed, fallback=fallback)
+                    self.assertEqual(
+                        result.returncode, 1, result.stdout + result.stderr
+                    )
+                    self.assertEqual(result.stdout, "DEVICE-READY\nEXIT 1\n")
+                    self.assertIn(f"BOOTSTRAP-FAIL {failed}", result.stderr)
+                    self.assertEqual(mounts.count("devtmpfs"), 1)
+
+    def test_successful_bootstrap_keeps_the_normal_mount_order(self):
+        for architecture in ("x86_64", "aarch64"):
+            with self.subTest(architecture=architecture):
+                result, mounts = self._run(architecture=architecture)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "DEVICE-READY\nCONTINUED\n")
+                self.assertEqual(
+                    mounts, ["proc", "sysfs", "devtmpfs", "tmpfs", "tmpfs"]
+                )
+
+    def test_x86_early_failure_does_not_add_an_arm_device_mount(self):
+        for failed in ("proc", "sysfs"):
+            with self.subTest(filesystem=failed):
+                result, mounts = self._run(failed, architecture="x86_64")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "EXIT 1\n")
+                self.assertNotIn("devtmpfs", mounts)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,11 @@
 set -eu
 fail() {
     echo "NVX-LAYERED-BOOT-BOOTSTRAP-FAIL $*" >&2
+    case "$(/bin/busybox uname -m)" in
+        aarch64)
+            mount -t devtmpfs none /dev 2>/dev/null || mdev -s
+            ;;
+    esac
     /sbin/nvx-exit 1
     exit 1
 }

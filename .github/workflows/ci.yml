@@ -1505,7 +1505,7 @@ jobs:
     uses: ./.github/workflows/run-platform.yml
     with:
       display-name: Windows / WHP / Virtual machine / AMD
-      runner: '["self-hosted", "windows", "whp", "virtual-machine", "benchmark", "amd"]'
+      runner: '["self-hosted", "windows", "X64", "whp", "virtual-machine", "benchmark", "amd"]'
       backend: whp
       benchmark-platform: windows-whp-virtual-machine-amd
       openvmm-artifact: openvmm-windows-msvc
