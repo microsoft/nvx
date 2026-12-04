@@ -20,6 +20,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent))
 import openvmm_pin  # noqa: E402
 
+ROADMAP_DIRECTORY = "doc/openvmm-upstream-roadmap"
+
 
 def _git(repo: Path, *args: str) -> str:
     result = subprocess.run(
@@ -324,12 +326,8 @@ class PromotionFixture:
         )
         _git(self.nvx.path, "add", ".gitmodules")
         self.nvx.set_gitlink(self.previous)
-        self.roadmap = self.nvx.path / "doc" / "openvmm-upstream-roadmap.md"
-        self.nvx.write(
-            "doc/openvmm-upstream-roadmap.md",
-            self.roadmap_text(self.previous),
-        )
-        _git(self.nvx.path, "add", "doc/openvmm-upstream-roadmap.md")
+        self.roadmap = self.nvx.path / ROADMAP_DIRECTORY
+        self.write_roadmap(self.previous)
         self.target = self.nvx.commit_index("target")
         self.nvx.branch("target", self.target)
 
@@ -368,14 +366,14 @@ class PromotionFixture:
             _git(nvx_path, "config", key, value)
         if not _git(nvx_path, "branch", "--list", "target"):
             _git(nvx_path, "branch", "target", clone.target)
-        clone.roadmap = nvx_path / "doc" / "openvmm-upstream-roadmap.md"
+        clone.roadmap = nvx_path / ROADMAP_DIRECTORY
         return clone
 
     @property
     def chain(self) -> list[str]:
         return [self.mapped, self.previous, self.first_new, self.revision]
 
-    def roadmap_text(self, pin: str, *, bad_row: bool = False) -> str:
+    def roadmap_pages(self, pin: str, *, bad_row: bool = False) -> dict[str, str]:
         pin_position = self.chain.index(pin) + 1
         mapped_short = self.mapped[:9]
         pin_short = pin[:9]
@@ -386,29 +384,56 @@ class PromotionFixture:
             table_rows.append(
                 f"| {commit_position:03d} | `{sha}` | - | - | - | {subject} |"
             )
-        return (
-            "# Roadmap\n\n"
-            "## Scope\n\n"
-            f"- OpenVMM fork base: `{self.base}`, upstream main.\n"
-            f"- Mapped fork tip: `{self.mapped}`, position 1.\n"
-            f"- NVX's pinned OpenVMM revision: `{pin}`, position {pin_position}.\n"
-            f"- Upstream main: `{self.upstream}`.\n\n"
-            "## Upstream status\n\n"
-            "| 999 | `deadbeef0` | an older release quotation |\n\n"
-            "## Actual branch DAG\n\n"
-            "```text\n"
-            f"  -> {mapped_short} (mapped tip)\n"
-            f"  -> {pin_short} (NVX pin)\n"
-            "```\n\n"
-            "## Commits after the mapped tip\n\n"
-            "| Position | Commit | v4.0 position | v3.0 position | "
-            "v2.4 positions | Topic |\n"
-            "| ---: | --- | ---: | ---: | --- | --- |\n"
-            + "\n".join(table_rows)
-            + "\n\n## Exact commit-to-PR mapping\n\n"
-            f"- 001 `{self.mapped[:9]}` - mapped change\n"
-            "- ~~002 `deadbeef0` - landed entry~~\n"
-        )
+        return {
+            "README.md": (
+                "# Roadmap\n\n"
+                "## Scope\n\n"
+                f"- OpenVMM fork base: `{self.base}`, upstream main.\n"
+                f"- Mapped fork tip: `{self.mapped}`, position 1.\n"
+                f"- NVX's pinned OpenVMM revision: `{pin}`, position {pin_position}.\n"
+                f"- Upstream main: `{self.upstream}`.\n"
+            ),
+            "chain.md": (
+                "# Chain\n\n"
+                "## Actual branch DAG\n\n"
+                "```text\n"
+                f"  -> {mapped_short} (mapped tip)\n"
+                f"  -> {pin_short} (NVX pin)\n"
+                "```\n\n"
+                "## Commits after the mapped tip\n\n"
+                "| Position | Commit | v4.0 position | v3.0 position | "
+                "v2.4 positions | Topic |\n"
+                "| ---: | --- | ---: | ---: | --- | --- |\n"
+                + "\n".join(table_rows)
+                + "\n"
+            ),
+            "prs/README.md": "# Roadmap PRs\n\n- 999 `deadbeef0` - not a PR page\n",
+            "prs/pr01.md": (
+                "# PR01\n\n"
+                "## Commits\n\n"
+                f"- 001 `{self.mapped[:9]}` - mapped change\n"
+                "- ~~002 `deadbeef0` - landed entry~~\n\n"
+                "## Remarks\n\n"
+                "- 998 `deadbeef0` - a quotation outside the Commits\n"
+            ),
+            "upstream.md": (
+                "# Upstream status\n\n"
+                "| 999 | `deadbeef0` | an older release quotation |\n"
+            ),
+        }
+
+    def write_roadmap(
+        self, pin: str, *, bad_row: bool = False, stage: bool = True
+    ) -> None:
+        for name, text in self.roadmap_pages(pin, bad_row=bad_row).items():
+            self.nvx.write(f"{ROADMAP_DIRECTORY}/{name}", text)
+        if stage:
+            _git(self.nvx.path, "add", ROADMAP_DIRECTORY)
+
+    def write_page(self, name: str, text: str) -> None:
+        """Change one roadmap page in the work tree."""
+        (self.roadmap / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.roadmap / name).write_text(text, encoding="utf-8")
 
     def promote(
         self,
@@ -423,8 +448,7 @@ class PromotionFixture:
             self.nvx.write(path, content)
             _git(self.nvx.path, "add", path)
         gitlink_commit = self.nvx.commit_index("pin openvmm")
-        self.nvx.write("doc/openvmm-upstream-roadmap.md", self.roadmap_text(selected))
-        _git(self.nvx.path, "add", "doc/openvmm-upstream-roadmap.md")
+        self.write_roadmap(selected)
         for path, content in (extra_roadmap_file or {}).items():
             self.nvx.write(path, content)
             _git(self.nvx.path, "add", path)
@@ -811,6 +835,10 @@ class PinCommandTests(unittest.TestCase):
         self.assertEqual(report["head"], roadmap_commit)
         self.assertEqual(report["mode"], "standalone")
         self.assertEqual(report["coordinated_files"], ["nvx/allowed.txt"])
+        pages = _git(
+            self.fixture.nvx.path, "show", "--name-only", "--format=", roadmap_commit
+        ).splitlines()
+        self.assertGreater(len(pages), 1)
 
     def test_check_branch_allows_signed_but_unverified_commits(self) -> None:
         self.fixture.promote()
@@ -849,17 +877,9 @@ class PinCommandTests(unittest.TestCase):
         self.fixture.nvx.write("outside.txt", "bad trailing space   \n")
         _git(self.fixture.nvx.path, "add", "outside.txt")
         self.fixture.nvx.commit_index("bad pin")
-        self.fixture.nvx.write(
-            "doc/openvmm-upstream-roadmap.md",
-            self.fixture.roadmap_text(self.previous_pin_for_mismatch()),
-        )
+        self.fixture.write_roadmap(self.previous_pin_for_mismatch())
         self.fixture.nvx.write("also.txt", "also\n")
-        _git(
-            self.fixture.nvx.path,
-            "add",
-            "doc/openvmm-upstream-roadmap.md",
-            "also.txt",
-        )
+        _git(self.fixture.nvx.path, "add", "also.txt")
         self.fixture.nvx.commit_index("bad roadmap")
         signatures = FakeSignatures(default_code="N", default_signed=False)
         result = _invoke(
@@ -868,7 +888,7 @@ class PinCommandTests(unittest.TestCase):
         )
         self.assertEqual(result.code, 1)
         self.assertIn("outside the coordinated set: outside.txt", result.stderr)
-        self.assertIn("not only doc/openvmm-upstream-roadmap.md", result.stderr)
+        self.assertIn(f"changes also.txt, outside {ROADMAP_DIRECTORY}/", result.stderr)
         self.assertIn("is unsigned", result.stderr)
         self.assertIn("does not match HEAD:openvmm", result.stderr)
         self.assertIn("git diff --check", result.stderr)
@@ -880,11 +900,7 @@ class PinCommandTests(unittest.TestCase):
         self.fixture.nvx.commit("topic preparation", {"notes.txt": "notes\n"})
         self.fixture.nvx.set_gitlink(self.fixture.revision)
         self.fixture.nvx.commit_index("pin openvmm")
-        self.fixture.nvx.write(
-            "doc/openvmm-upstream-roadmap.md",
-            self.fixture.roadmap_text(self.fixture.revision),
-        )
-        _git(self.fixture.nvx.path, "add", "doc/openvmm-upstream-roadmap.md")
+        self.fixture.write_roadmap(self.fixture.revision)
         self.fixture.nvx.commit_index("map roadmap")
         self.fixture.nvx.commit("topic tail", {"tail.txt": "tail\n"})
         result = _invoke(
@@ -915,20 +931,84 @@ class PinCommandTests(unittest.TestCase):
         self.assertGreater(cast(int, report["references_checked"]), 0)
 
     def test_check_roadmap_reports_mismatches_with_line_numbers(self) -> None:
-        self.fixture.roadmap.write_text(
-            self.fixture.roadmap_text(self.fixture.previous, bad_row=True),
-            encoding="utf-8",
-        )
+        self.fixture.write_roadmap(self.fixture.previous, bad_row=True, stage=False)
         result = _invoke([*self.common("check-roadmap"), "--worktree"])
         self.assertEqual(result.code, 1)
-        self.assertRegex(result.stderr, r"line \d+: position 002")
+        self.assertRegex(
+            result.stderr, rf"{ROADMAP_DIRECTORY}/chain\.md:\d+: position 002"
+        )
         self.assertIn("expected", result.stderr)
+
+    def test_check_roadmap_places_each_position_exactly_once(self) -> None:
+        mapped = self.fixture.mapped[:9]
+        entry = f"- 001 `{mapped}` - mapped change\n"
+        pages = self.fixture.roadmap_pages(self.fixture.previous)
+        pr_page = pages["prs/pr01.md"]
+        chain_page = pages["chain.md"]
+        row = f"| 002 | `{self.fixture.previous[:9]}` |"
+        self.assertIn(entry, pr_page)
+        self.assertIn(row, chain_page)
+        cases: tuple[tuple[str, dict[str, str], str | None], ...] = (
+            (
+                "a mapped position on no PR page",
+                {"prs/pr01.md": pr_page.replace(entry, "")},
+                "position 001, at or before the mapped tip, is on no PR page",
+            ),
+            (
+                "a mapped position on two PR pages",
+                {"prs/pr02.md": f"# PR02\n\n## Commits\n\n{entry}"},
+                f"pr02.md:5: position 001 is also at {ROADMAP_DIRECTORY}/prs/pr01.md:5",
+            ),
+            (
+                "a mapped position in the table after the mapped tip",
+                {
+                    "chain.md": chain_page
+                    + f"| 001 | `{mapped}` | - | - | - | mapped change |\n"
+                },
+                "position 001 is at or before the mapped tip, 001",
+            ),
+            (
+                "a later position missing from the table",
+                {
+                    "chain.md": "\n".join(
+                        line for line in chain_page.split("\n") if row not in line
+                    )
+                },
+                "position 002, past the mapped tip, is not in the table",
+            ),
+            (
+                "a PR page that names the wrong commit",
+                {"prs/pr01.md": pr_page.replace(mapped, "deadbeef0")},
+                f"{ROADMAP_DIRECTORY}/prs/pr01.md:5: position 001 names deadbeef0",
+            ),
+            (
+                "a later fixup that its PR page lists too",
+                {
+                    "prs/pr01.md": pr_page.replace(
+                        entry,
+                        f"{entry}- 002 `{self.fixture.previous[:9]}` - previous "
+                        "pin; fold into 001\n",
+                    )
+                },
+                None,
+            ),
+        )
+        for name, changes, expected in cases:
+            with self.subTest(name):
+                self.fixture.write_roadmap(self.fixture.previous, stage=False)
+                (self.fixture.roadmap / "prs" / "pr02.md").unlink(missing_ok=True)
+                for page, text in changes.items():
+                    self.fixture.write_page(page, text)
+                result = _invoke([*self.common("check-roadmap"), "--worktree"])
+                if expected is None:
+                    self.assertEqual(result.code, 0, result.stderr)
+                else:
+                    self.assertEqual(result.code, 1)
+                    self.assertIn(expected, result.stderr)
 
     def test_check_roadmap_worktree_prefers_a_staged_gitlink(self) -> None:
         self.fixture.nvx.set_gitlink(self.fixture.first_new)
-        self.fixture.roadmap.write_text(
-            self.fixture.roadmap_text(self.fixture.first_new), encoding="utf-8"
-        )
+        self.fixture.write_roadmap(self.fixture.first_new, stage=False)
         result = _invoke([*self.common("check-roadmap"), "--worktree", "--json"])
         self.assertEqual(result.code, 0, result.stderr)
         report = result.json()
@@ -936,8 +1016,13 @@ class PinCommandTests(unittest.TestCase):
         self.assertIn("index (:openvmm)", cast(str, report["pin_source"]))
 
     def test_check_roadmap_ignores_wrong_rows_outside_checked_sections(self) -> None:
-        text = self.fixture.roadmap.read_text(encoding="utf-8")
-        self.assertIn("| 999 | `deadbeef0`", text)
+        for page, quotation in (
+            ("upstream.md", "| 999 | `deadbeef0`"),
+            ("prs/README.md", "- 999 `deadbeef0`"),
+            ("prs/pr01.md", "- 998 `deadbeef0`"),
+        ):
+            text = (self.fixture.roadmap / page).read_text(encoding="utf-8")
+            self.assertIn(quotation, text)
         result = _invoke([*self.common("check-roadmap"), "--worktree"])
         self.assertEqual(result.code, 0, result.stderr)
 

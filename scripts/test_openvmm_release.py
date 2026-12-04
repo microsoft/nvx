@@ -179,12 +179,17 @@ def _scope(base: str, tip: str, pin: str) -> str:
 - NVX's pinned OpenVMM revision: `{pin}`, position 2.
 - Upstream main: `{base}`.
 
-## Upstream status
-
-### Open upstream pull requests
-
-No pull requests.
+## Legend
 """
+
+
+def _write_roadmap(root: Path, pages: dict[str, str]) -> Path:
+    """Write a roadmap directory with pages, by their paths in it."""
+    roadmap = root / "roadmap"
+    for name, text in pages.items():
+        (roadmap / name).parent.mkdir(parents=True, exist_ok=True)
+        (roadmap / name).write_text(text, encoding="utf-8")
+    return roadmap
 
 
 class TemporaryTestCase(unittest.TestCase):
@@ -250,8 +255,14 @@ class StateTests(TemporaryTestCase):
             f"160000,{old_head},openvmm",
         )
         _git(nvx.path, "commit", "--quiet", "-m", "pin OpenVMM")
-        roadmap = self.root / "roadmap.md"
-        roadmap.write_text(_scope(base, first, old_head), encoding="utf-8")
+        roadmap = _write_roadmap(
+            self.root,
+            {
+                "README.md": _scope(base, first, old_head),
+                "upstream.md": "# Upstream status\n\n"
+                "## Open upstream pull requests\n\nNo pull requests.\n",
+            },
+        )
         return StateFixture(
             repository,
             nvx,
@@ -352,28 +363,35 @@ class DropsTests(TemporaryTestCase):
         _git(repository.path, "commit", "--amend", "--quiet", "-m", "chain equivalent")
         equivalent = _git(repository.path, "rev-parse", "HEAD")
         old_head = repository.commit("unique.rs", "chain only\n")
-        roadmap = self.root / "roadmap.md"
-        roadmap.write_text(
-            """# Roadmap
+        roadmap = _write_roadmap(
+            self.root,
+            {
+                "README.md": """# Roadmap
 
 ## Scope
 
 - OpenVMM fork base: `0000000000000000000000000000000000000000`.
 
-## Upstream status
-
 A quoted row mentions microsoft/openvmm#999.
+""",
+                "upstream.md": """# Upstream status
 
-### Open upstream pull requests
+A quoted row mentions microsoft/openvmm#997.
+
+## Open upstream pull requests
 
 microsoft/openvmm#100 and microsoft/openvmm#101 are tracked.
 microsoft/openvmm#100 is mentioned twice.
 
-### A later section
+### A subsection
+
+microsoft/openvmm#101 is mentioned in a subsection.
+
+## A later section
 
 microsoft/openvmm#998 is outside the section.
 """,
-            encoding="utf-8",
+            },
         )
         runner = FakeRunner()
         runner.pr_views = {

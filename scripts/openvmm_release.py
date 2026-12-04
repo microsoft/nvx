@@ -30,6 +30,8 @@ from openvmm_git import (
     RELEASE_PREFIX,
     REPO_ROOT,
     ROADMAP,
+    ROADMAP_INDEX,
+    ROADMAP_UPSTREAM,
     GitError,
     chain,
     count,
@@ -230,11 +232,12 @@ def _remote_ref(repo: Path, remote: str, ref: str) -> str | None:
     return matches[0]
 
 
-def _read_roadmap(path: Path) -> str:
+def _read_roadmap_page(roadmap: Path, page: str) -> str:
+    path = roadmap / page
     try:
         return path.read_text(encoding="utf-8")
     except OSError as error:
-        raise ReleaseError(f"cannot read roadmap {path}: {error}") from error
+        raise ReleaseError(f"cannot read roadmap page {path}: {error}") from error
 
 
 def _json_value(text: str, context: str) -> object:
@@ -504,7 +507,7 @@ def state_command(
     old_head = resolve_commit(openvmm, f"{remote}/{DEV_BRANCH}")
     new_base = resolve_commit(openvmm, f"{remote}/main")
     old_base = git(openvmm, "merge-base", old_head, new_base)
-    roadmap_text = _read_roadmap(roadmap)
+    roadmap_text = _read_roadmap_page(roadmap, ROADMAP_INDEX)
     # The first call validates the section boundary; the second parses its fields.
     scope_section(roadmap_text)
     scope = read_scope(roadmap_text)
@@ -585,12 +588,14 @@ def state_command(
 
 def _roadmap_section(text: str, heading: str) -> str:
     match = re.search(
-        rf"^### {re.escape(heading)}\n(.*?)(?=^### |^## |\Z)",
+        rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)",
         text,
         re.MULTILINE | re.DOTALL,
     )
     if match is None:
-        raise ReleaseError(f"the roadmap has no '### {heading}' section")
+        raise ReleaseError(
+            f"the roadmap's {ROADMAP_UPSTREAM} has no '## {heading}' section"
+        )
     return match.group(1)
 
 
@@ -693,7 +698,7 @@ def drops_command(
                 }
             )
 
-    roadmap_text = _read_roadmap(roadmap)
+    roadmap_text = _read_roadmap_page(roadmap, ROADMAP_UPSTREAM)
     pull_requests = [
         _upstream_pull_request(number, runner=runner, cwd=nvx)
         for number in _upstream_pull_request_numbers(roadmap_text)
@@ -1370,7 +1375,7 @@ def _common_parser() -> argparse.ArgumentParser:
         "--roadmap",
         type=Path,
         default=ROADMAP,
-        help=f"OpenVMM roadmap (default: {ROADMAP})",
+        help=f"OpenVMM roadmap directory (default: {ROADMAP})",
     )
     parser.add_argument(
         "--nvx",
