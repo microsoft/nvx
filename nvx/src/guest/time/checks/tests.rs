@@ -187,16 +187,163 @@ fn the_daemon_is_recognized_by_the_name_that_it_takes() {
 #[test]
 fn kernel_files_are_read_whole_or_fail_their_check_naming_the_file() {
     assert_eq!(
-        read_kernel_file(CheckId::C9, kernel::COMMAND_LINE),
+        read_kernel_file(&RealOps, CheckId::C9, kernel::COMMAND_LINE),
         Ok(std::fs::read("/proc/cmdline").expect("read the kernel command line"))
     );
     assert_eq!(
-        read_kernel_file(CheckId::C7, c"/proc/nvx-time-missing"),
+        read_kernel_file(&RealOps, CheckId::C7, c"/proc/nvx-time-missing"),
         Err(Failure::new(
             CheckId::C7,
             "read /proc/nvx-time-missing: No such file or directory"
         ))
     );
+}
+
+fn kernel_ops(path: &CStr, contents: Result<Vec<u8>, Errno>) -> FakeOps {
+    let mut ops = FakeOps::new([]);
+    ops.files.insert(path.to_owned(), contents);
+    ops
+}
+
+/// CPU flags required by the guest-kernel contract in doc/design/3.2-clock-and-time.md.
+fn cpu_information() -> Vec<u8> {
+    b"processor: 0\ncpu MHz: 2194.8439\n\
+      flags: tsc constant_tsc nonstop_tsc tsc_known_freq tsc_reliable rdtscp hypervisor arat\n"
+        .to_vec()
+}
+
+#[test]
+fn cpuinfo_checks_selected_processors_and_records_their_rates() {
+    let ops = kernel_ops(kernel::CPU_INFORMATION, Ok(cpu_information()));
+    let runtime = Runtime::new(&ops, true);
+    let mut checks = Checks::empty(Phase::Boot);
+    assert_eq!(
+        check_cpuinfo(&runtime, &mut checks, CpuMask::EMPTY.with(0), true),
+        Ok(())
+    );
+    assert_eq!(checks.cpuinfo.khz[0], Some(2_194_843));
+    let failure = check_cpuinfo(&runtime, &mut checks, CpuMask::EMPTY.with(1), true)
+        .expect_err("the selected processor is absent");
+    assert_eq!(failure.id, CheckId::C5);
+    assert!(String::from_utf8(failure.detail).unwrap().contains("cpu 1"));
+    assert_eq!(checks.cpuinfo.khz[0], Some(2_194_843));
+}
+
+#[test]
+fn cpuinfo_reports_invalid_features_but_can_collect_rates_without_checking_flags() {
+    let valid = String::from_utf8(cpu_information()).unwrap();
+    for text in [
+        valid.replace("tsc_reliable ", ""),
+        valid.replace("flags:", "flags: tsc_adjust"),
+    ] {
+        let ops = kernel_ops(kernel::CPU_INFORMATION, Ok(text.into_bytes()));
+        let runtime = Runtime::new(&ops, true);
+        let mut checks = Checks::empty(Phase::Boot);
+        let failure = check_cpuinfo(&runtime, &mut checks, CpuMask::EMPTY.with(0), true)
+            .expect_err("invalid timekeeping flags");
+        assert_eq!(failure.id, CheckId::C5);
+        assert!(String::from_utf8(failure.detail).unwrap().contains("flag"));
+        assert_eq!(checks.cpuinfo.khz[0], Some(2_194_843));
+        assert_eq!(
+            check_cpuinfo(&runtime, &mut checks, CpuMask::EMPTY.with(0), false),
+            Ok(())
+        );
+    }
+}
+
+#[test]
+fn clocksource_checks_current_and_available_sources() {
+    for (current, available, problem) in [
+        ("tsc\n", "tsc jiffies refined-jiffies\n", None),
+        ("hpet\n", "tsc\n", Some("current clocksource")),
+        ("tsc\n", "jiffies\n", Some("not an available clocksource")),
+        ("tsc\n", "tsc hpet\n", Some("hpet")),
+        ("", "", Some("current clocksource")),
+    ] {
+        let mut ops = kernel_ops(kernel::CURRENT_CLOCKSOURCE, Ok(current.as_bytes().to_vec()));
+        ops.files.insert(
+            kernel::AVAILABLE_CLOCKSOURCES.to_owned(),
+            Ok(available.as_bytes().to_vec()),
+        );
+        let verdict = check_clocksource(&Runtime::new(&ops, true));
+        if let Some(problem) = problem {
+            let failure = verdict.expect_err("invalid clocksource configuration");
+            assert_eq!(failure.id, CheckId::C6);
+            assert!(String::from_utf8(failure.detail).unwrap().contains(problem));
+        } else {
+            assert_eq!(verdict, Ok(()));
+        }
+    }
+}
+
+#[test]
+fn clocksource_reports_failure_reading_either_file() {
+    for path in [kernel::CURRENT_CLOCKSOURCE, kernel::AVAILABLE_CLOCKSOURCES] {
+        for error in [Errno::ENOENT, Errno::EACCES] {
+            let mut ops = kernel_ops(kernel::CURRENT_CLOCKSOURCE, Ok(b"tsc\n".to_vec()));
+            ops.files.insert(
+                kernel::AVAILABLE_CLOCKSOURCES.to_owned(),
+                Ok(b"tsc\n".to_vec()),
+            );
+            ops.files.insert(path.to_owned(), Err(error));
+            let failure = check_clocksource(&Runtime::new(&ops, true))
+                .expect_err("unreadable clocksource file");
+            assert_eq!(failure.id, CheckId::C6);
+            let detail = String::from_utf8(failure.detail).unwrap();
+            assert!(detail.contains("clocksource sysfs"), "{detail}");
+            assert!(detail.contains(error.desc()), "{detail}");
+        }
+    }
+}
+
+#[test]
+fn cmdline_checks_timekeeping_overrides_without_rejecting_unrelated_arguments() {
+    for text in [
+        "console=ttyS0 root=/dev/vda\n",
+        "clocksource=tsc clock=tsc\n",
+        "console=ttyS0 -- clocksource=hpet\n",
+    ] {
+        let ops = kernel_ops(kernel::COMMAND_LINE, Ok(text.as_bytes().to_vec()));
+        assert_eq!(check_cmdline(&Runtime::new(&ops, true)), Ok(()));
+    }
+    for argument in ["clocksource=hpet", "notsc", "tsc=unstable", "nolapic_timer"] {
+        let text = format!("console=ttyS0 {argument}\n");
+        let ops = kernel_ops(kernel::COMMAND_LINE, Ok(text.into_bytes()));
+        let failure =
+            check_cmdline(&Runtime::new(&ops, true)).expect_err("forbidden timekeeping option");
+        assert_eq!(failure.id, CheckId::C9);
+        assert!(
+            String::from_utf8(failure.detail)
+                .unwrap()
+                .contains(argument)
+        );
+    }
+}
+
+#[test]
+fn cpuinfo_and_cmdline_read_errors_name_the_file_and_the_check() {
+    for error in [Errno::ENOENT, Errno::EACCES] {
+        for (path, id) in [
+            (kernel::CPU_INFORMATION, CheckId::C5),
+            (kernel::COMMAND_LINE, CheckId::C9),
+        ] {
+            let ops = kernel_ops(path, Err(error));
+            let runtime = Runtime::new(&ops, true);
+            let mut checks = Checks::empty(Phase::Boot);
+            checks.cpuinfo.khz[0] = Some(2_000_000);
+            let verdict = match id {
+                CheckId::C5 => check_cpuinfo(&runtime, &mut checks, CpuMask::EMPTY.with(0), true),
+                CheckId::C9 => check_cmdline(&runtime),
+                _ => unreachable!(),
+            };
+            let failure = verdict.expect_err("unreadable kernel file");
+            assert_eq!(failure.id, id);
+            let detail = String::from_utf8(failure.detail).unwrap();
+            assert!(detail.contains(path.to_str().unwrap()), "{detail}");
+            assert!(detail.contains(error.desc()), "{detail}");
+            assert_eq!(checks.cpuinfo.khz[0], Some(2_000_000));
+        }
+    }
 }
 
 #[test]

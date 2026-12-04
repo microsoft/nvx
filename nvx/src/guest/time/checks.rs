@@ -11,8 +11,8 @@ use super::decoders::{self, CpuInfo, ZERO_HYPERV_LEAVES};
 use super::events::{CheckId, DETAIL_MAX, ViolationCode, escape_text};
 use super::state::{CheckState, CheckStatus, TimeState};
 use super::system::{
-    DAEMON_NAME, DAEMON_PID_PATH, DEFAULT_STALL_TIMEOUT_S, MsrDescriptor, Runtime, msr_error,
-    rates_load, state_apply_until, state_load,
+    DAEMON_NAME, DAEMON_PID_PATH, DEFAULT_STALL_TIMEOUT_S, MsrDescriptor, PrivilegedOps, RealOps,
+    Runtime, msr_error, rates_load, state_apply_until, state_load,
 };
 use crate::guest::status::CommandError;
 use crate::guest::sys::x86::cpuid::{self, Register};
@@ -558,8 +558,8 @@ fn check_msrs(runtime: &Runtime<'_>, checks: &mut Checks, cpu: usize, full: bool
 
 /// Reads the whole of the kernel file at `path`, or fails check `id` with a diagnostic that
 /// names the file, such as `read /proc/cmdline: No such file or directory`.
-fn read_kernel_file(id: CheckId, path: &CStr) -> Result<Vec<u8>, Failure> {
-    sys::read_file(path).map_err(|error| {
+fn read_kernel_file(ops: &dyn PrivilegedOps, id: CheckId, path: &CStr) -> Result<Vec<u8>, Failure> {
+    ops.read_file(path).map_err(|error| {
         Failure::new(
             id,
             format!("read {}: {}", path.to_string_lossy(), error.desc()),
@@ -568,17 +568,22 @@ fn read_kernel_file(id: CheckId, path: &CStr) -> Result<Vec<u8>, Failure> {
 }
 
 /// Validates `/proc/cpuinfo` for the selected CPUs, and records the CPUs' rates in `checks`.
-fn check_cpuinfo(checks: &mut Checks, selected: CpuMask, flags: bool) -> Verdict {
-    let text = read_kernel_file(CheckId::C5, kernel::CPU_INFORMATION)?;
+fn check_cpuinfo(
+    runtime: &Runtime<'_>,
+    checks: &mut Checks,
+    selected: CpuMask,
+    flags: bool,
+) -> Verdict {
+    let text = read_kernel_file(runtime.ops, CheckId::C5, kernel::CPU_INFORMATION)?;
     let (info, verdict) = decoders::check_cpuinfo(&text, selected, flags);
     checks.cpuinfo = info;
     verdict.map_err(|detail| Failure::new(CheckId::C5, detail))
 }
 
 /// Validates current and available clocksources from sysfs.
-fn check_clocksource() -> Verdict {
+fn check_clocksource(runtime: &Runtime<'_>) -> Verdict {
     let read = |path| {
-        sys::read_file(path).map_err(|error| {
+        runtime.ops.read_file(path).map_err(|error| {
             Failure::new(CheckId::C6, format!("clocksource sysfs: {}", error.desc()))
         })
     };
@@ -592,7 +597,7 @@ fn check_clocksource() -> Verdict {
 pub(crate) fn check_timer_list(online: CpuMask, wait: Duration) -> Verdict {
     let deadline = Instant::now() + wait;
     loop {
-        let text = read_kernel_file(CheckId::C7, kernel::TIMER_LIST)?;
+        let text = read_kernel_file(&RealOps, CheckId::C7, kernel::TIMER_LIST)?;
         match decoders::timer_list_verdict(&text, online) {
             Ok(()) => return Ok(()),
             Err(detail) if Instant::now() >= deadline => {
@@ -633,8 +638,8 @@ fn check_platform() -> Verdict {
 }
 
 /// Validates the guest kernel command line.
-fn check_cmdline() -> Verdict {
-    let text = read_kernel_file(CheckId::C9, kernel::COMMAND_LINE)?;
+fn check_cmdline(runtime: &Runtime<'_>) -> Verdict {
+    let text = read_kernel_file(runtime.ops, CheckId::C9, kernel::COMMAND_LINE)?;
     decoders::check_cmdline(&text).map_err(|detail| Failure::new(CheckId::C9, detail))
 }
 
@@ -829,7 +834,7 @@ pub(crate) fn run_boot_checks(
         side.record(runtime, check_timer_list(selected, TIMER_LIST_WAIT));
     };
     let cpuinfo = |side: &mut Checks| {
-        let verdict = check_cpuinfo(side, selected, true);
+        let verdict = check_cpuinfo(runtime, side, selected, true);
         side.record(runtime, verdict);
     };
     if selected.len() <= 1 || sys::check_released().is_err() {
@@ -897,15 +902,10 @@ pub(crate) fn run_boot_checks(
 
 /// Runs the boot checks that run on the caller's thread: C9, C8, C6, and C11.
 fn run_boot_foreground(runtime: &Runtime<'_>, checks: &mut Checks) {
-    let foreground: [fn() -> Verdict; 4] = [
-        check_cmdline,
-        check_platform,
-        check_clocksource,
-        check_debug_watchdogs,
-    ];
-    for check in foreground {
-        checks.record(runtime, check());
-    }
+    checks.record(runtime, check_cmdline(runtime));
+    checks.record(runtime, check_platform());
+    checks.record(runtime, check_clocksource(runtime));
+    checks.record(runtime, check_debug_watchdogs());
 }
 
 /// Cross-checks the validated TSC rate against CPU zero's cpuinfo rate.
@@ -943,7 +943,7 @@ pub(crate) fn run_capture_checks_until(
     }
     // Each failure counts a violation in the state before C10 reads the count.
     sys::FileLock::check_deadline(deadline)?;
-    checks.record(runtime, check_clocksource());
+    checks.record(runtime, check_clocksource(runtime));
     sys::FileLock::check_deadline(deadline)?;
     checks.record(runtime, check_timer_list(checks.online, Duration::ZERO));
     sys::FileLock::check_deadline(deadline)?;
@@ -964,12 +964,12 @@ pub(crate) fn run_restore_checks(runtime: &Runtime<'_>, checks: &mut Checks, new
     }
     if !new_cpus.is_empty() {
         check_cpus(runtime, checks, new_cpus, true, false);
-        let verdict = check_cpuinfo(checks, new_cpus, true);
+        let verdict = check_cpuinfo(runtime, checks, new_cpus, true);
         checks.record(runtime, verdict);
     }
     let verdict = check_msrs(runtime, checks, 0, false);
     checks.record(runtime, verdict);
-    checks.record(runtime, check_clocksource());
+    checks.record(runtime, check_clocksource(runtime));
     checks.record(runtime, check_daemon());
 }
 
