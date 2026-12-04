@@ -489,8 +489,10 @@ the reviewed revision into NVX.
 `feature/microvm/dev` carries the microVM commits on top of the `main` branch
 of `microsoft/openvmm`. The
 [OpenVMM upstream roadmap](openvmm-upstream-roadmap/README.md) groups those
-commits into planned pull requests to `main` and marks those that stay
-fork-only.
+commits into planned pull requests to `main`, repacks them by how critical
+they are to the microVM in its
+[submission plan](openvmm-upstream-roadmap/plan.md), and marks those that
+stay fork-only.
 
 ### Pin promotion
 

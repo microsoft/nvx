@@ -57,9 +57,10 @@ adf166954
   -> 3eb55b25b (NVX pin)
 ```
 
-For upstream review, PR01-PR03, PR05, PR06, PR14, PR32, and PR33 can be rebased independently onto
-current upstream main; most of the commits of PR01-PR03, PR05, and PR06 were in upstream pull
-requests until 2026-12-02, when those were closed; see [Open upstream pull
+For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
+the microVM. By roadmap PR, PR01-PR03, PR05, PR06, PR14, PR32, and PR33 can be rebased
+independently onto current upstream main; most of the commits of PR01-PR03, PR05, and PR06 were in
+upstream pull requests until 2026-12-02, when those were closed; see [Open upstream pull
 requests](upstream.md#open-upstream-pull-requests). PR04, PR07, and PR08 have landed. PR09-PR13 form
 the generic dependency chain shown above. PR33 precedes PR09 so that PR09 can adapt position 397's
 lifecycle test to its fallible start and stop APIs. PR11 also needs PR33's position 214, whose Windows
