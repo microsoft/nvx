@@ -90,7 +90,7 @@ microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each decla
 | S09 | T1 | 016-017 (PR10), 152 (PR33) | Periodic timers that skip missed periods and start at a deadline, and VM times past the host clock | main | applies, applies | Windows and Linux pass | Nothing; 398 is withdrawn |
 | S10 | T1 | 247, 258, 262, 264 (PR30) | KVM interrupts held outside `KVM_RUN`, XSAVE bounds, and a backend's refusal to save what it cannot hold | main | applies, applies | Linux fails at 262 | Fold into 262 the `XsaveFeatures` masks that PR30's 413 gives it |
 | S11 | T1 | 010 (PR06) | Bounded virtio-fs guest payloads and rate-limited diagnostics | main | applies, applies | Windows and Linux pass | Nothing |
-| S12 | T1 | 038 (PR13) | Input gate through the virtio transports | S02 | applies, applies | Fork base passes on Windows; fails on S02 | Follow S02's `InputGateWait` |
+| S12 | T1 | 038 (PR13) | Input gate through the virtio transports | S02, S06 | applies, applies | Fork base passes on Windows; fails on S02 | Follow S02's `InputGateWait` |
 | S13 | T1 | 004 (PR02), 039-041, 208 (PR13) | Console attachments, write failures, and buffered console I/O across a restore | S12 | applies, applies | Fork base passes on Windows | Follow S02's `InputGateWait` |
 | S14 | T1 | 046, 207, 238 (PR13) | Drained virtio-net queues across a restore | S07, S13 | applies, applies | Fails in `vmm_tests` | Move 407's `virtio_bounce` lines for 046 into it; follow S02's `InputGateWait`; agree it with microsoft/openvmm#4713 |
 | S15 | T1 | 032-036 (PR12), 401 (PR33) | Private copy-on-write restore, restore readiness, and WHP's lazy RAM registration | S01, S03, S05 | applies, fails at 035 | Fork base fails in `virt_whp`'s test | Add 036's dev-dependency; adapt 035 to S01's VM worker, which tears the VM down after a failed load, and to its REPL's handling of a resume; build on microsoft/openvmm#5357 |
@@ -112,7 +112,7 @@ microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each decla
 | S26 | T2 | 396-397 (PR33) | A unit's references and dependency cycles, checked when it is added | S24 | applies, applies | Fails in 397's test on Windows | 397's test drops `.unwrap()` from `start`, `start_stopped_units`, and `stop`, as [PR33](prs/pr33.md) says, and its `unwrap_err`, which needs the `Debug` of `SpawnedUnit` that microsoft/openvmm#5365 removed |
 | S27 | T2 | 177 (PR33) | The ranges of guest memory that a device may access | main | applies, fails at 177 | Not checked | Rebase onto microsoft/openvmm#5365's `guestmem` |
 | S28 | T2 | 403 (PR33) | A removed VPCI bus kept open while its channel is revoked | S25 | applies, applies | Windows passes | Nothing |
-| S29 | T2 | 204 (PR33), 229 (PR11) | Long paths in secure file creation, and no publication over an empty directory | S05 | 204 applies; 229's guide text fails | Not checked | 229 needs 214's Windows path helper and follows later guide text |
+| S29 | T2 | 204 (PR33), 229 (PR11) | Long paths in secure file creation, and no publication over an empty directory | S05 | 204 applies; 229's guide text fails | Not checked | 204's snapshot publication fixture and tests, which need PR19's paired scratch, move into PR19's 087, keeping its PAL implementation and tests, as [PR33](prs/pr33.md) says; 229 needs 214's Windows path helper and follows later guide text |
 
 ### Optional packs
 
