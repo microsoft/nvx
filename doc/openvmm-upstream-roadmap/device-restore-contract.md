@@ -5,7 +5,7 @@
 microsoft/nvx#1232 asked to agree the contract between a device's restore, its preparation, and its
 activation with the authors of microsoft/openvmm#4713 and microsoft/openvmm#4729, drafts since
 October 2026, and to record the final architecture here. NVX settled the contract itself, reusing
-their designs where they apply. The chain implements it as of position 311, without a new element,
+their designs where they apply. The chain implements it as of position 429, without a new element,
 field, or version of any saved state:
 
 - **Restore** runs while the VM is stopped, and is awaited, through upstream's chipset and
@@ -14,10 +14,13 @@ field, or version of any saved state:
   the state refers to, as virtio-fs reopens the files that the guest held open, so the contract has
   no preparation step apart from the restore. So invalid state, a missing host resource, or a failed
   device worker fails the restore itself, before it reports readiness, even for a VM that stays
-  paused. A virtio device's restore has no effect that the guest sees: it starts no queue, so it
-  admits no host input and sends no queue notification, and since position 308 it drives no
-  interrupt line. Position 307 programs each restored MSI-X vector without delivering, so that a
-  vector delivers to its message after the start without the guest programming it again.
+  paused. Since positions 428 and 429, a virtio device's validation accepts every queue setting that
+  the running transport accepts from the guest, and `DRIVER_OK` refuses the rings that it refuses,
+  so the guest's queue settings cannot make the saved state of its devices invalid. A virtio
+  device's restore has no effect that the guest sees: it starts no queue, so it admits no host input
+  and sends no queue notification, and since position 308 it drives no interrupt line. Position 307
+  programs each restored MSI-X vector without delivering, so that a vector delivers to its message
+  after the start without the guest programming it again.
 - **Start** runs what a restore prepared: each device starts its queues from their restored
   progress, after a legacy virtio-mmio or PCI INTx line goes to its restored level, and the VM
   confirms every device's start, through position 213, before any vCPU runs. The steps that can

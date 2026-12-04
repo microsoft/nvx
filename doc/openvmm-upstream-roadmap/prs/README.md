@@ -33,7 +33,8 @@ rebase, positions 216-253 the v6.0 reorganization, positions 254-296 the v6.1 re
 297-314 the v7.0 reorganization, positions 315-331 the v7.1 rebase, positions 332-355 the v7.2
 rebase, positions 356-391 the v8.0 reorganization, position 392 the v8.1 rebase, and positions
 393-406 the v9.0 reorganization, and positions 407-424 are the v9.1 rebase's fixups. Position 425,
-past the mapped tip, is a PR21 fixup for 096. Through
+past the mapped tip, is a PR21 fixup for 096, and positions 428 and 429 are PR13 fixups for 037 and
+046. Through
 position 368, a commit's v9.0 and v8.1 positions are its own, and each of positions 369-406 is its
 v9.0 position less the number of v9.0 positions 369, 393, and 397 before it, which the v9.1 rebase
 dropped. Through position 301, a commit's v7.2 position is its own, since the v8.0 reorganization
