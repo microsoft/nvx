@@ -183,10 +183,16 @@ def artifact_facts(path: Path, case: ChainCase) -> dict[str, dict[str, int]]:
     return result
 
 
-def require_independent(inventories: Mapping[str, Mapping[str, Mapping[str, int]]]):
+def require_independent(
+    inventories: Mapping[str, Mapping[str, Mapping[str, int]]],
+    *,
+    shared_scratch: bool = False,
+):
     identities: dict[tuple[int, int], str] = {}
     for label, files in inventories.items():
         for name, facts in files.items():
+            if shared_scratch and name == "scratch.img":
+                continue
             identity = facts["st_dev"], facts["st_ino"]
             if identity in identities:
                 raise RuntimeError(
@@ -951,7 +957,8 @@ class SnapshotChainRun:
             {
                 "source": artifact_facts(source.path, case),
                 "successor": facts,
-            }
+            },
+            shared_scratch=case.scratch_mode == "direct-claimed",
         )
         profiles = profile_records(result.output)
         exports = [
@@ -1266,14 +1273,31 @@ class SnapshotChainRun:
                         destination.payloads,
                     )
                 )
+                self.refusal(
+                    destination,
+                    case,
+                    f"{case.name}-{destination.path.name}-scratch-still-linked",
+                    b"scratch.img requires nlink == 1",
+                )
+                if (destination.path / "resume.claim").exists():
+                    raise RuntimeError("linked scratch refusal claimed the successor")
+                inventories = {
+                    artifact.path.name: artifact_facts(artifact.path, case)
+                    for artifact in (source, destination)
+                }
+                require_independent(inventories, shared_scratch=True)
+                row.setdefault("simultaneous_inventory_pairs", []).append(inventories)
+                retire_spent_instance(source)
             self.save()
         if spent_writes:
             row["writes_in_spent_direct_claimed_predecessors"] = spent_writes
-        inventories = {
-            source.path.name: artifact_facts(source.path, case) for source in (a, b, c)
-        }
-        require_independent(inventories)
-        row["simultaneous_inventories"] = inventories
+        if case.scratch_mode != "direct-claimed":
+            inventories = {
+                source.path.name: artifact_facts(source.path, case)
+                for source in (a, b, c)
+            }
+            require_independent(inventories)
+            row["simultaneous_inventories"] = inventories
         row["C_restore"] = self.restore_sample(
             c,
             case,
@@ -1571,21 +1595,44 @@ def require_cow_m2_profiles(profiles: Sequence[Mapping[str, Any]]) -> None:
 
 
 def require_direct_rollback_cleanup(
-    source: ChainArtifact, destination: ChainArtifact
-) -> None:
+    source: ChainArtifact,
+    destination: ChainArtifact,
+    case: ChainCase | None = None,
+) -> dict[str, int]:
     require_file(source.path / "resume.claim", "spent rollback source")
+    names = (
+        ("memory.bin", "scratch.img")
+        if case is not None and case.upper == "scratch"
+        else ("memory.bin",)
+    )
+    links = {name: (source.path / name).stat().st_nlink for name in names}
     if (
-        (source.path / "memory.bin").stat().st_nlink != 1
+        any(count != 1 for count in links.values())
         or destination.path.exists()
         or list(destination.path.parent.glob(f".{destination.path.name}.staging-*"))
     ):
         raise RuntimeError(
             "direct rollback did not remove and sync its staged RAM alias"
         )
+    return links
+
+
+def require_direct_aliases(
+    path: Path, case: ChainCase, expected: int
+) -> dict[str, int]:
+    names = (
+        ("memory.bin", "scratch.img") if case.upper == "scratch" else ("memory.bin",)
+    )
+    links = {name: (path / name).stat().st_nlink for name in names}
+    if any(count != expected for count in links.values()):
+        raise RuntimeError(
+            f"wrong direct alias inventory: {links}, expected {expected}"
+        )
+    return links
 
 
 def require_direct_capture_profiles(
-    profiles: Sequence[Mapping[str, Any]], *, restored: bool
+    profiles: Sequence[Mapping[str, Any]], *, restored: bool, scratch: bool = False
 ) -> None:
     phases = {str(record.get("phase")) for record in profiles}
     if any(phase.startswith("memory_export") for phase in phases):
@@ -1593,6 +1640,10 @@ def require_direct_capture_profiles(
     required = {"mapped_memory_flush", "memory_handle_flush", "publication_memory"}
     if restored:
         required.add("direct_claimed_section_create")
+    if scratch:
+        required.add("publication_scratch")
+        if restored:
+            required.add("scratch_handle_flush")
     if not required <= phases:
         raise RuntimeError(
             "direct instance capture lacks shared flush/link profiles: "
@@ -1613,7 +1664,7 @@ def retire_spent_instance(source: ChainArtifact) -> None:
 
 
 class InstanceCheckpointChainRun(SnapshotChainRun):
-    """RAM-only in-place continuation; scratch's link matrix is a later stage."""
+    """Two-upper in-place continuation and publication-loss matrix."""
 
     single_process = False
 
@@ -1678,18 +1729,29 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
             require_success(result)
         facts = artifact_facts(destination.path, case)
         require_in_place_memory(before, facts)
-        links = (source.path / "memory.bin").stat().st_nlink
-        if links != 2 or (destination.path / "memory.bin").stat().st_nlink != 2:
-            raise RuntimeError(
-                "direct publication did not leave exactly A/B RAM aliases"
-            )
+        if case.upper == "scratch":
+            if tuple(
+                before["scratch.img"][key]
+                for key in ("st_dev", "st_ino", "logical_bytes")
+            ) != tuple(
+                facts["scratch.img"][key]
+                for key in ("st_dev", "st_ino", "logical_bytes")
+            ):
+                raise RuntimeError("direct recapture changed the scratch inode")
+            if destination.generation == source.generation:
+                raise RuntimeError("scratch recapture reused its storage generation")
+        aliases = require_direct_aliases(source.path, case, 2)
+        require_direct_aliases(destination.path, case, 2)
         profiles = profile_records(result.output)
-        require_direct_capture_profiles(profiles, restored=True)
+        require_direct_capture_profiles(
+            profiles, restored=True, scratch=case.upper == "scratch"
+        )
         return {
             "artifact": destination.path.name,
             "generation": destination.generation,
             "artifacts": facts,
-            "memory_links_before_retirement": links,
+            "memory_links_before_retirement": aliases["memory.bin"],
+            "alias_links_before_retirement": aliases,
             "state_before_capture": state,
             "capture_ms": capture_ms,
             "profiles": profiles,
@@ -1697,15 +1759,26 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
             **process.timing,
         }
 
-    def direct_chain(self, label: str) -> dict[str, Any]:
-        case = ChainCase("ram", "instance-checkpoint")
+    def direct_chain(self, label: str, case: ChainCase | None = None) -> dict[str, Any]:
+        case = case or ChainCase("ram", "instance-checkpoint")
         directory = self.root / label
         a, cold, _ = self.cold_capture(case, directory, f"{label}-A")
-        require_direct_capture_profiles(cold["profiles"], restored=False)
+        require_direct_capture_profiles(
+            cold["profiles"], restored=False, scratch=case.upper == "scratch"
+        )
+        if case.upper == "scratch":
+            external = (directory / "source-scratch.img").stat()
+            captured = (a.path / "scratch.img").stat()
+            if (external.st_dev, external.st_ino) == (captured.st_dev, captured.st_ino):
+                raise RuntimeError(
+                    "cold external scratch was promoted into an instance"
+                )
+            cold["cold_external_scratch_inode"] = [external.st_dev, external.st_ino]
         b = self.successor(a, directory / "B", case)
         c = self.successor(b, directory / "C", case)
         row: dict[str, Any] = {
-            "worker_mode": label,
+            "worker_mode": "single" if self.single_process else "worker",
+            "upper": case.upper,
             "hops": [cold],
             "spent_refusals": [],
             "linked_successor_refusals": [],
@@ -1727,10 +1800,7 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
                 raise RuntimeError("a linked successor refusal claimed the successor")
             row["linked_successor_refusals"].append({"log": f"{refusal}.log"})
             retire_spent_instance(source)
-            if (destination.path / "memory.bin").stat().st_nlink != 1:
-                raise RuntimeError(
-                    "predecessor retirement did not release its RAM alias"
-                )
+            require_direct_aliases(destination.path, case, 1)
             row["retirements"].append(source.path.name)
             self.save()
         unused = self.successor(c, directory / "unused-D", case, writes=0)
@@ -1759,8 +1829,10 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
         shutil.rmtree(directory)
         return row
 
-    def rollback_and_continue(self, label: str) -> dict[str, Any]:
-        case = ChainCase("ram", "instance-checkpoint")
+    def rollback_and_continue(
+        self, label: str, case: ChainCase | None = None
+    ) -> dict[str, Any]:
+        case = case or ChainCase("ram", "instance-checkpoint")
         directory = self.root / f"{label}-rollback-retry"
         a, _, _ = self.cold_capture(case, directory, f"{label}-rollback-cold")
         b = self.successor(a, directory / "B", case)
@@ -1780,7 +1852,7 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
                 vm.time_abi.require_restore(
                     "direct RAM publication rollback", online_cpus=1, generation=1
                 )
-                require_direct_rollback_cleanup(a, b)
+                rollback_links = require_direct_rollback_cleanup(a, b, case)
                 if pid_identity(vm.process.pid) != identity:
                     raise RuntimeError("publication rollback replaced or lost the VM")
                 resumed = ChainArtifact(a.path, a.generation, 1, a.payloads)
@@ -1796,7 +1868,8 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
                             "retry did not stage its direct RAM successor"
                         )
                     time.sleep(0.005)
-                if b.path.exists() or (a.path / "memory.bin").stat().st_nlink != 2:
+                staged_links = require_direct_aliases(a.path, case, 2)
+                if b.path.exists():
                     raise RuntimeError(
                         "retry did not hold exactly one staged RAM alias"
                     )
@@ -1807,7 +1880,9 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
                 artifact_facts(a.path, case), artifact_facts(b.path, case)
             )
             profiles = profile_records(result.output)
-            require_direct_capture_profiles(profiles, restored=True)
+            require_direct_capture_profiles(
+                profiles, restored=True, scratch=case.upper == "scratch"
+            )
             retired = self.claim_retry(a, case, f"{label}-rollback-A-spent")
             retire_spent_instance(a)
             unused = self.successor(b, directory / "unused-C", case, writes=0)
@@ -1823,11 +1898,14 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
                 restored.vm.send_line("stop")
                 require_success(restored.vm.wait(self.timeout))
             row = {
-                "worker_mode": label,
+                "worker_mode": "single" if self.single_process else "worker",
+                "upper": case.upper,
                 "same_controller_pid": identity.pid,
                 "same_controller_start_ticks": identity.start_ticks,
-                "rollback_memory_links": 1,
-                "retry_staged_memory_links": 2,
+                "rollback_memory_links": rollback_links["memory.bin"],
+                "retry_staged_memory_links": staged_links["memory.bin"],
+                "rollback_alias_links": rollback_links,
+                "retry_alias_links": staged_links,
                 "A_retired": not a.path.exists(),
                 "B_restore_state": state,
                 "claim": retired,
@@ -1839,8 +1917,10 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
         shutil.rmtree(directory)
         return row
 
-    def kill_after_claim(self, label: str) -> dict[str, Any]:
-        case = ChainCase("ram", "instance-checkpoint")
+    def kill_after_claim(
+        self, label: str, case: ChainCase | None = None
+    ) -> dict[str, Any]:
+        case = case or ChainCase("ram", "instance-checkpoint")
         directory = self.root / f"{label}-claim-kill"
         a, _, _ = self.cold_capture(case, directory, f"{label}-kill-cold")
         b = self.successor(a, directory / "B", case)
@@ -1884,11 +1964,139 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
             retry = self.claim_retry(a, case, f"{label}-kill-A-spent")
             self.refusal(b, case, f"{label}-kill-B-absent")
             row = {
-                "worker_mode": label,
+                "worker_mode": "single" if self.single_process else "worker",
+                "upper": case.upper,
                 "killed_controller_pid": killed,
                 "claim": retry,
                 "B_exists": False,
                 "log": f"{label}-kill-after-claim.log",
+            }
+        finally:
+            marker.unlink(missing_ok=True)
+        shutil.rmtree(directory)
+        return row
+
+    def publication_fault(
+        self, label: str, case: ChainCase, phase: str, target: str
+    ) -> dict[str, Any]:
+        directory = self.root / f"{label}-{phase}-{target}"
+        prefix = directory.name
+        a, _, _ = self.cold_capture(case, directory, f"{prefix}-A")
+        b = self.successor(a, directory / "B", case, writes=0)
+        marker = directory / "publication.pause"
+        flag = {
+            "before-staging": "--x-snapshot-publish-pause-before-staging",
+            "after-staging": "--x-snapshot-publish-pause",
+            "after-rename": "--x-snapshot-publish-pause-after-rename",
+        }[phase]
+        command = [*self.restore_command(a, case, b), flag, str(marker)]
+        committed = phase == "after-rename"
+        try:
+            with self.launch(command, prefix) as process:
+                vm = process.vm
+                self.ready(process, a, case)
+                vm.send_line("capture")
+                deadline = time.monotonic() + self.timeout
+                while not marker.exists():
+                    if vm.process.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError(f"publication did not reach {phase}")
+                    time.sleep(0.005)
+                links = require_direct_aliases(
+                    a.path, case, 1 if phase == "before-staging" else 2
+                )
+                staging = list(directory.glob(".B.staging-*"))
+                if b.path.exists() != committed or len(staging) != (
+                    1 if phase == "after-staging" else 0
+                ):
+                    raise RuntimeError(
+                        "publication pause is at the wrong commit boundary"
+                    )
+                staged = artifact_facts(staging[0], case) if staging else None
+                before = artifact_facts(a.path, case)
+                if staged is not None:
+                    require_in_place_memory(before, staged)
+                    if (
+                        case.upper == "scratch"
+                        and before["scratch.img"]["st_ino"]
+                        != staged["scratch.img"]["st_ino"]
+                    ):
+                        raise RuntimeError("staged direct scratch inode changed")
+                if target == "worker":
+                    if self.single_process or len(process.children) != 1:
+                        raise RuntimeError(
+                            "worker-loss case needs one exact remote VM worker"
+                        )
+                    victim = process.children[0]
+                    if not signal_owned_pid(victim):
+                        raise RuntimeError(
+                            "the exact VM worker exited before its fault"
+                        )
+                    killed = victim.pid
+                else:
+                    killed = vm.process.pid
+                    vm.process.kill()
+                result = vm.wait(self.timeout)
+                if result.returncode == 0:
+                    raise RuntimeError("publication loss unexpectedly reported success")
+            profiles = profile_records(process.vm.output)
+            if any(
+                str(record.get("phase")).startswith("memory_export")
+                for record in profiles
+            ):
+                raise RuntimeError(
+                    "direct publication-loss case used a memory exporter"
+                )
+            if b.path.exists() != committed:
+                raise RuntimeError(
+                    "publication loss crossed the canonical commit boundary"
+                )
+            retry = self.claim_retry(a, case, f"{prefix}-A-spent")
+            after: dict[str, Any] | None = None
+            if committed:
+                after = artifact_facts(b.path, case)
+                require_in_place_memory(before, after)
+                if case.upper == "scratch":
+                    if (
+                        before["scratch.img"]["st_ino"]
+                        != after["scratch.img"]["st_ino"]
+                    ):
+                        raise RuntimeError("committed scratch inode changed")
+                self.refusal(b, case, f"{prefix}-B-linked", b"nlink == 1")
+                retire_spent_instance(a)
+                require_direct_aliases(b.path, case, 1)
+                unused = self.successor(b, directory / "unused-C", case, writes=0)
+                with self.launch(
+                    self.restore_command(b, case, unused), f"{prefix}-B-restore"
+                ) as restored:
+                    self.ready(restored, b, case)
+                    self.check(
+                        restored.vm,
+                        ChainArtifact(b.path, b.generation, 2, b.payloads),
+                        case,
+                    )
+                    restored.vm.send_line("stop")
+                    require_success(restored.vm.wait(self.timeout))
+            else:
+                self.refusal(b, case, f"{prefix}-B-absent")
+            row = {
+                "upper": case.upper,
+                "worker_mode": "single" if self.single_process else "worker",
+                "phase": phase,
+                "target": target,
+                "killed_pid": killed,
+                "canonical_B": committed,
+                "source_artifacts_at_pause": before,
+                "source_alias_links_at_pause": links,
+                "staging_at_pause": staged,
+                "committed_artifacts": after,
+                "generation_A": a.generation,
+                "generation_B": b.generation,
+                "claim": retry,
+                "log": f"{prefix}.log",
+                "profiles": profiles,
+                "leftovers_after_exit": sorted(
+                    path.name for path in directory.iterdir()
+                ),
             }
         finally:
             marker.unlink(missing_ok=True)
@@ -1902,18 +2110,33 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
             chains=[],
             kill_after_claim=[],
             rollback_and_continue=[],
+            publication_faults=[],
         )
         try:
             self.save()
             for single in (True, False):
                 self.single_process = single
-                label = "single" if single else "worker"
-                self.direct_chain(label)
-                self.summary["kill_after_claim"].append(self.kill_after_claim(label))
-                self.summary["rollback_and_continue"].append(
-                    self.rollback_and_continue(label)
-                )
-                self.save()
+                for case in (
+                    ChainCase("ram", "instance-checkpoint"),
+                    ChainCase("scratch", "instance-checkpoint", "direct-claimed"),
+                ):
+                    label = f"{'single' if single else 'worker'}-{case.upper}"
+                    self.direct_chain(label, case)
+                    self.summary["kill_after_claim"].append(
+                        self.kill_after_claim(label, case)
+                    )
+                    self.summary["rollback_and_continue"].append(
+                        self.rollback_and_continue(label, case)
+                    )
+                    for phase in ("before-staging", "after-staging", "after-rename"):
+                        for target in (
+                            ("controller",) if single else ("controller", "worker")
+                        ):
+                            self.summary["publication_faults"].append(
+                                self.publication_fault(label, case, phase, target)
+                            )
+                            self.save()
+                    self.save()
         except BaseException as error:
             self.summary.update(
                 status="failed", error=f"{type(error).__name__}: {error}"

@@ -5911,6 +5911,68 @@ class SnapshotChainScenarioTests(unittest.TestCase):
             ):
                 snapshot_chain_tests.require_cow_m2_profiles(invalid)
 
+    def test_instance_matrix_covers_both_uppers_workers_and_all_publication_boundaries(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as temporary:
+            run = cast(
+                snapshot_chain_tests.InstanceCheckpointChainRun,
+                self.make_run(
+                    Path(temporary), snapshot_chain_tests.InstanceCheckpointChainRun
+                ),
+            )
+            chains: list[tuple[bool, str]] = []
+            faults: list[tuple[bool, str, str, str]] = []
+
+            def chain(
+                label: str, case: snapshot_chain_tests.ChainCase
+            ) -> dict[str, Any]:
+                chains.append((run.single_process, case.upper))
+                self.assertIn(case.upper, label)
+                return {}
+
+            def fault(
+                label: str,
+                case: snapshot_chain_tests.ChainCase,
+                phase: str,
+                target: str,
+            ) -> dict[str, Any]:
+                faults.append((run.single_process, case.upper, phase, target))
+                return {}
+
+            with (
+                patch.object(run, "direct_chain", side_effect=chain),
+                patch.object(run, "kill_after_claim", return_value={}) as claim,
+                patch.object(run, "rollback_and_continue", return_value={}) as rollback,
+                patch.object(run, "publication_fault", side_effect=fault),
+                patch.object(run, "save"),
+                patch.object(run, "finish_fixture"),
+            ):
+                run.run()
+            self.assertEqual(
+                set(chains),
+                {
+                    (single, upper)
+                    for single in (True, False)
+                    for upper in ("ram", "scratch")
+                },
+            )
+            self.assertEqual(claim.call_count, 4)
+            self.assertEqual(rollback.call_count, 4)
+            self.assertEqual(
+                set(faults),
+                {
+                    (single, upper, phase, target)
+                    for single in (True, False)
+                    for upper in ("ram", "scratch")
+                    for phase in ("before-staging", "after-staging", "after-rename")
+                    for target in (
+                        ("controller",) if single else ("controller", "worker")
+                    )
+                },
+            )
+            self.assertEqual(len(faults), 18)
+
     def test_direct_rollback_cleanup_refuses_remaining_aliases_or_successors(self):
         source = MagicMock()
         destination = MagicMock()
@@ -5934,6 +5996,89 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                     snapshot_chain_tests.require_direct_rollback_cleanup(
                         source, destination
                     )
+
+    def test_direct_scratch_cow_chain_compares_only_coexisting_artifacts(self):
+        for live_alias in (False, True):
+            with (
+                self.subTest(live_alias=live_alias),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                run = self.make_run(Path(temporary))
+                case = snapshot_chain_tests.ChainCase(
+                    "scratch", "instance-checkpoint", "direct-claimed"
+                )
+                directory = run.root / case.name
+                directory.mkdir()
+                artifacts = [
+                    snapshot_chain_tests.ChainArtifact(
+                        directory / label, f"{index + 1:032x}", index + 1, index + 1
+                    )
+                    for index, label in enumerate(("A", "B", "C"))
+                ]
+                facts = {
+                    label: {
+                        name: {"st_dev": 1, "st_ino": inode}
+                        for name, inode in zip(
+                            ("manifest.bin", "state.bin", "memory.bin", "scratch.img"),
+                            inodes,
+                            strict=True,
+                        )
+                    }
+                    for label, inodes in zip(
+                        ("A", "B", "C"),
+                        (
+                            (10, 11, 12, 99),
+                            (20, 21, 12 if live_alias else 22, 99),
+                            (30, 31, 11, 99),
+                        ),
+                        strict=True,
+                    )
+                }
+                retired: list[str] = []
+
+                def inventory(
+                    path: Path,
+                    _case: snapshot_chain_tests.ChainCase,
+                    current: dict[str, dict[str, dict[str, int]]] = facts,
+                ) -> dict[str, dict[str, int]]:
+                    return current[path.name]
+
+                def retire(
+                    source: snapshot_chain_tests.ChainArtifact,
+                    names: list[str] = retired,
+                ) -> None:
+                    names.append(source.path.name)
+
+                with (
+                    patch.object(
+                        run, "cold_capture", return_value=(artifacts[0], {}, None)
+                    ),
+                    patch.object(run, "successor", side_effect=artifacts[1:]),
+                    patch.object(run, "capture_successor", return_value={}),
+                    patch.object(run, "claim_retry", return_value={}),
+                    patch.object(run, "scratch_contents", return_value={}),
+                    patch.object(run, "refusal"),
+                    patch.object(run, "restore_sample", return_value={}),
+                    patch.object(run, "publication_failure", return_value={}),
+                    patch.object(run, "save"),
+                    patch.object(
+                        snapshot_chain_tests,
+                        "artifact_facts",
+                        side_effect=inventory,
+                    ),
+                    patch.object(
+                        snapshot_chain_tests,
+                        "retire_spent_instance",
+                        side_effect=retire,
+                    ),
+                ):
+                    if live_alias:
+                        with self.assertRaisesRegex(RuntimeError, "share an inode"):
+                            run.instances(case)
+                        self.assertEqual(retired, [])
+                    else:
+                        run.instances(case)
+                        self.assertEqual(retired, ["A", "B"])
 
     def test_direct_capture_requires_flush_link_and_no_export_family_on_every_hop(self):
         cold = [
