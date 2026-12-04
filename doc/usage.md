@@ -625,8 +625,10 @@ nothing, and fails on a directory where the release has a file rather than
 delete what the directory holds. It leaves the checkout's `nvx` alone, which
 Cargo builds; see [nvx](#nvx). It warns when the release declares other
 OpenVMM contracts than the `nvx` that installs it speaks, such as another
-microVM ABI, time ABI, restore packet, or control contract, as a fallback
-release may, and names each field of its manifest that differs.
+microVM ABI, boot contract, time ABI, restore packet, or control contract, as a
+fallback release may, and names each field of its manifest that differs. A
+release from before its manifest declared the boot contract is reported as
+`boot_contract_version: expected N, found none`.
 
 `run`, `sandbox run`, and `sandbox start` install the release of the checkout
 themselves, before they launch, when an artifact that they run is missing from

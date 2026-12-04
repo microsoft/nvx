@@ -195,6 +195,7 @@ def write_release_fixture(
         "distribution": {"name": "nvx", "version": "0.1.0"},
         "openvmm": {
             "microvm_abi_version": OpenVMMBuildConstants.MICROVM_ABI_VERSION,
+            "boot_contract_version": OpenVMMBuildConstants.BOOT_CONTRACT_VERSION,
             "time_abi_version": 1,
             "restore_packet_version": 1,
             "control_session_protocol_version": 1,

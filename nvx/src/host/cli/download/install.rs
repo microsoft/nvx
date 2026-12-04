@@ -29,7 +29,8 @@ use serde_json::Value;
 use super::is_absent;
 use crate::ErrorCode;
 use crate::host::artifacts::compatibility::{
-    CONTROL_CONTRACT_REVISION, CONTROL_SESSION_PROTOCOL_VERSION, RESTORE_PACKET_VERSION,
+    BOOT_CONTRACT_VERSION, CONTROL_CONTRACT_REVISION, CONTROL_SESSION_PROTOCOL_VERSION,
+    RESTORE_PACKET_VERSION,
 };
 use crate::host::artifacts::{
     ArtifactDir, CHECKSUMS_NAME, Guest, INITRAMFS_PROVENANCE_NAME, KERNEL_NAME,
@@ -169,9 +170,9 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    /// Returns whether the package's manifest declares the microVM ABI, time ABI, restore packet,
-    /// control session, and control contract that this `nvx` drives its bundled guests
-    /// through.
+    /// Returns whether the package's manifest declares the microVM ABI, boot contract, time ABI,
+    /// restore packet, control session, and control contract that this `nvx` drives its bundled
+    /// guests through.
     pub(super) fn compatible(&self) -> bool {
         self.mismatches.is_empty()
     }
@@ -185,14 +186,15 @@ impl Plan {
 
 /// Returns how the `openvmm` section of a package's `SOURCE-MANIFEST.json` departs from the
 /// versions that this `nvx` drives its bundled guests through: the microVM ABI and time ABI
-/// that its snapshot decoder reads, and the restore packet, control session, and control contract
-/// of [its compatibility](crate::host::artifacts::compatibility). It returns one
+/// that its snapshot decoder reads, and the boot contract, restore packet, control session, and
+/// control contract of [its compatibility](crate::host::artifacts::compatibility). It returns one
 /// `NAME: expected VALUE, found VALUE` entry, in JSON, for each field that the section declares
 /// otherwise or not at all, so that a warning can name every mismatch.
 fn manifest_mismatches(manifest: &Value) -> Vec<String> {
     let section = manifest.get("openvmm");
     [
         ("microvm_abi_version", Value::from(MICROVM_ABI_VERSION)),
+        ("boot_contract_version", BOOT_CONTRACT_VERSION.into()),
         ("time_abi_version", TIME_ABI_VERSION.into()),
         ("restore_packet_version", RESTORE_PACKET_VERSION.into()),
         (
