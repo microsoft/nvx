@@ -52,7 +52,8 @@ adf166954
   -> PR13 fixup [422] -> PR01 fixup [423] -> PR25 fixup [424]
   -> 916843541 (mapped tip)
   -> PR21 fixup [425]
-  -> 64d6d9c81 (NVX pin)
+  -> packed virtqueue completion notification [426]
+  -> 82db10a24 (NVX pin)
 ```
 
 For upstream review, PR01-PR03, PR05, PR06, PR14, PR32, and PR33 can be rebased independently onto
@@ -86,8 +87,9 @@ position 096.
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past the mapped tip, position 424, without merges, by 1 commit:
-position 425, which fixes PR21's position 096. A later pin's commits go in the table below,
+The NVX pin extends the chain past the mapped tip, position 424, without merges, by 2 commits:
+position 425 fixes PR21's position 096, and position 426 backports microsoft/openvmm#4267.
+A later pin's commits go in the table below,
 unassigned to PRs unless they fix a commit that a PR maps, and this paragraph counts them. Positions
 127-424 were here until the v9.1 mapping assigned them to PRs: the [exact
 mapping](prs/README.md#exact-commit-to-pr-mapping) gives each of them the earlier positions that
@@ -97,8 +99,14 @@ what each needs.
 | Position | Commit | Topic |
 | ---: | --- | --- |
 | 425 | `64d6d9c81` | net_backend_resources: admit unicast ARP neighbor probes (microsoft/openvmm#5391); fold into 096 |
+| 426 | `82db10a24` | virtio: notify when a packed completion passes the armed position (microsoft/openvmm#5403) |
 
 Position 425 corrects the ARP request check that PR21's position 096 introduced. PR21's positions
 163, 169, and 192 also changed `egress.rs`. The regression uses position 163's port-rule fixture;
 when folding the fix into 096, use an endpoint policy there and keep the port-rule case with 163.
 Position 425 conflicts in `egress.rs` on upstream main at `66aa5ddd7` and cannot go upstream alone.
+
+Position 426 fixes upstream's packed queue, not a change introduced by the microVM chain. No earlier
+chain commit touches `queue/packed.rs`; positions 037, 063, 177, 212, 213, 233, and 307 touch the
+same `virtio` test file but not this notification check. The patch applies cleanly to upstream main
+at `14276bd15` and has the same stable patch ID as microsoft/openvmm#4267 at `c8b2d5aeb`.

@@ -30,12 +30,13 @@ say when it changes.
   the v9.1 mapping assigned positions 127-424, which followed the earlier mapped tip,
   `283627522f67dc6c09493f8a313827aac23d43ae`, position 126, to PRs; see [How positions 127-424 were
   assigned](prs/README.md#how-positions-127-424-were-assigned).
-- NVX's pinned OpenVMM revision: `64d6d9c813389c874a50ca5029e6b74bc30c95bf`, position 425, the head
-  of `feature/microvm/dev`, which microsoft/openvmm#5391 fast-forwarded from `916843541`, the head
-  of `feature/microvm/release/v9.1`. Positions 001-406 rebase the v9.0 line through its last NVX
+- NVX's pinned OpenVMM revision: `82db10a24f3fc0cec0e4a1cefb6d76e03ae2270d`, position 426.
+  microsoft/openvmm#5403 proposes it on `64d6d9c81`, the head of `feature/microvm/dev`, which
+  microsoft/openvmm#5391 fast-forwarded from `916843541`, the head of `feature/microvm/release/v9.1`.
+  Positions 001-406 rebase the v9.0 line through its last NVX
   pin, `7ce90ae350c1b0a60e5e941d73e48f170a5821ee`, without the three commits that upstream landed,
-  and positions 407-424 are the rebase's fixups. The pin is 1 commit past the mapped tip: position
-  425, a PR21 fixup that folds into position 096, so no position is unassigned; see [Commits after
+  and positions 407-424 are the rebase's fixups. The pin is 2 commits past the mapped tip: position
+  425 folds into PR21's position 096, and position 426 is unassigned; see [Commits after
   the mapped tip](chain.md#commits-after-the-mapped-tip).
 - Upstream main: `66aa5ddd7b3ebf61ec546e46155b505441c0c3ef` (2026-12-03), one commit past the fork
   base; see [Upstream main past the fork base](upstream.md#upstream-main-past-the-fork-base).
