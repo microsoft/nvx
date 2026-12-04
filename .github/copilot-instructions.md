@@ -11,11 +11,12 @@
   an NVX pin promotion, use the `nvx-promote-openvmm-pin` skill: keep the gitlink
   commit gitlink-only unless the task explicitly requires coordinated NVX
   changes, and map the pinned commits in
-  [the OpenVMM upstream roadmap](../doc/openvmm-upstream-roadmap.md) in a
-  separate commit. To rebase or reorganize the microVM chain onto a newer
-  upstream `main` as a new `feature/microvm/release/vX.Y` branch, use the
-  `nvx-rebase-openvmm-chain` skill, which fast-forwards the previous release
-  branch to `feature/microvm/dev` before it moves that branch to the new release.
+  [the OpenVMM upstream roadmap](../doc/openvmm-upstream-roadmap/README.md) in a
+  separate commit that changes only its pages. To rebase or reorganize the
+  microVM chain onto a newer upstream `main` as a new
+  `feature/microvm/release/vX.Y` branch, use the `nvx-rebase-openvmm-chain`
+  skill, which fast-forwards the previous release branch to
+  `feature/microvm/dev` before it moves that branch to the new release.
 - Preserve dirty state in both repositories. Do not reset, clean, switch, update,
   or synchronize the submodule over uncommitted work. Stage files by name, never
   with `git add -A`, which also stages `openvmm/` and unrelated work.

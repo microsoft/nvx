@@ -8,11 +8,12 @@ argument-hint: "<OpenVMM PR URL or revision> [target=origin/dev] [Draft|Ready]"
 
 A promotion is two signed NVX commits directly on the target: one that moves
 the `openvmm` gitlink, with only the coordinated changes that the revision
-needs, then one that maps the pinned commits in the
-[OpenVMM upstream roadmap](../../../doc/openvmm-upstream-roadmap.md). Never
-merge or copy OpenVMM history into NVX. Moving the whole chain onto a newer
-upstream `main` is [nvx-rebase-openvmm-chain](../nvx-rebase-openvmm-chain/SKILL.md)
-instead. Commands use `python3`; use `python` on Windows.
+needs, then one that maps the pinned commits in the pages of the
+[OpenVMM upstream roadmap](../../../doc/openvmm-upstream-roadmap/README.md).
+Never merge or copy OpenVMM history into NVX. Moving the whole chain onto a
+newer upstream `main` is
+[nvx-rebase-openvmm-chain](../nvx-rebase-openvmm-chain/SKILL.md) instead.
+Commands use `python3`; use `python` on Windows.
 
 ## 1. State And Inputs
 
@@ -86,8 +87,8 @@ lists.
    `main`. When the previous pin is not an ancestor, it says whether the pull
    request needs a rebase onto the pin and new OpenVMM CI, or whether the
    chain itself was rebased, which nvx-rebase-openvmm-chain handles.
-2. Edit the roadmap as [references/roadmap.md](references/roadmap.md)
-   describes, then check it, and the links, before committing:
+2. Edit the roadmap's pages as [references/roadmap.md](references/roadmap.md)
+   describes, then check them, and the links, before committing:
 
    ```console
    python3 scripts/openvmm_pin.py check-roadmap --worktree
@@ -101,8 +102,8 @@ lists.
    pin's distance from the mapped tip.
 4. `python3 scripts/openvmm_pin.py check-branch --target TARGET` requires
    exactly these two signed commits on the target, the first changing the
-   gitlink and the coordinated paths that it lists, and the second only the
-   roadmap, which names the gitlink as its pin.
+   gitlink and the coordinated paths that it lists, and the second only pages
+   of the roadmap, whose Scope names the gitlink as its pin.
 
 ## 5. Validate The Exact Pin
 
