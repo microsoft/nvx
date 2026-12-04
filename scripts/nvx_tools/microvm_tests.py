@@ -114,6 +114,7 @@ from .sandbox_ram_upper_tests import (
     run_sandbox_ram_upper,
 )
 from .shard_plans import parse_shard
+from .snapshot_chain_tests import InstanceCheckpointChainRun
 from .snapshot_chain_tests import run_snapshot_chain as _run_snapshot_chain
 from .snapshot_chain_tests import support_error as snapshot_chain_support_error
 from .snapshot_chain_tests import (
@@ -195,6 +196,7 @@ MICROVM_TEST_SCENARIOS = (
     "smp",
     "smp-snapshot",
     "snapshot-chain",
+    "instance-checkpoint-chain",
     "snapshot-core",
     "snapshot-rollback",
     "snapshot-tiers",
@@ -230,6 +232,7 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "scratch-snapshot",
         "scratch-upper-snapshot",
         "snapshot-chain",
+        "instance-checkpoint-chain",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -255,6 +258,7 @@ PUBLIC_SANDBOX_SCENARIOS = frozenset(
         "sandbox-ram-upper",
         "scratch-upper-snapshot",
         "snapshot-chain",
+        "instance-checkpoint-chain",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -13154,6 +13158,30 @@ def run_snapshot_chain(
     )
 
 
+def run_instance_checkpoint_chain(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
+) -> None:
+    InstanceCheckpointChainRun(
+        executable,
+        kernel,
+        initrd,
+        backend,
+        memory_mib=memory_mib,
+        timeout=timeout,
+        output_dir=output_dir.resolve(),
+        cpu_profile=cpu_profile,
+        script_factory=_snapshot_chain_script,
+    ).run()
+
+
 def _workload_upper_identity(output: bytes, clone: str) -> str:
     prefix = b"NVX-UPPER-STATE "
     states = [
@@ -13473,6 +13501,7 @@ def run(args: argparse.Namespace) -> int:
     chain_support_error = snapshot_chain_support_error(args.backend)
     if chain_support_error is not None:
         unsupported_scenarios.add("snapshot-chain")
+        unsupported_scenarios.add("instance-checkpoint-chain")
     managed_chain_error = workload_chain_support_error(args.backend)
     if managed_chain_error is not None:
         unsupported_scenarios.add("workload-snapshot-chain")
@@ -13498,6 +13527,15 @@ def run(args: argparse.Namespace) -> int:
             if "snapshot-chain" in unsupported and chain_support_error is not None:
                 raise ScriptError(chain_support_error)
             if (
+                "instance-checkpoint-chain" in unsupported
+                and chain_support_error is not None
+            ):
+                raise ScriptError(
+                    chain_support_error.replace(
+                        "snapshot-chain", "instance-checkpoint-chain"
+                    )
+                )
+            if (
                 "workload-snapshot-chain" in unsupported
                 and managed_chain_error is not None
             ):
@@ -13509,7 +13547,7 @@ def run(args: argparse.Namespace) -> int:
                 f"{guest_label} guest does not support correctness scenario(s): "
                 + ", ".join(sorted(unsupported))
             )
-    if "snapshot-chain" in scenarios:
+    if {"snapshot-chain", "instance-checkpoint-chain"} & set(scenarios):
         validate_snapshot_chain_requirements(
             args.backend, memory_mib=args.memory_mib, timeout=args.timeout
         )
@@ -14097,6 +14135,21 @@ def _run_scenarios(
             f"Running raw self-contained snapshot chains on OpenVMM/{args.backend}",
         )
         run_snapshot_chain(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+            **launch_options,
+        )
+    if "instance-checkpoint-chain" in scenarios:
+        report.start(
+            "instance-checkpoint-chain",
+            f"Running raw in-place instance RAM chains on OpenVMM/{args.backend}",
+        )
+        run_instance_checkpoint_chain(
             executable,
             kernel,
             initrd,

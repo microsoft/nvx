@@ -1321,6 +1321,34 @@ Their capture, restore and private-copy timings therefore depend on the
 filesystem behind `TMPDIR` (or the system default, often `/tmp`); tmpfs and
 an on-disk filesystem are not interchangeable performance measurements.
 
+### In-place instance RAM chains
+
+`instance-checkpoint-chain` is a Linux/KVM-only raw RAM-upper smoke scenario.
+It shares `snapshot-chain`'s Alpine/Ubuntu fixture, prerequisites and temporary
+directory ownership, and stays outside the default raw shards. Run at one vCPU
+and 128 MiB:
+
+```bash
+python3 scripts/nvx.py test-microvm --backend kvm --cpu-profile host \
+  --scenario instance-checkpoint-chain --processors 1 --memory-mib 128 \
+  --timeout 60 --output-dir build/test-results/instance-chain-r1
+```
+
+Both single-process and real-worker A → B → C chains explicitly restore with
+`--snapshot-memory-restore-mode direct-claimed`. They verify resumed state and
+upper bytes, unchanged RAM inode/length, shared flush/link profiles, and no
+`memory_export`-family span, including the cold capture. Each spent input
+refuses a second restore. An unclaimed successor refuses while its spent
+predecessor still links RAM; the scenario retires and syncs that predecessor
+before the next restore. A separate exact-controller kill after durable claim
+but before mapping leaves A spent and B absent. No claim is removed for retry.
+Scratch and the complete publication/worker-loss matrix are not covered here.
+
+`instance-checkpoint-chain-summary.json`, command/log/resource receipts and
+bounded copied-out fixture diagnostics remain in the output directory.
+Successful runs remove the owned `nvx-chain-*` temporary root; failures retain
+it for diagnosis. Use a fresh output suffix for each attempt.
+
 ### Raw snapshot chains
 
 `snapshot-chain` is currently Linux/KVM-only. It exercises raw OpenVMM

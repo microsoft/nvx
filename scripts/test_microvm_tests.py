@@ -5824,7 +5824,13 @@ def _lifecycle_run(
 
 
 class SnapshotChainScenarioTests(unittest.TestCase):
-    def make_run(self, root: Path) -> snapshot_chain_tests.SnapshotChainRun:
+    def make_run(
+        self,
+        root: Path,
+        run_type: type[
+            snapshot_chain_tests.SnapshotChainRun
+        ] = snapshot_chain_tests.SnapshotChainRun,
+    ) -> snapshot_chain_tests.SnapshotChainRun:
         distro = root / "distro.erofs"
         distro.write_bytes(b"read-only layer")
         artifacts = managed_exec_tests.WorkloadArtifacts(
@@ -5845,7 +5851,7 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                 snapshot_chain_tests, "load_workload_artifacts", return_value=artifacts
             ),
         ):
-            run = snapshot_chain_tests.SnapshotChainRun(
+            run = run_type(
                 Path("openvmm"),
                 Path("kernel"),
                 Path("initrd"),
@@ -5877,6 +5883,226 @@ class SnapshotChainScenarioTests(unittest.TestCase):
             + snapshot_chain_tests.EVIDENCE_END
             + b"\n"
         )
+
+    def test_in_place_memory_refuses_an_exported_or_resized_successor(self):
+        source = {"memory.bin": {"st_dev": 1, "st_ino": 10, "logical_bytes": 128 << 20}}
+        snapshot_chain_tests.require_in_place_memory(source, source)
+        for field in ("st_dev", "st_ino", "logical_bytes"):
+            successor = {"memory.bin": {**source["memory.bin"]}}
+            successor["memory.bin"][field] += 1
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(RuntimeError, "RAM inode or length"),
+            ):
+                snapshot_chain_tests.require_in_place_memory(source, successor)
+
+    def test_direct_capture_requires_flush_link_and_no_export_family_on_every_hop(self):
+        cold = [
+            {"phase": phase}
+            for phase in (
+                "mapped_memory_flush",
+                "memory_handle_flush",
+                "publication_memory",
+            )
+        ]
+        restored = [*cold, {"phase": "direct_claimed_section_create"}]
+        snapshot_chain_tests.require_direct_capture_profiles(cold, restored=False)
+        snapshot_chain_tests.require_direct_capture_profiles(restored, restored=True)
+        for records, restoring in ((cold, False), (restored, True)):
+            for phase in (
+                "memory_export",
+                "memory_export_m2",
+                "memory_export_m2_failed",
+                "memory_export_m1",
+            ):
+                with (
+                    self.subTest(phase=phase, restoring=restoring),
+                    self.assertRaisesRegex(RuntimeError, "exporter"),
+                ):
+                    snapshot_chain_tests.require_direct_capture_profiles(
+                        [*records, {"phase": phase}], restored=restoring
+                    )
+            for missing in range(len(records)):
+                with (
+                    self.subTest(missing=missing, restoring=restoring),
+                    self.assertRaisesRegex(RuntimeError, "flush/link"),
+                ):
+                    snapshot_chain_tests.require_direct_capture_profiles(
+                        records[:missing] + records[missing + 1 :], restored=restoring
+                    )
+
+    def test_direct_instance_commands_and_single_worker_modes_are_explicit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run = cast(
+                snapshot_chain_tests.InstanceCheckpointChainRun,
+                self.make_run(
+                    Path(temporary), snapshot_chain_tests.InstanceCheckpointChainRun
+                ),
+            )
+            case = snapshot_chain_tests.ChainCase("ram", "instance-checkpoint")
+            source = snapshot_chain_tests.ChainArtifact(run.root / "A", "11" * 16, 0, 1)
+            successor = run.successor(source, run.root / "B", case)
+            for destination in (None, successor):
+                command = run.restore_command(source, case, destination)
+                self.assertEqual(
+                    command[command.index("--snapshot-memory-restore-mode") + 1],
+                    "direct-claimed",
+                )
+                self.assertNotIn("--snapshot-tier", command)
+            for single in (True, False):
+                run.single_process = single
+                with patch.object(
+                    snapshot_chain_tests.SnapshotChainRun, "launch"
+                ) as launch:
+                    process = run.launch(["openvmm"], "mode")
+                self.assertEqual("--single-process" in launch.call_args.args[0], single)
+                self.assertEqual(process.worker_process_required, not single)
+
+    def test_direct_chain_retires_spent_sources_before_the_next_restore(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run = cast(
+                snapshot_chain_tests.InstanceCheckpointChainRun,
+                self.make_run(
+                    Path(temporary), snapshot_chain_tests.InstanceCheckpointChainRun
+                ),
+            )
+            run.summary["chains"] = []
+            directory = run.root / "single"
+            directory.mkdir()
+            source = snapshot_chain_tests.ChainArtifact(
+                directory / "A", "11" * 16, 0, 1
+            )
+            self.write_artifact(source.path)
+            profiles = [
+                {"phase": phase}
+                for phase in (
+                    "mapped_memory_flush",
+                    "memory_handle_flush",
+                    "publication_memory",
+                )
+            ]
+            events: list[str] = []
+
+            def capture(
+                a: snapshot_chain_tests.ChainArtifact,
+                b: snapshot_chain_tests.ChainArtifact,
+                _case: snapshot_chain_tests.ChainCase,
+                _label: str,
+            ) -> dict[str, Any]:
+                if a.path.name == "B":
+                    self.assertFalse(source.path.exists())
+                events.append(f"capture-{a.path.name}")
+                (a.path / "resume.claim").write_bytes(b"claimed")
+                self.write_artifact(b.path)
+                return {"artifact": b.path.name}
+
+            def refusal(
+                artifact: snapshot_chain_tests.ChainArtifact,
+                _case: snapshot_chain_tests.ChainCase,
+                _label: str,
+                expected: bytes | None = None,
+            ) -> None:
+                self.assertEqual(expected, b"nlink == 1")
+                self.assertTrue(
+                    (directory / ("A" if artifact.path.name == "B" else "B")).exists()
+                )
+                self.assertFalse((artifact.path / "resume.claim").exists())
+                events.append(f"refuse-{artifact.path.name}")
+
+            def retire(artifact: snapshot_chain_tests.ChainArtifact) -> None:
+                events.append(f"retire-{artifact.path.name}")
+                shutil.rmtree(artifact.path)
+
+            process = MagicMock()
+            process.__enter__.return_value = process
+            process.vm.wait.return_value = openvmm_process.OpenvmmProcessResult(0, b"")
+            with (
+                patch.object(
+                    run,
+                    "cold_capture",
+                    return_value=(source, {"profiles": profiles}, b""),
+                ),
+                patch.object(run, "capture_direct_successor", side_effect=capture),
+                patch.object(run, "claim_retry", return_value={"refused": True}),
+                patch.object(run, "refusal", side_effect=refusal),
+                patch.object(
+                    snapshot_chain_tests, "retire_spent_instance", side_effect=retire
+                ),
+                patch.object(run, "ready"),
+                patch.object(run, "check", return_value={"hop": "3"}),
+                patch.object(run, "launch", return_value=process),
+            ):
+                row = run.direct_chain("single")
+            self.assertEqual(
+                events,
+                [
+                    "capture-A",
+                    "refuse-B",
+                    "retire-A",
+                    "capture-B",
+                    "refuse-C",
+                    "retire-B",
+                ],
+            )
+            self.assertEqual(row["retirements"], ["A", "B"])
+            self.assertEqual(len(row["spent_refusals"]), 3)
+
+    def test_instance_scenario_registers_dispatches_and_rejects_non_kvm_hosts(self):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        name = "instance-checkpoint-chain"
+        self.assertIn(name, microvm_tests.MICROVM_TEST_SCENARIOS)
+        self.assertIn(name, microvm_tests.PUBLIC_SANDBOX_SCENARIOS)
+        self.assertIn(name, microvm_tests.SANDBOX_CONTROL_SCENARIOS)
+        self.assertNotIn(name, microvm_tests.default_suite())
+        args = nvx.parse_args(
+            [
+                "test-microvm",
+                "--backend",
+                "kvm",
+                "--scenario",
+                name,
+                "--cpu-profile",
+                "host",
+            ]
+        )
+        with patch.object(microvm_tests, "run_instance_checkpoint_chain") as dispatched:
+            microvm_tests._run_scenarios(
+                MagicMock(),
+                args,
+                (name,),
+                descriptor=microvm_tests.guest_descriptor("alpine"),
+                executable=Path("openvmm"),
+                kernel=Path("kernel"),
+                initrd=Path("initrd"),
+                output_dir=Path("results"),
+            )
+        self.assertEqual(dispatched.call_args.kwargs["cpu_profile"], "host")
+        for platform, backend in (("win32", "kvm"), ("linux", "whp")):
+            with (
+                self.subTest(platform=platform, backend=backend),
+                tempfile.TemporaryDirectory() as temporary,
+                patch.object(microvm_tests.sys, "platform", platform),
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "_run_scenarios") as run_scenarios,
+                self.assertRaisesRegex(common.ScriptError, name),
+            ):
+                microvm_tests.run(
+                    nvx.parse_args(
+                        [
+                            "test-microvm",
+                            "--backend",
+                            backend,
+                            "--scenario",
+                            name,
+                            "--output-dir",
+                            temporary,
+                        ]
+                    )
+                )
+            run_scenarios.assert_not_called()
 
     def test_generation_tier_and_destination_rendering(self):
         with tempfile.TemporaryDirectory() as temporary:

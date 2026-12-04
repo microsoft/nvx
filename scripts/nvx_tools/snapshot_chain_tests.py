@@ -472,11 +472,12 @@ class ChainVm:
         self.children: list[OwnedPid] = []
         self.launcher_identity: OwnedPid | None = None
         self.timing: dict[str, Any] = {}
+        self.worker_process_required = True
 
     def observe_children(self) -> None:
         self.launcher_identity = pid_identity(self.vm.process.pid)
         self.children = owned_children(self.vm.process.pid)
-        if not self.children:
+        if self.worker_process_required and not self.children:
             raise RuntimeError(
                 "snapshot-chain requires a real out-of-process VM worker"
             )
@@ -1535,6 +1536,273 @@ class SnapshotChainRun:
                     self.ordering(case, point, rollback=True)
                 self.ordering(case, "release-lock-held", rollback=False)
             self.dense_ram()
+        except BaseException as error:
+            self.summary.update(
+                status="failed", error=f"{type(error).__name__}: {error}"
+            )
+            self.finish_fixture(error)
+            raise
+        self.summary["status"] = "passed"
+        self.finish_fixture()
+
+
+def require_in_place_memory(
+    source: Mapping[str, Mapping[str, int]],
+    successor: Mapping[str, Mapping[str, int]],
+) -> None:
+    keys = ("st_dev", "st_ino", "logical_bytes")
+    if tuple(source["memory.bin"][key] for key in keys) != tuple(
+        successor["memory.bin"][key] for key in keys
+    ):
+        raise RuntimeError("direct instance recapture changed the RAM inode or length")
+
+
+def require_direct_capture_profiles(
+    profiles: Sequence[Mapping[str, Any]], *, restored: bool
+) -> None:
+    phases = {str(record.get("phase")) for record in profiles}
+    if any(phase.startswith("memory_export") for phase in phases):
+        raise RuntimeError("direct instance capture used a memory exporter")
+    required = {"mapped_memory_flush", "memory_handle_flush", "publication_memory"}
+    if restored:
+        required.add("direct_claimed_section_create")
+    if not required <= phases:
+        raise RuntimeError(
+            "direct instance capture lacks shared flush/link profiles: "
+            + ", ".join(sorted(required - phases))
+        )
+
+
+def retire_spent_instance(source: ChainArtifact) -> None:
+    require_file(source.path / "resume.claim", "spent instance claim")
+    shutil.rmtree(source.path)
+    descriptor = os.open(
+        source.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    )
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+class InstanceCheckpointChainRun(SnapshotChainRun):
+    """RAM-only in-place continuation; scratch's link matrix is a later stage."""
+
+    single_process = False
+
+    def save(self) -> None:
+        (self.output / "instance-checkpoint-chain-summary.json").write_text(
+            json.dumps(self.summary, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def launch(
+        self, command: list[str], label: str, *, trace_copy: bool = False
+    ) -> ChainVm:
+        if self.single_process:
+            command = [*command, "--single-process"]
+        process = super().launch(command, label, trace_copy=trace_copy)
+        process.worker_process_required = not self.single_process
+        return process
+
+    def restore_command(
+        self,
+        source: ChainArtifact,
+        case: ChainCase,
+        destination: ChainArtifact | None = None,
+        *,
+        pause: Path | None = None,
+    ) -> list[str]:
+        return [
+            *super().restore_command(source, case, destination, pause=pause),
+            "--snapshot-memory-restore-mode",
+            "direct-claimed",
+        ]
+
+    def capture_direct_successor(
+        self,
+        source: ChainArtifact,
+        destination: ChainArtifact,
+        case: ChainCase,
+        label: str,
+    ) -> dict[str, Any]:
+        before = artifact_facts(source.path, case)
+        with self.launch(
+            self.restore_command(source, case, destination), label
+        ) as process:
+            vm = process.vm
+            self.ready(process, source, case)
+            resumed = ChainArtifact(
+                source.path, source.generation, source.hop + 1, source.payloads
+            )
+            state = self.check(vm, resumed, case)
+            vm.send_line("write")
+            vm.wait_for_line(
+                f"NVX-CHAIN-WRITTEN hop={resumed.hop} payloads={destination.payloads}".encode(),
+                self.timeout,
+            )
+            if destination.path.exists():
+                raise RuntimeError(
+                    "the acknowledgement published an instance successor"
+                )
+            started = time.perf_counter()
+            vm.send_line("capture")
+            result = vm.wait(self.timeout)
+            capture_ms = (time.perf_counter() - started) * 1000
+            require_success(result)
+        facts = artifact_facts(destination.path, case)
+        require_in_place_memory(before, facts)
+        links = (source.path / "memory.bin").stat().st_nlink
+        if links != 2 or (destination.path / "memory.bin").stat().st_nlink != 2:
+            raise RuntimeError(
+                "direct publication did not leave exactly A/B RAM aliases"
+            )
+        profiles = profile_records(result.output)
+        require_direct_capture_profiles(profiles, restored=True)
+        return {
+            "artifact": destination.path.name,
+            "generation": destination.generation,
+            "artifacts": facts,
+            "memory_links_before_retirement": links,
+            "state_before_capture": state,
+            "capture_ms": capture_ms,
+            "profiles": profiles,
+            "log": f"{label}.log",
+            **process.timing,
+        }
+
+    def direct_chain(self, label: str) -> dict[str, Any]:
+        case = ChainCase("ram", "instance-checkpoint")
+        directory = self.root / label
+        a, cold, _ = self.cold_capture(case, directory, f"{label}-A")
+        require_direct_capture_profiles(cold["profiles"], restored=False)
+        b = self.successor(a, directory / "B", case)
+        c = self.successor(b, directory / "C", case)
+        row: dict[str, Any] = {
+            "worker_mode": label,
+            "hops": [cold],
+            "spent_refusals": [],
+            "linked_successor_refusals": [],
+            "retirements": [],
+        }
+        self.summary["chains"].append(row)
+        for source, destination in ((a, b), (b, c)):
+            row["hops"].append(
+                self.capture_direct_successor(
+                    source, destination, case, f"{label}-{destination.path.name}"
+                )
+            )
+            row["spent_refusals"].append(
+                self.claim_retry(source, case, f"{label}-{source.path.name}-spent")
+            )
+            refusal = f"{label}-{destination.path.name}-still-linked"
+            self.refusal(destination, case, refusal, b"nlink == 1")
+            if (destination.path / "resume.claim").exists():
+                raise RuntimeError("a linked successor refusal claimed the successor")
+            row["linked_successor_refusals"].append({"log": f"{refusal}.log"})
+            retire_spent_instance(source)
+            if (destination.path / "memory.bin").stat().st_nlink != 1:
+                raise RuntimeError(
+                    "predecessor retirement did not release its RAM alias"
+                )
+            row["retirements"].append(source.path.name)
+            self.save()
+        unused = self.successor(c, directory / "unused-D", case, writes=0)
+        with self.launch(
+            self.restore_command(c, case, unused), f"{label}-C-restore"
+        ) as process:
+            self.ready(process, c, case)
+            state = self.check(
+                process.vm,
+                ChainArtifact(c.path, c.generation, c.hop + 1, c.payloads),
+                case,
+            )
+            process.vm.send_line("stop")
+            result = process.vm.wait(self.timeout)
+            require_success(result)
+        if unused.path.exists() or any(
+            str(profile.get("phase")).startswith("memory_export")
+            for profile in profile_records(result.output)
+        ):
+            raise RuntimeError(
+                "a direct restore without capture published or exported RAM"
+            )
+        row["C_restore"] = {"state": state, **process.timing}
+        row["spent_refusals"].append(self.claim_retry(c, case, f"{label}-C-spent"))
+        self.save()
+        shutil.rmtree(directory)
+        return row
+
+    def kill_after_claim(self, label: str) -> dict[str, Any]:
+        case = ChainCase("ram", "instance-checkpoint")
+        directory = self.root / f"{label}-claim-kill"
+        a, _, _ = self.cold_capture(case, directory, f"{label}-kill-cold")
+        b = self.successor(a, directory / "B", case)
+        marker = directory / "after-claim.pause"
+        command = [
+            *self.restore_command(a, case, b),
+            "--x-snapshot-restore-pause-after-claim",
+            str(marker),
+        ]
+        try:
+            with self.launch(command, f"{label}-kill-after-claim") as process:
+                vm = process.vm
+                deadline = time.monotonic() + self.timeout
+                while not marker.exists():
+                    if vm.process.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError(
+                            "direct restore did not reach its after-claim pause"
+                        )
+                    time.sleep(0.005)
+                require_file(a.path / "resume.claim", "durable claim before mapping")
+                if b.path.exists() or any(
+                    record.get("phase")
+                    in (
+                        "direct_claimed_section_create",
+                        "cow_section_create",
+                        "worker_launch",
+                    )
+                    for record in profile_records(vm.output)
+                ):
+                    raise RuntimeError(
+                        "RAM mapping or worker launch preceded the claim pause"
+                    )
+                process.observe_children()
+                killed = vm.process.pid
+                vm.process.kill()
+                result = vm.wait(self.timeout)
+                if result.returncode != -9:
+                    raise RuntimeError("the exact claimed controller was not killed")
+            if b.path.exists():
+                raise RuntimeError("kill after claim published B")
+            retry = self.claim_retry(a, case, f"{label}-kill-A-spent")
+            self.refusal(b, case, f"{label}-kill-B-absent")
+            row = {
+                "worker_mode": label,
+                "killed_controller_pid": killed,
+                "claim": retry,
+                "B_exists": False,
+                "log": f"{label}-kill-after-claim.log",
+            }
+        finally:
+            marker.unlink(missing_ok=True)
+        shutil.rmtree(directory)
+        return row
+
+    def run(self) -> None:
+        self.summary.update(
+            scenario="instance-checkpoint-chain",
+            memory_restore_mode="direct-claimed",
+            chains=[],
+            kill_after_claim=[],
+        )
+        try:
+            self.save()
+            for single in (True, False):
+                self.single_process = single
+                label = "single" if single else "worker"
+                self.direct_chain(label)
+                self.summary["kill_after_claim"].append(self.kill_after_claim(label))
+                self.save()
         except BaseException as error:
             self.summary.update(
                 status="failed", error=f"{type(error).__name__}: {error}"
