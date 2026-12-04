@@ -65,6 +65,63 @@ fn workload_snapshot_options_are_provision_only_and_require_an_explicit_hook() {
 }
 
 #[test]
+fn explicit_tier_requires_opt_in_provision_or_checkpoint_and_never_reaches_restore() {
+    use crate::host::snapshot::SnapshotTier;
+    for (name, tier) in [
+        ("workload-start", SnapshotTier::WorkloadStart),
+        ("instance-checkpoint", SnapshotTier::InstanceCheckpoint),
+    ] {
+        let flags = [
+            "provision",
+            "--workload-snapshots",
+            "--workload-snapshot-hook=",
+            "--tier",
+            name,
+        ]
+        .map(str::to_owned);
+        let options = parse(&flags).unwrap().0;
+        assert_eq!(options.tier, Some(tier));
+        check_workload_snapshot_options(&options).unwrap();
+        let options = parse(&["provision", "--tier", name].map(str::to_owned))
+            .unwrap()
+            .0;
+        assert!(
+            run(None, options)
+                .unwrap_err()
+                .message()
+                .unwrap()
+                .contains("--workload-snapshots")
+        );
+        let options = parse(
+            &[
+                "checkpoint",
+                "--state-dir=s",
+                "--store-dir=t",
+                "B",
+                "--tier",
+                name,
+            ]
+            .map(str::to_owned),
+        )
+        .unwrap()
+        .0;
+        check_workload_snapshot_options(&options).unwrap();
+        for operation in ["run", "start", "exec", "stop", "deprovision"] {
+            let options = parse(&[operation, "--tier", name].map(str::to_owned))
+                .unwrap()
+                .0;
+            assert!(check_workload_snapshot_options(&options).is_err());
+        }
+    }
+    assert!(parse(&["provision", "--tier", "platform"].map(str::to_owned)).is_err());
+    assert!(
+        !super::super::snapshots::restore_options()
+            .iter()
+            .any(|spec| spec.name == "--tier")
+    );
+}
+
+#[test]
 fn checkpoint_parses_its_name_and_store_without_inheriting_store_into_restore() {
     let (options, unknown) = parse(
         &[

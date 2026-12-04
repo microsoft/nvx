@@ -27,6 +27,7 @@ use crate::net::Ipv4Cidr;
 use crate::protocol::root::{Journal, OverlayMode, RootImage};
 use crate::protocol::view::{MachineIdMode, View};
 
+mod instance;
 mod workload;
 
 /// Bytes in a MiB.
@@ -1124,6 +1125,7 @@ pub(in crate::host) fn workload_context(ram: bool) -> (CaptureContext, ManifestS
     let mut context = context();
     context.capture.memory.capacity = 512;
     context.capture.disks = DiskCapture::Live {
+        tier: super::SnapshotTier::WorkloadStart,
         image: manifest.disks().distro(),
         scratch: manifest.disks().scratch(),
         generation_id: StorageGenerationId::from_bytes([3; 16]).unwrap(),
@@ -1961,6 +1963,7 @@ impl RestoreFixture {
                 capacity: manifest.machine.memory.capacity / MIB,
             };
             DiskCapture::Live {
+                tier: workload.tier,
                 image: manifest.machine.distro,
                 scratch: manifest.machine.scratch,
                 generation_id: workload.generation_id,

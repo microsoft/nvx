@@ -387,6 +387,7 @@ enum nvx::guest::snapshot::RestoreMode
 variant nvx::guest::snapshot::RestoreMode::ActivatePlatform
 variant nvx::guest::snapshot::RestoreMode::RestoreMachine
 field nvx::guest::snapshot::RestoreMode::RestoreMachine::0
+variant nvx::guest::snapshot::RestoreMode::ResumeMachine
 enum nvx::guest::snapshot::WorkloadUpper
 variant nvx::guest::snapshot::WorkloadUpper::Ram
 variant nvx::guest::snapshot::WorkloadUpper::Scratch
@@ -588,6 +589,7 @@ field nvx::host::config::DiskCapture::Live::artifact_id
 field nvx::host::config::DiskCapture::Live::generation_id
 field nvx::host::config::DiskCapture::Live::image
 field nvx::host::config::DiskCapture::Live::scratch
+field nvx::host::config::DiskCapture::Live::tier
 field nvx::host::config::DiskCapture::Live::workload
 struct nvx::host::config::Invariants
 const nvx::host::config::Invariants::MAX_NAME_LEN
@@ -1028,6 +1030,7 @@ variant nvx::host::snapshot::RestorePolicy::Resume
 method nvx::host::snapshot::RestorePolicy::as_str
 enum nvx::host::snapshot::ScratchRestoreMode
 variant nvx::host::snapshot::ScratchRestoreMode::CopyOnWrite
+variant nvx::host::snapshot::ScratchRestoreMode::DirectClaimed
 variant nvx::host::snapshot::ScratchRestoreMode::PrivateCopy
 method nvx::host::snapshot::ScratchRestoreMode::as_str
 struct nvx::host::snapshot::Snapshot
@@ -1101,6 +1104,10 @@ struct nvx::host::snapshot::StorageGenerationId
 method nvx::host::snapshot::StorageGenerationId::as_bytes
 method nvx::host::snapshot::StorageGenerationId::from_bytes
 method nvx::host::snapshot::StorageGenerationId::random
+struct nvx::host::snapshot::StoredSnapshot
+method nvx::host::snapshot::StoredSnapshot::key
+method nvx::host::snapshot::StoredSnapshot::manifest
+method nvx::host::snapshot::StoredSnapshot::open
 struct nvx::host::snapshot::TimeContract
 field nvx::host::snapshot::TimeContract::apic_frequency_hz
 field nvx::host::snapshot::TimeContract::boot_id
@@ -1155,6 +1162,7 @@ field nvx::host::vm::Attached::process
 struct nvx::host::vm::Capability
 method nvx::host::vm::Capability::as_bytes
 struct nvx::host::vm::CapturePlan
+method nvx::host::vm::CapturePlan::instance_successor
 method nvx::host::vm::CapturePlan::workload_restore
 struct nvx::host::vm::Connection
 method nvx::host::vm::Connection::receive

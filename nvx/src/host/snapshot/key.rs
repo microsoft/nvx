@@ -10,7 +10,7 @@ use super::manifest::{
     BlockGeometry, CpuProfile, FORMAT_VERSION, Machine, Nic, SnapshotManifest, TIME_ABI_VERSION,
     TimeContract, parse_profile_id,
 };
-use super::{RestorePolicy, SnapshotDisks, SnapshotTier, WorkloadSnapshot, WorkloadUpper};
+use super::{SnapshotDisks, SnapshotTier, WorkloadSnapshot, WorkloadUpper};
 use crate::error::{Error, Result};
 use crate::guest_restore;
 use crate::hex::{parse_hex, write_hex};
@@ -331,6 +331,7 @@ impl SnapshotKey {
         let (image, scratch, workload) = match &context.capture.disks {
             DiskCapture::Fresh { image, scratch } => (image, Some(scratch), None),
             DiskCapture::Live {
+                tier,
                 image,
                 scratch,
                 generation_id,
@@ -340,8 +341,10 @@ impl SnapshotKey {
                 image,
                 scratch.as_ref(),
                 Some(WorkloadSnapshot {
-                    tier: SnapshotTier::WorkloadStart,
-                    restore_policy: RestorePolicy::Clone,
+                    tier: *tier,
+                    restore_policy: tier.workload_policy().ok_or_else(|| {
+                        Error::unsupported("a live capture requires a workload family")
+                    })?,
                     generation_id: *generation_id,
                     artifact_id: *artifact_id,
                     projection: workload.as_ref().clone(),
@@ -444,7 +447,7 @@ impl SnapshotKey {
         }
         match (&class.workload, manifest.tier()) {
             (None, SnapshotTier::Platform) => {}
-            (Some(workload), SnapshotTier::WorkloadStart) => {
+            (Some(workload), SnapshotTier::WorkloadStart | SnapshotTier::InstanceCheckpoint) => {
                 workload.check_manifest(manifest)?;
                 let expected = match class.console {
                     ConsoleAttachment::Listener => "recreate-listener",
@@ -737,6 +740,7 @@ impl SnapshotKey {
 impl WorkloadSnapshot {
     /// Compares manifest-owned workload fields without scanning any artifact.
     pub(super) fn check_manifest(&self, manifest: &SnapshotManifest) -> Result<()> {
+        self.projection.check_tier(self.tier)?;
         let mode = match (self.projection.root.upper, manifest.disks()) {
             (WorkloadUpper::Ram { .. }, SnapshotDisks::RamUpper { .. }) => true,
             (

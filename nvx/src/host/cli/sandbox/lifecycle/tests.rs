@@ -147,6 +147,7 @@ fn provision_refuses_a_distro_layer_that_every_start_refuses() {
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
         workload_snapshot_hook: None,
+        workload_tier: crate::host::snapshot::SnapshotTier::WorkloadStart,
         export: None,
         network: None,
     };

@@ -27,6 +27,9 @@
 //! The caller then returns to its workload root, thaws scratch and cgroup, takes RESET and
 //! answers PING with [`GuestRestoreReady::Resumed`](crate::guest_restore::GuestRestoreReady::Resumed).
 //! It constructs no platform activation and must not apply or switch a new root.
+//! [`RestoreMode::ResumeMachine`] instead retains the same instance's entropy and identity:
+//! it validates the fixed-resource restore, drops the unused seed and finishes time repair,
+//! returning only the new VM generation ID. No identity callback or runtime hook runs.
 //!
 //! The [guest-agent guidelines] give the caller's obligations around this call: its
 //! workspaces, its silent transport, a failure's disposition, and the restore's order. They
@@ -149,6 +152,8 @@ pub enum RestoreMode<'a> {
     ActivatePlatform,
     /// Repair the already assembled workload before acknowledging or thawing it.
     RestoreMachine(&'a mut dyn MachineRepair),
+    /// Resume the same instance, retaining its entropy, identity and runtime.
+    ResumeMachine,
 }
 
 /// How a capture ended in this guest.
@@ -264,7 +269,8 @@ impl std::error::Error for CaptureFailure {
 /// is terminal and never permits thaw or reopened admission.
 ///
 /// `Fresh` requires `ActivatePlatform` and refuses mounted captured devices and overlays.
-/// `Workload` requires `RestoreMachine`, admits the assembled distro and root overlay and only a
+/// `Workload` requires `RestoreMachine` or `ResumeMachine`, admits the assembled distro and root
+/// overlay and only a
 /// scratch upper's scratch mounts, and always requests the paired policy. The caller must run
 /// from the initramfs root so the time ABI reaches the daemon's private records and writable
 /// kernel interfaces. Its `MachineRepair` callback owns any bounded hook process and collector.

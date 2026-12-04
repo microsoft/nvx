@@ -125,6 +125,47 @@ fn publication_is_strict_whole_and_cannot_replace_or_move_a_published_snapshot()
 }
 
 #[test]
+fn instance_publication_inspects_both_sides_without_granting_a_clone_or_view_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::create(&root.path().join("store")).unwrap();
+    let held = store.lock(&name("instance"), Deadline::after(1.0)).unwrap();
+    let staged = held.stage().unwrap();
+    let (fixture, _) = SnapshotFixture::instance(false);
+    for entry in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
+        fs::rename(fixture.dir.join(entry), staged.dir().join(entry)).unwrap();
+    }
+    let stored = held
+        .publish_tracked(staged)
+        .map_err(|error| error.error)
+        .unwrap();
+    assert_eq!(
+        stored.key().tier(),
+        crate::host::snapshot::SnapshotTier::InstanceCheckpoint
+    );
+    let error = held.open().unwrap_err();
+    assert!(error.message().unwrap().contains("instance-checkpoint"));
+    let path = root.path().join("vm");
+    crate::host::vm::create_private_dir(&path).unwrap();
+    let vm = VmDir::open(&path).unwrap();
+    let view = path.join(OPENVMM_DIR);
+    crate::host::vm::create_private_dir(&view).unwrap();
+    for artifact in stored.manifest().artifacts() {
+        fs::hard_link(
+            held.dir.join(OPENVMM_DIR).join(artifact.name),
+            view.join(artifact.name),
+        )
+        .unwrap();
+    }
+    let error = held.remove_view(&vm).unwrap_err();
+    assert!(error.message().unwrap().contains("instance-checkpoint"));
+    assert_eq!(
+        fs::read_dir(view).unwrap().count(),
+        stored.manifest().artifacts().len()
+    );
+    assert!(!held.dir.join(OPENVMM_DIR).join("resume.claim").exists());
+}
+
+#[test]
 fn invalid_or_linked_directories_never_publish_or_open() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::create(&root.path().join("store")).unwrap();
@@ -532,7 +573,7 @@ fn paired_view_recovery_handles_partial_or_missing_manifests_without_arbitrary_n
         for entry in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
             fs::rename(fixture.dir.join(entry), staged.dir().join(entry)).unwrap();
         }
-        let source = held.publish(staged).unwrap();
+        let source = held.publish(staged).unwrap().into_clone().unwrap();
         let path = root.path().join("vm");
         crate::host::vm::create_private_dir(&path).unwrap();
         let vm = VmDir::open(&path).unwrap();

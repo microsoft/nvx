@@ -314,9 +314,11 @@ a missing hook is refused. Bare names, duplicate tokens, partial pairs,
 quoting, other flag values and noncanonical hex are refused.
 
 nvx-init checks these tokens and requires `nvx_machine_id=generated` before
-switching roots. The `workload-start` tier reaches rooted cold boot only
-with the opt-in and root tokens. A rootless platform capture refuses both
-tokens, and `instance-checkpoint` remains unsupported.
+switching roots. Both `workload-start` and `instance-checkpoint` reach rooted
+cold boot only with the opt-in and root tokens, and retain their fixed family.
+A rootless platform capture refuses both opt-in tokens. Instance resume
+validates time and the restore packet, retains machine-id, hostname and CRNG,
+skips the hook and returns resumed Ready after normal reset and thaw.
 
 ### `nvx::guest_restore`
 
@@ -667,9 +669,13 @@ artifacts and their RAM must stay private to their owner.
 `StorageGenerationId::random` and `WorkloadArtifactId::random` draw separate
 nonzero 16-byte values. A RAM-upper chain keeps its storage generation; each
 capture-capable scratch launch reserves a fresh generation.
-`instance-checkpoint` is refused at the library boundary: safe single-use
-restoration first needs store-level claim transfer, not independent linked
-views.
+`StoredSnapshot::open` inspects either family without clone or launch authority.
+`Snapshot::open`, VM creation and restore-view linking still refuse
+`instance-checkpoint`: safe managed consumption first needs store-level claim
+transfer, not independent linked views. Instance capture keys and successor
+plans require direct-claimed paired scratch; reusable clones retain private
+copy or copy-on-write scratch. Format versions remain key 1, configuration 10
+and capture plan 1, and platform key bytes are unchanged.
 `TimeContract::eligibility` decides whether a VM may restore a capture at a
 host's time, a `HostTime`, which `HostTime::now` samples as OpenVMM does: the
 downtime must not be negative, and the interval by which a restore advances
@@ -1842,15 +1848,18 @@ before them.
 
 `sandbox provision --workload-snapshots --workload-snapshot-hook=COMMAND`
 opts a cold start into workload capture; an explicit empty command is valid.
+Its default family is workload-start. `--tier instance-checkpoint` fixes the
+instance family at provision and is required again at checkpoint; a mismatch
+refuses before guest contact. Explicit provision `--tier` requires the opt-in.
 The first start checks the private cgroup v2 freezer. `sandbox checkpoint
 --state-dir STATE --store-dir STORE NAME` freezes detached workloads and a
-scratch upper, publishes an immutable workload-start artifact and ends the
+scratch upper, publishes the fixed family's artifact and ends the
 source. It refuses host-streaming executions, shares and inbound connectivity.
 The state and store staging must share a rename domain; after acknowledgement
 checkpoint waits for a guest report or exit rather than cancel a possible
 commit. Recovery cleans owned unpublished outputs, never rolls them forward.
 
-For these workload artifacts, `snapshot restore` takes settings only from the
+For reusable workload-start artifacts, `snapshot restore` takes settings only from the
 key, including identity, root shape, captured hostname and hook, and resolved
 egress policy. It imports the recorded lower binding with metadata-only
 checks and no verification fallback. Only the name, state, store, timeout,

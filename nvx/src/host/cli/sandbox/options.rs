@@ -24,7 +24,7 @@ use crate::host::sandbox::options::{PolicyPathOption, SandboxOperation};
 use crate::host::sandbox::{
     DEFAULT_ENTRYPOINT, DEFAULT_HOSTNAME, DEFAULT_WORKLOAD_IDENTITY, parse_workload_identity,
 };
-use crate::host::snapshot::MIB;
+use crate::host::snapshot::{MIB, SnapshotTier};
 use crate::net::Ipv4Cidr;
 use crate::protocol::root::RootUpper;
 
@@ -63,6 +63,10 @@ options:
                         fixed non-root workload identity (default:
                         65534:65534)
   --workload-snapshots   enable workload checkpoints (provision only)
+  --tier {workload-start,instance-checkpoint}
+                        fixed workload family at provision or checkpoint
+                        (default: workload-start); provision requires
+                        --workload-snapshots
   --workload-snapshot-hook COMMAND
                         required repair command for workload snapshots;
                         --workload-snapshot-hook= explicitly selects no hook;
@@ -189,7 +193,7 @@ pub(in crate::host::cli) fn mount_owner(value: &str) -> std::result::Result<Moun
 
 /// The options of `nvx sandbox`, which parse with the defaults of the former
 /// `nvx.py sandbox`.
-pub(in crate::host::cli) const OPTIONS: [Spec; 41] = [
+pub(in crate::host::cli) const OPTIONS: [Spec; 42] = [
     Spec::one("--layer"),
     Spec::one("--layer-format"),
     Spec::one("--scratch"),
@@ -201,6 +205,7 @@ pub(in crate::host::cli) const OPTIONS: [Spec; 41] = [
     Spec::one("--hostname"),
     Spec::one("--workload-user"),
     Spec::flag("--workload-snapshots"),
+    Spec::one("--tier"),
     Spec::one("--workload-snapshot-hook"),
     Spec::one("--memory-mib"),
     Spec::one("--processors"),
@@ -264,6 +269,8 @@ pub(crate) struct Options {
     pub(crate) workload_user: (u32, u32),
     /// The provision-only capture opt-in.
     pub(crate) workload_snapshots: bool,
+    /// The explicit fixed family; omission defaults to workload-start.
+    pub(crate) tier: Option<SnapshotTier>,
     /// The required repair command; an explicit empty command is distinct from omission.
     pub(crate) workload_snapshot_hook: Option<String>,
     /// `--memory-mib`, 256 by default.
@@ -324,6 +331,7 @@ impl Default for Options {
             hostname: DEFAULT_HOSTNAME.to_owned(),
             workload_user: DEFAULT_WORKLOAD_IDENTITY,
             workload_snapshots: false,
+            tier: None,
             workload_snapshot_hook: None,
             memory_mib: 256,
             processors: None,
@@ -397,6 +405,14 @@ impl Receiver for Options {
                     parse_workload_identity(&text()).map_err(|error| error.message().to_owned())?;
             }
             "--workload-snapshots" => self.workload_snapshots = true,
+            "--tier" => {
+                self.tier = Some(
+                    match choice(&text(), &["workload-start", "instance-checkpoint"])? {
+                        "instance-checkpoint" => SnapshotTier::InstanceCheckpoint,
+                        _ => SnapshotTier::WorkloadStart,
+                    },
+                );
+            }
             "--workload-snapshot-hook" => self.workload_snapshot_hook = Some(text()),
             "--memory-mib" => self.memory_mib = integer(&text(), 1..=MAX_MEMORY_MIB)?,
             "--processors" => self.processors = Some(processors(&text())?),

@@ -51,6 +51,16 @@ impl LifecycleLock {
                         state_dir: state_dir.to_path_buf(),
                         locked,
                     };
+                    if let Ok(config) = super::state::read_config(&state_dir.join(CONFIG_NAME))
+                        && config
+                            .get("source_mode")
+                            .and_then(|mode| mode.get("Instance"))
+                            .is_some()
+                    {
+                        crate::host::snapshot::SnapshotTier::InstanceCheckpoint
+                            .require_clone()
+                            .map_err(error_with_cause)?;
+                    }
                     if provision {
                         VmDir::open(state_dir).map_err(|error| {
                             error_with_cause(

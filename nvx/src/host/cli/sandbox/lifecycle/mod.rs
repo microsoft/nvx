@@ -90,6 +90,8 @@ pub(super) struct ProvisionConfig<'a> {
     pub(super) workload_identity: (u32, u32),
     /// The required hook of an opted-in workload boot, or `None` when disabled.
     pub(super) workload_snapshot_hook: Option<&'a str>,
+    /// The fixed workload family; ordinary boots ignore the default when no hook is present.
+    pub(super) workload_tier: crate::host::snapshot::SnapshotTier,
     /// The export plan of the shares, with its pins, if any.
     pub(super) export: Option<&'a PlannedExport>,
     /// The network options, or `None` without `--net`.

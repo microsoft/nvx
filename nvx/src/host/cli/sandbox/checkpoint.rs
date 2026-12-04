@@ -21,7 +21,8 @@ use crate::host::platform;
 use crate::host::process::{Exited, KILL_TIMEOUT, Process};
 use crate::host::session::{CaptureResponse, ControlSession, SessionError};
 use crate::host::snapshot::{
-    DESCRIPTION_FILE, KEY_FILE, OPENVMM_DIR, WORKLOAD_OUTPUT_DIR, finish_workload_capture,
+    DESCRIPTION_FILE, KEY_FILE, OPENVMM_DIR, SnapshotTier, WORKLOAD_OUTPUT_DIR,
+    finish_workload_capture,
 };
 use crate::host::transport;
 use crate::host::vm::VmDir;
@@ -55,13 +56,14 @@ pub(super) fn run(
     state_path: &str,
     store_path: &str,
     name: &Name,
+    tier: SnapshotTier,
     artifacts: &Artifacts<'_>,
     timeout: f64,
 ) -> Result {
     run_with(
         state_path,
         store_path,
-        name,
+        (name, tier),
         artifacts,
         timeout,
         |source, target| fs::rename(source, target),
@@ -72,7 +74,7 @@ pub(super) fn run(
 fn run_with(
     state_path: &str,
     store_path: &str,
-    name: &Name,
+    (name, tier): (&Name, SnapshotTier),
     artifacts: &Artifacts<'_>,
     timeout: f64,
     rename_probe: impl FnOnce(&Path, &Path) -> io::Result<()>,
@@ -89,6 +91,18 @@ fn run_with(
             "sandbox was not provisioned with --workload-snapshots",
         )
     })?;
+    if tier != workload.tier {
+        return Err(Exit::error(
+            ErrorCode::Unsupported,
+            format!(
+                "checkpoint tier {} differs from the sandbox's fixed family {}; \
+                 select --tier {}",
+                tier.as_str(),
+                workload.tier.as_str(),
+                workload.tier.as_str(),
+            ),
+        ));
+    }
     config.check()?;
     let _lower = workload
         .projection
@@ -108,12 +122,14 @@ fn run_with(
         })?;
     plan.check_live(&saved).map_err(error_with_cause)?;
     let DiskCapture::Live {
-        workload: captured, ..
+        tier: planned_tier,
+        workload: captured,
+        ..
     } = &plan.context.capture.disks
     else {
         unreachable!("the checked capture plan is live");
     };
-    if **captured != workload.projection {
+    if *planned_tier != tier || **captured != workload.projection {
         return Err(Exit::error(
             ErrorCode::Io,
             "the capture plan differs from the sandbox's workload",

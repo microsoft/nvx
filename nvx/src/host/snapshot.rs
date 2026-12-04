@@ -131,31 +131,40 @@ pub struct Snapshot {
     nic: Option<NicConfig>,
 }
 
-impl Snapshot {
-    /// Opens the one strict snapshot format without changing any entry.
+/// Strict stored metadata for either fixed workload family or a platform template.
+///
+/// Inspection grants no clone or launch authority. In particular, an instance artifact must
+/// never be linked into a restore view. Managed instance consumption is not available yet.
+#[derive(Debug)]
+pub struct StoredSnapshot {
+    /// The caller-stable private artifact directory.
+    pub(crate) dir: PathBuf,
+    /// The canonical metadata authority.
+    key: SnapshotKey,
+    /// OpenVMM's validated metadata.
+    manifest: SnapshotManifest,
+    /// The checked captured address, without a network policy.
+    nic: Option<NicConfig>,
+}
+
+impl StoredSnapshot {
+    /// Inspects the fixed inventory, key and manifest without preparing a restore.
     ///
-    /// `dir` must be a private directory containing exactly [`KEY_FILE`], [`DESCRIPTION_FILE`]
-    /// and [`OPENVMM_DIR`]. The latter must be a private directory containing exactly
-    /// [`MANIFEST_NAME`], `memory.bin` and `state.bin`, plus `scratch.img` only for paired workload
-    /// scratch. Every file must be regular, not a symbolic link or
-    /// reparse point, and private to its owner. The manifest is read by
-    /// [`SnapshotManifest::read`], its artifact lengths must match, and the bounded canonical
-    /// key must be consistent with it. The description is required but its contents are never
-    /// read, parsed or trusted.
-    ///
-    /// The caller must keep the directory and its entries private and immutable while using
-    /// the returned snapshot. This check retains no open file handles or lock.
-    ///
-    /// Fails with [`ErrorKind::Io`](crate::ErrorKind::Io) for an unreadable or invalid directory,
-    /// entry, length, key relationship or captured NIC address, and otherwise as
-    /// [`SnapshotManifest::read`] and [`SnapshotKey::from_bytes`] do.
+    /// Uses the same private-directory, bounded metadata and exact artifact-length checks as
+    /// [`Snapshot::open`], but also accepts instance-checkpoint metadata. Reads no RAM or disk
+    /// body and retains no handles. The caller keeps all entries private and stable.
     pub fn open(dir: &Path) -> Result<Self> {
+        Self::open_with(dir, false)
+    }
+
+    /// Shares strict inventory checks, optionally rejecting resume before materialization parsing.
+    fn open_with(dir: &Path, clone_only: bool) -> Result<Self> {
         let dir = absolute(&normalized(dir)).map_err(|error| entry_error(dir, error))?;
         check_directory(&dir, &[KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR])?;
         for path in [dir.join(KEY_FILE), dir.join(DESCRIPTION_FILE)] {
             check_file(&path)?;
         }
-        let manifest = check_openvmm(&dir.join(OPENVMM_DIR))?;
+        let manifest = check_openvmm_with(&dir.join(OPENVMM_DIR), clone_only)?;
         let path = dir.join(KEY_FILE);
         let bytes = platform::open_regular(&path)
             .and_then(|file| {
@@ -186,6 +195,58 @@ impl Snapshot {
         })
     }
 
+    /// Returns the checked canonical key.
+    pub fn key(&self) -> &SnapshotKey {
+        &self.key
+    }
+
+    /// Returns the strictly parsed manifest.
+    pub fn manifest(&self) -> &SnapshotManifest {
+        &self.manifest
+    }
+
+    /// Converts metadata into clone-only authority, never for a resume tier.
+    pub(in crate::host) fn into_clone(self) -> Result<Snapshot> {
+        self.key.tier().require_clone()?;
+        self.manifest.tier().require_clone()?;
+        Ok(Snapshot {
+            dir: self.dir,
+            key: self.key,
+            manifest: self.manifest,
+            nic: self.nic,
+        })
+    }
+}
+
+impl Snapshot {
+    /// Opens the one strict cloneable snapshot format without changing any entry.
+    ///
+    /// `dir` must be a private directory containing exactly [`KEY_FILE`], [`DESCRIPTION_FILE`]
+    /// and [`OPENVMM_DIR`]. The latter must be a private directory containing exactly
+    /// [`MANIFEST_NAME`], `memory.bin` and `state.bin`, plus `scratch.img` only for paired workload
+    /// scratch. Every file must be regular, not a symbolic link or
+    /// reparse point, and private to its owner. The manifest is read by
+    /// [`SnapshotManifest::read`], its artifact lengths must match, and the bounded canonical
+    /// key must be consistent with it. The description is required but its contents are never
+    /// read, parsed or trusted.
+    ///
+    /// The caller must keep the directory and its entries private and immutable while using
+    /// the returned snapshot. This check retains no open file handles or lock.
+    ///
+    /// Refuses instance-checkpoint artifacts with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported).
+    /// Fails with [`ErrorKind::Io`](crate::ErrorKind::Io) for an unreadable or invalid directory,
+    /// entry, length, key relationship or captured NIC address, and otherwise as
+    /// [`SnapshotManifest::read`] and [`SnapshotKey::from_bytes`] do.
+    pub fn open(dir: &Path) -> Result<Self> {
+        StoredSnapshot::open_with(dir, true)?.into_clone()
+    }
+
+    /// Repeats the fixed-family fence at clone preparation boundaries.
+    pub(in crate::host) fn require_clone(&self) -> Result<()> {
+        self.key.tier().require_clone()?;
+        self.manifest.tier().require_clone()
+    }
+
     /// Returns the verified snapshot key.
     pub fn key(&self) -> &SnapshotKey {
         &self.key
@@ -212,6 +273,7 @@ impl Snapshot {
         destination: &Path,
         created: &mut Vec<PathBuf>,
     ) -> Result<()> {
+        self.require_clone()?;
         for artifact in self.manifest.artifacts() {
             let name = artifact.name;
             let source = self.dir.join(OPENVMM_DIR).join(name);
@@ -294,6 +356,7 @@ impl Snapshot {
     /// Reads only the requested image and scratch metadata. Fails as [`accepts`](Self::accepts)
     /// fails for these.
     pub(in crate::host) fn accepts_configuration(&self, config: &VmConfig) -> Result<()> {
+        self.require_clone()?;
         config.check()?;
         let RootConfig::Layered(root) = &config.root else {
             return Err(Error::unsupported(
@@ -468,18 +531,7 @@ impl Snapshot {
 
     /// Returns the saved policy, which a substituted listener does not change on recapture.
     pub(in crate::host) fn captured_console(&self) -> Result<ConsoleAttachment> {
-        let console = self
-            .manifest
-            .attachments
-            .iter()
-            .find(|attachment| attachment.stable_id == "console:microvm-virtio0");
-        match console.map(|attachment| attachment.reconnect_policy.as_str()) {
-            Some("recreate-listener") => Ok(ConsoleAttachment::Listener),
-            Some("discard-while-disconnected") => Ok(ConsoleAttachment::Disconnected),
-            _ => Err(Error::unsupported(
-                "snapshot boot console attachment policy is unsupported",
-            )),
-        }
+        captured_console(&self.manifest)
     }
 
     /// Checks the boot-console attachment policy shared by all supported tiers.
@@ -510,6 +562,21 @@ impl Snapshot {
             )));
         }
         Ok(())
+    }
+}
+
+/// Returns the immutable boot-console policy, not a restore's substituted endpoint.
+pub(in crate::host) fn captured_console(manifest: &SnapshotManifest) -> Result<ConsoleAttachment> {
+    let console = manifest
+        .attachments
+        .iter()
+        .find(|attachment| attachment.stable_id == "console:microvm-virtio0");
+    match console.map(|attachment| attachment.reconnect_policy.as_str()) {
+        Some("recreate-listener") => Ok(ConsoleAttachment::Listener),
+        Some("discard-while-disconnected") => Ok(ConsoleAttachment::Disconnected),
+        _ => Err(Error::unsupported(
+            "snapshot boot console attachment policy is unsupported",
+        )),
     }
 }
 
@@ -549,7 +616,16 @@ fn restore_geometry(path: &Path, description: &str) -> Result<BlockGeometry> {
 
 /// Adds the snapshot format's per-file owner-only checks to the legacy capture checks.
 fn check_openvmm(path: &Path) -> Result<SnapshotManifest> {
-    let manifest = check_snapshot(path)?;
+    check_openvmm_with(path, false)
+}
+
+/// Shares per-file privacy checks while retaining the early clone-only tier refusal.
+fn check_openvmm_with(path: &Path, clone_only: bool) -> Result<SnapshotManifest> {
+    let manifest = if clone_only {
+        capture::check_snapshot_with_policy(path, true)?
+    } else {
+        check_snapshot(path)?
+    };
     for artifact in manifest.artifacts() {
         check_file(&path.join(artifact.name))?;
     }

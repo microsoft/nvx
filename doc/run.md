@@ -2053,6 +2053,24 @@ codec's 512-byte limit. Do not put secrets in kernel command-line hooks.
 Only `sandbox provision` accepts these two options, not `sandbox run` or
 `snapshot restore`.
 
+The default fixed family is `workload-start`. Provision with
+`--workload-snapshots --tier instance-checkpoint` instead records the
+instance family and boots with that exact tier token. An explicit `--tier`
+without the opt-in is refused. Checkpoint defaults to `workload-start`;
+an instance-family sandbox requires `sandbox checkpoint --tier
+instance-checkpoint`. A mismatched family is refused before contacting the
+guest, with no conversion. Both families keep the existing workload capture
+byte 2 and paired snapshot-port request.
+
+Instance-family capture and store publication are available, but managed
+consumption is not. `snapshot restore`, `run --restore-snapshot` and the
+library's clone/view preparation all refuse instance artifacts. Inspection
+and successor metadata planning grant no launch authority. An instance resume
+repairs time and the VM generation ID without reseeding, changing machine-id
+or hostname, or running the captured hook; clone repair remains unchanged.
+`instance-family-snapshot` tests that guest path through a test-only raw
+direct-claimed restore, not a public consumption option.
+
 The opt-in refuses host shares, ingress, explicit `--host-loopback allow`,
 loopback forwards, and the image's own machine ID. Egress, including
 `--network-egress allow` and the default outbound-only host-loopback posture,
@@ -2102,7 +2120,7 @@ capture, so attaching its control session cannot reset a streaming execution.
 The guest freezes the private workload cgroup and, for a scratch upper,
 syncs and freezes the filesystem. A refusal or a successful rollback leaves
 the source running and its runtime record intact. Success ends the source VM
-and publishes an immutable `workload-start` snapshot containing its key,
+and publishes a snapshot of the sandbox's fixed family containing its key,
 description, and OpenVMM artifacts; a RAM upper has no scratch artifact.
 Checkpoint does not restart the source or change its configured restore
 source. After acknowledgement, Ctrl-C and the operation deadline do not
@@ -2121,6 +2139,9 @@ it never rolls forward or deletes a published named snapshot. Recovery treats
 a deleted store root or staging directory as already gone.
 Successful publication clears staging ownership before releasing the name lock.
 #### Workload restore
+
+The following restore and reusable-chain operations accept `workload-start`
+only; instance-checkpoint consumption is deliberately unavailable.
 
 ```bash
 nvx/target/release/nvx snapshot restore ready-workload \

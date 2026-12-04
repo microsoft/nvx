@@ -18,7 +18,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use self::snapshot::StorageGenerationId;
+use self::snapshot::{SnapshotTier, StorageGenerationId};
 use self::workload::{
     CapturedNetworkPolicy, WorkloadArtifactId, WorkloadProjection, WorkloadUpper,
 };
@@ -305,6 +305,8 @@ pub enum DiskCapture {
     },
     /// A live, opted-in workload, with real generation-bound blocks.
     Live {
+        /// The fixed rooted workload family, selected at provision.
+        tier: SnapshotTier,
         /// The exact bound lower geometry, verified during preparation.
         image: BlockGeometry,
         /// The exact scratch geometry, absent for a RAM upper.
@@ -398,7 +400,7 @@ impl VmConfig {
     /// A fresh capture renders only accepted platform tokens and its boot-online processor count;
     /// OpenVMM adds the single tier token from the capture's `--snapshot-tier platform` option.
     /// A live capture retains the layered root, view and managed tokens, and OpenVMM adds
-    /// `nvx_snapshot_tier=workload-start`.
+    /// the fixed workload family's exact `nvx_snapshot_tier` token.
     pub fn kernel_command_line(&self) -> Result<String> {
         self.check()?;
         let boot = self
@@ -447,12 +449,14 @@ impl VmConfig {
         }
         let command_line = tokens.join(" ");
         if let Some(CaptureConfig {
-            disks: DiskCapture::Live { workload, .. },
+            disks: DiskCapture::Live { tier, workload, .. },
             ..
         }) = &boot.capture
         {
-            workload
-                .check_command_line(&format!("{command_line} nvx_snapshot_tier=workload-start"))?;
+            workload.check_command_line(&format!(
+                "{command_line} nvx_snapshot_tier={}",
+                tier.as_str()
+            ))?;
         }
         Ok(command_line)
     }
@@ -1125,12 +1129,13 @@ impl CaptureConfig {
         match &self.disks {
             DiskCapture::Fresh { .. } => arguments.push("platform".into()),
             DiskCapture::Live {
+                tier,
                 generation_id,
                 workload,
                 ..
             } => {
                 arguments.extend([
-                    "workload-start".into(),
+                    tier.as_str().into(),
                     "--snapshot-generation-id".into(),
                     generation_id.to_string().into(),
                 ]);
@@ -1194,6 +1199,7 @@ impl CaptureConfig {
                 }
             }
             DiskCapture::Live {
+                tier,
                 image,
                 scratch,
                 workload,
@@ -1204,7 +1210,7 @@ impl CaptureConfig {
                         return Err(Error::unsupported(format!("a live capture disk {problem}")));
                     }
                 }
-                workload.check()?;
+                workload.check_tier(*tier)?;
                 if self.processors.boot != self.processors.capacity
                     || self.memory.boot != self.memory.capacity
                 {

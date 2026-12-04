@@ -1134,6 +1134,7 @@ fn deprovision_removes_a_restored_sandboxs_view_only_under_its_snapshots_lock() 
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
         workload_snapshot_hook: None,
+        workload_tier: crate::host::snapshot::SnapshotTier::WorkloadStart,
         export: None,
         network: None,
     };
@@ -1184,6 +1185,7 @@ fn deprovision_removes_a_restored_sandbox_from_inside_its_view() {
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
         workload_snapshot_hook: None,
+        workload_tier: crate::host::snapshot::SnapshotTier::WorkloadStart,
         export: None,
         network: None,
     };
@@ -1273,6 +1275,7 @@ fn a_restored_start_refuses_a_share_of_its_snapshot_store() {
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
         workload_snapshot_hook: None,
+        workload_tier: crate::host::snapshot::SnapshotTier::WorkloadStart,
         export: export.as_ref(),
         network: None,
     };

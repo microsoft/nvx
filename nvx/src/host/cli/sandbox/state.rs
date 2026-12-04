@@ -371,16 +371,35 @@ pub(in crate::host::cli) struct Source {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::host::cli) enum SourceMode {
-    Platform { workload: Vec<String> },
-    Workload { snapshot_id: WorkloadArtifactId },
+    Platform {
+        workload: Vec<String>,
+    },
+    Workload {
+        snapshot_id: WorkloadArtifactId,
+    },
+    Instance {
+        artifact_id: WorkloadArtifactId,
+        transfer_id: StorageGenerationId,
+    },
 }
 
 impl Source {
+    pub(in crate::host::cli) fn require_clone(&self) -> Result {
+        if matches!(self.mode, SourceMode::Instance { .. }) {
+            SnapshotTier::InstanceCheckpoint
+                .require_clone()
+                .map_err(super::error_with_cause)?;
+        }
+        Ok(())
+    }
+
     pub(in crate::host::cli) fn is_workload(&self) -> bool {
         matches!(self.mode, SourceMode::Workload { .. })
     }
 
     pub(in crate::host::cli) fn check_snapshot(&self, snapshot: &Snapshot) -> Result {
+        self.require_clone()?;
+        snapshot.require_clone().map_err(super::error_with_cause)?;
         match (&self.mode, snapshot.key().workload()) {
             (SourceMode::Platform { .. }, None) => Ok(()),
             (SourceMode::Workload { snapshot_id }, Some(workload))
@@ -554,9 +573,9 @@ pub(super) fn serialize_launch(
     };
     if let Some(hook) = config.workload_snapshot_hook {
         record.workload = Some(WorkloadConfig {
-            tier: SnapshotTier::WorkloadStart,
+            tier: config.workload_tier,
             generation_id: StorageGenerationId::random().map_err(super::error_with_cause)?,
-            projection: record.workload_projection(hook)?,
+            projection: record.workload_projection(hook, config.workload_tier)?,
         });
     }
     record.check()?;
@@ -812,7 +831,12 @@ impl Config {
     /// profile that `--cpu-profile` refuses, or a recorded processor count other than 1, 2, 4, or
     /// 8, which `--processors` refuses, makes the configuration malformed too.
     pub(super) fn check(&self) -> Result {
-        let resumed = self.source()?.is_some_and(|source| source.is_workload());
+        let resumed = self.source()?.is_some_and(|source| {
+            matches!(
+                source.mode,
+                SourceMode::Workload { .. } | SourceMode::Instance { .. },
+            )
+        });
         if !resumed && matches!(self.upper, Upper::PairedSnapshot { .. })
             || resumed && matches!(self.upper, Upper::Scratch { .. })
             || resumed
@@ -826,10 +850,20 @@ impl Config {
         if let Some(workload) = &self.workload {
             workload
                 .projection
-                .check()
+                .check_tier(workload.tier)
                 .map_err(super::error_with_cause)?;
-            if workload.tier != SnapshotTier::WorkloadStart
-                || workload.projection != self.workload_projection(&workload.projection.hook)?
+            if workload.projection
+                != self.workload_projection(&workload.projection.hook, workload.tier)?
+                || self
+                    .source()?
+                    .as_ref()
+                    .is_some_and(|source| match source.mode {
+                        SourceMode::Platform { .. } => true,
+                        SourceMode::Workload { .. } => workload.tier != SnapshotTier::WorkloadStart,
+                        SourceMode::Instance { .. } => {
+                            workload.tier != SnapshotTier::InstanceCheckpoint
+                        }
+                    })
             {
                 return Err(malformed());
             }
@@ -910,7 +944,7 @@ impl Config {
         self.workload.as_ref()
     }
 
-    fn workload_projection(&self, hook: &str) -> Result<WorkloadProjection> {
+    fn workload_projection(&self, hook: &str, tier: SnapshotTier) -> Result<WorkloadProjection> {
         if self.export.is_some() {
             return Err(Exit::error(
                 ErrorCode::Unsupported,
@@ -935,7 +969,11 @@ impl Config {
                     Upper::Ram { max_memory_percent } => WorkloadUpper::Ram { max_memory_percent },
                     Upper::Scratch { .. } => WorkloadUpper::Scratch {
                         journal: true,
-                        restore_mode: ScratchRestoreMode::PrivateCopy,
+                        restore_mode: if tier == SnapshotTier::InstanceCheckpoint {
+                            ScratchRestoreMode::DirectClaimed
+                        } else {
+                            ScratchRestoreMode::PrivateCopy
+                        },
                     },
                     Upper::PairedSnapshot { journal } => WorkloadUpper::Scratch {
                         journal,
@@ -977,6 +1015,9 @@ impl Config {
 
     /// The shared projection checked at provision and consumed unchanged at start.
     pub(super) fn vm_config(&self) -> Result<VmConfig> {
+        if let Some(source) = self.source()? {
+            source.require_clone()?;
+        }
         let resumed = self.source()?.is_some_and(|source| source.is_workload());
         let identity = Some(Uuid::parse(&self.image.identity).ok_or_else(malformed)?);
         let format = match self.image.format {
@@ -1050,6 +1091,7 @@ impl Config {
                 let processors = u64::from(self.processors.unwrap_or(1));
                 Ok(CaptureConfig {
                     disks: DiskCapture::Live {
+                        tier: workload.tier,
                         image,
                         scratch,
                         generation_id: workload.generation_id,
@@ -1103,9 +1145,12 @@ impl Config {
     }
 
     fn workload_root(&self) -> Option<&WorkloadRoot> {
-        self.source_mode
-            .as_ref()
-            .filter(|mode| matches!(mode, SourceMode::Workload { .. }))?;
+        self.source_mode.as_ref().filter(|mode| {
+            matches!(
+                mode,
+                SourceMode::Workload { .. } | SourceMode::Instance { .. }
+            )
+        })?;
         Some(&self.workload.as_ref()?.projection.root)
     }
 }

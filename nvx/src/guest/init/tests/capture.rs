@@ -61,7 +61,7 @@ impl Capture {
             freezer: freezer::WorkloadFreezer::fixture(directory.path()),
             hostname: b"captured".to_vec(),
             hook: String::new(),
-            capture_enabled,
+            family: capture_enabled.then_some(workload::Family::WorkloadStart),
         };
         let mut capture = Self::fixture(false);
         capture.context = CaptureContext::Workload(workload);
@@ -423,18 +423,44 @@ fn fresh_capture_selects_the_rootless_control_entry_without_root_tokens() {
 fn workload_tier_reaches_cold_boot_only_with_opt_in_and_root_tokens() {
     let root = "nvx_layer=distro,0xd0003000,erofs nvx_overlay_upper=ramfs";
     let opt_in = "nvx_workload_snapshots=1 nvx_workload_snapshot_hook=";
-    let base = "nvx_sandbox=1 nvx_snapshot_tier=workload-start";
-    let valid = format!("{base} {root} {opt_in}");
-    assert_eq!(fresh_capture_control(valid.as_bytes()).unwrap(), None);
-    for line in [
-        format!("{base} {root}"),
-        format!("{base} {root} nvx_workload_snapshots=1"),
-        format!("{base} {opt_in}"),
-        format!("{base} {root} {opt_in} nvx_workload_snapshot_hook="),
-        format!("nvx_snapshot_tier=workload-start {root} {opt_in}"),
-        format!("nvx_sandbox=1 nvx_snapshot_tier=instance-checkpoint {root} {opt_in}"),
+    for tier in ["workload-start", "instance-checkpoint"] {
+        let base = format!("nvx_sandbox=1 nvx_snapshot_tier={tier}");
+        let valid = format!("{base} {root} {opt_in}");
+        assert_eq!(fresh_capture_control(valid.as_bytes()).unwrap(), None);
+        for line in [
+            format!("{base} {root}"),
+            format!("{base} {root} nvx_workload_snapshots=1"),
+            format!("{base} {opt_in}"),
+            format!("{base} {root} {opt_in} nvx_workload_snapshot_hook="),
+            format!("nvx_snapshot_tier={tier} {root} {opt_in}"),
+        ] {
+            assert!(fresh_capture_control(line.as_bytes()).is_err(), "{line}");
+        }
+    }
+}
+
+#[test]
+fn workload_capture_keeps_its_family_across_session_reset_and_resumed_ready() {
+    for family in [
+        workload::Family::WorkloadStart,
+        workload::Family::InstanceCheckpoint,
     ] {
-        assert!(fresh_capture_control(line.as_bytes()).is_err(), "{line}");
+        let (_directory, mut capture) = Capture::workload_fixture(true);
+        let CaptureContext::Workload(workload) = &mut capture.context else {
+            unreachable!()
+        };
+        workload.family = Some(family);
+        assert!(capture.supports(crate::protocol::CaptureMode::Workload));
+        capture.restored(crate::guest::snapshot::repair::tests::repaired_fixture());
+        capture.reset();
+        let CaptureContext::Workload(workload) = &capture.context else {
+            unreachable!()
+        };
+        assert_eq!(workload.family, Some(family));
+        assert!(matches!(
+            capture.restored,
+            Some(RestoredState::ResumeMachine)
+        ));
     }
 }
 

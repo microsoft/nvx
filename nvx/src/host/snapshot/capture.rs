@@ -271,6 +271,14 @@ fn check_exit(path: &Path) -> Result<()> {
 
 /// Preserves the legacy capture's directory, strict manifest, regular artifact and length checks.
 pub(in crate::host) fn check_snapshot(snapshot: &Path) -> Result<SnapshotManifest> {
+    check_snapshot_with_policy(snapshot, false)
+}
+
+/// Checks a complete capture inventory, with an early resume fence for clone inputs.
+pub(super) fn check_snapshot_with_policy(
+    snapshot: &Path,
+    clone_only: bool,
+) -> Result<SnapshotManifest> {
     let what = "the snapshot of the capture";
     let problem = platform::check_snapshot_dir(snapshot).map_err(|error| {
         Error::io(format!("cannot open {what} {}", snapshot.display())).with_source(error)
@@ -281,7 +289,12 @@ pub(in crate::host) fn check_snapshot(snapshot: &Path) -> Result<SnapshotManifes
             snapshot.display()
         )));
     }
-    let manifest = SnapshotManifest::read_clone(snapshot).map_err(|error| {
+    let manifest = if clone_only {
+        SnapshotManifest::read_clone(snapshot)
+    } else {
+        SnapshotManifest::read(snapshot)
+    }
+    .map_err(|error| {
         if error.kind() != ErrorKind::NotFound {
             return error;
         }

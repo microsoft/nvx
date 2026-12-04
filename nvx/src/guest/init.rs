@@ -269,7 +269,9 @@ impl Capture {
             (CaptureContext::Platform, CaptureMode::PlatformIdle | CaptureMode::PlatformKill) => {
                 self.rootless()
             }
-            (CaptureContext::Workload(workload), CaptureMode::Workload) => workload.capture_enabled,
+            (CaptureContext::Workload(workload), CaptureMode::Workload) => {
+                workload.family.is_some()
+            }
             _ => false,
         }
     }
@@ -1152,25 +1154,27 @@ fn fresh_capture_control(command_line: &[u8]) -> Result<Option<PathBuf>, String>
     match parameter(b"nvx_snapshot_tier")? {
         None => return Ok(None),
         Some(b"platform") => {}
-        Some(b"workload-start") => {
+        Some(b"workload-start" | b"instance-checkpoint") => {
             let config =
                 crate::protocol::workload_snapshot::WorkloadSnapshotConfig::parse(command_line)
                     .map_err(|error| error.to_string())?;
             if !config.enabled {
-                return Err("workload-start requires nvx_workload_snapshots=1".to_owned());
+                return Err("a workload family requires nvx_workload_snapshots=1".to_owned());
             }
             if parameter(b"nvx_sandbox")? != Some(b"1") {
                 return Err("a workload capture boot needs nvx_sandbox=1".to_owned());
             }
             crate::protocol::root::RootLayout::parse(command_line)
                 .map_err(|error| error.to_string())?
-                .ok_or("workload-start requires root tokens")?;
+                .ok_or("a workload family requires root tokens")?;
             return Ok(None);
         }
-        Some(b"instance-checkpoint") => {
-            return Err("nvx_snapshot_tier=instance-checkpoint is unsupported".to_owned());
+        Some(_) => {
+            return Err(
+                "nvx_snapshot_tier must be platform, workload-start or instance-checkpoint"
+                    .to_owned(),
+            );
         }
-        Some(_) => return Err("nvx_snapshot_tier must be platform or workload-start".to_owned()),
     }
     if parameter(b"nvx_sandbox")? != Some(b"1") {
         return Err("a Fresh capture needs nvx_sandbox=1".to_owned());

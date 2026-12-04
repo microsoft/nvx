@@ -41,6 +41,7 @@ fn capture_plan_is_written_before_spawn_with_each_launchs_generation() {
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
         workload_snapshot_hook: Some(""),
+        workload_tier: crate::host::snapshot::SnapshotTier::WorkloadStart,
         export: None,
         network: None,
     };
@@ -125,6 +126,7 @@ fn run_checks_again_that_its_shares_do_not_overlap() {
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
         workload_snapshot_hook: None,
+        workload_tier: crate::host::snapshot::SnapshotTier::WorkloadStart,
         export: export.as_ref(),
         network: None,
     };
@@ -196,6 +198,7 @@ fn starts_check_the_kernel_command_line_that_they_launch() {
             hostname: DEFAULT_HOSTNAME,
             workload_identity: DEFAULT_WORKLOAD_IDENTITY,
             workload_snapshot_hook: None,
+            workload_tier: crate::host::snapshot::SnapshotTier::WorkloadStart,
             export,
             network: None,
         };

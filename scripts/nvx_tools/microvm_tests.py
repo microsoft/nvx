@@ -197,6 +197,7 @@ MICROVM_TEST_SCENARIOS = (
     "smp-snapshot",
     "snapshot-chain",
     "instance-checkpoint-chain",
+    "instance-family-snapshot",
     "snapshot-core",
     "snapshot-rollback",
     "snapshot-tiers",
@@ -233,6 +234,7 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "scratch-upper-snapshot",
         "snapshot-chain",
         "instance-checkpoint-chain",
+        "instance-family-snapshot",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -259,6 +261,7 @@ PUBLIC_SANDBOX_SCENARIOS = frozenset(
         "scratch-upper-snapshot",
         "snapshot-chain",
         "instance-checkpoint-chain",
+        "instance-family-snapshot",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -1802,6 +1805,39 @@ VM_LIFECYCLE_EVIDENCE_PREFIX = "vm-lifecycle-"
 WORKLOAD_ROOTED_SNAPSHOT_TEST = (
     "host::session::tests::workload_rooted_snapshot::workload_rooted_snapshot"
 )
+INSTANCE_FAMILY_SNAPSHOT_TEST = (
+    "host::session::tests::workload_rooted_snapshot::instance::instance_family_snapshot"
+)
+
+
+def run_instance_family_snapshot(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
+) -> None:
+    """Run fixed-family CLI and test-only raw instance resume through Rust."""
+    if sys.platform != "linux" or backend != "kvm":
+        raise ScriptError(
+            "instance-family-snapshot requires Linux/KVM "
+            f"(host={sys.platform}, backend={backend})"
+        )
+    run_workload_rooted_snapshot(
+        executable,
+        kernel,
+        initrd,
+        backend,
+        memory_mib=memory_mib,
+        timeout=timeout,
+        output_dir=output_dir,
+        cpu_profile=cpu_profile,
+        instance_family=True,
+    )
 
 
 def run_workload_rooted_snapshot(
@@ -1814,18 +1850,23 @@ def run_workload_rooted_snapshot(
     timeout: float,
     output_dir: Path,
     cpu_profile: str | None = None,
+    instance_family: bool = False,
 ) -> None:
     """Prove rooted workload capture, rollback and per-clone repair through Rust."""
+    scenario = (
+        "instance-family-snapshot" if instance_family else "workload-rooted-snapshot"
+    )
+    prefix = "instance-family" if instance_family else "workload-rooted"
     cargo = shutil.which("cargo")
     if cargo is None:
-        raise ScriptError("workload-rooted-snapshot requires Cargo on PATH")
+        raise ScriptError(f"{scenario} requires Cargo on PATH")
     artifacts = load_workload_artifacts()
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nvx-wr-") as temporary:
         root = Path(temporary).resolve()
         vm_dir = root / "vm"
-        inputs = {
+        inputs: dict[str, Any] = {
             "backend": backend,
             "openvmm": os.fspath(executable.resolve()),
             "kernel": os.fspath(kernel.resolve()),
@@ -1838,6 +1879,8 @@ def run_workload_rooted_snapshot(
             "memory_mib": memory_mib,
             "timeout_seconds": timeout,
         }
+        if instance_family:
+            inputs["cli"] = nvx_cli.command_line(())
         command = [
             cargo,
             "test",
@@ -1851,9 +1894,11 @@ def run_workload_rooted_snapshot(
             "--ignored",
             "--nocapture",
             "--exact",
-            WORKLOAD_ROOTED_SNAPSHOT_TEST,
+            INSTANCE_FAMILY_SNAPSHOT_TEST
+            if instance_family
+            else WORKLOAD_ROOTED_SNAPSHOT_TEST,
         ]
-        log_path = output_dir / "workload-rooted-snapshot.log"
+        log_path = output_dir / f"{scenario}.log"
         print(f">> {shlex.join(command)} (log {log_path})", flush=True)
         try:
             with log_path.open("wb") as log:
@@ -1878,11 +1923,12 @@ def run_workload_rooted_snapshot(
                 "placement.txt",
                 "guest.log",
                 "evidence.json",
+                "cli-receipts.json",
                 "adopted-rollback-guest.log",
             ):
                 source = vm_dir / name
                 if source.is_file():
-                    shutil.copyfile(source, output_dir / f"workload-rooted-{name}")
+                    shutil.copyfile(source, output_dir / f"{prefix}-{name}")
             for source in root.rglob("*"):
                 if source.is_file() and source.name in (
                     LOG,
@@ -1890,18 +1936,17 @@ def run_workload_rooted_snapshot(
                     "placement.txt",
                     "guest.log",
                     "adopted-rollback-guest.log",
+                    "raw-arguments.json",
                 ):
                     destination = (
-                        output_dir
-                        / "workload-rooted-details"
-                        / source.relative_to(root)
+                        output_dir / f"{prefix}-details" / source.relative_to(root)
                     )
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(source, destination)
             survivors = end_openvmm_processes(root.name, timeout)
         if returncode != 0:
             raise RuntimeError(
-                f"the workload rooted session test failed with status {returncode}; "
+                f"the {scenario} session test failed with status {returncode}; "
                 f"see {log_path}"
             )
         if survivors:
@@ -13502,6 +13547,7 @@ def run(args: argparse.Namespace) -> int:
     if chain_support_error is not None:
         unsupported_scenarios.add("snapshot-chain")
         unsupported_scenarios.add("instance-checkpoint-chain")
+        unsupported_scenarios.add("instance-family-snapshot")
     managed_chain_error = workload_chain_support_error(args.backend)
     if managed_chain_error is not None:
         unsupported_scenarios.add("workload-snapshot-chain")
@@ -13533,6 +13579,15 @@ def run(args: argparse.Namespace) -> int:
                 raise ScriptError(
                     chain_support_error.replace(
                         "snapshot-chain", "instance-checkpoint-chain"
+                    )
+                )
+            if (
+                "instance-family-snapshot" in unsupported
+                and chain_support_error is not None
+            ):
+                raise ScriptError(
+                    chain_support_error.replace(
+                        "snapshot-chain", "instance-family-snapshot"
                     )
                 )
             if (
@@ -13871,6 +13926,21 @@ def _run_scenarios(
             f"Running rooted workload capture and repair on OpenVMM/{args.backend}",
         )
         run_workload_rooted_snapshot(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+            cpu_profile=launch_options.get("cpu_profile"),
+        )
+    if "instance-family-snapshot" in scenarios:
+        report.start(
+            "instance-family-snapshot",
+            f"Running fixed instance families and resume repair on OpenVMM/{args.backend}",
+        )
+        run_instance_family_snapshot(
             executable,
             kernel,
             initrd,

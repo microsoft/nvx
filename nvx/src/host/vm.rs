@@ -90,14 +90,41 @@ impl CapturePlan {
     /// instance snapshot or unrepresentable capture resources, and with
     /// [`ErrorKind::Io`](crate::ErrorKind::Io) if drawing a random identity fails.
     pub fn workload_restore(snapshot: &Snapshot) -> Result<Self> {
+        snapshot.require_clone()?;
         let key = snapshot.key();
+        if key.tier() != SnapshotTier::WorkloadStart {
+            return Err(Error::unsupported(
+                "only workload-start restores can plan a successor",
+            ));
+        }
+        let console = snapshot.captured_console()?;
+        Self::successor(key, console)
+    }
+
+    /// Reserves an instance successor's fixed family and independent artifact identity.
+    ///
+    /// This metadata-only plan grants no ownership or launch authority. Instance consumption
+    /// is not available through [`create`] or [`create_with_capture`]. Scratch requires
+    /// direct-claimed ownership and reserves a fresh generation; RAM inherits its generation.
+    pub fn instance_successor(snapshot: &crate::host::snapshot::StoredSnapshot) -> Result<Self> {
+        let key = snapshot.key();
+        if key.tier() != SnapshotTier::InstanceCheckpoint {
+            return Err(Error::unsupported(
+                "an instance successor requires instance-checkpoint",
+            ));
+        }
+        Self::successor(
+            key,
+            crate::host::snapshot::captured_console(snapshot.manifest())?,
+        )
+    }
+
+    /// Reserves a fixed family's capture without creating any execution-owned resource.
+    fn successor(key: &SnapshotKey, console: ConsoleAttachment) -> Result<Self> {
         let workload = key
             .workload()
-            .filter(|_| key.tier() == SnapshotTier::WorkloadStart)
-            .ok_or_else(|| {
-                Error::unsupported("only workload-start restores can plan a successor")
-            })?;
-        let console = snapshot.captured_console()?;
+            .ok_or_else(|| Error::unsupported("a workload successor requires a workload key"))?;
+        workload.projection.check_tier(workload.tier)?;
         let generation_id = if key.scratch().is_some() {
             loop {
                 let fresh = StorageGenerationId::random()?;
@@ -125,6 +152,7 @@ impl CapturePlan {
         };
         let capture = CaptureConfig {
             disks: DiskCapture::Live {
+                tier: workload.tier,
                 image: key.distro(),
                 scratch: key.scratch(),
                 generation_id,
@@ -727,6 +755,7 @@ fn prepare(
     recapture: Option<CapturePlan>,
 ) -> Result<Prepared> {
     if let Some(snapshot) = from {
+        snapshot.require_clone()?;
         if recapture
             .as_ref()
             .is_some_and(|plan| &plan.source != snapshot.key())

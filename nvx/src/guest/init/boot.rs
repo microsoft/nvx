@@ -101,8 +101,10 @@ pub(super) fn cold_boot(command_line: &[u8]) -> Result<Layered> {
                     .workload_snapshots
                     .hook
                     .expect("the codec requires a hook"),
-                capture_enabled: parameter(command_line, b"nvx_snapshot_tier")?
-                    == Some(b"workload-start"),
+                family: super::workload::Family::from_token(parameter(
+                    command_line,
+                    b"nvx_snapshot_tier",
+                )?),
             })
         }
         (None, None) => super::CaptureContext::Rooted,

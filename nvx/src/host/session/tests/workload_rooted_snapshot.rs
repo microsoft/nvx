@@ -30,6 +30,8 @@ use crate::protocol::view::{MachineIdMode, View};
 use crate::protocol::workload_snapshot::WorkloadSnapshotConfig;
 use crate::protocol::{CaptureMode, Workload, WorkloadEnvironment};
 
+mod instance;
+
 const TREE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../scripts/nvx_tools/microvm_test_scripts/workload-rooted-tree.sh.in"
@@ -55,6 +57,8 @@ struct Inputs {
     cpu_profile: Option<String>,
     memory_mib: u64,
     timeout_seconds: f64,
+    #[serde(default)]
+    cli: Option<Vec<String>>,
 }
 
 struct Running {
@@ -167,6 +171,7 @@ fn configuration(inputs: &Inputs, scratch: Option<&Path>, hook: Option<&str>) ->
     );
     let capture = hook.map(|hook| CaptureConfig {
         disks: DiskCapture::Live {
+            tier: crate::host::snapshot::SnapshotTier::WorkloadStart,
             image: geometry,
             scratch: scratch.map(|path| {
                 crate::host::sandbox::block_geometry(&File::open(path).unwrap(), path, "scratch")
@@ -256,7 +261,6 @@ fn launch_with_arguments(
     snapshot: Option<&Snapshot>,
     extra: &[std::ffi::OsString],
 ) -> (Running, Option<CaptureContext>) {
-    let timeout = Duration::from_secs_f64(inputs.timeout_seconds);
     vm::create_private_dir(path).unwrap();
     let dir = VmDir::open(path).unwrap();
     let mut prepared = vm::create(runtime, config, snapshot, &dir).unwrap();
@@ -266,6 +270,11 @@ fn launch_with_arguments(
         arguments.extend_from_slice(extra);
         prepared = prepared.run_instead(runtime.openvmm.clone(), arguments);
     }
+    (spawn_prepared(inputs, path, prepared), context)
+}
+
+fn spawn_prepared(inputs: &Inputs, path: &Path, prepared: vm::Prepared) -> Running {
+    let timeout = Duration::from_secs_f64(inputs.timeout_seconds);
     let mut launched = vm::spawn(prepared).unwrap();
     let mut console = launched.console(Instant::now() + timeout).unwrap();
     let mut log = File::create(path.join("guest.log")).unwrap();
@@ -303,14 +312,11 @@ fn launch_with_arguments(
         }
         crate::protocol::restore_ready::parse_ready_event(&bytes).unwrap();
     }
-    (
-        Running {
-            launched,
-            console: Some(console),
-            timeout,
-        },
-        context,
-    )
+    Running {
+        launched,
+        console: Some(console),
+        timeout,
+    }
 }
 
 fn exec(session: &mut ControlSession, argv: Vec<String>, timeout: Duration) -> Vec<u8> {
@@ -800,13 +806,27 @@ fn traces(log: &str, kind: &str) -> Vec<Value> {
         .collect()
 }
 
-fn adopted_rollback_case(inputs: &Inputs, runtime: &Runtime) -> Value {
+fn adopted_rollback_case(inputs: &Inputs, runtime: &Runtime, instance: bool) -> Value {
     let root = inputs.vm_dir.parent().unwrap();
     let timeout = Duration::from_secs_f64(inputs.timeout_seconds);
     let mut runtime = runtime.clone();
     runtime.initramfs = review_initramfs(inputs, root);
     let source = root.join("adopted-rollback-source");
-    let config = configuration(inputs, None, Some(""));
+    let mut config = configuration(inputs, None, Some(""));
+    if instance {
+        let DiskCapture::Live { tier, .. } = &mut config
+            .boot
+            .as_mut()
+            .unwrap()
+            .capture
+            .as_mut()
+            .unwrap()
+            .disks
+        else {
+            unreachable!()
+        };
+        *tier = crate::host::snapshot::SnapshotTier::InstanceCheckpoint;
+    }
     let (running, context) = launch(inputs, &runtime, &config, &source, None);
     let mut session = running.connect();
     session.ping(Instant::now() + timeout).unwrap();
@@ -834,7 +854,7 @@ fn adopted_rollback_case(inputs: &Inputs, runtime: &Runtime) -> Value {
     finish_workload_capture(&VmDir::open(&source).unwrap(), &context.unwrap(), &exited).unwrap();
     drop(session);
     drop(running);
-    let snapshot = Snapshot::open(&source.join("capture")).unwrap();
+    let artifact = source.join("capture");
     let mut restored = config.clone();
     restored.boot = None;
     let target = root.join("adopted-rollback-clone");
@@ -846,14 +866,23 @@ fn adopted_rollback_case(inputs: &Inputs, runtime: &Runtime) -> Value {
         "--x-snapshot-publish-pause".into(),
         marker.into_os_string(),
     ];
-    let (running, context) = launch_with_arguments(
-        inputs,
-        &runtime,
-        &restored,
-        &target,
-        Some(&snapshot),
-        &arguments,
-    );
+    let (running, context) = if instance {
+        instance::retire_cold_aliases(&source, &artifact);
+        (
+            instance::raw_restore(inputs, &runtime, &artifact, &target, &arguments),
+            None,
+        )
+    } else {
+        let snapshot = Snapshot::open(&artifact).unwrap();
+        launch_with_arguments(
+            inputs,
+            &runtime,
+            &restored,
+            &target,
+            Some(&snapshot),
+            &arguments,
+        )
+    };
     assert!(
         context.is_none(),
         "test arguments must not add production host capture planning"
@@ -963,7 +992,7 @@ fn workload_rooted_snapshot() {
         "ram": rollback_case(&inputs, &runtime, false),
         "scratch": rollback_case(&inputs, &runtime, true),
     });
-    let adopted = adopted_rollback_case(&inputs, &runtime);
+    let adopted = adopted_rollback_case(&inputs, &runtime, false);
     let evidence = json!({ "captures": cases, "disabled": disabled, "rollback": rollback, "adoptedRollback": adopted });
     fs::write(
         inputs.vm_dir.join("evidence.json"),

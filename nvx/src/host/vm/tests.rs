@@ -537,6 +537,52 @@ fn each_scratch_capture_plan_reserves_its_own_successor_but_ram_keeps_its_genera
 }
 
 #[test]
+fn instance_successors_retain_family_direct_scratch_and_independent_artifact_ids() {
+    for ram in [true, false] {
+        let (fixture, _) = crate::host::snapshot::tests::SnapshotFixture::instance(ram);
+        let stored = crate::host::snapshot::StoredSnapshot::open(&fixture.dir).unwrap();
+        let source = stored.key().workload().unwrap();
+        let first = CapturePlan::instance_successor(&stored).unwrap();
+        let second = CapturePlan::instance_successor(&stored).unwrap();
+        let ids = [first, second].map(|plan| {
+            let DiskCapture::Live {
+                tier,
+                generation_id,
+                artifact_id,
+                workload,
+                ..
+            } = plan.capture.disks
+            else {
+                panic!("instance successor must be live")
+            };
+            assert_eq!(tier, SnapshotTier::InstanceCheckpoint);
+            assert_eq!(*workload, source.projection);
+            assert_ne!(artifact_id, source.artifact_id);
+            assert_eq!(generation_id == source.generation_id, ram);
+            if !ram {
+                assert!(matches!(
+                    workload.root.upper,
+                    WorkloadUpper::Scratch {
+                        restore_mode: ScratchRestoreMode::DirectClaimed,
+                        ..
+                    }
+                ));
+            }
+            (generation_id, artifact_id)
+        });
+        assert_eq!(ids[0].0 == ids[1].0, ram);
+        assert_ne!(ids[0].1, ids[1].1);
+        let (clone, _) = crate::host::snapshot::tests::SnapshotFixture::workload(ram);
+        assert!(
+            CapturePlan::instance_successor(
+                &crate::host::snapshot::StoredSnapshot::open(&clone.dir).unwrap(),
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn recapture_preserves_copy_on_write_scratch_and_omits_the_private_copy_default() {
     for mode in [
@@ -560,6 +606,7 @@ fn recapture_preserves_copy_on_write_scratch_and_omits_the_private_copy_default(
         match mode {
             ScratchRestoreMode::PrivateCopy => assert!(arguments.is_empty()),
             ScratchRestoreMode::CopyOnWrite => assert_eq!(arguments, [OsStr::new("copy-on-write")]),
+            ScratchRestoreMode::DirectClaimed => panic!("a clone cannot use direct scratch"),
         }
         let DiskCapture::Live { workload, .. } = &prepared.capture_context().unwrap().capture.disks
         else {

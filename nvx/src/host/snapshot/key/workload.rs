@@ -200,13 +200,12 @@ pub(in crate::host::snapshot) fn read(
         },
         1 => WorkloadUpper::Scratch {
             journal: reader.bool("the scratch journal policy")?,
-            restore_mode: match reader.text(13, "the scratch restore mode")? {
+            restore_mode: match reader.text(14, "the scratch restore mode")? {
                 "private-copy" => ScratchRestoreMode::PrivateCopy,
                 "copy-on-write" => ScratchRestoreMode::CopyOnWrite,
+                "direct-claimed" => ScratchRestoreMode::DirectClaimed,
                 _ => {
-                    return Err(CanonicalError::new(
-                        "the scratch restore mode is not private",
-                    ));
+                    return Err(CanonicalError::new("the scratch restore mode is unknown"));
                 }
             },
         },
@@ -270,7 +269,7 @@ pub(in crate::host::snapshot) fn read(
         hook,
         network,
     };
-    projection.check().map_err(malformed)?;
+    projection.check_tier(tier).map_err(malformed)?;
     Ok(WorkloadSnapshot {
         tier,
         restore_policy,

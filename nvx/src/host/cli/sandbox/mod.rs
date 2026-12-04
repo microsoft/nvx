@@ -162,6 +162,7 @@ pub(super) fn run(root: Option<&str>, options: Options) -> Result {
 /// Provisions the sandbox of `options`, whose operation is `provision`, with `source`, the named
 /// snapshot that each of its starts restores, then starts it, as `snapshot restore` does.
 pub(super) fn restore(root: Option<&str>, options: Options, source: Source) -> Result {
+    source.require_clone()?;
     let (state_dir, timeout) = (options.state_dir.clone(), options.timeout);
     if source.is_workload() {
         lifecycle::provision_workload(
@@ -194,6 +195,7 @@ pub(super) fn restore(root: Option<&str>, options: Options, source: Source) -> R
 /// `sandbox deprovision` of its directory end and remove, and so does Ctrl-C while the stop waits
 /// for the VM, after which the deprovision refuses a VM that still runs.
 pub(super) fn restore_once(root: Option<&str>, options: Options, source: Source) -> Result {
+    source.require_clone()?;
     let (state_dir, timeout) = (
         options.state_dir.clone().unwrap_or_default(),
         options.timeout,
@@ -476,6 +478,9 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
                     "sandbox checkpoint requires NAME",
                 )
             })?,
+            options
+                .tier
+                .unwrap_or(crate::host::snapshot::SnapshotTier::WorkloadStart),
             &artifacts,
             options.timeout,
         ),
@@ -530,6 +535,9 @@ fn recorded<'a>(
         hostname: &options.hostname,
         workload_identity: options.workload_user,
         workload_snapshot_hook: options.workload_snapshot_hook.as_deref(),
+        workload_tier: options
+            .tier
+            .unwrap_or(crate::host::snapshot::SnapshotTier::WorkloadStart),
         export,
         network,
     }
@@ -537,6 +545,14 @@ fn recorded<'a>(
 
 fn check_workload_snapshot_options(options: &Options) -> Result {
     let refused = |message: &str| Exit::error(ErrorCode::Unsupported, message);
+    if options.tier.is_some()
+        && (options.operation != SandboxOperation::Checkpoint
+            && (options.operation != SandboxOperation::Provision || !options.workload_snapshots))
+    {
+        return Err(refused(
+            "--tier requires sandbox provision --workload-snapshots or sandbox checkpoint",
+        ));
+    }
     if (options.workload_snapshots || options.workload_snapshot_hook.is_some())
         && options.operation != SandboxOperation::Provision
     {

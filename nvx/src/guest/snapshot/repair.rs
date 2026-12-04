@@ -92,7 +92,7 @@ pub(super) struct Repair<'a> {
     progress: RepairProgress,
     /// The kernel and the time ABI.
     system: Box<dyn RepairSystem>,
-    /// Platform activation, or the caller's rooted identity and hook operations.
+    /// Platform activation, clone identity repair, or identity-preserving instance resume.
     mode: RestoreMode<'a>,
 }
 
@@ -146,7 +146,12 @@ impl<'a> Repair<'a> {
             match &self.state {
                 State::Memory { .. } => {
                     let resources = self.activate()?;
-                    self.state = State::Reseed(resources);
+                    self.state = if matches!(self.mode, RestoreMode::ResumeMachine) {
+                        drop(self.seed.take());
+                        State::Finish(resources)
+                    } else {
+                        State::Reseed(resources)
+                    };
                 }
                 State::Reseed(resources) => {
                     let resources = *resources;
@@ -182,7 +187,7 @@ impl<'a> Repair<'a> {
     /// Checks the restore, and activates the processor and memory targets: the steps before the
     /// reseed, which a failure leaves to a retry.
     fn activate(&mut self) -> Result<Resources, RepairError> {
-        if matches!(self.mode, RestoreMode::RestoreMachine(_))
+        if !matches!(self.mode, RestoreMode::ActivatePlatform)
             && (self.restore.activation_record().is_some()
                 || self.restore.processor_target().is_some()
                 || self.restore.memory_target()

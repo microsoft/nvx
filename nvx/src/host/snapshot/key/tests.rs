@@ -7,9 +7,20 @@ use crate::ErrorCode;
 use crate::host::config::NicConfig;
 use crate::host::runtime::CompatibilityIdentity;
 use crate::host::snapshot::tests::{self as support, MIB, ManifestSpec, artifact, network_context};
+use crate::host::snapshot::{RestorePolicy, SnapshotTier};
 use crate::net::Ipv4Cidr;
 
 impl SnapshotKey {
+    pub(in crate::host) fn set_workload_family(
+        &mut self,
+        tier: SnapshotTier,
+        policy: RestorePolicy,
+    ) {
+        let workload = self.workload.as_mut().unwrap();
+        workload.tier = tier;
+        workload.restore_policy = policy;
+    }
+
     pub(in crate::host) fn set_scratch_restore_mode(
         &mut self,
         mode: crate::host::snapshot::ScratchRestoreMode,

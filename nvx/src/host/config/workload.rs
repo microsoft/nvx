@@ -325,7 +325,7 @@ pub enum WorkloadUpper {
         /// Its cap as a percentage of guest memory.
         max_memory_percent: u8,
     },
-    /// OpenVMM privately materializes the captured scratch artifact.
+    /// OpenVMM privately materializes clone scratch or claims an instance's real artifact.
     Scratch {
         /// Whether the filesystem may have a journal.
         journal: bool,
@@ -442,6 +442,22 @@ pub struct WorkloadProjection {
 }
 
 impl WorkloadProjection {
+    /// Checks the fixed family's scratch ownership, without preparing a restore.
+    pub(in crate::host) fn check_tier(&self, tier: SnapshotTier) -> Result<()> {
+        self.check()?;
+        if tier.workload_policy().is_none()
+            || matches!(self.root.upper, WorkloadUpper::Scratch { restore_mode, .. }
+                if (tier == SnapshotTier::InstanceCheckpoint)
+                    != (restore_mode == ScratchRestoreMode::DirectClaimed))
+        {
+            return Err(Error::unsupported(
+                "workload-start requires private scratch; instance-checkpoint requires \
+                 direct-claimed scratch",
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks bounded fields and their typed root and policy, without opening host paths.
     pub fn check(&self) -> Result<()> {
         self.lower.validate()?;

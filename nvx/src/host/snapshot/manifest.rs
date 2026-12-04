@@ -755,9 +755,7 @@ impl SnapshotManifest {
     fn parse_described(bytes: &[u8], description: &str, clone_only: bool) -> Result<Self> {
         let raw = decode_described(bytes, description, CAPTURE_TEMPLATE)?;
         if clone_only && raw.tier == SnapshotTier::InstanceCheckpoint.as_str() {
-            return Err(Error::unsupported(
-                "instance-checkpoint snapshots require store-level claim transfer and are not supported",
-            ));
+            SnapshotTier::InstanceCheckpoint.require_clone()?;
         }
         Self::from_raw(raw).map_err(|problem| problem.into_error(description, CAPTURE_TEMPLATE))
     }
@@ -1786,6 +1784,9 @@ fn check_blocks(
         let restore_mode = match scratch.restore_mode.as_str() {
             "" | "private-copy" => ScratchRestoreMode::PrivateCopy,
             "copy-on-write" => ScratchRestoreMode::CopyOnWrite,
+            "direct-claimed" if tier == SnapshotTier::InstanceCheckpoint => {
+                ScratchRestoreMode::DirectClaimed
+            }
             _ => {
                 return Err(invalid(
                     "a workload upper requires private-copy or copy-on-write scratch",

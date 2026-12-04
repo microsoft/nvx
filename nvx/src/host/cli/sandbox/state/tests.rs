@@ -92,6 +92,7 @@ fn workload_config_round_trips_generation_hook_binding_and_allowed_egress() {
             hostname: DEFAULT_HOSTNAME,
             workload_identity: DEFAULT_WORKLOAD_IDENTITY,
             workload_snapshot_hook: hook,
+            workload_tier: SnapshotTier::WorkloadStart,
             export: None,
             network: network.as_ref(),
         };
@@ -136,6 +137,86 @@ fn workload_config_round_trips_generation_hook_binding_and_allowed_egress() {
     }
 }
 
+#[test]
+fn fixed_instance_configuration_keeps_direct_scratch_and_fences_future_consuming_sources() {
+    let directory = tempfile::tempdir().unwrap();
+    let image = directory.path().join("distro.erofs");
+    std::fs::write(&image, vec![0; 512]).unwrap();
+    let layer = SandboxLayer::new(
+        LayerRole::Distro,
+        image.to_str().unwrap(),
+        "11111111-1111-1111-1111-111111111111",
+    );
+    let distro = RecordedDistro::new(&layer, DistroBinding::verify(&layer).unwrap()).unwrap();
+    let scratch_path = directory.path().join("scratch.ext4");
+    std::fs::write(&scratch_path, vec![0; 512]).unwrap();
+    let scratch = RecordedScratch::new(Some(&scratch_path)).unwrap();
+    let options = ProvisionConfig {
+        hypervisor: "kvm",
+        cpu_profile: None,
+        processors: None,
+        memory_mib: 256,
+        cmdline: "",
+        ram_upper_percent: None,
+        hostname: DEFAULT_HOSTNAME,
+        workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: Some(""),
+        workload_tier: SnapshotTier::InstanceCheckpoint,
+        export: None,
+        network: None,
+    };
+    let text = serialize_launch(&distro, scratch.as_ref(), &options, None).unwrap();
+    let object: Object = serde_json::from_str(&text).unwrap();
+    let config = Config::new(object.clone()).unwrap();
+    config.check().unwrap();
+    assert_eq!(
+        config.workload().unwrap().tier,
+        SnapshotTier::InstanceCheckpoint
+    );
+    assert!(matches!(
+        config.workload().unwrap().projection.root.upper,
+        WorkloadUpper::Scratch {
+            restore_mode: ScratchRestoreMode::DirectClaimed,
+            ..
+        }
+    ));
+    let vm = config.vm_config().unwrap();
+    let DiskCapture::Live { tier, .. } = vm.boot.unwrap().capture.unwrap().disks else {
+        unreachable!()
+    };
+    assert_eq!(tier, SnapshotTier::InstanceCheckpoint);
+    for mode in ["PrivateCopy", "CopyOnWrite"] {
+        let mut bad = object.clone();
+        bad["workload"]["projection"]["root"]["upper"]["Scratch"]["restore_mode"] = json!(mode);
+        assert!(Config::new(bad).unwrap().check().is_err());
+    }
+    let mode = SourceMode::Instance {
+        artifact_id: WorkloadArtifactId::from_bytes([7; 16]).unwrap(),
+        transfer_id: StorageGenerationId::from_bytes([8; 16]).unwrap(),
+    };
+    assert_eq!(
+        serde_json::from_value::<SourceMode>(serde_json::to_value(&mode).unwrap()).unwrap(),
+        mode
+    );
+    let mut restored = object;
+    restored.insert("source_snapshot".into(), json!("A"));
+    restored.insert("source_store".into(), json!(directory.path()));
+    restored.insert("source_mode".into(), serde_json::to_value(&mode).unwrap());
+    restored["upper"] = json!({"kind":"pairedsnapshot","journal":true});
+    restored["scratch_binding"] = Value::Null;
+    let config = Config::new(restored).unwrap();
+    config.check().unwrap();
+    assert!(
+        config
+            .vm_config()
+            .err()
+            .unwrap()
+            .message()
+            .unwrap()
+            .contains("instance-checkpoint")
+    );
+}
+
 /// A configuration records the export's description, its paths alone, under `export`, and its
 /// pins beside it under `export_pins`, and reads both back. Each start's check, which comes before
 /// the VM's configuration takes the description, refuses a pin that names another object now, as
@@ -178,6 +259,7 @@ fn records_keep_the_export_with_its_pins_and_starts_refuse_changed_pins() {
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
         workload_snapshot_hook: None,
+        workload_tier: SnapshotTier::WorkloadStart,
         export: Some(&export),
         network: None,
     };
@@ -250,6 +332,7 @@ fn restored_sandbox_records_round_trip_only_their_own_source() {
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
         workload_snapshot_hook: None,
+        workload_tier: SnapshotTier::WorkloadStart,
         export: None,
         network: None,
     };
@@ -322,6 +405,7 @@ fn records_keep_the_cpu_profile_that_their_starts_request() {
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
         workload_snapshot_hook: None,
+        workload_tier: SnapshotTier::WorkloadStart,
         export: None,
         network: None,
     };
@@ -385,6 +469,7 @@ fn records_keep_the_processors_with_which_their_cold_starts_boot() {
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
         workload_snapshot_hook: None,
+        workload_tier: SnapshotTier::WorkloadStart,
         export: None,
         network: None,
     };
@@ -456,6 +541,7 @@ fn starts_refuse_a_recorded_cpu_profile_that_no_built_in_profile_has() {
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
         workload_snapshot_hook: None,
+        workload_tier: SnapshotTier::WorkloadStart,
         export: None,
         network: None,
     };
@@ -536,6 +622,7 @@ fn images_refuse_a_scratch_image_that_is_the_distro_layer() {
         hostname: DEFAULT_HOSTNAME,
         workload_identity: DEFAULT_WORKLOAD_IDENTITY,
         workload_snapshot_hook: None,
+        workload_tier: SnapshotTier::WorkloadStart,
         export: None,
         network: None,
     };

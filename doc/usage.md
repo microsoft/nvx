@@ -489,6 +489,14 @@ nvx/target/release/nvx snapshot restore baseline \
     --layer distro,/images/distro.erofs,UUID --upper ram --hypervisor kvm
 ```
 
+Instance-checkpoint artifacts are capture-only for now: every managed restore
+and clone path refuses them. Provision chooses that fixed family with
+`sandbox provision --workload-snapshots --tier instance-checkpoint` and the
+required hook option; checkpoint requires the same explicit `--tier`.
+Omitting it defaults to workload-start and refuses an instance sandbox before
+guest contact. Provision refuses `--tier` without `--workload-snapshots`;
+restore accepts no tier override.
+
 For a `workload-start` artifact, `snapshot restore` takes the captured bound
 lower, root, hostname, hook, resources and egress policy from its key, without
 hashing the image, activation or a new workload start. Only `--store-dir`,
@@ -1413,6 +1421,10 @@ lower. They currently run on Linux/KVM. The managed chain uses fixed
 one-processor, 256-MiB guests for both uppers, checks immediate recapture and
 rollback, records A/B/C restore p50/spread separately from capture time, and
 imposes no timing gate. It needs `debugfs` for read-only scratch inspection.
+The explicit Linux/KVM `instance-family-snapshot` scenario exercises both
+fixed families, CLI refusals, instance guest resume through a test-only raw
+direct-claimed route, clone repair, both uppers and adopted N1 rollback.
+It uses Alpine control and the same Ubuntu lower and scratch template.
 The managed chain forwards `--debug-kernel` into its CLI artifact roots,
 including the rollback fixture, and verifies the optional detector values.
 Ubuntu also rejects

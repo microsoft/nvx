@@ -34,7 +34,9 @@ use super::{Exit, Result, io_error, temporary_path};
 use crate::hex::{hex, is_lower_hex};
 use crate::host::config::NicConfig;
 use crate::host::sandbox::options::SandboxOperation;
-use crate::host::snapshot::{OPENVMM_DIR, Snapshot, SnapshotArtifact, SnapshotManifest};
+use crate::host::snapshot::{
+    OPENVMM_DIR, Snapshot, SnapshotArtifact, SnapshotManifest, StoredSnapshot,
+};
 use crate::host::vm::VmDir;
 use crate::host::{filesystem, paths, platform};
 use crate::{Error, ErrorCode};
@@ -116,7 +118,7 @@ options:
 /// The options of `sandbox` that only an execution or a cold boot takes, which a restore lacks:
 /// a restore's NIC, processors, and CPU profile come from its snapshot, which `snapshot capture
 /// --net` gives a NIC, so it takes no `--net`, `--processors`, or `--cpu-profile`.
-const NOT_RESTORED: [&str; 14] = [
+const NOT_RESTORED: [&str; 15] = [
     "--cwd",
     "--environment",
     "--environment-file",
@@ -131,6 +133,7 @@ const NOT_RESTORED: [&str; 14] = [
     "--cpu-profile",
     "--workload-snapshots",
     "--workload-snapshot-hook",
+    "--tier",
 ];
 
 /// A parsed `snapshot` command.
@@ -580,6 +583,10 @@ impl LockedSnapshot<'_> {
     /// anything, a VM directory in the store, whose view could be a snapshot's own files.
     pub(super) fn remove_view(&self, vm: &VmDir) -> Result {
         outside_store(self.store.root.dir(), vm.path())?;
+        let manifest = SnapshotManifest::read(&vm.path().join(OPENVMM_DIR));
+        if let Ok(manifest) = &manifest {
+            manifest.tier().require_clone()?;
+        }
         let foreign = |path: &Path| {
             Exit::error(
                 ErrorCode::ForeignFiles,
@@ -606,16 +613,18 @@ impl LockedSnapshot<'_> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(io_error(ErrorCode::Io, &error, &view)),
         }
-        let inventory = SnapshotManifest::read(&view)
-            .or_else(|_| SnapshotManifest::read(&self.dir.join(OPENVMM_DIR)))
-            .map(|manifest| {
-                manifest
-                    .artifacts()
-                    .into_iter()
-                    .map(|artifact| artifact.name)
-                    .collect()
-            })
-            .unwrap_or_else(|_| SnapshotArtifact::NAMES.to_vec());
+        let inventory =
+            match manifest.or_else(|_| SnapshotManifest::read(&self.dir.join(OPENVMM_DIR))) {
+                Ok(manifest) => {
+                    manifest.tier().require_clone()?;
+                    manifest
+                        .artifacts()
+                        .into_iter()
+                        .map(|artifact| artifact.name)
+                        .collect()
+                }
+                Err(_) => SnapshotArtifact::NAMES.to_vec(),
+            };
         for name in inventory {
             let path = view.join(name);
             match fs::remove_file(&path) {
@@ -631,7 +640,7 @@ impl LockedSnapshot<'_> {
         }
     }
 
-    pub(super) fn publish(&self, staged: StateDir) -> Result<Snapshot> {
+    pub(super) fn publish(&self, staged: StateDir) -> Result<StoredSnapshot> {
         self.publish_tracked(staged)
             .map_err(|failure| failure.error)
     }
@@ -639,7 +648,7 @@ impl LockedSnapshot<'_> {
     pub(super) fn publish_tracked(
         &self,
         staged: StateDir,
-    ) -> std::result::Result<Snapshot, PublicationFailure> {
+    ) -> std::result::Result<StoredSnapshot, PublicationFailure> {
         let mut renamed = false;
         let mut durable = false;
         let result = (|| {
@@ -650,7 +659,8 @@ impl LockedSnapshot<'_> {
                     "only a private staging directory can publish a named snapshot",
                 ));
             }
-            Snapshot::open(staged.dir())?;
+            StoredSnapshot::open(staged.dir())?;
+            self.require_absent()?;
             platform::sync_dir(staged.dir())?;
             platform::rename_no_replace(staged.dir(), &self.dir)
                 .map_err(|error| io_error(ErrorCode::Io, &error, &self.dir))?;
@@ -658,7 +668,7 @@ impl LockedSnapshot<'_> {
             platform::sync_dir(self.store.entries.dir())?;
             platform::sync_dir(self.store.staging.dir())?;
             durable = true;
-            self.open()
+            StoredSnapshot::open(&self.dir).map_err(Into::into)
         })();
         result.map_err(|error| PublicationFailure {
             error,

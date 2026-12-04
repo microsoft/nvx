@@ -21,7 +21,23 @@ pub(crate) struct Workload {
     pub(super) freezer: WorkloadFreezer,
     pub(super) hostname: Vec<u8>,
     pub(super) hook: String,
-    pub(super) capture_enabled: bool,
+    pub(super) family: Option<Family>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Family {
+    WorkloadStart,
+    InstanceCheckpoint,
+}
+
+impl Family {
+    pub(super) fn from_token(token: Option<&[u8]>) -> Option<Self> {
+        match token {
+            Some(b"workload-start") => Some(Self::WorkloadStart),
+            Some(b"instance-checkpoint") => Some(Self::InstanceCheckpoint),
+            _ => None,
+        }
+    }
 }
 
 impl Workload {
@@ -41,6 +57,7 @@ impl Workload {
                 },
                 hostname: &self.hostname,
                 hook: &self.hook,
+                family: self.family,
                 driver,
             },
             request_id,
@@ -160,6 +177,7 @@ struct Live<'a, D> {
     scratch: FrozenScratch<'a>,
     hostname: &'a [u8],
     hook: &'a str,
+    family: Option<Family>,
     driver: &'a mut D,
 }
 
@@ -206,7 +224,10 @@ impl<D: CaptureDriver> Operations for Live<'_, D> {
                 filesystem_tag: "microvm".into(),
             },
             Disks::Workload { upper },
-            RestoreMode::RestoreMachine(&mut machine),
+            match self.family {
+                Some(Family::InstanceCheckpoint) => RestoreMode::ResumeMachine,
+                _ => RestoreMode::RestoreMachine(&mut machine),
+            },
             deadline,
         )
     }

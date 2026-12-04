@@ -21,6 +21,26 @@ pub enum SnapshotTier {
 }
 
 impl SnapshotTier {
+    /// Returns the fixed restore policy of a rooted workload family.
+    pub(in crate::host) const fn workload_policy(self) -> Option<RestorePolicy> {
+        match self {
+            Self::Platform => None,
+            Self::WorkloadStart => Some(RestorePolicy::Clone),
+            Self::InstanceCheckpoint => Some(RestorePolicy::Resume),
+        }
+    }
+
+    /// Keeps instance artifacts out of every clone-only preparation path.
+    pub(in crate::host) fn require_clone(self) -> Result<()> {
+        if self == Self::InstanceCheckpoint {
+            return Err(Error::unsupported(
+                "instance-checkpoint snapshots require store-level claim transfer; \
+                 managed consumption is not available",
+            ));
+        }
+        Ok(())
+    }
+
     /// Returns OpenVMM's spelling of the tier.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -138,13 +158,15 @@ impl<'de> Deserialize<'de> for StorageGenerationId {
     }
 }
 
-/// How OpenVMM materializes a clone's private paired scratch.
+/// How OpenVMM attaches a snapshot's paired scratch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ScratchRestoreMode {
     /// Copy allocated data into a private file.
     PrivateCopy,
     /// Require a filesystem copy-on-write clone; never fall back to copying.
     CopyOnWrite,
+    /// Claim and attach the real single-use instance artifact.
+    DirectClaimed,
 }
 
 impl ScratchRestoreMode {
@@ -153,6 +175,7 @@ impl ScratchRestoreMode {
         match self {
             Self::PrivateCopy => "private-copy",
             Self::CopyOnWrite => "copy-on-write",
+            Self::DirectClaimed => "direct-claimed",
         }
     }
 }
@@ -174,7 +197,7 @@ pub enum SnapshotDisks {
         /// Its storage generation.
         generation: StorageGenerationId,
     },
-    /// A bound lower and the immutable scratch input copied for each clone.
+    /// A bound lower and paired scratch, private for clones or claimed by one instance.
     Paired {
         /// The exact read-only lower.
         distro: BlockGeometry,
@@ -182,7 +205,7 @@ pub enum SnapshotDisks {
         scratch: BlockGeometry,
         /// The shared storage generation.
         generation: StorageGenerationId,
-        /// The required private materialization.
+        /// The required scratch attachment ownership.
         restore_mode: ScratchRestoreMode,
     },
 }

@@ -110,6 +110,7 @@ impl Fixture {
             hostname: "workload",
             workload_identity: (1000, 1001),
             workload_snapshot_hook: Some(&workload.hook),
+            workload_tier: SnapshotTier::WorkloadStart,
             export: None,
             network: None,
         };
@@ -182,6 +183,7 @@ impl Fixture {
             self.saved.vm_dir.path().to_str().unwrap(),
             self.root.path().join("store").to_str().unwrap(),
             &Name::try_from(name.to_owned()).unwrap(),
+            SnapshotTier::WorkloadStart,
             &Artifacts {
                 root: self.root.path().to_str(),
             },
@@ -252,6 +254,78 @@ fn disabled_or_unplanned_checkpoints_never_contact_the_guest() {
 }
 
 #[test]
+fn mismatched_checkpoint_family_refuses_before_contact_or_store_creation() {
+    for instance in [false, true] {
+        let fixture = Fixture::new(true, "publish");
+        let path = fixture.saved.vm_dir.path().join(StateFile::Config.name());
+        if instance {
+            let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            record["workload"]["tier"] = json!("InstanceCheckpoint");
+            platform::write_private(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+        }
+        let tier = if instance {
+            SnapshotTier::WorkloadStart
+        } else {
+            SnapshotTier::InstanceCheckpoint
+        };
+        let error = run(
+            fixture.saved.vm_dir.path().to_str().unwrap(),
+            fixture.root.path().join("store").to_str().unwrap(),
+            &Name::try_from("B".to_owned()).unwrap(),
+            tier,
+            &Artifacts {
+                root: fixture.root.path().to_str(),
+            },
+            2.0,
+        )
+        .unwrap_err();
+        assert!(error.message().unwrap().contains("fixed family"), "{error}");
+        assert!(fixture.requests().is_empty());
+        assert!(fixture.live());
+        assert!(!fixture.root.path().join("store").exists());
+    }
+}
+
+#[test]
+fn future_instance_sources_are_refused_before_any_legacy_lifecycle_cleanup() {
+    let fixture = Fixture::new(true, "publish");
+    let state = fixture.saved.vm_dir.path();
+    let path = state.join(StateFile::Config.name());
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["source_mode"] = json!({"Instance": {
+        "artifact_id": vec![7;16], "transfer_id": vec![8;16],
+    }});
+    platform::write_private(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+    let plan = state.join(StateFile::CapturePlan.name());
+    let before = fs::read(&plan).unwrap();
+    let error = match LifecycleLock::acquire(state, 1.0, false) {
+        Ok(_) => panic!("a future consuming source must not enter clone lifecycle"),
+        Err(error) => error,
+    };
+    assert!(error.message().unwrap().contains("instance-checkpoint"));
+    assert_eq!(fs::read(plan).unwrap(), before);
+    assert!(fixture.requests().is_empty());
+    assert!(fixture.live());
+}
+
+#[test]
+fn a_plan_cannot_silently_change_the_fixed_capture_family() {
+    let fixture = Fixture::new(true, "publish");
+    let path = fixture
+        .saved
+        .vm_dir
+        .path()
+        .join(StateFile::CapturePlan.name());
+    let mut plan: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    plan["context"]["capture"]["disks"]["Live"]["tier"] = json!("InstanceCheckpoint");
+    platform::write_private(&path, &serde_json::to_vec(&plan).unwrap()).unwrap();
+    let error = fixture.checkpoint("B", 2.0).unwrap_err();
+    assert!(error.message().unwrap().contains("capture plan differs"));
+    assert!(fixture.requests().is_empty());
+    assert!(fixture.live());
+}
+
+#[test]
 fn a_plan_for_another_process_never_contacts_the_guest() {
     let fixture = Fixture::new(true, "publish");
     let path = fixture
@@ -274,7 +348,10 @@ fn a_rename_probe_refusal_keeps_the_source_running_without_guest_contact() {
     let error = run_with(
         fixture.saved.vm_dir.path().to_str().unwrap(),
         fixture.root.path().join("store").to_str().unwrap(),
-        &Name::try_from("B".to_owned()).unwrap(),
+        (
+            &Name::try_from("B".to_owned()).unwrap(),
+            SnapshotTier::WorkloadStart,
+        ),
         &Artifacts {
             root: fixture.root.path().to_str(),
         },
@@ -382,6 +459,7 @@ fn an_existing_name_or_state_inside_the_store_never_freezes_the_source() {
         fixture.saved.vm_dir.path().to_str().unwrap(),
         fixture.root.path().to_str().unwrap(),
         &Name::try_from("C".to_owned()).unwrap(),
+        SnapshotTier::WorkloadStart,
         &Artifacts {
             root: fixture.root.path().to_str(),
         },
@@ -500,7 +578,7 @@ fn checkpoint_of_restored_sandbox_publishes_output_not_source_view() {
         for entry in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
             fs::rename(fixture._snapshot.dir.join(entry), staged.dir().join(entry)).unwrap();
         }
-        let parent = named.publish(staged).unwrap();
+        let parent = named.publish(staged).unwrap().into_clone().unwrap();
         let source = Source {
             snapshot: name.clone(),
             store: store_path,
@@ -603,7 +681,10 @@ fn proven_late_exit_publishes_unless_the_guest_conclusively_reported_failure() {
         let result = run_with(
             fixture.saved.vm_dir.path().to_str().unwrap(),
             fixture.root.path().join("store").to_str().unwrap(),
-            &Name::try_from("B".to_owned()).unwrap(),
+            (
+                &Name::try_from("B".to_owned()).unwrap(),
+                SnapshotTier::WorkloadStart,
+            ),
             &Artifacts {
                 root: fixture.root.path().to_str(),
             },

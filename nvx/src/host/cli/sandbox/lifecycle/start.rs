@@ -204,6 +204,9 @@ fn launch_locked(
     timeout: f64,
     spawn: impl FnOnce(Prepared) -> crate::Result<Launched>,
 ) -> Result {
+    if let Some(restore) = &restore {
+        restore.source.require_clone()?;
+    }
     let dir = VmDir::open(lock.locked().dir()).map_err(error_with_cause)?;
     if restore
         .as_ref()
@@ -600,6 +603,10 @@ fn restore_guest(
             request_id: 1,
         }),
         SourceMode::Workload { .. } => None,
+        SourceMode::Instance { .. } => {
+            restore.source.require_clone()?;
+            unreachable!("instance consumption is fenced")
+        }
     };
     let deadline = Deadline::after(timeout);
     let cancel = Cancel::new(false);

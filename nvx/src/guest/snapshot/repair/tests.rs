@@ -325,6 +325,75 @@ fn restore_machine_reseeds_then_refreshes_identity_then_hook_then_acks() {
 }
 
 #[test]
+fn resume_machine_discards_entropy_without_reseed_identity_or_hook_and_finishes_once() {
+    let calls = Calls::default();
+    let mut system = FakeSystem::new(&calls);
+    system.reseed_failure = Some(Errno::EPERM);
+    take_dropped();
+    let mut repair = Repair::with_system(restore(), RestoreMode::ResumeMachine, Box::new(system));
+    let repaired = repair.run().unwrap();
+    assert_eq!(repaired.generation_id(), RESTORED);
+    assert_eq!(repair.run().unwrap(), repaired);
+    assert!(!repair.progress.reseeded());
+    assert!(!repair.progress.identity_refreshed());
+    assert!(!repair.progress.hook_completed());
+    assert_eq!(
+        calls
+            .take()
+            .into_iter()
+            .filter(|call| matches!(
+                call,
+                Call::Reseed(_) | Call::Identity | Call::Hook | Call::Dropped(_) | Call::Finish(_),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            Call::Dropped(vec![[0; Seed::LENGTH]]),
+            Call::Finish(RestoreFinish::new().new_cpus(CpuSet::new()).acknowledge()),
+        ],
+    );
+}
+
+#[test]
+fn resume_machine_refuses_packet_targets_or_missing_entropy_before_any_repair() {
+    for restore in [
+        restore().with_activation_record(b"record"),
+        restore().with_processor_target(2),
+        restore().with_memory_target(&[(512 * MIB, 128 * MIB)]),
+        restore().with_network(None, false),
+        Restore::to(RESTORED),
+    ] {
+        let calls = Calls::default();
+        let mut repair = Repair::with_system(
+            restore,
+            RestoreMode::ResumeMachine,
+            Box::new(FakeSystem::new(&calls)),
+        );
+        let error = repair.run().unwrap_err();
+        assert_eq!(error.stage(), RepairStage::Restore);
+        assert!(calls.take().is_empty());
+    }
+}
+
+#[test]
+fn resume_machine_cannot_skip_a_failed_time_finish_or_acknowledge_twice() {
+    let calls = Calls::default();
+    let mut system = FakeSystem::new(&calls);
+    system.finish_fails = true;
+    let mut repair = Repair::with_system(restore(), RestoreMode::ResumeMachine, Box::new(system));
+    assert_eq!(repair.run().unwrap_err().stage(), RepairStage::Finish);
+    assert_eq!(
+        calls
+            .take()
+            .iter()
+            .filter(|call| matches!(call, Call::Finish(_)))
+            .count(),
+        1
+    );
+    assert_eq!(repair.run().unwrap_err().stage(), RepairStage::Finish);
+    assert!(calls.take().is_empty());
+}
+
+#[test]
 fn retry_does_not_repeat_reseed_identity_or_hook_after_a_machine_repair_failure() {
     for (stage, status) in [
         (RepairStage::Reseed, crate::protocol::status::REPAIR_RESEED),
