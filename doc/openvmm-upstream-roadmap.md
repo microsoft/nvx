@@ -1965,6 +1965,7 @@ flowchart TB
     B --> P32
     B --> P33
 
+    P33 --> P09
     P09 --> P10
     P10 --> P11
     P33 --> P11
@@ -2072,7 +2073,8 @@ For upstream review, PR01-PR03, PR05, PR06, PR14, PR32, and PR33 can be rebased 
 current upstream main; most of the commits of PR01-PR03, PR05, and PR06 were in upstream pull
 requests until 2026-12-02, when those were closed; see [Open upstream pull
 requests](#open-upstream-pull-requests). PR04, PR07, and PR08 have landed. PR09-PR13 form the
-generic dependency chain shown above; PR11 also needs PR33's position 214, whose Windows
+generic dependency chain shown above. PR33 precedes PR09 so that PR09 can adapt position 397's
+lifecycle test to its fallible start and stop APIs. PR11 also needs PR33's position 214, whose Windows
 `extended_length_path` helper its position 229 calls. PR31's fixes of upstream's FUSE, virtio-fs, and lxutil
 code follow PR13, whose FUSE session tests several of them extend. The recommended product queue
 then fans those foundations into PR15 and keeps PR15-PR26 ordered. PR21's generic enforcement
@@ -6385,7 +6387,7 @@ mapping assigned to the PR, fixups among them; see
 | PR06 | U | Device fixes and hardening | 010 | `aa8a65595` | 1 | Current upstream |
 | PR07 | U | Consomme resource bounding | - | all landed upstream | 0 | Current upstream |
 | PR08 | U | Preparatory refactors | - | all landed upstream | 0 | Current upstream |
-| PR09 | U | Fallible VM lifecycle | 011-014, 205, 236, 415 | `4ffbfc24e..d99aac1c7`, `06c2e525a`, `9690bdd18`, `e8f39b0b4` | 7 | Current upstream |
+| PR09 | U | Fallible VM lifecycle | 011-014, 205, 236, 415 | `4ffbfc24e..d99aac1c7`, `06c2e525a`, `9690bdd18`, `e8f39b0b4` | 7 | PR33; adapt 397's lifecycle test to the fallible APIs in 011 and 236 |
 | PR10 | U | Portable CPU and clock state | 015-027, 195, 237 | `23334b931..5a3ca457b`, `c2f9be73f`, `c6d107ff3` | 15 | PR09 |
 | PR11 | U | Snapshot publication protocol | 028-031, 229 | `8d2177451..29fe9c7f8`, `12a24d7d2` | 5 | PR10 + PR33; position 229 uses the Windows path helper of 214 |
 | PR12 | U | Immutable private-CoW restore | 032-036 | `256f17e8d..f950462c4` | 5 | PR10 |
@@ -6409,7 +6411,7 @@ mapping assigned to the PR, fixups among them; see
 | PR30 | U | VP state save and restore | 150, 244-248, 258-269, 272-275, 277-279, 281-305, 371-372, 375-377, 379, 382-384, 392, 400, 410, 413, 416, 418-421 | `8ac5c873e`, `96df62ced..c7959388b`, `fb8d725f8..fcb047016`, `a20a7b5bc..0445c3a92`, `f69ca724e..d22bf16d2`, `ad3443e0c..ee30b0a74`, `d1f8d61df..1cb756f3a`, `fb5acb225..0e4ad8f11`, `c1971ea68`, `49008395a..ae05eb426`, `4ccbafa01`, `4bf337aa8`, `968a90365`, `eb3b8dfd2`, `e668dbb1c`, `028fe3875..b1e6cbef8` | 68 | PR29; positions 247, 258, 262, and 264 can land independently |
 | PR31 | U | FUSE, virtio-fs, and lxutil fixes | 317-329, 331, 337-338, 342, 344, 351-352, 356, 358, 361, 365-368, 386-389 | `b4f22016c..4a1bd2558`, `ddf561b26`, `3ad20f625..a4e970ab1`, `0ad838934`, `1e706716d`, `8fc89af74..ec9b23350`, `f91821ef4`, `2f64e45b3`, `a30764dc4`, `4a7c9d0ca..44db9880d`, `e2b930b92..1852802f3` | 31 | PR13 in the current stack; positions 317-319, 337, 342, 351, 386, 388, and 389 can land independently. Keep the generic fixes and tests here; move 329/331's persistence tests into PR18's 083, 338/352's policy tests into PR22's 160, and 387's confinement tests into PR27's 125. Adapt 331's inode test to the infallible constructor, moving its fallible call into PR22's 330. Move 361's microVM test cases and alias preflight changes into PR18's 081, and its `validate_confined_object` call into PR27's 126 |
 | PR32 | U | Chipset and device-model fixes | 250-253, 255-256, 315-316, 357, 359-360, 369 | `96841bf0a..bf7f7d3bf`, `4f2ed4340..561dea8a1`, `0ca50a22e..c7102b3ec`, `906f7baea`, `7ef8e57f4..d01566ef9`, `ae3c41d86` | 12 | Current upstream; the first test of 256, which needs PR15's 185, moves into PR15, and the tests of 251 and 252 meet a test of PR28's 134 only in their file |
-| PR33 | U | Host and backend fixes | 152, 170, 172, 177, 204, 214, 270, 374, 380, 395-398, 401-405 | `d65e26dc8`, `ed38e04bd`, `6da3754dc`, `a7cb9c5c7`, `0ff0cdecf`, `81a8bfcff`, `58e14ad5a`, `e3bfba8e2`, `47ffccfce`, `80116d8bd..3d85399d3`, `ad9eac2ff..a5b7298ef` | 18 | Current upstream; 204's snapshot publication fixture and tests, which need PR11's APIs and PR19's paired scratch, move into PR19's 087, retaining the PAL implementation and tests here. The changes of 214 to PR24's 117 and of 396 to a test of PR32's 316 move into those commits, and 396-398, 401, and 403 otherwise meet chain commits only beside the lines that they change |
+| PR33 | U | Host and backend fixes | 152, 170, 172, 177, 204, 214, 270, 374, 380, 395-398, 401-405 | `d65e26dc8`, `ed38e04bd`, `6da3754dc`, `a7cb9c5c7`, `0ff0cdecf`, `81a8bfcff`, `58e14ad5a`, `e3bfba8e2`, `47ffccfce`, `80116d8bd..3d85399d3`, `ad9eac2ff..a5b7298ef` | 18 | Current upstream; 204's snapshot publication fixture and tests, which need PR11's APIs and PR19's paired scratch, move into PR19's 087, retaining the PAL implementation and tests here. The changes of 214 to PR24's 117 and of 396 to a test of PR32's 316 move into those commits. Adapt 397's lifecycle test to upstream's infallible start and stop APIs, moving their result handling into PR09's 011 and 236; 396-398, 401, and 403 otherwise meet chain commits only beside the lines that they change |
 | Fork tail | F | CI guards, NVX wire compatibility, and the KVP test | 122-124, 180-181 | `2365ebbda..b548adee3`, `ce5703c40..47157a30a` | 5 | PR30; do not submit upstream |
 
 ## Exact commit-to-PR mapping
@@ -7192,7 +7194,7 @@ Landed upstream and dropped from the chain:
 - 380 `47ffccfce` - pal_async: report why a driver cannot set up its io-uring (v9.0 381, v8.1 384, v8.0 384; microsoft/openvmm#5278)
 - 395 `80116d8bd` - consomme: answer NXDOMAIN for names the Windows resolver rejects (v9.0 398; microsoft/openvmm#5344)
 - 396 `b26b25914` - state_unit: check a new unit's references before registering it (v9.0 399; microsoft/openvmm#5349; its change to a test line of 316 moves into that commit when PR33 lands before PR32)
-- 397 `e31379035` - state_unit: reject dependency cycles when a unit is added (v9.0 400; microsoft/openvmm#5349)
+- 397 `e31379035` - state_unit: reject dependency cycles when a unit is added (v9.0 400; microsoft/openvmm#5349; retain both cycle tests here, but use `start().await`, `start_stopped_units().await`, and `stop().await` without `.unwrap()` at the upstream base; their result handling moves into PR09's 011 for the two start APIs and 236 for stop; keep `reset().await.unwrap()`, since reset is already fallible upstream)
 - 398 `3d85399d3` - vmcore: join the running clock when building a VM time source (v9.0 401; microsoft/openvmm#5350)
 - 401 `ad9eac2ff` - openvmm_core: check a ReadMemory range before allocating its buffer (v9.0 404; microsoft/openvmm#5353)
 - 402 `18986dc61` - vpci: revoke a bus's channel without borrowing the bus (v9.0 405; microsoft/openvmm#5354)
