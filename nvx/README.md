@@ -2594,8 +2594,11 @@ python3 ../scripts/nvx.py test-microvm --backend kvm --scenario managed-lifecycl
 the public API alone, on a real hypervisor: `host::vm::create`, `spawn`,
 `attach` from the values that the caller saved, once the launch is gone,
 and `stop`, through a request to the guest, nvx-init, over the Ubuntu layer
-and a scratch upper. `nvx.py test-microvm --scenario vm-lifecycle` gives it
-its inputs, runs it with Cargo, and checks the outcome report that it leaves:
+and a scratch upper. It boots the guest with `host::agent::boot_command_line`
+and drives it with `host::agent::Agent`, so it needs feature `agent`.
+`nvx.py test-microvm --scenario vm-lifecycle` gives it
+its inputs, runs it with Cargo and that feature, and checks the outcome report
+that it leaves:
 
 ```bash
 python3 ../scripts/nvx.py test-microvm --backend kvm --scenario vm-lifecycle

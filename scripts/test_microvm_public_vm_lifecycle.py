@@ -123,8 +123,12 @@ class PublicVmLifecycleTests(unittest.TestCase):
 
         [(command, environment)] = test.calls
         self.assertEqual(
-            command, microvm_tests.ignored_nvx_test_command("cargo", "vm_lifecycle")
+            command,
+            microvm_tests.ignored_nvx_test_command("cargo", "vm_lifecycle", "agent"),
         )
+        # The test needs the client of the `agent` feature, which a default
+        # build omits, so the command builds it.
+        self.assertEqual(command[command.index("--features") + 1], "agent")
         inputs = json.loads(environment["NVX_VM_LIFECYCLE"])
         self.assertEqual(test.scratch, b"scratch template")
         self.assertEqual(inputs.pop("backend"), "mshv")
