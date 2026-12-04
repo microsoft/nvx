@@ -962,6 +962,7 @@ class SnapshotChainRun:
         ]
         if len(exports) != 1:
             raise RuntimeError("the successor needs one real worker memory export")
+        require_cow_m2_profiles(profiles)
         return {
             "artifact": destination.path.name,
             "generation": destination.generation,
@@ -1362,6 +1363,7 @@ class SnapshotChainRun:
                     require_success(vm.wait(self.timeout))
             if b.path.exists():
                 raise RuntimeError("failed publication left a committed successor")
+            require_cow_m2_profiles(profile_records(process.vm.output))
             self.refusal(b, case, f"{label}-B-not-openable")
             retry = self.claim_retry(a, case, f"{label}-A-still-claimed")
             row = {
@@ -1427,6 +1429,7 @@ class SnapshotChainRun:
                 ) * 1000 - ready_ms
             output = cold_output + result.output
             capture_profiles = profile_records(result.output)
+            require_cow_m2_profiles(capture_profiles)
             if rollback:
                 if b.path.exists():
                     raise RuntimeError("taken-over publication failure committed B")
@@ -1555,6 +1558,30 @@ def require_in_place_memory(
         successor["memory.bin"][key] for key in keys
     ):
         raise RuntimeError("direct instance recapture changed the RAM inode or length")
+
+
+def require_cow_m2_profiles(profiles: Sequence[Mapping[str, Any]]) -> None:
+    phases = [record.get("phase") for record in profiles]
+    if phases.count("memory_export_m2") != 1 or any(
+        phase in ("memory_export_m2_failed", "memory_export_m1") for phase in phases
+    ):
+        raise RuntimeError(
+            "copy-on-write recapture requires successful M2 without M1 fallback"
+        )
+
+
+def require_direct_rollback_cleanup(
+    source: ChainArtifact, destination: ChainArtifact
+) -> None:
+    require_file(source.path / "resume.claim", "spent rollback source")
+    if (
+        (source.path / "memory.bin").stat().st_nlink != 1
+        or destination.path.exists()
+        or list(destination.path.parent.glob(f".{destination.path.name}.staging-*"))
+    ):
+        raise RuntimeError(
+            "direct rollback did not remove and sync its staged RAM alias"
+        )
 
 
 def require_direct_capture_profiles(
@@ -1732,6 +1759,86 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
         shutil.rmtree(directory)
         return row
 
+    def rollback_and_continue(self, label: str) -> dict[str, Any]:
+        case = ChainCase("ram", "instance-checkpoint")
+        directory = self.root / f"{label}-rollback-retry"
+        a, _, _ = self.cold_capture(case, directory, f"{label}-rollback-cold")
+        b = self.successor(a, directory / "B", case)
+        pause = directory / "publication.pause"
+        pause.write_text("force failure after staging\n", encoding="ascii")
+        try:
+            with self.launch(
+                self.restore_command(a, case, b, pause=pause), f"{label}-rollback-retry"
+            ) as process:
+                vm = process.vm
+                self.ready(process, a, case)
+                identity = pid_identity(vm.process.pid)
+                if identity is None:
+                    raise RuntimeError("rollback source has no process identity")
+                vm.send_line("capture")
+                vm.wait_for_line(b"NVX-CHAIN-ROLLBACK hop=1", self.timeout)
+                vm.time_abi.require_restore(
+                    "direct RAM publication rollback", online_cpus=1, generation=1
+                )
+                require_direct_rollback_cleanup(a, b)
+                if pid_identity(vm.process.pid) != identity:
+                    raise RuntimeError("publication rollback replaced or lost the VM")
+                resumed = ChainArtifact(a.path, a.generation, 1, a.payloads)
+                self.check(vm, resumed, case)
+                pause.unlink()
+                vm.send_line("write")
+                vm.wait_for_line(b"NVX-CHAIN-WRITTEN hop=1 payloads=2", self.timeout)
+                vm.send_line("capture")
+                deadline = time.monotonic() + self.timeout
+                while not pause.exists():
+                    if vm.process.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError(
+                            "retry did not stage its direct RAM successor"
+                        )
+                    time.sleep(0.005)
+                if b.path.exists() or (a.path / "memory.bin").stat().st_nlink != 2:
+                    raise RuntimeError(
+                        "retry did not hold exactly one staged RAM alias"
+                    )
+                pause.unlink()
+                result = vm.wait(self.timeout)
+                require_success(result)
+            require_in_place_memory(
+                artifact_facts(a.path, case), artifact_facts(b.path, case)
+            )
+            profiles = profile_records(result.output)
+            require_direct_capture_profiles(profiles, restored=True)
+            retired = self.claim_retry(a, case, f"{label}-rollback-A-spent")
+            retire_spent_instance(a)
+            unused = self.successor(b, directory / "unused-C", case, writes=0)
+            with self.launch(
+                self.restore_command(b, case, unused), f"{label}-rollback-B-restore"
+            ) as restored:
+                self.ready(restored, b, case)
+                state = self.check(
+                    restored.vm,
+                    ChainArtifact(b.path, b.generation, 2, b.payloads),
+                    case,
+                )
+                restored.vm.send_line("stop")
+                require_success(restored.vm.wait(self.timeout))
+            row = {
+                "worker_mode": label,
+                "same_controller_pid": identity.pid,
+                "same_controller_start_ticks": identity.start_ticks,
+                "rollback_memory_links": 1,
+                "retry_staged_memory_links": 2,
+                "A_retired": not a.path.exists(),
+                "B_restore_state": state,
+                "claim": retired,
+                "profiles": profiles,
+                "log": f"{label}-rollback-retry.log",
+            }
+        finally:
+            pause.unlink(missing_ok=True)
+        shutil.rmtree(directory)
+        return row
+
     def kill_after_claim(self, label: str) -> dict[str, Any]:
         case = ChainCase("ram", "instance-checkpoint")
         directory = self.root / f"{label}-claim-kill"
@@ -1794,6 +1901,7 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
             memory_restore_mode="direct-claimed",
             chains=[],
             kill_after_claim=[],
+            rollback_and_continue=[],
         )
         try:
             self.save()
@@ -1802,6 +1910,9 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
                 label = "single" if single else "worker"
                 self.direct_chain(label)
                 self.summary["kill_after_claim"].append(self.kill_after_claim(label))
+                self.summary["rollback_and_continue"].append(
+                    self.rollback_and_continue(label)
+                )
                 self.save()
         except BaseException as error:
             self.summary.update(

@@ -1342,7 +1342,10 @@ refuses a second restore. An unclaimed successor refuses while its spent
 predecessor still links RAM; the scenario retires and syncs that predecessor
 before the next restore. A separate exact-controller kill after durable claim
 but before mapping leaves A spent and B absent. No claim is removed for retry.
-Scratch and the complete publication/worker-loss matrix are not covered here.
+It also forces a post-staging publication rollback in each worker mode, proves
+the same VM continues with one RAM link, retries capture successfully and
+restores B after retiring A. Scratch and the complete publication/worker-loss
+matrix are not covered here.
 
 `instance-checkpoint-chain-summary.json`, command/log/resource receipts and
 bounded copied-out fixture diagnostics remain in the output directory.
@@ -1350,6 +1353,9 @@ Successful runs remove the owned `nvx-chain-*` temporary root; failures retain
 it for diagnosis. Use a fresh output suffix for each attempt.
 
 ### Raw snapshot chains
+
+`snapshot-chain` requires a successful `memory_export_m2` span for every CoW
+recapture and refuses failed-M2 or M1 fallback spans.
 
 `snapshot-chain` is currently Linux/KVM-only. It exercises raw OpenVMM
 A → B → C chains with the same Alpine

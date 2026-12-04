@@ -5896,6 +5896,45 @@ class SnapshotChainScenarioTests(unittest.TestCase):
             ):
                 snapshot_chain_tests.require_in_place_memory(source, successor)
 
+    def test_cow_chain_requires_m2_and_refuses_m1_or_failed_m2(self):
+        valid = [{"phase": "memory_export"}, {"phase": "memory_export_m2"}]
+        snapshot_chain_tests.require_cow_m2_profiles(valid)
+        for invalid in (
+            valid[:1],
+            valid + [valid[1]],
+            valid + [{"phase": "memory_export_m1"}],
+            valid + [{"phase": "memory_export_m2_failed"}],
+        ):
+            with (
+                self.subTest(profiles=invalid),
+                self.assertRaisesRegex(RuntimeError, "M2 without M1"),
+            ):
+                snapshot_chain_tests.require_cow_m2_profiles(invalid)
+
+    def test_direct_rollback_cleanup_refuses_remaining_aliases_or_successors(self):
+        source = MagicMock()
+        destination = MagicMock()
+        source.path.__truediv__.return_value.stat.return_value.st_nlink = 1
+        destination.path.exists.return_value = False
+        destination.path.parent.glob.return_value = []
+        with patch.object(snapshot_chain_tests, "require_file"):
+            snapshot_chain_tests.require_direct_rollback_cleanup(source, destination)
+            for links, exists, staging in (
+                (2, False, []),
+                (1, True, []),
+                (1, False, ["stage"]),
+            ):
+                source.path.__truediv__.return_value.stat.return_value.st_nlink = links
+                destination.path.exists.return_value = exists
+                destination.path.parent.glob.return_value = staging
+                with (
+                    self.subTest(links=links, exists=exists, staging=staging),
+                    self.assertRaisesRegex(RuntimeError, "staged RAM alias"),
+                ):
+                    snapshot_chain_tests.require_direct_rollback_cleanup(
+                        source, destination
+                    )
+
     def test_direct_capture_requires_flush_link_and_no_export_family_on_every_hop(self):
         cold = [
             {"phase": phase}
@@ -6705,6 +6744,11 @@ class SnapshotChainScenarioTests(unittest.TestCase):
             process.__enter__.return_value = process
             process.vm.process.pid = 54321
             process.vm.process.wait.return_value = -9
+            process.vm.output = (
+                b"OPENVMM_SNAPSHOT_PROFILE_V1 operation=capture "
+                b"phase=memory_export_m2 exclusive=1 duration_ns=100 "
+                b"process_elapsed_ns=200 pid=54321\n"
+            )
 
             def capture_command(_command: str) -> None:
                 self.write_artifact(directory / ".B.staging-54321-0-0")
@@ -6852,7 +6896,10 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                         0,
                         b"OPENVMM_SNAPSHOT_PROFILE_V1 operation=capture "
                         b"phase=memory_export exclusive=1 duration_ns=100 "
-                        b"process_elapsed_ns=200 pid=3\n",
+                        b"process_elapsed_ns=200 pid=3\n"
+                        b"OPENVMM_SNAPSHOT_PROFILE_V1 operation=capture "
+                        b"phase=memory_export_m2 exclusive=1 duration_ns=90 "
+                        b"process_elapsed_ns=190 pid=3\n",
                     )
 
                     def send(command: str, target: Path = destination.path) -> None:
