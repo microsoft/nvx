@@ -28,19 +28,21 @@ say when it changes.
 - OpenVMM fork base: `adf1669546b223a394c11237b907bacbd154e4a6`, upstream main on 2026-12-03.
   The v9.1 rebase moved the chain from `de11aa1b6efb34256630c8417fb03f81440099e7`, the fork base of v9.0.
 - Mapped fork tip: `9168435413a791af32be680b8ce28b1d798e4010`, position 424, the head of
-  `feature/microvm/release/v9.1`. The graph, PR summary, and exact mapping cover positions 001-424,
-  and PR21's fixup at position 425: positions 001-126 keep their PRs, and
-  the v9.1 mapping assigned positions 127-424, which followed the earlier mapped tip,
+  `feature/microvm/release/v9.1`. The graph, PR summary, and exact mapping cover positions 001-424
+  and PR21's fixup at position 425, and the PR summary and exact mapping PR13's fixups at positions
+  428 and 429, which the [submission plan](plan.md) has not placed yet: positions 001-126 keep
+  their PRs, and the v9.1 mapping assigned positions 127-424, which followed the earlier mapped tip,
   `283627522f67dc6c09493f8a313827aac23d43ae`, position 126, to PRs; see [How positions 127-424 were
   assigned](prs/README.md#how-positions-127-424-were-assigned).
-- NVX's pinned OpenVMM revision: `3eb55b25b93cbd31f6c8eca63ed087f795204661`, position 427.
-  microsoft/openvmm#5407 proposes it on `82db10a24`, the head of `feature/microvm/dev`, which
-  microsoft/openvmm#5391 and microsoft/openvmm#5403 fast-forwarded from `916843541`, the head of
-  `feature/microvm/release/v9.1`. Positions 001-406 rebase the v9.0 line through its last NVX
-  pin, `7ce90ae350c1b0a60e5e941d73e48f170a5821ee`, without the three commits that upstream landed,
-  and positions 407-424 are the rebase's fixups. The pin is 3 commits past the mapped tip: position
-  425 folds into PR21's position 096, and positions 426 and 427 are unassigned; see [Commits after
-  the mapped tip](chain.md#commits-after-the-mapped-tip).
+- NVX's pinned OpenVMM revision: `3eb8727c7a92726bafcd2730081ca71bc8d57e19`, position 429.
+  microsoft/openvmm#5414 proposes it on `3eb55b25b`, the head of `feature/microvm/dev`, which
+  microsoft/openvmm#5391, microsoft/openvmm#5403, and microsoft/openvmm#5407 fast-forwarded from
+  `916843541`, the head of `feature/microvm/release/v9.1`. Positions 001-406 rebase the v9.0 line
+  through its last NVX pin, `7ce90ae350c1b0a60e5e941d73e48f170a5821ee`, without the three commits
+  that upstream landed, and positions 407-424 are the rebase's fixups. The pin is 5 commits past the
+  mapped tip: position 425 folds into PR21's position 096, positions 426 and 427 are unassigned, and
+  positions 428 and 429 fold into PR13's positions 037 and 046; see [Commits after the mapped
+  tip](chain.md#commits-after-the-mapped-tip).
 - Upstream main: `1d97ebff6edfe53730b9bb19619c64babf00231e` (2026-12-04), 18 commits past the fork
   base; see [Upstream main past the fork base](upstream.md#upstream-main-past-the-fork-base).
 
@@ -238,7 +240,7 @@ that stay in the profile's stack, and a dash a PR that landed whole.
 | [PR10](prs/pr10.md) | U | Portable CPU and clock state | 015-027, 195, 237 | `23334b931..5a3ca457b`, `c2f9be73f`, `c6d107ff3` | 15 | PR09 | T1: S09 (016-017), S16 (015), S17 (018-020, 195), S18 (237); 021-027 fold into PR28 |
 | [PR11](prs/pr11.md) | U | Snapshot publication protocol | 028-031, 229 | `8d2177451..29fe9c7f8`, `12a24d7d2` | 5 | PR10 + PR33; position 229 uses the Windows path helper of 214 | T1: S05 (028-031); T2: S29 (229) |
 | [PR12](prs/pr12.md) | U | Immutable private-CoW restore | 032-036 | `256f17e8d..f950462c4` | 5 | PR10 | T1: S15 |
-| [PR13](prs/pr13.md) | U | Generic virtio persistence | 037-048, 207-209, 212-213, 233, 238, 306-307, 310, 422 | `6b403acb7..25a40460d`, `20a06606b..472f9da51`, `c7aba993f..ef8a544be`, `b43c9d67f`, `bd96ca323`, `b15daa960..8d1812bf0`, `b070aa372`, `6759958ec` | 23 | PR11 + PR12 | T1: S06 (037, 212), S07 (042-045, 422), S08 (047-048), S12 (038), S13 (039-041, 208), S14 (046, 207, 238), S19 (209, 213, 233, 306-307, 310) |
+| [PR13](prs/pr13.md) | U | Generic virtio persistence | 037-048, 207-209, 212-213, 233, 238, 306-307, 310, 422, 428-429 | `6b403acb7..25a40460d`, `20a06606b..472f9da51`, `c7aba993f..ef8a544be`, `b43c9d67f`, `bd96ca323`, `b15daa960..8d1812bf0`, `b070aa372`, `6759958ec`, `30b851193..3eb8727c7` | 23 + 2 fixups | PR11 + PR12 | T1: S06 (037, 212), S07 (042-045, 422), S08 (047-048), S12 (038), S13 (039-041, 208), S14 (046, 207, 238), S19 (209, 213, 233, 306-307, 310); not placed yet: 428-429 |
 | [PR14](prs/pr14.md) | U | Firmware-less direct boot, loader half | 049 | `70d2e2699` | 1 | Current upstream | W |
 | [PR15](prs/pr15.md) | P | microVM machine profile and minimal chipset | 050-060, 185, 202 | `4b29cd30e..d81e48c4d`, `1556891a4`, `dc1328b31` | 13 | Foundation fan-in | The microVM profile |
 | [PR16](prs/pr16.md) | P | Fixed virtio-MMIO ABI and shared interrupt status | 061-064, 178, 308, 311 | `70ae3ac12..9695507eb`, `ce8b410c5`, `a429eccbb`, `293b4cd2b` | 7 | PR15 | T2: S30 (308's PCI change); the rest with the microVM profile |

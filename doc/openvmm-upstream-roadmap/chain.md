@@ -54,7 +54,8 @@ adf166954
   -> PR21 fixup [425]
   -> packed virtqueue completion notification [426]
   -> FUSE open reply release [427]
-  -> 3eb55b25b (NVX pin)
+  -> PR13 fixup [428-429]
+  -> 3eb8727c7 (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -85,14 +86,15 @@ v8.0 reorganization](releases/v8.0.md), and [The v9.0
 reorganization](releases/v9.0.md). The v9.1 rebase's fixups at positions 407-424 name the
 commits that the next reorganization folds them into; see [Conflicts of the v9.1
 rebase](releases/v9.1.md). Fold the unicast ARP probe fix at position 425 into PR21's
-position 096.
+position 096, and the restore fixes at positions 428 and 429 into PR13's positions 037 and 046.
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past the mapped tip, position 424, without merges, by 3 commits:
-position 425 fixes PR21's position 096, position 426 backports microsoft/openvmm#4267, and
-position 427 fixes upstream's FUSE open replies. A later pin's commits go in the table below,
-unassigned to PRs unless they fix a commit that a PR maps, and this paragraph counts them. Positions
+The NVX pin extends the chain past the mapped tip, position 424, without merges, by 5 commits:
+position 425 fixes PR21's position 096, position 426 backports microsoft/openvmm#4267, position 427
+fixes upstream's FUSE open replies, and positions 428 and 429 fix PR13's positions 037 and 046. A
+later pin's commits go in the table below, unassigned to PRs unless they fix a commit that a PR
+maps, and this paragraph counts them. Positions
 127-424 were here until the v9.1 mapping assigned them to PRs: the [exact
 mapping](prs/README.md#exact-commit-to-pr-mapping) gives each of them the earlier positions that
 this table gave, and [Remarks on positions 127-424](prs/README.md#remarks-on-positions-127-424) say
@@ -103,6 +105,8 @@ what each needs.
 | 425 | `64d6d9c81` | net_backend_resources: admit unicast ARP neighbor probes (microsoft/openvmm#5391); fold into 096 |
 | 426 | `82db10a24` | virtio: notify when a packed completion passes the armed position (microsoft/openvmm#5403) |
 | 427 | `3eb55b25b` | fuse: release handles when open replies cannot be delivered (microsoft/openvmm#5407) |
+| 428 | `30b851193` | virtio: restore the queue settings that the running transport accepts (microsoft/openvmm#5414); fold into 037 |
+| 429 | `3eb8727c7` | virtio_net: restore the queue sizes that the transport accepts (microsoft/openvmm#5414); fold into 046 |
 
 Position 425 corrects the ARP request check that PR21's position 096 introduced. PR21's positions
 163, 169, and 192 also changed `egress.rs`. The regression uses position 163's port-rule fixture;
@@ -122,3 +126,26 @@ PR31's position 356 added to `init.rs`, and that the tests of 356 and 367 call, 
 test harness of PR31's positions 321 and 325, so it revisits PR31 and belongs with PR31's FUSE
 fixes. It conflicts in `session.rs`, `harness.rs`, and `init.rs` on upstream main at `66aa5ddd7` and
 at `1d97ebff6`, which lack PR31's session tests, and cannot go upstream alone.
+
+Position 428 fixes the restore validation that PR13's position 037 added, which refused queue
+settings that the running virtio transports accept from a guest, so that a device's own saved state
+could fail to restore: a queue size above the device's queue size, which the guest reads as
+`QueueNumMax`, and the rings of a queue that the guest made ready before `DRIVER_OK`. Restore now
+checks sizes against `MAX_QUEUE_SIZE` and rings only for a `DRIVER_OK` device, and `DRIVER_OK`
+refuses the rings that restore refuses, which the device used to start without checking them. It
+rewrites 46 lines of `restore.rs` that position 037 adds, one line of the module documentation of
+the virtio saved-state tests that PR13's position 208 adds, and four lines of the virtio test
+transports and enable-failure tests that upstream main has. Positions 037, 063, 177, 212, 213, 233,
+307, and 426 also change the virtio `tests.rs`, positions 037, 063, 178, and 213 `core.rs`,
+positions 037, 038, and 233 `restore.rs`, and positions 037, 208, 213, and 238 the saved-state
+tests. It conflicts in `restore.rs` and the saved-state tests on upstream main at `1d97ebff6`, which
+lacks them, and cannot go upstream alone. When it folds into 037, the two calls of `confirm_start`
+in its tests, which position 213 adds, move into 213, and its change of the saved-state tests'
+module documentation into 208.
+
+Position 429 drops the bound of 1-256 on the size of each enabled queue that PR13's position 046
+gave virtio-net's validation of its saved state, which refused queue sizes that the transport
+accepts from a guest and that position 428 checks in the transport. It rewrites five lines of
+virtio-net's `saved_state.rs` that position 046 adds, and position 306 also changes that file;
+positions 046 and 238 change the virtio-net saved-state tests, which it extends. It conflicts in
+both files on upstream main at `1d97ebff6`, which lacks them, and cannot go upstream alone.
