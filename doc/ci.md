@@ -1112,7 +1112,7 @@ adding where the shards, rather than the guest and sandbox job, end last.
 A sharded run fails before it runs a scenario unless the file puts every
 default scenario in exactly one shard of every backend, with its duration,
 and splits the backend's suite into the run's COUNT shards. Tests in
-`scripts/test_microvm_tests.py` check the same, and that the file is what the
+`scripts/test_microvm_shards.py` check the same, and that the file is what the
 planner makes of its own durations, so a change that adds, removes, or
 renames a default scenario fails them until it plans the shards again:
 
