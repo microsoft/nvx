@@ -2,12 +2,19 @@
 # PID 1 for an NVX RAM initramfs. Mounts the pseudo-filesystems, prints a
 # recognizable boot-completion banner, and drops to an interactive shell.
 # Accept an existing mount only when it has the requested filesystem type.
-# These mounts precede devtmpfs, so a failed boot may have no /dev/port yet.
+# Early mount failures must expose the architecture's shutdown device first.
 mount_pseudo() {
     mount -t "$1" none "$2" 2>/dev/null ||
         [ "$(stat -f -c %T "$2" 2>/dev/null)" = "$1" ] || {
         echo "NVX-INIT-ERROR: cannot mount $1 on $2" >&2
-        [ -c /dev/port ] || /bin/busybox mknod -m 600 /dev/port c 1 4
+        case "$(/bin/busybox uname -m)" in
+            x86_64)
+                [ -c /dev/port ] || /bin/busybox mknod -m 600 /dev/port c 1 4
+                ;;
+            aarch64)
+                mount -t devtmpfs none /dev 2>/dev/null || mdev -s
+                ;;
+        esac
         /sbin/nvx-exit 1
         while :; do
             sleep 3600

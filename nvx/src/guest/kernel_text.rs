@@ -57,6 +57,7 @@ impl<'a> KmsgRecord<'a> {
 /// One line of the kernel's log as `syslog(2)` returns it: `<priority>`, then `[seconds]` when the
 /// kernel stamps its messages, then the message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(test, target_arch = "x86_64"))]
 pub(crate) struct SyslogLine<'a> {
     /// Microseconds since boot of the line's timestamp, when it has a well-formed one.
     pub(crate) timestamp_us: Option<u64>,
@@ -64,6 +65,7 @@ pub(crate) struct SyslogLine<'a> {
     pub(crate) message: &'a [u8],
 }
 
+#[cfg(any(test, target_arch = "x86_64"))]
 impl<'a> SyslogLine<'a> {
     /// Parses one line. A timestamp is spaces, then decimal seconds with a decimal fraction, each
     /// of one or more digits, between brackets, such as the kernel's `[%5lu.%06lu]`. A line whose
@@ -94,6 +96,7 @@ impl<'a> SyslogLine<'a> {
 
 /// Parses a log timestamp, spaces then `seconds.fraction`, each of one or more decimal digits,
 /// into microseconds.
+#[cfg(any(test, target_arch = "x86_64"))]
 fn microseconds(stamp: &[u8]) -> Option<u64> {
     /// Microseconds in a second.
     const PER_SECOND: u64 = 1_000_000;
@@ -155,6 +158,7 @@ impl TickMode {
     }
 
     /// Returns the mode's name, as the time probe prints it.
+    #[cfg(target_arch = "x86_64")]
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Periodic => "periodic",
@@ -192,6 +196,7 @@ impl ClockEventState {
     }
 
     /// Returns the state's name, as the time probe prints it.
+    #[cfg(any(test, target_arch = "x86_64"))]
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Detached => "detached",

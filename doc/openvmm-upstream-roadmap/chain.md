@@ -54,7 +54,9 @@ adf166954
   -> PR21 fixup [425]
   -> packed virtqueue completion notification [426]
   -> FUSE open reply release [427]
-  -> 3eb55b25b (NVX pin)
+  -> governed ARM64 cold boot, CPU/time admission, report sharing and host-rate hook [428-431]
+  -> target-reaching TSC measurement test correction [432]
+  -> c57971c7a (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -89,9 +91,10 @@ position 096.
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past the mapped tip, position 424, without merges, by 3 commits:
+The NVX pin extends the chain past the mapped tip, position 424, without merges, by 8 commits:
 position 425 fixes PR21's position 096, position 426 backports microsoft/openvmm#4267, and
-position 427 fixes upstream's FUSE open replies. A later pin's commits go in the table below,
+position 427 fixes upstream's FUSE open replies. Positions 428-432 propose ARM cold boot.
+A later pin's commits go in the table below,
 unassigned to PRs unless they fix a commit that a PR maps, and this paragraph counts them. Positions
 127-424 were here until the v9.1 mapping assigned them to PRs: the [exact
 mapping](prs/README.md#exact-commit-to-pr-mapping) gives each of them the earlier positions that
@@ -103,6 +106,11 @@ what each needs.
 | 425 | `64d6d9c81` | net_backend_resources: admit unicast ARP neighbor probes (microsoft/openvmm#5391); fold into 096 |
 | 426 | `82db10a24` | virtio: notify when a packed completion passes the armed position (microsoft/openvmm#5403) |
 | 427 | `3eb55b25b` | fuse: release handles when open replies cannot be delivered (microsoft/openvmm#5407) |
+| 428 | `9da1e5c7d` | microvm: enable governed ARM64 cold boot on WHP (microsoft/openvmm#5045) |
+| 429 | `d25eec3b6` | microvm: verify ARM64 CPU and time admission (microsoft/openvmm#5045) |
+| 430 | `2ccdf6706` | microvm: preserve time ABI imports across report sharing (microsoft/openvmm#5045) |
+| 431 | `c3bddb3b0` | time_abi: allow ARM cold host-rate test hook (microsoft/openvmm#5045) |
+| 432 | `c57971c7a` | virt: accept target-reaching TSC measurement in tests (microsoft/openvmm#5045) |
 
 Position 425 corrects the ARP request check that PR21's position 096 introduced. PR21's positions
 163, 169, and 192 also changed `egress.rs`. The regression uses position 163's port-rule fixture;
@@ -122,3 +130,12 @@ PR31's position 356 added to `init.rs`, and that the tests of 356 and 367 call, 
 test harness of PR31's positions 321 and 325, so it revisits PR31 and belongs with PR31's FUSE
 fixes. It conflicts in `session.rs`, `harness.rs`, and `init.rs` on upstream main at `66aa5ddd7` and
 at `1d97ebff6`, which lack PR31's session tests, and cannot go upstream alone.
+
+Positions 428-432 replay the five ARM cold-boot patches of microsoft/openvmm#5045
+with unchanged stable patch IDs on position 427. They retain the upstream ARP,
+packed-completion and FUSE fixes rather than replaying the old fork ancestors.
+ARM restore and memory growth remain unsupported. The roadmap helper reports
+shared-file overlap with earlier microVM, CPU-profile and time-ABI infrastructure;
+shared files alone establish neither a dependency nor a fixup assignment. Its
+unapplied merge against upstream main at `1d97ebff6` conflicts in 35 files.
+No standalone-upstream type check or acceptance is claimed.

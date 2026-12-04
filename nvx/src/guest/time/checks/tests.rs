@@ -1,6 +1,11 @@
 use super::*;
+use crate::guest::time::Phase;
+use crate::guest::time::checks_shared::is_daemon_name;
+use crate::guest::time::checks_shared::{STATUS_POLL, STATUS_WAIT};
+use crate::guest::time::system::DAEMON_NAME;
 use crate::guest::time::system::RealOps;
 use crate::guest::time::system::tests::FakeOps;
+use std::ffi::CStr;
 
 /// Processor information from Tables 3.5 and 3.8 of doc/design/3.2-clock-and-time.md.
 fn processor_ops(capacity: u32) -> FakeOps {
@@ -173,7 +178,6 @@ fn time_bits_reject_missing_required_basic_and_extended_ranges() {
         );
     }
 }
-
 #[test]
 fn the_daemon_is_recognized_by_the_name_that_it_takes() {
     let comm = thread::spawn(|| {

@@ -138,6 +138,7 @@ fn provision_refuses_a_distro_layer_that_every_start_refuses() {
     );
     let distro = RecordedDistro::new(&layer, DistroBinding::verify(&layer).unwrap()).unwrap();
     let config = ProvisionConfig {
+        architecture: crate::host::runtime::GuestArchitecture::X86_64,
         hypervisor: "kvm",
         cpu_profile: None,
         processors: None,

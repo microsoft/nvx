@@ -417,6 +417,52 @@ class GuestInitWorkloadIdentityTests(unittest.TestCase):
 
 
 class InitPseudoMountTests(unittest.TestCase):
+    def test_arm_early_mount_failures_expose_the_platform_device_before_exit(self):
+        shell = _posix_shell()
+        if shell is None:
+            self.skipTest("POSIX shell is unavailable")
+        source = (Path(__file__).parents[1] / "guest/common/init").read_text(
+            encoding="utf-8"
+        )
+        early = source.split("# The kernel supports modules", 1)[0]
+        for failed in ("proc", "sysfs"):
+            with (
+                self.subTest(filesystem=failed),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                device = (Path(temporary) / "nvx-platform").as_posix()
+                script = (
+                    "uname() { echo aarch64; }\n"
+                    "mount() {\n"
+                    '  if [ "$2" = devtmpfs ]; then\n'
+                    f"    ln -s /dev/null '{device}' || return 1\n"
+                    "    echo DEVTMPFS-READY\n"
+                    "    return 0\n"
+                    "  fi\n"
+                    f'  [ "$2" != "{failed}" ]\n'
+                    "}\n"
+                    "stat() { echo tmpfs; }\n"
+                    "test_exit() {\n"
+                    f"  [ -c '{device}' ] || {{ echo PLATFORM-DEVICE-MISSING; return 1; }}\n"
+                    f"  : >'{device}' || return 1\n"
+                    '  echo "EXIT $1"\n'
+                    '  exit "$1"\n'
+                    "}\n"
+                    "sleep() { exit 87; }\n"
+                    + early.replace("/bin/busybox uname", "uname").replace(
+                        "/sbin/nvx-exit", "test_exit"
+                    )
+                    + "\necho CONTINUED\n"
+                )
+                result = subprocess.run(
+                    [shell, "-c", script], capture_output=True, text=True, timeout=10
+                )
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(result.stdout, "DEVTMPFS-READY\nEXIT 1\n")
+                self.assertIn(f"NVX-INIT-ERROR: cannot mount {failed}", result.stderr)
+                self.assertNotIn("PLATFORM-DEVICE-MISSING", result.stdout)
+                self.assertNotIn("CONTINUED", result.stdout)
+
     def _run(
         self,
         filesystem: str,
@@ -425,6 +471,7 @@ class InitPseudoMountTests(unittest.TestCase):
         existing_type: str,
         stat_status: int = 0,
         exit_returns: bool = False,
+        architecture: str = "x86_64",
     ) -> subprocess.CompletedProcess[str]:
         shell = _posix_shell()
         if shell is None:
@@ -437,11 +484,13 @@ class InitPseudoMountTests(unittest.TestCase):
             function = (
                 _shell_function(source, "mount_pseudo")
                 .replace("/dev/port", port)
+                .replace("/bin/busybox uname", "uname")
                 .replace("/bin/busybox mknod", "test_mknod")
                 .replace("/sbin/nvx-exit", "test_exit")
             )
             script = (
-                f"mount() {{ return {mount_status}; }}\n"
+                f"uname() {{ printf '%s\\n' '{architecture}'; }}\n"
+                f'mount() {{ [ "$2" = devtmpfs ] || return {mount_status}; }}\n'
                 f"stat() {{ printf '%s\\n' '{existing_type}'; "
                 f"return {stat_status}; }}\n"
                 # A mount point of the wrong type must not satisfy the check.
@@ -475,17 +524,28 @@ class InitPseudoMountTests(unittest.TestCase):
     def test_wrong_filesystem_stops_before_later_boot_steps(self):
         for filesystem in ("proc", "sysfs"):
             for existing in ("tmpfs", "rootfs", ""):
-                with self.subTest(filesystem=filesystem, existing=existing):
-                    result = self._run(
-                        filesystem, mount_status=1, existing_type=existing
-                    )
-                    self.assertEqual(result.returncode, 1)
-                    self.assertIn(
-                        f"NVX-INIT-ERROR: cannot mount {filesystem}", result.stderr
-                    )
-                    self.assertIn("CREATE-PORT -m 600 ", result.stdout)
-                    self.assertIn(" c 1 4\nEXIT 1\n", result.stdout)
-                    self.assertNotIn("CONTINUED", result.stdout)
+                for architecture in ("x86_64", "aarch64"):
+                    with self.subTest(
+                        filesystem=filesystem,
+                        existing=existing,
+                        architecture=architecture,
+                    ):
+                        result = self._run(
+                            filesystem,
+                            mount_status=1,
+                            existing_type=existing,
+                            architecture=architecture,
+                        )
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(
+                            f"NVX-INIT-ERROR: cannot mount {filesystem}", result.stderr
+                        )
+                        if architecture == "x86_64":
+                            self.assertIn("CREATE-PORT -m 600 ", result.stdout)
+                            self.assertIn(" c 1 4\nEXIT 1\n", result.stdout)
+                        else:
+                            self.assertEqual(result.stdout, "EXIT 1\n")
+                        self.assertNotIn("CONTINUED", result.stdout)
 
     def test_unreadable_filesystem_stops(self):
         result = self._run("proc", mount_status=1, existing_type="", stat_status=1)

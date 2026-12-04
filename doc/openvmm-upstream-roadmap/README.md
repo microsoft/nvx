@@ -33,13 +33,16 @@ say when it changes.
   the v9.1 mapping assigned positions 127-424, which followed the earlier mapped tip,
   `283627522f67dc6c09493f8a313827aac23d43ae`, position 126, to PRs; see [How positions 127-424 were
   assigned](prs/README.md#how-positions-127-424-were-assigned).
-- NVX's pinned OpenVMM revision: `3eb55b25b93cbd31f6c8eca63ed087f795204661`, position 427.
-  microsoft/openvmm#5407 proposes it on `82db10a24`, the head of `feature/microvm/dev`, which
+- NVX's pinned OpenVMM revision: `c57971c7a5986484cd719fc341e2647fb7e6506e`, position 432.
+  microsoft/openvmm#5045 proposes five ARM cold-boot commits at positions 428-432 on
+  `3eb55b25b93cbd31f6c8eca63ed087f795204661`, position 427, which microsoft/openvmm#5407
+  proposes on `82db10a24`, the selected development baseline.
+  `feature/microvm/dev` reached `82db10a24`, which
   microsoft/openvmm#5391 and microsoft/openvmm#5403 fast-forwarded from `916843541`, the head of
   `feature/microvm/release/v9.1`. Positions 001-406 rebase the v9.0 line through its last NVX
   pin, `7ce90ae350c1b0a60e5e941d73e48f170a5821ee`, without the three commits that upstream landed,
-  and positions 407-424 are the rebase's fixups. The pin is 3 commits past the mapped tip: position
-  425 folds into PR21's position 096, and positions 426 and 427 are unassigned; see [Commits after
+  and positions 407-424 are the rebase's fixups. The pin is 8 commits past the mapped tip: position
+  425 folds into PR21's position 096, and positions 426-432 are unassigned; see [Commits after
   the mapped tip](chain.md#commits-after-the-mapped-tip).
 - Upstream main: `1d97ebff6edfe53730b9bb19619c64babf00231e` (2026-12-04), 18 commits past the fork
   base; see [Upstream main past the fork base](upstream.md#upstream-main-past-the-fork-base).

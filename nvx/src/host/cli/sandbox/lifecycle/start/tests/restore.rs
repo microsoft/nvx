@@ -801,6 +801,7 @@ fn deprovision_removes_a_restored_sandboxs_view_only_under_its_snapshots_lock() 
     );
     let binding = DistroBinding::verify(&layer).unwrap();
     let options = ProvisionConfig {
+        architecture: crate::host::runtime::GuestArchitecture::X86_64,
         hypervisor: "kvm",
         cpu_profile: None,
         processors: None,
@@ -816,7 +817,7 @@ fn deprovision_removes_a_restored_sandboxs_view_only_under_its_snapshots_lock() 
     let text = serialize_launch(&distro, None, &options, Some(&source)).unwrap();
     write_json(&state_dir.join(CONFIG_NAME), &text).unwrap();
     let state_path = state_dir.to_str().unwrap();
-    let artifacts = Artifacts { root: None };
+    let artifacts = Artifacts::new(None);
     let held = fixture.store.lock(&name(), Deadline::after(5.0)).unwrap();
     let error = deprovision(state_path, &artifacts, 0.5).unwrap_err();
     assert_eq!(error.code(), Some(ErrorCode::SandboxBusy), "{error:?}");
@@ -850,6 +851,7 @@ fn deprovision_removes_a_restored_sandbox_from_inside_its_view() {
         "11111111-1111-1111-1111-111111111111",
     );
     let options = ProvisionConfig {
+        architecture: crate::host::runtime::GuestArchitecture::X86_64,
         hypervisor: "kvm",
         cpu_profile: None,
         processors: None,
@@ -914,7 +916,7 @@ fn deprovision_removes_a_restored_sandbox_from_inside_its_view() {
 #[ignore = "the deprovision of a test of deprovision's current directory, which that test runs"]
 fn deprovision_helper() {
     let state_path = std::env::args().next_back().unwrap();
-    deprovision(&state_path, &Artifacts { root: None }, 5.0).unwrap();
+    deprovision(&state_path, &Artifacts::new(None), 5.0).unwrap();
 }
 
 /// A start of a restored sandbox refuses a share of its snapshot store, through which the guest
@@ -938,6 +940,7 @@ fn a_restored_start_refuses_a_share_of_its_snapshot_store() {
     validate_mounts(&mounts).unwrap();
     let export = plan_mounts(&mounts).unwrap();
     let options = ProvisionConfig {
+        architecture: crate::host::runtime::GuestArchitecture::X86_64,
         hypervisor: if cfg!(windows) { "whp" } else { "kvm" },
         cpu_profile: None,
         processors: None,
@@ -954,9 +957,7 @@ fn a_restored_start_refuses_a_share_of_its_snapshot_store() {
     let text = serialize_launch(&distro, None, &options, Some(&source)).unwrap();
     write_json(&state_dir.join(CONFIG_NAME), &text).unwrap();
     let root = fixture.state("checkout");
-    let artifacts = Artifacts {
-        root: Some(root.to_str().unwrap()),
-    };
+    let artifacts = Artifacts::new(Some(root.to_str().unwrap()));
     let error = start(state_dir.to_str().unwrap(), &artifacts, 5.0, false).unwrap_err();
     assert_eq!(error.code(), Some(ErrorCode::Unsupported), "{error:?}");
     let message = error.message().unwrap_or_default();
@@ -1079,9 +1080,7 @@ fn snapshot_restore_records_its_source_and_starts_a_restore_of_it() {
     );
     assert_eq!(fixture.view("command"), 0);
     assert!(fixture.snapshot_free());
-    let artifacts = Artifacts {
-        root: Some(root.as_str()),
-    };
+    let artifacts = Artifacts::new(Some(root.as_str()));
     deprovision(state.to_str().unwrap(), &artifacts, 5.0).unwrap();
     assert!(!state.exists());
 }
@@ -1239,9 +1238,7 @@ fn snapshot_restore_refuses_a_configuration_that_its_snapshot_cannot_restore_bef
         "{error:?}"
     );
     assert!(state.join(CONFIG_NAME).exists());
-    let artifacts = Artifacts {
-        root: Some(root.as_str()),
-    };
+    let artifacts = Artifacts::new(Some(root.as_str()));
     deprovision(state.to_str().unwrap(), &artifacts, 5.0).unwrap();
     assert!(!state.exists());
     assert!(fixture.snapshot_free());
