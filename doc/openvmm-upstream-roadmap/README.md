@@ -104,7 +104,7 @@ flowchart TB
     subgraph Fixes["Wave 2: fixes"]
         direction LR
         S20["S20 007<br/>MSHV RUN_VP"]
-        S21["S21 PR31: 7 commits<br/>request checks"]
+        S21["S21 PR31: 8 commits<br/>request checks"]
         S22["S22 320<br/>SETATTR times"]
         S23["S23 PR31: 12 commits, and 427<br/>FUSE replies"]
         S24["S24 PR32: 11 commits<br/>chipset fixes"]
@@ -113,12 +113,13 @@ flowchart TB
         S27["S27 177<br/>device memory"]
         S28["S28 403<br/>VPCI revocation"]
         S29["S29 204, 229<br/>long paths"]
+        S30["S30 308, PCI half<br/>INTx held until start"]
     end
 
     subgraph Optional["Optional"]
         direction LR
-        S30["S30 006<br/>descriptor table"]
-        S31["S31 008<br/>MSHV BSP after RAM"]
+        S31["S31 006<br/>descriptor table"]
+        S32["S32 008<br/>MSHV BSP after RAM"]
     end
 
     F["Critical packs fan in"]
@@ -153,6 +154,7 @@ flowchart TB
     M --> S25
     M --> S27
     M --> S30
+    M --> S31
     S02 --> S12
     S06 --> S12
     S12 --> S13
@@ -178,7 +180,7 @@ flowchart TB
     S24 --> S26
     S25 --> S28
     S05 --> S29
-    S20 --> S31
+    S20 --> S32
     S04 --> F
     S08 --> F
     S10 --> F
@@ -200,8 +202,8 @@ flowchart TB
     class LB,M,F optional;
     class S01,S02 open;
     class S03,S04,S05,S06,S07,S08,S09,S10,S11,S12,S13,S14,S15,S16,S17,S18,S19 critical;
-    class S20,S21,S22,S23,S24,S25,S26,S27,S28,S29 fix;
-    class S30,S31 optional;
+    class S20,S21,S22,S23,S24,S25,S26,S27,S28,S29,S30 fix;
+    class S31,S32 optional;
     class P15,P16,P17,P18,P19,P20,P21,P22,P23,P24,P25,P26,P27,P28,P29,P30 profile;
     class WD,TAIL fork;
 ```
@@ -226,9 +228,9 @@ that stay in the profile's stack, and a dash a PR that landed whole.
 | --- | --- | --- | ---: | --- | ---: | --- | --- |
 | [PR01](prs/pr01.md) | U | Build and test infrastructure | 001-003, 423 | `701d97454..bbed09f23`, `141e54fdf` | 4 | Current upstream | W: 001-003 and 423 |
 | [PR02](prs/pr02.md) | U | Host primitives: mesh and sparse_mmap | 004-005 | `d81e506fe..064fc44c7` | 2 | Current upstream | T1: S04 (005), S13 (004) |
-| [PR03](prs/pr03.md) | U | Host primitives: PAL on Unix | 006 | `0cf29182c` | 1 | Current upstream | T3: S30 |
+| [PR03](prs/pr03.md) | U | Host primitives: PAL on Unix | 006 | `0cf29182c` | 1 | Current upstream | T3: S31 |
 | [PR04](prs/pr04.md) | U | Host primitives: PAL and PAL async on Windows | - | all landed upstream | 0 | Current upstream | - |
-| [PR05](prs/pr05.md) | U | Hypervisor backend fixes | 007-009 | `4245e6f68..347662f40` | 3 | Current upstream | T2: S20 (007); T3: S31 (008); W: 009 |
+| [PR05](prs/pr05.md) | U | Hypervisor backend fixes | 007-009 | `4245e6f68..347662f40` | 3 | Current upstream | T2: S20 (007); T3: S32 (008); W: 009 |
 | [PR06](prs/pr06.md) | U | Device fixes and hardening | 010 | `aa8a65595` | 1 | Current upstream | T1: S11 |
 | [PR07](prs/pr07.md) | U | Consomme resource bounding | - | all landed upstream | 0 | Current upstream | - |
 | [PR08](prs/pr08.md) | U | Preparatory refactors | - | all landed upstream | 0 | Current upstream | - |
@@ -239,7 +241,7 @@ that stay in the profile's stack, and a dash a PR that landed whole.
 | [PR13](prs/pr13.md) | U | Generic virtio persistence | 037-048, 207-209, 212-213, 233, 238, 306-307, 310, 422 | `6b403acb7..25a40460d`, `20a06606b..472f9da51`, `c7aba993f..ef8a544be`, `b43c9d67f`, `bd96ca323`, `b15daa960..8d1812bf0`, `b070aa372`, `6759958ec` | 23 | PR11 + PR12 | T1: S06 (037, 212), S07 (042-045, 422), S08 (047-048), S12 (038), S13 (039-041, 208), S14 (046, 207, 238), S19 (209, 213, 233, 306-307, 310) |
 | [PR14](prs/pr14.md) | U | Firmware-less direct boot, loader half | 049 | `70d2e2699` | 1 | Current upstream | W |
 | [PR15](prs/pr15.md) | P | microVM machine profile and minimal chipset | 050-060, 185, 202 | `4b29cd30e..d81e48c4d`, `1556891a4`, `dc1328b31` | 13 | Foundation fan-in | The microVM profile |
-| [PR16](prs/pr16.md) | P | Fixed virtio-MMIO ABI and shared interrupt status | 061-064, 178, 308, 311 | `70ae3ac12..9695507eb`, `ce8b410c5`, `a429eccbb`, `293b4cd2b` | 7 | PR15 | The microVM profile |
+| [PR16](prs/pr16.md) | P | Fixed virtio-MMIO ABI and shared interrupt status | 061-064, 178, 308, 311 | `70ae3ac12..9695507eb`, `ce8b410c5`, `a429eccbb`, `293b4cd2b` | 7 | PR15 | T2: S30 (308's PCI change); the rest with the microVM profile |
 | [PR17](prs/pr17.md) | P | microVM snapshot capture and authoritative restore | 065-075, 224, 234-235, 312, 408 | `65822344b..113638a69`, `6e0162ef8`, `f93428e69..1cba99d89`, `a88605019`, `20bb087bc` | 16 | PR16 | The microVM profile; 070, 072-073, and 075 fold into PR28 |
 | [PR18](prs/pr18.md) | P | microVM host attachments and device persistence | 076-085, 158-159, 166-167, 220, 309, 336, 341 | `ebde9ba72..ac10bbd8c`, `f2c1ad158..fec39e1bc`, `ad86c84a0..86b79ee86`, `4aa53b4c0`, `e6bb0eadb`, `fe6127b65`, `79eff2b81` | 18 | PR17 | The microVM profile |
 | [PR19](prs/pr19.md) | N/P | Sandbox block roles and snapshot tiers | 086-088, 161-162, 171, 182-184, 186-187, 199, 210-211, 227, 230, 232, 239 | `776f10b90..31485283c`, `f399a8833..3f41353bf`, `e8c0eb824`, `37a002b69..2b5db242c`, `85d00de7d..9c99a6474`, `1ccc217cf`, `70728b2d2..29ebea857`, `f9821d031`, `66d344c34`, `3c5e1c71a`, `db18aa9b1` | 18 | PR18; position 230's PR20-dependent test portions move into 092, keeping the tuning checks and ordinary tuning coverage here | The microVM profile |
@@ -254,7 +256,7 @@ that stay in the profile's stack, and a dash a PR that landed whole.
 | [PR28](prs/pr28.md) | P | NVX time ABI and CPU profiles | 127-143, 151, 153-155, 176, 188-190, 196, 200, 206, 215, 225-226, 228, 240-243, 249, 313-314, 378, 393, 399, 409 | `ed825f867..22cb64b9d`, `4ed2723db`, `4c17e2c06..755744a24`, `e74b7c8d6`, `e91c3435c..ad234945a`, `23e4940f4`, `ed6352bae`, `15c44e135`, `be26d28fa`, `5d1bddcf4..fe60a6c17`, `febf3ec26`, `c6d756d05..4bb524e3b`, `058737c89`, `b357586d6..9c58136fe`, `3f26c0e77`, `787bb1846`, `8330c7147`, `b390d3cb9` | 43 | PR26 in the current stack | The microVM profile |
 | [PR29](prs/pr29.md) | P | Pinned CPU profiles | 144-149, 156-157, 216-219, 257, 276, 280, 394, 407 | `65ff47415..f0aca53e9`, `fb92f712d..12299b087`, `30a7eecdc..bcc1a461f`, `0468d9d4f`, `ff1093441`, `a3d2f5f81`, `e187dfb82`, `af8adf373` | 17 | PR28 | The microVM profile |
 | [PR30](prs/pr30.md) | U | VP state save and restore | 150, 244-248, 258-269, 272-275, 277-279, 281-305, 371-372, 375-377, 379, 382-384, 392, 400, 410, 413, 416, 418-421 | `8ac5c873e`, `96df62ced..c7959388b`, `fb8d725f8..fcb047016`, `a20a7b5bc..0445c3a92`, `f69ca724e..d22bf16d2`, `ad3443e0c..ee30b0a74`, `d1f8d61df..1cb756f3a`, `fb5acb225..0e4ad8f11`, `c1971ea68`, `49008395a..ae05eb426`, `4ccbafa01`, `4bf337aa8`, `968a90365`, `eb3b8dfd2`, `e668dbb1c`, `028fe3875..b1e6cbef8` | 68 | PR29; positions 247, 258, 262, and 264 can land independently | T1: S10 (247, 258, 262, 264); the other 64 with the microVM profile |
-| [PR31](prs/pr31.md) | U | FUSE, virtio-fs, and lxutil fixes | 317-329, 331, 337-338, 342, 344, 351-352, 356, 358, 361, 365-368, 386-389 | `b4f22016c..4a1bd2558`, `ddf561b26`, `3ad20f625..a4e970ab1`, `0ad838934`, `1e706716d`, `8fc89af74..ec9b23350`, `f91821ef4`, `2f64e45b3`, `a30764dc4`, `4a7c9d0ca..44db9880d`, `e2b930b92..1852802f3` | 31 | PR13 in the current stack; positions 317-319, 337, 342, 351, 386, 388, and 389 can land independently. Keep the generic fixes and tests here; move 329/331's persistence tests into PR18's 083, 338/352's policy tests into PR22's 160, and 387's confinement tests into PR27's 125. Adapt 331's inode test to the infallible constructor, moving its fallible call into PR22's 330. Move 361's microVM test cases and alias preflight changes into PR18's 081, and its `validate_confined_object` call into PR27's 126 | T1: S11 (318); T2: S21 (317, 319, 337, 351, 386, 388-389), S22 (320), S23 (321-328, 356, 365-366, 368); the other 10 with the microVM profile |
+| [PR31](prs/pr31.md) | U | FUSE, virtio-fs, and lxutil fixes | 317-329, 331, 337-338, 342, 344, 351-352, 356, 358, 361, 365-368, 386-389 | `b4f22016c..4a1bd2558`, `ddf561b26`, `3ad20f625..a4e970ab1`, `0ad838934`, `1e706716d`, `8fc89af74..ec9b23350`, `f91821ef4`, `2f64e45b3`, `a30764dc4`, `4a7c9d0ca..44db9880d`, `e2b930b92..1852802f3` | 31 | PR13 in the current stack; positions 317-319, 337, 342, 351, 386, 388, and 389 can land independently. Keep the generic fixes and tests here; move 329/331's persistence tests into PR18's 083, 338/352's policy tests into PR22's 160, and 387's confinement tests into PR27's 125. Adapt 331's inode test to the infallible constructor, moving its fallible call into PR22's 330. Move 361's microVM test cases and alias preflight changes into PR18's 081, and its `validate_confined_object` call into PR27's 126 | T1: S11 (318); T2: S21 (317, 319, 337, 342, 351, 386, 388-389), S22 (320), S23 (321-328, 356, 365-366, 368); the other 9 with the microVM profile |
 | [PR32](prs/pr32.md) | U | Chipset and device-model fixes | 250-253, 255-256, 315-316, 357, 359-360, 369 | `96841bf0a..bf7f7d3bf`, `4f2ed4340..561dea8a1`, `0ca50a22e..c7102b3ec`, `906f7baea`, `7ef8e57f4..d01566ef9`, `ae3c41d86` | 12 | Current upstream; the first test of 256, which needs PR15's 185, moves into PR15, and the tests of 251 and 252 meet a test of PR28's 134 only in their file | T2: S24 (all but 256, which goes with PR15) |
 | [PR33](prs/pr33.md) | U | Host and backend fixes | 152, 170, 172, 177, 204, 214, 270, 374, 380, 395-398, 401-405 | `d65e26dc8`, `ed38e04bd`, `6da3754dc`, `a7cb9c5c7`, `0ff0cdecf`, `81a8bfcff`, `58e14ad5a`, `e3bfba8e2`, `47ffccfce`, `80116d8bd..3d85399d3`, `ad9eac2ff..a5b7298ef` | 18 | Current upstream; 204's snapshot publication fixture and tests, which need PR11's APIs and PR19's paired scratch, move into PR19's 087, retaining the PAL implementation and tests here. The changes of 214 to PR24's 117 and of 396 to a test of PR32's 316 move into those commits. Adapt 397's lifecycle test to upstream's infallible start and stop APIs, moving their result handling into PR09's 011 and 236; 396-398, 401, and 403 otherwise meet chain commits only beside the lines that they change | T1: S09 (152), S15 (401); T2: S25 (170, 172, 270, 374, 380, 395, 402, 404-405), S26 (396-397), S27 (177), S28 (403), S29 (204); W: 398; 214 goes with PR24 |
 | [Fork tail](prs/fork-tail.md) | F | CI guards, NVX wire compatibility, and the KVP test | 122-124, 180-181 | `2365ebbda..b548adee3`, `ce5703c40..47157a30a` | 5 | PR30; do not submit upstream | F |

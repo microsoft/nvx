@@ -105,7 +105,7 @@ microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each decla
 | Pack | Tier | Positions | Topic | Base | Replay: fork base, main | Type-check | Before it goes up |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | S20 | T2 | 007 (PR05) | Race-free MSHV `RUN_VP` cancellation | main | applies, applies | Linux passes | Nothing |
-| S21 | T2 | 317, 319, 337, 351, 386, 388-389 (PR31) | Request checks in FUSE and virtio-fs, and Windows `lxutil` fixes | main | applies, applies | Windows and Linux pass | Nothing |
+| S21 | T2 | 317, 319, 337, 342, 351, 386, 388-389 (PR31) | Request checks in FUSE and virtio-fs, `FUSE_FSYNCDIR` on an aggregate's synthetic root, and Windows `lxutil` fixes | main | fails at 342, in a line of PR22's 335 | Windows and Linux pass, with 342 adapted | 342's check goes into upstream's `fsync_dir`, whose `get_file` takes no node until PR22's 335 passes it the request's, as [PR31](prs/pr31.md) says |
 | S22 | T2 | 320 (PR31) | SETATTR times with out-of-range nanoseconds | main | fails at 320 | Not checked | Rebase it without the confinement check that PR27's 126 adds beside its line |
 | S23 | T2 | 321-328, 356, 365-366, 368 (PR31), 427 (unassigned) | FUSE reply lengths, error codes, `FUSE_INIT`, and the handles of opens whose reply cannot be sent | S08, S11 | fails at 427, in lines of 367 | Windows and Linux pass, with 427 split | 427's changes to the lines of PR31's 367, an import and a call in its test, move into 367, which stays with the microVM profile |
 | S24 | T2 | 250-253, 255, 315-316, 357, 359-360, 369 (PR32) | PIT, RTC, and IOAPIC fixes, and device wiring and range checks | main | applies, applies | Windows and Linux pass | Nothing |
@@ -114,13 +114,14 @@ microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each decla
 | S27 | T2 | 177 (PR33) | The ranges of guest memory that a device may access | main | applies, fails at 177 | Not checked | Rebase onto microsoft/openvmm#5365's `guestmem` |
 | S28 | T2 | 403 (PR33) | A removed VPCI bus kept open while its channel is revoked | S25 | applies, applies | Windows passes | Nothing |
 | S29 | T2 | 204 (PR33), 229 (PR11) | Long paths in secure file creation, and no publication over an empty directory | S05 | 204 applies; 229's guide text fails | Not checked | 204's snapshot publication fixture and tests, which need PR19's paired scratch, move into PR19's 087, keeping its PAL implementation and tests, as [PR33](prs/pr33.md) says; 229 needs 214's Windows path helper and follows later guide text |
+| S30 | T2 | 308 (PR16), its PCI change | The PCI transport's INTx line held from a restore until the device starts | main | its PCI change applies, applies | Windows and Linux pass | Split the PCI change from 308's virtio-mmio change, which follows PR16's 063 with the microVM profile, and test it outside 307's module, as [PR16](prs/pr16.md) says |
 
 ### Optional packs
 
 | Pack | Tier | Positions | Topic | Base | Replay: fork base, main | Type-check |
 | --- | --- | --- | --- | --- | --- | --- |
-| S30 | T3 | 006 (PR03) | Linux descriptor-table pre-expansion, which shortens a restore | main | applies, applies | Linux passes |
-| S31 | T3 | 008 (PR05) | MSHV BSP created after guest RAM, about 10 ms less per launch and restore | S20 | applies, applies | Linux passes |
+| S31 | T3 | 006 (PR03) | Linux descriptor-table pre-expansion, which shortens a restore | main | applies, applies | Linux passes |
+| S32 | T3 | 008 (PR05) | MSHV BSP created after guest RAM, about 10 ms less per launch and restore | S20 | applies, applies | Linux passes |
 
 Upstream declined 008 in microsoft/openvmm#4607, but PR28's MSHV time ABI registers its CPUID on the
 BSP that 008 creates, so the fork keeps it until PR28 needs it no more. PR26's 121 waits for PR17 and
@@ -140,12 +141,13 @@ PR19, and 032's fault accounting goes with S15, whose restore profile reports it
 ### The microVM profile
 
 The other commits stay in the stack of roadmap PRs: PR15-PR18, PR20, PR22, PR25, PR27, PR28, and
-PR29 (P), PR19, PR21, PR23, and PR24 (N), PR26, PR30's other 64 commits, which need PR28's time
-ABI, PR31's 329, 331, 338, 342, 344, 352, 358, 361, 367, and 387, PR32's 256, and PR33's 214. They
-are the microVM itself, so they are T1 for NVX, but they cannot go up on upstream main alone: each of
-these PRs but PR26 conflicts there at its first commit or soon after, PR26's benchmark builds
-manifests with fields of PR17 and PR19, and blame within the chain ties the other commits to the PRs
-whose code they change, as the [PR summary](README.md#pr-summary) says.
+PR29 (P), PR19, PR21, PR23, and PR24 (N), PR26, PR30's other 64 commits, which need PR28's time ABI,
+PR31's 329, 331, 338, 344, 352, 358, 361, 367, and 387, PR32's 256, and PR33's 214. They are the
+microVM itself, so they are T1 for NVX, but they cannot go up on upstream main alone: each of these
+PRs but PR26 conflicts there at its first commit or soon after, PR26's benchmark builds manifests
+with fields of PR17 and PR19, and blame within the chain ties the other commits to the PRs whose
+code they change, as the [PR summary](README.md#pr-summary) says. Only PR16's 308 sends a part
+ahead: S30 carries its PCI change, and its virtio-mmio change stays with PR16.
 
 PR10's 021, 022, and 024-027 and PR17's 070, 072, 073, and 075 keep at most 34% of their lines at
 the pin, and 021 and 070 none, since position 142 and later PR28 commits rewrite them. A
