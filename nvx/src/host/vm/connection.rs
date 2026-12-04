@@ -65,6 +65,19 @@ pub struct Connection {
 }
 
 impl Connection {
+    /// Wraps the host's NVXS connection, which an [`Agent`](crate::host::agent::Agent) hands back
+    /// by [`into_connection`](crate::host::agent::Agent::into_connection).
+    #[cfg(feature = "agent")]
+    pub(crate) fn from_host(inner: HostConnection) -> Self {
+        Self { inner }
+    }
+
+    /// Returns the host's NVXS connection, for the control session that speaks NVXC over it.
+    #[cfg(feature = "agent")]
+    pub(crate) fn into_host(self) -> HostConnection {
+        self.inner
+    }
+
     /// Connects to `endpoint` once the process that `process` names serves it, and authenticates
     /// with `capability` by `deadline`.
     pub(crate) fn connect(
