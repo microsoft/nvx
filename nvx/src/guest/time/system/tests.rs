@@ -48,6 +48,20 @@ pub(crate) struct FakeOps {
     pub(crate) cpuid: BTreeMap<(u32, u32), x86::CpuidResult>,
     /// Kernel-file contents or read errors; unconfigured reads fail the test.
     pub(crate) files: BTreeMap<CString, Result<Vec<u8>, Errno>>,
+    /// Successive reads used when a kernel file changes during a check.
+    pub(crate) file_sequence: Mutex<VecDeque<Result<Vec<u8>, Errno>>>,
+    /// Parsed kernel integers and errors, keyed by path.
+    pub(crate) numbers: BTreeMap<CString, Result<i64, Errno>>,
+    /// Explicit existence results for kernel paths.
+    pub(crate) paths: BTreeMap<CString, bool>,
+    /// Per-register results, overriding the legacy frequency response.
+    pub(crate) msrs: BTreeMap<u32, Result<u64, Errno>>,
+    /// Error returned when opening a processor's MSR device.
+    pub(crate) msr_open_error: Option<Errno>,
+    /// Processor indices whose MSR devices were opened, in order.
+    pub(crate) msr_cpus: Mutex<Vec<usize>>,
+    /// MSR reads, in order.
+    pub(crate) msr_reads: Mutex<Vec<u32>>,
     /// The error with which the kernel refuses to grant the port permission, if any.
     pub(crate) grant_error: Option<Errno>,
     /// Per-range grant results used before falling back to `grant_error`.
@@ -101,6 +115,13 @@ impl FakeOps {
         Self {
             cpuid: BTreeMap::new(),
             files: BTreeMap::new(),
+            file_sequence: Mutex::new(VecDeque::new()),
+            numbers: BTreeMap::new(),
+            paths: BTreeMap::new(),
+            msrs: BTreeMap::new(),
+            msr_open_error: None,
+            msr_cpus: Mutex::new(Vec::new()),
+            msr_reads: Mutex::new(Vec::new()),
             grant_error: None,
             grant_errors: Mutex::new(VecDeque::new()),
             revoke_error: None,
@@ -211,10 +232,28 @@ impl PortBackend for FakeOps {
 
 impl PrivilegedOps for FakeOps {
     fn read_file(&self, path: &CStr) -> Result<Vec<u8>, Errno> {
+        if let Some(result) = self.file_sequence.lock().unwrap().pop_front() {
+            assert_eq!(path, kernel::TIMER_LIST);
+            return result;
+        }
         self.files
             .get(path)
             .unwrap_or_else(|| panic!("unexpected kernel-file read: {path:?}"))
             .clone()
+    }
+
+    fn read_number(&self, path: &CStr) -> Result<i64, Errno> {
+        *self
+            .numbers
+            .get(path)
+            .unwrap_or_else(|| panic!("unexpected kernel-number read: {path:?}"))
+    }
+
+    fn path_exists(&self, path: &CStr) -> bool {
+        *self
+            .paths
+            .get(path)
+            .unwrap_or_else(|| panic!("unexpected kernel-path lookup: {path:?}"))
     }
 
     fn cpuid(&self, leaf: u32, subleaf: u32) -> x86::CpuidResult {
@@ -236,11 +275,19 @@ impl PrivilegedOps for FakeOps {
         PortAccess::with_backend(self)
     }
 
-    fn open_msr(&self, _: usize, _: MsrAccess) -> Result<MsrDescriptor, Errno> {
-        Ok(MsrDescriptor::Fake)
+    fn open_msr(&self, cpu: usize, _: MsrAccess) -> Result<MsrDescriptor, Errno> {
+        self.msr_cpus.lock().unwrap().push(cpu);
+        match self.msr_open_error {
+            Some(error) => Err(error),
+            None => Ok(MsrDescriptor::Fake),
+        }
     }
 
     fn read_msr(&self, _: &MsrDescriptor, register: u32) -> Result<u64, Errno> {
+        self.msr_reads.lock().unwrap().push(register);
+        if let Some(result) = self.msrs.get(&register) {
+            return *result;
+        }
         match register {
             msr::HV_TSC_FREQUENCY => self.tsc_hz,
             _ => Err(Errno::EIO),
