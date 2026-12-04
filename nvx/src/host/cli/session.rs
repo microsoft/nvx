@@ -27,8 +27,8 @@
 //! its timeout. `exec` streams, where Python buffered the workload's output: the workload reads
 //! the command's standard input, until its end, and its output reaches the command's standard
 //! output and error as it comes, without a total cap, through a [`ConsoleOutput`] each, which a
-//! Windows console shows as text; and Ctrl-C cancels it, which would otherwise outlive the
-//! session.
+//! Windows console shows as text; and `exec` cancels the workload when it ends before the
+//! workload does, on Ctrl-C or a failure, rather than leave it running until the session closes.
 //!
 //! The transports also wait in slices of at most 250 ms, as Python's do, so that Ctrl-C ends a
 //! wait within that time, except while a request is being sent, which its timeout bounds, and
@@ -628,8 +628,9 @@ impl Session {
     /// Runs a workload and returns how it ended, as `ControlSession.exec` does: the request and
     /// every response must arrive within `response_timeout` seconds of its start. The workload
     /// reads this process's standard input until its end, and its standard output and error
-    /// reach this process's as they come, through a [`ConsoleOutput`] each. Ctrl-C cancels it.
-    /// An error that follows its output starts a line of its own, as callers find errors.
+    /// reach this process's as they come, through a [`ConsoleOutput`] each. Ctrl-C cancels it, and
+    /// so does a failure that ends the call before the workload ends. An error that follows its
+    /// output starts a line of its own, as callers find errors.
     pub(super) fn exec(
         &mut self,
         request: &ExecRequest,
@@ -693,7 +694,8 @@ impl Session {
 
     /// Streams the execution of `request_id` until it ends or `deadline` passes, as
     /// [`exec_with`](Self::exec_with) does, with no more than the window of its standard input
-    /// unacknowledged, which [`ControlSession::send_stdin`] keeps.
+    /// unacknowledged, which [`ControlSession::send_stdin`] keeps. Unless the guest agent reported
+    /// the end of the execution, it cancels the execution before it returns.
     fn stream(
         &mut self,
         request_id: u64,
@@ -722,20 +724,23 @@ impl Session {
                     Err(mpsc::TryRecvError::Empty) => {}
                     Err(mpsc::TryRecvError::Disconnected) => {
                         open = false;
-                        self.call(|session| session.close_stdin(request_id, deadline.instant()))?;
+                        self.call_streaming(request_id, |session| {
+                            session.close_stdin(request_id, deadline.instant())
+                        })?;
                     }
                 }
             }
             if !pending.is_empty() {
-                let sent = self
-                    .call(|session| session.send_stdin(request_id, &pending, deadline.instant()))?;
+                let sent = self.call_streaming(request_id, |session| {
+                    session.send_stdin(request_id, &pending, deadline.instant())
+                })?;
                 pending.drain(..sent);
             }
             self.probe.direction.store(RECEIVING, Ordering::SeqCst);
             let slice = deadline.slice_end(RETRY_INTERVAL);
             let written = match self.session()?.next_exec_event(request_id, Some(slice)) {
                 Err(SessionError::TimedOut) if !deadline.passed() => Ok(()),
-                Err(error) => return Err(self.fail(error)),
+                Err(error) => return Err(self.abandon(request_id, error)),
                 Ok(ExecEvent::Stdout(data)) => write(false, &data),
                 Ok(ExecEvent::Stderr(data)) => {
                     stderr_end = data.last().copied();
@@ -762,17 +767,42 @@ impl Session {
             if let Err(error) = written
                 && !interrupted()
             {
+                self.cancel(request_id);
                 return Err(Exit::from_os_error(error));
             }
         }
     }
 
     /// Asks the guest agent, within one wait slice, to end the execution of `request_id`, which
-    /// would otherwise outlive the session, which ends with the command.
+    /// would otherwise run until the session closes.
+    ///
+    /// The direction of the last transfer stays that of the failure, which a timeout's message
+    /// names, whatever the cancellation's own write does.
     fn cancel(&mut self, request_id: u64) {
+        let direction = self.probe.direction.load(Ordering::SeqCst);
         if let Some(session) = &mut self.inner {
             let _ = session.cancel_exec(request_id, Instant::now() + POLL_SLICE);
         }
+        self.probe.direction.store(direction, Ordering::SeqCst);
+    }
+
+    /// Cancels the execution of `request_id`, whose streaming `error` ended, and then fails as
+    /// [`fail`](Self::fail) does.
+    fn abandon(&mut self, request_id: u64, error: SessionError) -> Exit {
+        self.cancel(request_id);
+        self.fail(error)
+    }
+
+    /// Runs `operation` on the open session as [`call`](Self::call) does, while the execution of
+    /// `request_id` streams: a failure abandons the execution.
+    fn call_streaming<T>(
+        &mut self,
+        request_id: u64,
+        operation: impl FnOnce(&mut ControlSession) -> std::result::Result<T, SessionError>,
+    ) -> Result<T> {
+        self.probe.direction.store(SENDING, Ordering::SeqCst);
+        let result = operation(self.session()?);
+        result.map_err(|error| self.abandon(request_id, error))
     }
 
     /// Asks the guest agent to shut the VM down, as `ControlSession.stop` does.

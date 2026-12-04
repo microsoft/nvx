@@ -1731,7 +1731,8 @@ before them.
   through its standard input, and waits until the guest answers. `exec` runs a
   workload, streams its own standard input to it, until that ends, and the
   workload's standard output and error back as they arrive, and exits with the
-  workload's status; Ctrl-C cancels the workload. `--outcome-report` writes
+  workload's status; Ctrl-C cancels the workload, and so does an error that
+  ends `exec` while the workload runs. `--outcome-report` writes
   `{"operation_id": HEX, "outcome": {"category": CATEGORY, "operation":
   "exec", "status_code": STATUS}, "schema_version": 1}`. `stop` shuts the VM
   down and prints nothing, but for a warning when it terminates a VM of another
