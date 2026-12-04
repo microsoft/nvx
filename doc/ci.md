@@ -626,7 +626,9 @@ tmpfs in guest memory, with no scratch image, and sandboxes whose root is a
 GPT disk, over either upper, so that the three backends run the CLI's twelve
 cold cells (see the [case matrix](acceptance-case-matrix.md#cold-boots)). The
 public `vm-lifecycle` scenario then creates, spawns, connects to, attaches to
-again, and stops a VM through the public API of `nvx`. The public
+again, and stops a VM through the public API of `nvx`, and the public
+`agent-workload` scenario runs a workload in one through its `agent` client and
+stops it. The public
 `snapshot-core` and `snapshot-tiers` scenarios capture a named snapshot with
 `nvx snapshot capture`, with nvx-init as the guest, and restore it with
 `snapshot restore` and `run --restore-snapshot` (see
@@ -771,7 +773,8 @@ operating system. The `managed-lifecycle` and `vm-lifecycle` scenarios also
 build and run the ignored `nvx` tests
 `src/host/session/tests/managed_lifecycle.rs`, a unit test of the library with
 the `cli` feature, and `tests/vm_lifecycle.rs`, a test that needs the `agent`
-feature, with Cargo on the runner.
+feature, with Cargo on the runner, and the `agent-workload` scenario builds and
+runs the example `examples/agent-workload.rs`, which needs that feature too.
 
 Once the required artifacts are
 ready, benchmarks run in parallel with the NVX test layer, each on the

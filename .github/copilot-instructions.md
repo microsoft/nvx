@@ -114,7 +114,8 @@
   and again after changing `nvx/`. The microVM scenarios run it too, and build
   it there the first time that they need it, unless `NVX` names another build
   (see [Usage](../doc/usage.md#nvx)). The `managed-lifecycle` and
-  `vm-lifecycle` scenarios run `nvx` tests with Cargo. In a checkout that
+  `vm-lifecycle` scenarios run `nvx` tests with Cargo, and `agent-workload` an
+  `nvx` example. In a checkout that
   holds no artifacts, `run` and
   `sandbox` first download those of the release of `HEAD` or of its nearest
   released ancestor, as `nvx download` does; build the artifacts that a change
