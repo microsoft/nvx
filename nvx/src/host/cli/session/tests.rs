@@ -12,7 +12,7 @@ use crate::host::transport::HostConnection;
 use crate::protocol::exec::{
     EXEC_CWD_PRESENT, EXEC_ENVIRONMENT_PRESENT, EXEC_EXTENDED, EXEC_INHERIT_DEFAULT_ENV,
 };
-use crate::protocol::v2::{Frame, STDIN_WINDOW, VERSION};
+use crate::protocol::v2::{Frame, Outcome, STDIN_WINDOW, VERSION};
 use crate::protocol::{
     OUTER_DATA, OUTER_HEADER_LEN, OUTER_HOST_ATTACH, OUTER_READY, OUTER_RESET, decode_outer_header,
     encode_outer,
@@ -38,7 +38,7 @@ const READY: Frame<'static> = Frame::Ready {
 impl Session {
     fn from_connection(connection: HostConnection) -> Self {
         Self {
-            inner: Some(connection.into()),
+            inner: Some(Agent::from_session(connection.into())),
             probe: Arc::new(Probe::default()),
         }
     }
@@ -1486,6 +1486,22 @@ fn protocol_violations_keep_the_messages_of_python() {
         "managed guest did not acknowledge readiness"
     );
     worker.join().unwrap();
+}
+
+#[test]
+fn a_rejected_capability_keeps_the_message_of_python() {
+    let session = Session {
+        inner: None,
+        probe: Arc::new(Probe::default()),
+    };
+    let exit = session.failure(&AgentError::from(
+        crate::host::session::SessionError::AuthenticationFailed,
+    ));
+    assert_eq!(exit.code(), Some(ErrorCode::Protocol));
+    assert_eq!(
+        exit.message(),
+        Some("control capability authentication failed")
+    );
 }
 
 /// The endpoints of POSIX hosts: Unix-domain sockets that this process serves.

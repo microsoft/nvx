@@ -38,7 +38,7 @@ testing = ["dep:getrandom", "dep:serde", "dep:serde_json", "dep:nix", "dep:windo
 agent = ["host"]
 # NVX's own `nvx` binary, the command-line interface that runs NVX's microVMs and sandboxes,
 # compiles egress policies, looks up artifacts, and downloads releases. It talks to the guest agent
-# through the `agent` feature's control session, and adds no API of its own.
+# through the `agent` feature's client and control session, and adds no API of its own.
 cli = ["agent", "dep:crossterm"]
 # The serde form of `net::Ipv4Cidr`. The `host` feature enables it.
 serde = ["dep:serde"]
