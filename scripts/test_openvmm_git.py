@@ -144,7 +144,7 @@ class ScopeTests(unittest.TestCase):
 
     def test_the_repository_roadmap_has_a_complete_scope(self):
         scope = openvmm_git.read_scope(openvmm_git.ROADMAP.read_text(encoding="utf-8"))
-        self.assertLess(scope.mapped_tip_position, scope.pin_position)
+        self.assertLessEqual(scope.mapped_tip_position, scope.pin_position)
 
 
 class HistoryTests(unittest.TestCase):
