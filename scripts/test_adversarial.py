@@ -956,7 +956,7 @@ class AdversarialOracleTests(unittest.TestCase):
                 [
                     sys.executable,
                     "-c",
-                    "import time; time.sleep(2)",
+                    "import time; time.sleep(60)",
                 ],
                 cwd=Path.cwd(),
                 output_dir=Path(temporary) / "process",
@@ -966,7 +966,9 @@ class AdversarialOracleTests(unittest.TestCase):
             )
         self.assertTrue(result.timed_out)
         self.assertTrue(result.teardown_complete)
-        self.assertLess(result.duration_ms, 1500)
+        # Keep the bound far below the 60 s child sleep so waiting for child exit
+        # still fails, while tolerating a multi-second runner or teardown stall.
+        self.assertLess(result.duration_ms, 15_000)
 
     def test_contained_process_timeout_kills_descendants(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
