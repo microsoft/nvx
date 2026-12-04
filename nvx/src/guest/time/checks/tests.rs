@@ -328,6 +328,295 @@ fn registers_limit_reads_by_processor_and_check_mode() {
     }
 }
 
+fn exhaustive_state() -> Exhaustive {
+    Exhaustive {
+        failures: 0,
+        tsc_hz: 0,
+        lapic_hz: 0,
+        cpuinfo: CpuInfo::default(),
+    }
+}
+
+#[test]
+fn exhaustive_rates_accept_supported_rates_and_matching_processor_evidence() {
+    for cpu in [0, 3] {
+        for lapic_hz in [200_000_000, 1_000_000_000] {
+            let mut ops = register_ops(lapic_hz);
+            ops.msrs.insert(0x4000_0002, Ok(cpu as u64));
+            ops.msrs.insert(0x4000_0022, Ok(2_000_000_999));
+            let runtime = Runtime::new(&ops, true);
+            let mut state = exhaustive_state();
+            for known in [false, true] {
+                if known {
+                    state.tsc_hz = 2_000_000_999;
+                    state.lapic_hz = lapic_hz;
+                    state.cpuinfo.khz[cpu] = Some(2_000_000);
+                }
+                assert_eq!(
+                    exhaustive_rates(&runtime, &state, &MsrDescriptor::Fake, cpu),
+                    Ok((2_000_000_999, lapic_hz))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn exhaustive_rates_reject_invalid_values_and_read_errors() {
+    for (register, results) in [
+        (0x4000_0002, vec![Ok(1), Err(Errno::EIO)]),
+        (0x4000_0022, vec![Ok(0), Err(Errno::EACCES)]),
+        (0x4000_0023, vec![Ok(0), Ok(123), Err(Errno::EIO)]),
+        (0x4000_0118, vec![Ok(0), Ok(2), Err(Errno::EIO)]),
+        (0x4000_0000, vec![Ok(0), Err(Errno::EACCES)]),
+        (0x4000_0001, vec![Ok(0), Err(Errno::EACCES)]),
+        (0x4000_0020, vec![Ok(0), Err(Errno::EACCES)]),
+    ] {
+        for result in results {
+            let mut ops = register_ops(200_000_000);
+            ops.msrs.insert(register, result);
+            let detail = exhaustive_rates(
+                &Runtime::new(&ops, true),
+                &exhaustive_state(),
+                &MsrDescriptor::Fake,
+                0,
+            )
+            .expect_err("invalid exhaustive register value");
+            assert!(detail.contains(&format!("0x{register:08x}")), "{detail}");
+        }
+    }
+}
+
+#[test]
+fn exhaustive_rates_reject_disagreement_with_other_processors_or_cpuinfo() {
+    for (tsc_hz, lapic_hz, khz, context) in [
+        (3_000_000_000, 0, None, "0x40000022"),
+        (0, 1_000_000_000, None, "0x40000023"),
+        (0, 0, Some(1_999_999), "cpu MHz is 1999999 kHz"),
+        (0, 0, Some(2_000_001), "cpu MHz is 2000001 kHz"),
+    ] {
+        let mut ops = register_ops(200_000_000);
+        ops.msrs.insert(0x4000_0002, Ok(3));
+        let mut state = exhaustive_state();
+        state.tsc_hz = tsc_hz;
+        state.lapic_hz = lapic_hz;
+        state.cpuinfo.khz[3] = khz;
+        let detail = exhaustive_rates(&Runtime::new(&ops, true), &state, &MsrDescriptor::Fake, 3)
+            .expect_err("inconsistent processor rates");
+        assert!(detail.contains(context), "{detail}");
+    }
+}
+
+fn invariant_control_ops() -> FakeOps {
+    let ops = FakeOps::new([]);
+    ops.msr_write_sequence.lock().unwrap().extend([
+        (0x4000_0118, 0, Ok(())),
+        (0x4000_0118, 1, Ok(())),
+        (0x4000_0118, 2, Err(Errno::EIO)),
+        (0x4000_0118, 1, Ok(())),
+    ]);
+    ops.msr_read_sequence.lock().unwrap().extend([
+        (0x4000_0118, Ok(0)),
+        (0x4000_0118, Ok(1)),
+        (0x4000_0118, Ok(1)),
+    ]);
+    ops
+}
+
+#[test]
+fn exhaustive_control_accepts_valid_writes_rejects_two_and_leaves_one_enabled() {
+    let ops = invariant_control_ops();
+    assert_eq!(
+        exhaustive_invariant_control(&Runtime::new(&ops, true), &MsrDescriptor::Fake),
+        Ok("0 and 1 accepted, 2 rejected, left at 1".to_owned())
+    );
+    assert_eq!(
+        *ops.msr_writes.lock().unwrap(),
+        [
+            (0x4000_0118, 0),
+            (0x4000_0118, 1),
+            (0x4000_0118, 2),
+            (0x4000_0118, 1)
+        ]
+    );
+    assert!(ops.msr_write_sequence.lock().unwrap().is_empty());
+    assert!(ops.msr_read_sequence.lock().unwrap().is_empty());
+}
+
+#[test]
+fn exhaustive_control_attempts_restoration_after_each_failed_probe() {
+    for written in [0, 1] {
+        for (write, read, error) in [
+            (Err(Errno::EACCES), Err(Errno::EIO), -(Errno::EACCES as i32)),
+            (Ok(()), Err(Errno::EIO), -(Errno::EIO as i32)),
+            (Ok(()), Ok(1 - written), 0),
+        ] {
+            let ops = FakeOps::new([]);
+            let mut expected = Vec::new();
+            if written == 1 {
+                ops.msr_write_sequence
+                    .lock()
+                    .unwrap()
+                    .push_back((0x4000_0118, 0, Ok(())));
+                ops.msr_read_sequence
+                    .lock()
+                    .unwrap()
+                    .push_back((0x4000_0118, Ok(0)));
+                expected.push((0x4000_0118, 0));
+            }
+            ops.msr_write_sequence
+                .lock()
+                .unwrap()
+                .extend([(0x4000_0118, written, write), (0x4000_0118, 1, Ok(()))]);
+            ops.msr_read_sequence
+                .lock()
+                .unwrap()
+                .push_back((0x4000_0118, read));
+            let detail =
+                exhaustive_invariant_control(&Runtime::new(&ops, true), &MsrDescriptor::Fake)
+                    .expect_err("failed control probe");
+            assert!(
+                detail.contains(&format!("after writing {written}")),
+                "{detail}"
+            );
+            assert!(detail.contains(&format!("error {error}")), "{detail}");
+            expected.extend([(0x4000_0118, written), (0x4000_0118, 1)]);
+            assert_eq!(*ops.msr_writes.lock().unwrap(), expected);
+            assert!(ops.msr_write_sequence.lock().unwrap().is_empty());
+            assert!(ops.msr_read_sequence.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn exhaustive_control_requires_the_expected_fault_for_two() {
+    for result in [Ok(()), Err(Errno::EACCES)] {
+        let ops = invariant_control_ops();
+        ops.msr_write_sequence.lock().unwrap()[2].2 = result;
+        let detail = exhaustive_invariant_control(&Runtime::new(&ops, true), &MsrDescriptor::Fake)
+            .expect_err("write of two must fail with EIO");
+        assert!(detail.contains("write of 2"), "{detail}");
+        assert!(detail.contains("did not fail with EIO"), "{detail}");
+        assert_eq!(
+            ops.msr_writes.lock().unwrap().last(),
+            Some(&(0x4000_0118, 1))
+        );
+        assert!(ops.msr_write_sequence.lock().unwrap().is_empty());
+        assert_eq!(ops.msr_read_sequence.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn exhaustive_control_checks_the_enabled_value_after_restoration() {
+    for (write, read) in [
+        (Ok(()), Ok(0)),
+        (Ok(()), Err(Errno::EIO)),
+        (Err(Errno::EACCES), Ok(0)),
+    ] {
+        let ops = invariant_control_ops();
+        ops.msr_write_sequence.lock().unwrap()[3].2 = write;
+        ops.msr_read_sequence.lock().unwrap()[2].1 = read;
+        let detail = exhaustive_invariant_control(&Runtime::new(&ops, true), &MsrDescriptor::Fake)
+            .expect_err("control was not left enabled");
+        assert!(detail.contains("0x40000118"), "{detail}");
+        assert!(detail.contains("after the check"), "{detail}");
+        assert!(ops.msr_write_sequence.lock().unwrap().is_empty());
+        assert!(ops.msr_read_sequence.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn exhaustive_faults_visit_every_forbidden_register_with_the_required_access() {
+    for (writes, registers) in [
+        (
+            true,
+            &[
+                0x4000_0000,
+                0x4000_0001,
+                0x4000_0002,
+                0x4000_0020,
+                0x4000_0022,
+                0x4000_0023,
+            ][..],
+        ),
+        (false, &[0x3b, 0x6e0][..]),
+    ] {
+        let ops = FakeOps::new([]);
+        assert_eq!(
+            exhaustive_faults(&Runtime::new(&ops, true), &MsrDescriptor::Fake, writes),
+            Ok(format!(
+                "{} {} fail with EIO",
+                registers.len(),
+                if writes { "writes" } else { "reads" }
+            ))
+        );
+        if writes {
+            let expected: Vec<_> = registers.iter().map(|&register| (register, 0)).collect();
+            assert_eq!(*ops.msr_writes.lock().unwrap(), expected);
+            assert!(ops.msr_reads.lock().unwrap().is_empty());
+        } else {
+            assert_eq!(*ops.msr_reads.lock().unwrap(), registers);
+            assert!(ops.msr_writes.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn exhaustive_faults_reject_success_and_wrong_errors_at_each_register() {
+    for (writes, registers) in [
+        (
+            true,
+            &[
+                0x4000_0000,
+                0x4000_0001,
+                0x4000_0002,
+                0x4000_0020,
+                0x4000_0022,
+                0x4000_0023,
+            ][..],
+        ),
+        (false, &[0x3b, 0x6e0][..]),
+    ] {
+        for (index, &register) in registers.iter().enumerate() {
+            for error in [None, Some(Errno::EACCES)] {
+                let ops = FakeOps::new([]);
+                if writes {
+                    ops.msr_write_sequence.lock().unwrap().extend(
+                        registers[..index]
+                            .iter()
+                            .map(|&register| (register, 0, Err(Errno::EIO))),
+                    );
+                    ops.msr_write_sequence.lock().unwrap().push_back((
+                        register,
+                        0,
+                        error.map_or(Ok(()), Err),
+                    ));
+                } else {
+                    ops.msr_read_sequence.lock().unwrap().extend(
+                        registers[..index]
+                            .iter()
+                            .map(|&register| (register, Err(Errno::EIO))),
+                    );
+                    ops.msr_read_sequence
+                        .lock()
+                        .unwrap()
+                        .push_back((register, error.map_or(Ok(0), Err)));
+                }
+                let detail =
+                    exhaustive_faults(&Runtime::new(&ops, true), &MsrDescriptor::Fake, writes)
+                        .expect_err("forbidden access must fail with EIO");
+                assert!(detail.contains(&format!("0x{register:x}")), "{detail}");
+                assert!(detail.contains("did not fail with EIO"), "{detail}");
+                if writes {
+                    assert_eq!(ops.msr_writes.lock().unwrap().len(), index + 1);
+                } else {
+                    assert_eq!(ops.msr_reads.lock().unwrap().len(), index + 1);
+                }
+            }
+        }
+    }
+}
+
 fn timer_information() -> Vec<u8> {
     b"Tick Device: mode: 1\nPer CPU device: 0\nClock Event Device: lapic\n\
       mode: 3\nevent_handler: hrtimer_interrupt\n"
