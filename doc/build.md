@@ -623,8 +623,8 @@ runs rustc through sccache, which can return a compilation from its own cache.
 CI restores no Cargo target tree of the package, but the services of the
 self-hosted runners set `RUSTC_WRAPPER=sccache`, with a persistent cache in
 `_work/_sccache`, so the jobs that compile the package there, such as the
-microVM jobs whose `vm-lifecycle` and `managed-lifecycle` scenarios run its
-tests with Cargo, compile it through that cache; see
+microVM jobs whose `vm-lifecycle`, `agent-workload`, and `managed-lifecycle`
+scenarios run its tests and example with Cargo, compile it through that cache; see
 [Compilation cache](ci.md#compilation-cache). The keys of the guest images'
 cache entries end with the digest of the package's guest inputs, which
 [`guest-binary-source-identity`](usage.md#guest-binary-source-identity)

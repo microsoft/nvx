@@ -220,6 +220,7 @@ jobs:
           --scenario sandbox-ram-upper
           --scenario sandbox-gpt-layer
           --scenario vm-lifecycle
+          --scenario agent-workload
           --scenario snapshot-core
           --scenario snapshot-tiers
           --scenario untiered-network-policy
@@ -237,6 +238,7 @@ jobs:
           --scenario sandbox-ram-upper
           --scenario sandbox-gpt-layer
           --scenario vm-lifecycle
+          --scenario agent-workload
           --scenario snapshot-core
           --scenario snapshot-tiers
           --scenario untiered-network-policy

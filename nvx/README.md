@@ -2511,7 +2511,8 @@ compiles the examples with the rest of the crate's targets, and
 or a restore up to its restore-ready event. [`agent-workload`](examples/agent-workload.rs),
 which needs feature `agent`, runs a cold boot over the Ubuntu layer and a
 scratch upper, a workload in its guest through `host::agent::Agent`, and the
-guest's stop of the VM.
+guest's stop of the VM, which the `agent-workload` scenario of `test-microvm`
+runs on a real hypervisor.
 
 The [case matrix](../doc/acceptance-case-matrix.md) gives each test of the
 runtime adapter, of CI, and of the docs, and each microVM scenario, a fate:
@@ -2610,6 +2611,16 @@ that it leaves:
 
 ```bash
 python3 ../scripts/nvx.py test-microvm --backend kvm --scenario vm-lifecycle
+```
+
+The `agent-workload` scenario runs the [`agent-workload`](examples/agent-workload.rs)
+example the same way: it gives the example its inputs as arguments, runs it with
+Cargo and feature `agent`, and checks the outcome report that its VM leaves.
+The example fails unless its workload's two streams and exit status are those
+that it expects, and the guest stops the VM on its own:
+
+```bash
+python3 ../scripts/nvx.py test-microvm --backend kvm --scenario agent-workload
 ```
 
 ### Specification tests

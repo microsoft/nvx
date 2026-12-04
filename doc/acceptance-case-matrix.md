@@ -298,7 +298,8 @@ checked the adapter's own code, and CI ran in its configurations of the adapter.
 
 `nvx.py test-microvm` runs these scenarios, which use no adapter: CI runs those of the default
 suite in its shards, and the public sandbox scenarios in its guest and sandbox jobs. The public
-`sandbox-gpt-layer` and `vm-lifecycle` scenarios came with SL5.1b, after this matrix;
+`sandbox-gpt-layer` and `vm-lifecycle` scenarios came with SL5.1b, after this matrix, and the
+public `agent-workload` scenario came after them;
 [Cold boots](#cold-boots) says what they check. SL5.1c rewrote `snapshot-core` and
 `snapshot-tiers` as public scenarios, and SL3.7c `untiered-network-policy`;
 [Snapshots](#snapshots) says what they check.
@@ -383,8 +384,13 @@ directory. `test-microvm --scenario vm-lifecycle` cold-boots a VM through the pu
 `nvx/tests/vm_lifecycle.rs::a_cold_vm_is_attached_from_saved_values_and_stopped` creates and
 spawns it, with nvx-init over the EROFS layer and a scratch upper, connects to it, lets the launch
 and its connection go, attaches to it twice from the values that it saved, and stops it through its
-guest, which must exit without a forced termination and report a complete teardown. No cell
-captures or restores a snapshot: [Snapshots](#snapshots) lists the smoke tests that do.
+guest, which must exit without a forced termination and report a complete teardown.
+`test-microvm --scenario agent-workload` cold-boots the same VM and drives it with the `agent`
+client: the example `nvx/examples/agent-workload.rs` runs a shell command in it that exits with
+status 3, after it writes `out` to its standard output and `err` to its standard error, requires
+all three, and stops the VM through its guest, which must exit without a forced termination. Both
+scenarios then check OpenVMM's outcome report. No cell captures or restores a snapshot:
+[Snapshots](#snapshots) lists the smoke tests that do.
 
 ### Snapshots
 
@@ -445,7 +451,7 @@ their own. The tests that a step runs have rows of their own where they concern 
 | `.github/workflows/ci.yml` | crate-release: Check the nvx package | kept | Since SL6.6a, the package holds no build script or `artifacts.json`. Since SL8.1, it holds the public API's snapshots |
 | `.github/workflows/ci.yml` | nvx-microvm-adapter-whp: the runtime adapter's job on WHP | retired | The adapter's scenarios, whose fates are above |
 | `.github/workflows/run-nvx-microvm-tests.yml` | Run NVX microVM tests on Linux and on Windows | kept | The default suite's scenarios, by shard and on the debug kernel |
-| `.github/workflows/run-nvx-microvm-tests.yml` | Run public managed sandbox acceptance on Linux and on Windows | kept | Runs `sandbox-gpt-layer` and `vm-lifecycle` too, since SL5.1b: see [Cold boots](#cold-boots); and `snapshot-core` and `snapshot-tiers`, since SL5.1c: see [Snapshots](#snapshots) |
+| `.github/workflows/run-nvx-microvm-tests.yml` | Run public managed sandbox acceptance on Linux and on Windows | kept | Runs `sandbox-gpt-layer` and `vm-lifecycle` too, since SL5.1b: see [Cold boots](#cold-boots); `agent-workload`, which came after this matrix: see [Cold boots](#cold-boots); and `snapshot-core` and `snapshot-tiers`, since SL5.1c: see [Snapshots](#snapshots) |
 | `.github/workflows/run-nvx-microvm-tests.yml` | Run Ubuntu and Azure Linux guest smoke tests on Linux and on Windows | kept |  |
 | `.github/workflows/run-nvx-microvm-tests.yml` | Run extended Ubuntu guest tests on Linux/KVM | kept | No longer runs `snapshot-core`, which needs the Alpine control guest since SL5.1c rewrote it |
 | `.github/workflows/run-nvx-microvm-tests.yml` | Run the Ubuntu sandbox layer, live-share, managed live-share, caller-owned live-share, concurrent shares and share access policy tests on Linux and on Windows | kept | The layer smoke test is the `run` of a [cold cell](#cold-boots). Since SL3.10c, the share tests check that `provision` records the configuration's format 10 |
