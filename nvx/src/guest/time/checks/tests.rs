@@ -1,4 +1,174 @@
 use super::*;
+use crate::guest::time::system::tests::FakeOps;
+
+/// Processor information from Tables 3.5 and 3.8 of doc/design/3.2-clock-and-time.md.
+fn processor_ops(capacity: u32) -> FakeOps {
+    let mut ops = FakeOps::new([]);
+    for (leaf, [eax, ebx, ecx, edx]) in [
+        (0, [0x16, 0, 0, 0]),
+        (1, [0, 0, 1 << 31, 1 << 4]),
+        (6, [4, 0, 0, 0]),
+        (7, [0, 0, 0, 0]),
+        (0xa, [0; 4]),
+        (0x15, [0; 4]),
+        (0x16, [0; 4]),
+        (0x8000_0000, [0x8000_0007, 0, 0, 0]),
+        (0x8000_0001, [0, 0, 0, 1 << 27]),
+        (0x8000_0007, [0, 0, 0, 0x100]),
+        (
+            0x4000_0000,
+            [0x4000_0005, 0x7263_694d, 0x666f_736f, 0x7648_2074],
+        ),
+        (0x4000_0001, [0x3123_7648, 0, 0, 0]),
+        (0x4000_0002, [0x0058_564e, 0x0001_0000, 0, 0]),
+        (0x4000_0003, [0x8860, 0, 0, 0x100]),
+        (0x4000_0004, [0, u32::MAX, 0, 0]),
+        (0x4000_0005, [capacity, capacity, 0, 0]),
+    ] {
+        ops.cpuid
+            .insert((leaf, 0), CpuidResult { eax, ebx, ecx, edx });
+    }
+    for leaf in (0x4000_0006..=0x4000_000f).chain(0x4000_0080..=0x4000_0082) {
+        ops.cpuid.insert(
+            (leaf, 0),
+            CpuidResult {
+                eax: 0,
+                ebx: 0,
+                ecx: 0,
+                edx: 0,
+            },
+        );
+    }
+    ops
+}
+
+fn register_mut(value: &mut CpuidResult, register: Register) -> &mut u32 {
+    match register {
+        Register::Eax => &mut value.eax,
+        Register::Ebx => &mut value.ebx,
+        Register::Ecx => &mut value.ecx,
+        Register::Edx => &mut value.edx,
+    }
+}
+
+fn assert_processor_failure(verdict: Verdict, id: CheckId, cpu: usize, context: &str) {
+    let failure = verdict.expect_err("the invalid processor information must fail");
+    assert_eq!(failure.id, id);
+    let detail = String::from_utf8(failure.detail).unwrap();
+    assert!(detail.contains(&format!("cpu {cpu} ")), "{detail}");
+    assert!(detail.contains(context), "{detail}");
+}
+
+#[test]
+fn identity_accepts_the_time_abi_identity_and_processor_capacity() {
+    for capacity in [1, 4, 64] {
+        let ops = processor_ops(capacity);
+        let runtime = Runtime::new(&ops, true);
+        for cpu in [0, capacity as usize - 1] {
+            assert_eq!(check_identity(&runtime, capacity as usize, cpu), Ok(()));
+        }
+    }
+}
+
+#[test]
+fn identity_rejects_each_incorrect_register_including_reserved_leaves() {
+    let leaves = (0x4000_0000..=0x4000_000f).chain(0x4000_0080..=0x4000_0082);
+    for leaf in leaves {
+        for register in Register::ALL {
+            let mut ops = processor_ops(4);
+            *register_mut(ops.cpuid.get_mut(&(leaf, 0)).unwrap(), register) ^= 1;
+            let runtime = Runtime::new(&ops, true);
+            assert_processor_failure(
+                check_identity(&runtime, 4, 3),
+                CheckId::C1,
+                3,
+                &format!("leaf 0x{leaf:08x}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn time_bits_accept_valid_features_without_restricting_unrelated_bits() {
+    let mut ops = processor_ops(4);
+    ops.cpuid.get_mut(&(1, 0)).unwrap().eax = u32::MAX;
+    ops.cpuid.get_mut(&(1, 0)).unwrap().ecx |= 1;
+    ops.cpuid.get_mut(&(7, 0)).unwrap().ebx = 1;
+    ops.cpuid.get_mut(&(0x8000_0001, 0)).unwrap().edx |= 1;
+    assert_eq!(check_time_bits(&Runtime::new(&ops, true), 3), Ok(()));
+}
+
+#[test]
+fn time_bits_reject_missing_required_and_present_forbidden_features() {
+    for (leaf, register, bit, name) in [
+        (1, Register::Ecx, 31, "hypervisor"),
+        (1, Register::Ecx, 24, "TSC-deadline"),
+        (1, Register::Ecx, 15, "PDCM"),
+        (1, Register::Edx, 4, "TSC"),
+        (7, Register::Ebx, 1, "TSC_ADJUST"),
+        (0x8000_0001, Register::Edx, 27, "RDTSCP"),
+    ] {
+        let mut ops = processor_ops(4);
+        *register_mut(ops.cpuid.get_mut(&(leaf, 0)).unwrap(), register) ^= 1 << bit;
+        assert_processor_failure(
+            check_time_bits(&Runtime::new(&ops, true), 3),
+            CheckId::C2,
+            3,
+            name,
+        );
+    }
+}
+
+#[test]
+fn time_bits_reject_incorrect_clock_leaves_and_nonzero_frequency_information() {
+    for leaf in [6, 0xa, 0x15, 0x16, 0x8000_0007] {
+        for register in Register::ALL {
+            let mut ops = processor_ops(4);
+            *register_mut(ops.cpuid.get_mut(&(leaf, 0)).unwrap(), register) ^= 1;
+            assert_processor_failure(
+                check_time_bits(&Runtime::new(&ops, true), 3),
+                CheckId::C2,
+                3,
+                &format!("leaf 0x{leaf:08x}"),
+            );
+        }
+    }
+    for (leaf, register, bit) in [(6, Register::Eax, 2), (0x8000_0007, Register::Edx, 8)] {
+        let mut ops = processor_ops(4);
+        *register_mut(ops.cpuid.get_mut(&(leaf, 0)).unwrap(), register) &= !(1 << bit);
+        assert_processor_failure(
+            check_time_bits(&Runtime::new(&ops, true), 3),
+            CheckId::C2,
+            3,
+            &format!("leaf 0x{leaf:08x}"),
+        );
+    }
+}
+
+#[test]
+fn time_bits_read_optional_leaves_only_within_the_advertised_range() {
+    for maximum in [6, 7, 9, 0xa, 0x14, 0x15, 0x16] {
+        let mut ops = processor_ops(4);
+        ops.cpuid.get_mut(&(0, 0)).unwrap().eax = maximum;
+        ops.cpuid
+            .retain(|&(leaf, _), _| leaf >= 0x4000_0000 || leaf <= maximum);
+        assert_eq!(check_time_bits(&Runtime::new(&ops, true), 3), Ok(()));
+    }
+}
+
+#[test]
+fn time_bits_reject_missing_required_basic_and_extended_ranges() {
+    for (range, maximum, missing) in [(0, 5, "0x6"), (0x8000_0000, 0x8000_0006, "0x80000007")] {
+        let mut ops = processor_ops(4);
+        ops.cpuid.get_mut(&(range, 0)).unwrap().eax = maximum;
+        assert_processor_failure(
+            check_time_bits(&Runtime::new(&ops, true), 3),
+            CheckId::C2,
+            3,
+            &format!("lacks leaf {missing}"),
+        );
+    }
+}
 
 #[test]
 fn the_daemon_is_recognized_by_the_name_that_it_takes() {

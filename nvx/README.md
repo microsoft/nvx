@@ -2310,6 +2310,10 @@ tests, only the test hooks that
 [`test-layout-allowlist.json`](../scripts/test-layout-allowlist.json) allows, as
 [Test layout](../doc/contribute.md#test-layout) describes.
 
+On Linux, the unit tests of `nvx::guest::time` check the C1 processor identity
+and C2 time-feature checks with synthetic CPUID responses, against Tables 3.5
+and 3.8 of [the time ABI](../doc/design/3.2-clock-and-time.md).
+
 On Linux, the relative-path VM launch test links its stand-in to an installed
 executable. The parallel test process never opens the executable for writing,
 so a fork from another test cannot inherit a writer and cause `ETXTBSY` at
