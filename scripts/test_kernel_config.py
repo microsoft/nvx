@@ -120,12 +120,22 @@ class InventoryTests(unittest.TestCase):
             [feature.name for feature in arm],
             [feature.name for feature in KERNEL_FEATURES],
         )
-        shared = {"sandbox-filesystems", "sandbox-isolation", "network", "guest-init"}
+        shared = {
+            "sandbox-filesystems",
+            "sandbox-isolation",
+            "network",
+            "guest-init",
+            "memory-management",
+        }
         originals = {feature.name: feature for feature in KERNEL_FEATURES}
         for feature in arm:
             if feature.name in shared:
                 self.assertIs(feature, originals[feature.name])
         settings = kc.inventory_settings(arm)
+        self.assertEqual(
+            settings["PREEMPT_LAZY"][1], kc.inventory_settings()["PREEMPT_LAZY"][1]
+        )
+        self.assertNotIn("PREEMPT_VOLUNTARY", settings)
         for symbol in ("DEVMEM", "DEVPORT", "HOTPLUG_CPU", "MEMORY_HOTPLUG", "COMPAT"):
             self.assertEqual(settings[symbol][1].value, "n", symbol)
         self.assertEqual(settings["HVC_NVX_MMIO"][1].value, "y")

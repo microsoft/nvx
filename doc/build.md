@@ -323,7 +323,9 @@ The ARM binding of that same inventory generates
 It selects the ARM Kconfig tree, Image/DT boot, generic timer and restricted
 platform MMIO device, without interpreting x86 TSC/APIC or port settings as
 ARM settings. Neither ARM file is hand-maintained. The default x86 files and
-their generation remain unchanged.
+their generation remain unchanged. With Linux 7.3, the ARM binding uses lazy
+preemption and the shared memory-management inventory, including page-table
+reclaim; it does not retain the Linux 6.18-only allocator overrides.
 
 The corresponding-source tool also takes `--architecture aarch64`: it uses
 the selected patch context and packages the final `Image.config`, not the x86

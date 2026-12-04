@@ -749,7 +749,7 @@ def features_for_architecture(architecture: str) -> tuple[KernelFeature, ...]:
         ),
         "scheduling": (
             (
-                "CONFIG_PREEMPT_VOLUNTARY=y",
+                "CONFIG_PREEMPT_LAZY=y",
                 "CONFIG_PREEMPT_DYNAMIC=y",
                 "CONFIG_SCHED_MC=y",
                 "CONFIG_SCHED_CLUSTER=y",
@@ -789,15 +789,6 @@ def features_for_architecture(architecture: str) -> tuple[KernelFeature, ...]:
             ("CONFIG_HVC_DRIVER=y", "CONFIG_VIRTIO=y", "CONFIG_VIRTIO_MMIO=y"),
         ),
         "memory-hotplug": (("# CONFIG_MEMORY_HOTPLUG is not set",), ()),
-        "memory-management": (
-            (
-                "CONFIG_COMPACTION=y",
-                "# CONFIG_PT_RECLAIM is not set",
-                "CONFIG_SLAB_MERGE_DEFAULT=y",
-                "CONFIG_SLUB_CPU_PARTIAL=y",
-            ),
-            (),
-        ),
         "cpu-mitigations": (
             (
                 "CONFIG_UNMAP_KERNEL_AT_EL0=y",
@@ -857,8 +848,8 @@ def features_for_architecture(architecture: str) -> tuple[KernelFeature, ...]:
                 "ARM64 Linux Image/OF/GICv3/generic-counter boot and the restricted "
                 "platform MMIO driver. No x86 ports/MSRs, firmware, PL011, compat "
                 "workloads or memory activation belong to this cold-only binding. "
-                "Linux 6.18 ARM64 lacks ARCH_SUPPORTS_PT_RECLAIM; compaction and "
-                "the current slab policy remain. Keep ordinary userspace PAC and "
+                "Scheduling uses lazy preemption and memory management keeps the "
+                "shared Linux policy. Keep ordinary userspace PAC and "
                 "disable kernel return signing; no guest helper instrumentation change."
             ),
             settings=replacements[feature.name][0],
