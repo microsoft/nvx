@@ -934,6 +934,9 @@ def parse_snapshot_profile_line(line: bytes) -> dict[str, object] | None:
             "allocated_bytes",
             "gpa_faults",
             "populated_bytes",
+            "punch_operations",
+            "punch_duration_ns",
+            "skipped_zero_pages",
         }:
             fields[name] = int(value)
         elif name == "exclusive":
@@ -1300,13 +1303,17 @@ def describe_capture_telemetry(sample: dict[str, object]) -> str | None:
     volumes = telemetry.get("volumes")
     if not isinstance(phases, dict) or not isinstance(volumes, dict):
         return None
-    window = cast(dict[str, object], phases).get("capture.mapped_memory_flush")
+    phase = (
+        "memory_overlay_in_place"
+        if "capture.memory_overlay_in_place" in phases
+        else "mapped_memory_flush"
+    )
+    window = cast(dict[str, object], phases).get(f"capture.{phase}")
     flush = next(
         (
             record
             for record in cast(list[dict[str, object]], records)
-            if record.get("operation") == "capture"
-            and record.get("phase") == "mapped_memory_flush"
+            if record.get("operation") == "capture" and record.get("phase") == phase
         ),
         None,
     )
@@ -1316,7 +1323,7 @@ def describe_capture_telemetry(sample: dict[str, object]) -> str | None:
         cast(dict[str, object], window), cast(dict[str, object], volumes)
     )
     return (
-        f"mapped_memory_flush {_profile_int(flush, 'duration_ns') / 1_000_000:.3f} "
+        f"{phase} {_profile_int(flush, 'duration_ns') / 1_000_000:.3f} "
         f"ms: {description}"
     )
 

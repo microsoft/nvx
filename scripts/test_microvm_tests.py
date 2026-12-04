@@ -5965,13 +5965,18 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                     (single, upper, phase, target)
                     for single in (True, False)
                     for upper in ("ram", "scratch")
-                    for phase in ("before-staging", "after-staging", "after-rename")
+                    for phase in (
+                        "mid-overlay",
+                        "before-staging",
+                        "after-staging",
+                        "after-rename",
+                    )
                     for target in (
                         ("controller",) if single else ("controller", "worker")
                     )
                 },
             )
-            self.assertEqual(len(faults), 18)
+            self.assertEqual(len(faults), 24)
 
     def test_direct_rollback_cleanup_refuses_remaining_aliases_or_successors(self):
         source = MagicMock()
@@ -5995,6 +6000,29 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                 ):
                     snapshot_chain_tests.require_direct_rollback_cleanup(
                         source, destination
+                    )
+
+    def test_cold_rollback_requires_unique_ram_and_no_staged_successor(self):
+        memory = MagicMock()
+        destination = MagicMock()
+        memory.stat.return_value.st_nlink = 1
+        destination.exists.return_value = False
+        destination.parent.glob.return_value = []
+        self.assertEqual(
+            snapshot_chain_tests.require_cold_rollback_cleanup(memory, destination), 1
+        )
+        for links, exists, staging in (
+            (2, False, []),
+            (1, True, []),
+            (1, False, ["stage"]),
+        ):
+            memory.stat.return_value.st_nlink = links
+            destination.exists.return_value = exists
+            destination.parent.glob.return_value = staging
+            with self.subTest(links=links, exists=exists, staging=staging):
+                with self.assertRaisesRegex(RuntimeError, "staged RAM alias"):
+                    snapshot_chain_tests.require_cold_rollback_cleanup(
+                        memory, destination
                     )
 
     def test_direct_scratch_cow_chain_compares_only_coexisting_artifacts(self):
@@ -6080,11 +6108,82 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                         run.instances(case)
                         self.assertEqual(retired, ["A", "B"])
 
+    def test_runtime_writeback_bound_and_positive_control_are_nonvacuous(self):
+        def samples() -> list[dict[str, Any]]:
+            return [
+                {
+                    "time": time_value,
+                    "io": {"1": {"write_bytes": 10}},
+                    "ram": {
+                        "inode": 1,
+                        "device": 2,
+                        "mtime_ns": 3,
+                        "blocks": 0,
+                        "cache": {"dirty": 0, "writeback": 0},
+                    },
+                }
+                for time_value in (0.0, 75.0)
+            ]
+
+        clean = samples()
+        self.assertEqual(
+            snapshot_chain_tests.require_runtime_writeback(
+                clean, private=True, seconds=75
+            ),
+            0,
+        )
+        with self.assertRaisesRegex(RuntimeError, "positive control"):
+            snapshot_chain_tests.require_runtime_writeback(
+                clean, private=False, seconds=75
+            )
+        dirty = samples()
+        dirty[-1]["io"]["1"]["write_bytes"] += 1 << 20
+        self.assertEqual(
+            snapshot_chain_tests.require_runtime_writeback(
+                dirty, private=False, seconds=75
+            ),
+            1 << 20,
+        )
+        with self.assertRaisesRegex(RuntimeError, "exceed"):
+            snapshot_chain_tests.require_runtime_writeback(
+                dirty, private=True, seconds=75
+            )
+        for field in ("inode", "device", "mtime_ns", "blocks"):
+            changed = samples()
+            changed[-1]["ram"][field] += 1
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(RuntimeError, "inode changed"),
+            ):
+                snapshot_chain_tests.require_runtime_writeback(
+                    changed, private=True, seconds=75
+                )
+        for field in ("dirty", "writeback"):
+            changed = samples()
+            changed[-1]["ram"]["cache"][field] = 1
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(RuntimeError, "page-cache"),
+            ):
+                snapshot_chain_tests.require_runtime_writeback(
+                    changed, private=True, seconds=75
+                )
+        with self.assertRaisesRegex(RuntimeError, "too short"):
+            snapshot_chain_tests.require_runtime_writeback(
+                clean, private=True, seconds=76
+            )
+        missing = samples()
+        missing[-1]["io"] = {}
+        with self.assertRaisesRegex(RuntimeError, "missing"):
+            snapshot_chain_tests.require_runtime_writeback(
+                missing, private=True, seconds=75
+            )
+
     def test_direct_capture_requires_flush_link_and_no_export_family_on_every_hop(self):
         cold = [
             {"phase": phase}
             for phase in (
-                "mapped_memory_flush",
+                "memory_overlay_in_place",
                 "memory_handle_flush",
                 "publication_memory",
             )
@@ -6113,6 +6212,22 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                 ):
                     snapshot_chain_tests.require_direct_capture_profiles(
                         records[:missing] + records[missing + 1 :], restored=restoring
+                    )
+            with self.assertRaisesRegex(RuntimeError, "shared RAM flush"):
+                snapshot_chain_tests.require_direct_capture_profiles(
+                    [*records, {"phase": "mapped_memory_flush"}], restored=restoring
+                )
+            for phase in (
+                "memory_overlay_in_place",
+                "memory_handle_flush",
+                "publication_memory",
+            ):
+                with (
+                    self.subTest(duplicate=phase),
+                    self.assertRaisesRegex(RuntimeError, "count"),
+                ):
+                    snapshot_chain_tests.require_direct_capture_profiles(
+                        [*records, {"phase": phase}], restored=restoring
                     )
 
     def test_direct_instance_commands_and_single_worker_modes_are_explicit(self):
@@ -6160,7 +6275,7 @@ class SnapshotChainScenarioTests(unittest.TestCase):
             profiles = [
                 {"phase": phase}
                 for phase in (
-                    "mapped_memory_flush",
+                    "memory_overlay_in_place",
                     "memory_handle_flush",
                     "publication_memory",
                 )
@@ -12667,11 +12782,22 @@ nvx_time() {
                 events.append(("wait", None))
                 return openvmm_process.OpenvmmProcessResult(0, bytes(self.console))
 
+        def cold_cells(*_args: object, **_kwargs: object) -> None:
+            events.append(("cold_private_cells", None))
+
         with (
             patch.object(
                 microvm_tests, "workload_boot_command", return_value=boot_command
             ),
             patch.object(microvm_tests, "OpenvmmProcess", side_effect=FakeProcess),
+            patch.object(
+                microvm_tests, "snapshot_chain_support_error", return_value=None
+            ),
+            patch.object(
+                microvm_tests,
+                "run_snapshot_cold_rollback",
+                side_effect=cold_cells,
+            ),
         ):
             microvm_tests.run_snapshot_rollback(
                 Path("openvmm"),
@@ -12726,6 +12852,7 @@ nvx_time() {
                 ("start", "snapshot-rollback-restore.log"),
                 ("wait_for_line", microvm_tests.SNAPSHOT_ROLLBACK_RESTORED_MARKER),
                 ("wait", None),
+                ("cold_private_cells", None),
             ],
         )
 

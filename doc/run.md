@@ -1338,7 +1338,7 @@ Both single-process and real-worker A → B → C chains for each upper explicit
 `--snapshot-memory-restore-mode direct-claimed`; scratch inputs explicitly
 record incoming `direct-claimed` scratch. They verify resumed state and
 upper bytes, unchanged RAM/scratch inodes and lengths while names coexist,
-fresh scratch generations, shared flush/link profiles, and no
+fresh scratch generations, private overlay/observer/link profiles, and no
 `memory_export`-family span, including the cold capture. Each spent input
 refuses a second restore. An unclaimed successor refuses while its spent
 predecessor still links RAM; the scenario retires and syncs that predecessor
@@ -1354,10 +1354,49 @@ Before-rename loss leaves B absent and A spent; after-rename loss preserves B,
 which restores only after producer exit and A retirement. No claim is reset
 and no private staging result is promoted during cleanup.
 
+The matrix also kills the controller or execution worker after a real first
+overlay mutation, before sync or staging; those sources are terminal and spent.
+Linux/KVM automatic cold backing and direct RAM are private. Other backends'
+automatic backing and explicit file-backed RAM retain their shared flush.
+
+On Linux/KVM, `snapshot-rollback` additionally tests automatic cold RAM in both
+worker modes, while keeping its explicit-shared-file cell. A pre-existing
+publication marker forces rollback after a successful private overlay and
+exact-link staging. The same VM continues with one temporary RAM link and no
+staging, writes new guest state, re-overlays with an owned receipt, exact-links
+again and restores the new state. `snapshot-cold-rollback-summary.json` records
+the two overlays and inode/link/process evidence.
+
 `instance-checkpoint-chain-summary.json`, command/log/resource receipts and
 bounded copied-out fixture diagnostics remain in the output directory.
 Successful runs remove the owned `nvx-chain-*` temporary root; failures retain
 it for diagnosis. Use a fresh output suffix for each attempt.
+
+### Private RAM runtime writeback
+
+`snapshot-private-runtime` uses the same Linux/KVM-only fixture and prerequisites.
+It runs both worker modes with private automatic cold RAM and direct-restored
+RAM, each for 75 seconds after a verified eight-MiB guest write. Owned-process
+`write_bytes` must stay within 256 KiB; the RAM inode's mtime and allocation
+must remain unchanged, and cachestat dirty/writeback pages must stay zero
+where supported. A retained explicit shared-file positive control must exceed
+the bound in the same job. Two M2=M1 verify controls, short memfd controls and
+cold mid-overlay losses are included.
+
+```bash
+python3 scripts/nvx.py test-microvm --backend kvm --cpu-profile host \
+  --scenario snapshot-private-runtime --processors 1 --memory-mib 128 \
+  --timeout 180 --output-dir build/test-results/private-runtime-r1
+```
+
+The summary retains per-PID I/O/fault samples, RAM inode/cache observations,
+smaps, cold fixture Ready/restore/capture timings and punch count/time profiles.
+`skipped_zero_pages` counts already-hole zero pages skipped only on the first
+verified fresh sparse cold overlay; restored and owned overlays never skip them.
+This is a correctness smoke gate, not a randomized performance comparison.
+Private cold RAM can retain clean page-cache folios in addition to anonymous
+written pages; THP advice is unchanged. The shared explicit-file control is
+intentionally not covered by the zero-runtime-writeback promise.
 
 ### Raw snapshot chains
 

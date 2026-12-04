@@ -1700,7 +1700,8 @@ def _storage_telemetry_lines(
         (
             "Each row describes one measured capture. Rates and averages span "
             "the telemetry samples nearest to the start and end of its "
-            "`capture.mapped_memory_flush` phase. Other volumes are the "
+            "RAM capture phase (`capture.memory_overlay_in_place` or "
+            "`capture.mapped_memory_flush`). Other volumes are the "
             "monitored workspace and system volumes that do not hold scratch."
         ),
         "",
@@ -1723,9 +1724,13 @@ def _storage_telemetry_table(document: dict[str, object], backend: str) -> list[
         telemetry = _optional_object(sample.get("storage_telemetry"))
         if not telemetry:
             continue
-        window = _optional_object(
-            _optional_object(telemetry.get("phases")).get("capture.mapped_memory_flush")
+        phase_windows = _optional_object(telemetry.get("phases"))
+        phase = (
+            "memory_overlay_in_place"
+            if "capture.memory_overlay_in_place" in phase_windows
+            else "mapped_memory_flush"
         )
+        window = _optional_object(phase_windows.get(f"capture.{phase}"))
         roles = _optional_object(telemetry.get("volumes"))
         volumes = _optional_object(window.get("volumes"))
         scratch_keys = {
@@ -1757,8 +1762,7 @@ def _storage_telemetry_table(document: dict[str, object], backend: str) -> list[
                     _optional_object,
                     cast(list[object], records) if isinstance(records, list) else [],
                 )
-                if record.get("operation") == "capture"
-                and record.get("phase") == "mapped_memory_flush"
+                if record.get("operation") == "capture" and record.get("phase") == phase
             ),
             None,
         )

@@ -114,7 +114,15 @@ from .sandbox_ram_upper_tests import (
     run_sandbox_ram_upper,
 )
 from .shard_plans import parse_shard
-from .snapshot_chain_tests import InstanceCheckpointChainRun
+from .snapshot_chain_tests import (
+    ChainVm,
+    InstanceCheckpointChainRun,
+    SnapshotPrivateRuntimeRun,
+    pid_identity,
+    profile_records,
+    require_cold_rollback_cleanup,
+    require_direct_capture_profiles,
+)
 from .snapshot_chain_tests import run_snapshot_chain as _run_snapshot_chain
 from .snapshot_chain_tests import support_error as snapshot_chain_support_error
 from .snapshot_chain_tests import (
@@ -197,6 +205,7 @@ MICROVM_TEST_SCENARIOS = (
     "smp-snapshot",
     "snapshot-chain",
     "instance-checkpoint-chain",
+    "snapshot-private-runtime",
     "instance-family-snapshot",
     "snapshot-core",
     "snapshot-rollback",
@@ -234,6 +243,7 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "scratch-upper-snapshot",
         "snapshot-chain",
         "instance-checkpoint-chain",
+        "snapshot-private-runtime",
         "instance-family-snapshot",
         "snapshot-core",
         "snapshot-tiers",
@@ -261,6 +271,7 @@ PUBLIC_SANDBOX_SCENARIOS = frozenset(
         "scratch-upper-snapshot",
         "snapshot-chain",
         "instance-checkpoint-chain",
+        "snapshot-private-runtime",
         "instance-family-snapshot",
         "snapshot-core",
         "snapshot-tiers",
@@ -11347,6 +11358,196 @@ def run_snapshot_rollback(
         if _output_lines(restored.output).count(SNAPSHOT_ROLLBACK_RESTORED_MARKER) != 1:
             raise RuntimeError("snapshot restore did not continue exactly once")
 
+    if snapshot_chain_support_error(backend) is None:
+        run_snapshot_cold_rollback(
+            executable,
+            kernel,
+            initrd,
+            backend,
+            memory_mib=memory_mib,
+            timeout=timeout,
+            output_dir=output_dir,
+            cpu_profile=cpu_profile,
+        )
+
+
+def run_snapshot_cold_rollback(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None,
+) -> None:
+    """Retry a successful cold-private overlay after exact-link staging rollback."""
+    rows: list[dict[str, object]] = []
+
+    def launch(command: list[str], label: str, *, single: bool) -> ChainVm:
+        process = ChainVm(
+            OpenvmmProcess(
+                [word for word in command if word != "--single-process"]
+                + (["--single-process"] if single else []),
+                output_dir / f"{label}.log",
+                environment={SNAPSHOT_PROFILE_ENV: "1"},
+            ),
+            time.perf_counter(),
+            output_dir / f"{label}.resources.json",
+        )
+        process.worker_process_required = not single
+        return process
+
+    for single in (True, False):
+        label = f"snapshot-rollback-cold-{'single' if single else 'worker'}"
+        with tempfile.TemporaryDirectory(prefix="nvx-cold-rollback-") as temporary:
+            root = Path(temporary)
+            destination = root / "snapshot"
+            pause = root / "publication.pause"
+            pause.write_text("fail after exact RAM staging\n", encoding="ascii")
+            command = [
+                *workload_boot_command(
+                    executable,
+                    backend,
+                    kernel,
+                    initrd,
+                    memory_mib,
+                    "quiet loglevel=0",
+                    cpu_profile=cpu_profile,
+                ),
+                "--snapshot-destination",
+                str(destination),
+                "--x-snapshot-publish-pause",
+                str(pause),
+            ]
+            with launch(command, f"{label}-capture", single=single) as process:
+                vm = process.vm
+                vm.wait_for(BOOT_MARKER, timeout)
+                process.observe_children()
+                identity = pid_identity(vm.process.pid)
+                identities = [identity, *process.children]
+                if identity is None:
+                    raise RuntimeError("cold rollback has no source PID identity")
+                backing = list(root.glob(".openvmm-microvm-memory-*"))
+                if len(backing) != 1:
+                    raise RuntimeError("cold rollback needs automatic file backing")
+                memory = backing[0]
+                before = memory.stat()
+                if before.st_nlink != 1:
+                    raise RuntimeError("cold RAM was not uniquely owned")
+                vm.send_line(
+                    "printf before > /run/nvx/cold-rollback-state; "
+                    + snapshot_request_line(
+                        SNAPSHOT_ROLLBACK_STATUS_PREFIX,
+                        SNAPSHOT_ROLLBACK_CONTINUED_MARKER,
+                    )
+                )
+                vm.wait_for_line(SNAPSHOT_ROLLBACK_CONTINUED_MARKER, timeout)
+                if (
+                    _single_marker_value(vm.output, SNAPSHOT_ROLLBACK_STATUS_PREFIX)
+                    != b"0"
+                ):
+                    raise RuntimeError("cold publication rollback failed to resume")
+                links = require_cold_rollback_cleanup(memory, destination)
+                if any(
+                    item is None or pid_identity(item.pid) != item
+                    for item in identities
+                ):
+                    raise RuntimeError("cold rollback replaced or lost a VM process")
+                pause.unlink()
+                vm.send_line(
+                    "printf after-rollback > /run/nvx/cold-rollback-state; "
+                    + snapshot_request_line(
+                        SNAPSHOT_ROLLBACK_RESTORED_STATUS_PREFIX,
+                        SNAPSHOT_ROLLBACK_RESTORED_MARKER,
+                    )
+                    + '; test "$(cat /run/nvx/cold-rollback-state)" = after-rollback'
+                    + " || { nvx-exit 1; exit 1; };"
+                    + " echo NVX-COLD-ROLLBACK-STATE-OK; read -r action;"
+                    + ' [ "$action" = stop ] || { nvx-exit 1; exit 1; }; nvx-exit 0'
+                )
+                deadline = time.monotonic() + timeout
+                while not pause.exists():
+                    if vm.process.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError("cold retry did not reach exact RAM staging")
+                    time.sleep(0.005)
+                staged = list(root.glob(".snapshot.staging-*"))
+                if len(staged) != 1 or destination.exists():
+                    raise RuntimeError("cold retry has the wrong staging inventory")
+                alias = (staged[0] / "memory.bin").stat()
+                if (
+                    (alias.st_dev, alias.st_ino) != (before.st_dev, before.st_ino)
+                    or alias.st_nlink != 2
+                    or memory.stat().st_nlink != 2
+                ):
+                    raise RuntimeError(
+                        "cold retry did not exact-link its automatic RAM"
+                    )
+                pause.unlink()
+                source = vm.wait(timeout)
+                if source.returncode != 0:
+                    raise RuntimeError("cold retry failed to publish")
+            profiles = profile_records(source.output)
+            require_direct_capture_profiles(profiles, restored=False, captures=2)
+            overlays = [
+                record
+                for record in profiles
+                if record["phase"] == "memory_overlay_in_place"
+            ]
+            if (
+                overlays[0].get("punch_operations") != 0
+                or overlays[0].get("skipped_zero_pages") in (None, 0)
+                or overlays[1].get("skipped_zero_pages") != 0
+                or overlays[1].get("punch_operations") in (None, 0)
+            ):
+                raise RuntimeError("cold retry lost fresh/owned overlay provenance")
+            published = (destination / "memory.bin").stat()
+            if (
+                (published.st_dev, published.st_ino) != (before.st_dev, before.st_ino)
+                or published.st_nlink != 1
+                or list(root.glob(".snapshot.staging-*"))
+                or SNAPSHOT_ROLLBACK_RESTORED_MARKER in _output_lines(source.output)
+            ):
+                raise RuntimeError("cold retry lost its inode or crossed capture")
+            with launch(
+                snapshot_restore_command(executable, backend, destination),
+                f"{label}-restore",
+                single=single,
+            ) as process:
+                process.vm.wait_for_line(b"NVX-COLD-ROLLBACK-STATE-OK", timeout)
+                process.observe_children()
+                process.vm.send_line("stop")
+                restored = process.vm.wait(timeout)
+                if (
+                    restored.returncode != 0
+                    or _single_marker_value(
+                        restored.output, SNAPSHOT_ROLLBACK_RESTORED_STATUS_PREFIX
+                    )
+                    != b"0"
+                ):
+                    raise RuntimeError("cold retry lost its post-rollback guest write")
+            rows.append(
+                {
+                    "worker_mode": "single" if single else "worker",
+                    "same_controller_pid": identity.pid,
+                    "same_controller_start_ticks": identity.start_ticks,
+                    "rollback_memory_links": links,
+                    "retry_staged_memory_links": alias.st_nlink,
+                    "memory_inode": before.st_ino,
+                    "post_rollback_write_restored": True,
+                    "profiles": profiles,
+                }
+            )
+        (output_dir / "snapshot-cold-rollback-summary.json").write_text(
+            json.dumps(
+                {"status": "passed" if len(rows) == 2 else "running", "cells": rows},
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
 
 # The stable fragment of OpenVMM's refusal of a boot console on TCP.
 CONSOLE_TCP_REFUSED = b"microVM consoles do not accept TCP endpoints"
@@ -13227,6 +13428,30 @@ def run_instance_checkpoint_chain(
     ).run()
 
 
+def run_snapshot_private_runtime(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
+) -> None:
+    SnapshotPrivateRuntimeRun(
+        executable,
+        kernel,
+        initrd,
+        backend,
+        memory_mib=memory_mib,
+        timeout=timeout,
+        output_dir=output_dir.resolve(),
+        cpu_profile=cpu_profile,
+        script_factory=_snapshot_chain_script,
+    ).run()
+
+
 def _workload_upper_identity(output: bytes, clone: str) -> str:
     prefix = b"NVX-UPPER-STATE "
     states = [
@@ -13547,6 +13772,7 @@ def run(args: argparse.Namespace) -> int:
     if chain_support_error is not None:
         unsupported_scenarios.add("snapshot-chain")
         unsupported_scenarios.add("instance-checkpoint-chain")
+        unsupported_scenarios.add("snapshot-private-runtime")
         unsupported_scenarios.add("instance-family-snapshot")
     managed_chain_error = workload_chain_support_error(args.backend)
     if managed_chain_error is not None:
@@ -13591,6 +13817,15 @@ def run(args: argparse.Namespace) -> int:
                     )
                 )
             if (
+                "snapshot-private-runtime" in unsupported
+                and chain_support_error is not None
+            ):
+                raise ScriptError(
+                    chain_support_error.replace(
+                        "snapshot-chain", "snapshot-private-runtime"
+                    )
+                )
+            if (
                 "workload-snapshot-chain" in unsupported
                 and managed_chain_error is not None
             ):
@@ -13602,7 +13837,11 @@ def run(args: argparse.Namespace) -> int:
                 f"{guest_label} guest does not support correctness scenario(s): "
                 + ", ".join(sorted(unsupported))
             )
-    if {"snapshot-chain", "instance-checkpoint-chain"} & set(scenarios):
+    if {
+        "snapshot-chain",
+        "instance-checkpoint-chain",
+        "snapshot-private-runtime",
+    } & set(scenarios):
         validate_snapshot_chain_requirements(
             args.backend, memory_mib=args.memory_mib, timeout=args.timeout
         )
@@ -14220,6 +14459,21 @@ def _run_scenarios(
             f"Running raw in-place instance RAM chains on OpenVMM/{args.backend}",
         )
         run_instance_checkpoint_chain(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+            **launch_options,
+        )
+    if "snapshot-private-runtime" in scenarios:
+        report.start(
+            "snapshot-private-runtime",
+            f"Running private RAM runtime writeback checks on OpenVMM/{args.backend}",
+        )
+        run_snapshot_private_runtime(
             executable,
             kernel,
             initrd,

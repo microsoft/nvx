@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import ctypes
+import errno
 import json
 import math
 import os
@@ -1617,6 +1619,17 @@ def require_direct_rollback_cleanup(
     return links
 
 
+def require_cold_rollback_cleanup(memory: Path, destination: Path) -> int:
+    links = memory.stat().st_nlink
+    if (
+        links != 1
+        or destination.exists()
+        or list(destination.parent.glob(f".{destination.name}.staging-*"))
+    ):
+        raise RuntimeError("cold rollback left a successor or staged RAM alias")
+    return links
+
+
 def require_direct_aliases(
     path: Path, case: ChainCase, expected: int
 ) -> dict[str, int]:
@@ -1632,12 +1645,18 @@ def require_direct_aliases(
 
 
 def require_direct_capture_profiles(
-    profiles: Sequence[Mapping[str, Any]], *, restored: bool, scratch: bool = False
+    profiles: Sequence[Mapping[str, Any]],
+    *,
+    restored: bool,
+    scratch: bool = False,
+    captures: int = 1,
 ) -> None:
     phases = {str(record.get("phase")) for record in profiles}
     if any(phase.startswith("memory_export") for phase in phases):
         raise RuntimeError("direct instance capture used a memory exporter")
-    required = {"mapped_memory_flush", "memory_handle_flush", "publication_memory"}
+    if "mapped_memory_flush" in phases:
+        raise RuntimeError("private instance capture used a shared RAM flush")
+    required = {"memory_overlay_in_place", "memory_handle_flush", "publication_memory"}
     if restored:
         required.add("direct_claimed_section_create")
     if scratch:
@@ -1646,9 +1665,18 @@ def require_direct_capture_profiles(
             required.add("scratch_handle_flush")
     if not required <= phases:
         raise RuntimeError(
-            "direct instance capture lacks shared flush/link profiles: "
+            "private instance capture lacks overlay/flush/link profiles: "
             + ", ".join(sorted(required - phases))
         )
+    for phase in (
+        "memory_overlay_in_place",
+        "memory_handle_flush",
+        "publication_memory",
+    ):
+        if sum(record.get("phase") == phase for record in profiles) != captures:
+            raise RuntimeError(
+                f"private instance flush/link profile count is wrong: {phase}"
+            )
 
 
 def retire_spent_instance(source: ChainArtifact) -> None:
@@ -1881,7 +1909,7 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
             )
             profiles = profile_records(result.output)
             require_direct_capture_profiles(
-                profiles, restored=True, scratch=case.upper == "scratch"
+                profiles, restored=True, scratch=case.upper == "scratch", captures=2
             )
             retired = self.claim_retry(a, case, f"{label}-rollback-A-spent")
             retire_spent_instance(a)
@@ -1985,6 +2013,7 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
         b = self.successor(a, directory / "B", case, writes=0)
         marker = directory / "publication.pause"
         flag = {
+            "mid-overlay": "--x-snapshot-memory-overlay-pause",
             "before-staging": "--x-snapshot-publish-pause-before-staging",
             "after-staging": "--x-snapshot-publish-pause",
             "after-rename": "--x-snapshot-publish-pause-after-rename",
@@ -1995,6 +2024,11 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
             with self.launch(command, prefix) as process:
                 vm = process.vm
                 self.ready(process, a, case)
+                if phase == "mid-overlay":
+                    vm.send_line("write")
+                    vm.wait_for_line(
+                        b"NVX-CHAIN-WRITTEN hop=1 payloads=2", self.timeout
+                    )
                 vm.send_line("capture")
                 deadline = time.monotonic() + self.timeout
                 while not marker.exists():
@@ -2002,7 +2036,7 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
                         raise RuntimeError(f"publication did not reach {phase}")
                     time.sleep(0.005)
                 links = require_direct_aliases(
-                    a.path, case, 1 if phase == "before-staging" else 2
+                    a.path, case, 1 if phase in ("before-staging", "mid-overlay") else 2
                 )
                 staging = list(directory.glob(".B.staging-*"))
                 if b.path.exists() != committed or len(staging) != (
@@ -2128,7 +2162,12 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
                     self.summary["rollback_and_continue"].append(
                         self.rollback_and_continue(label, case)
                     )
-                    for phase in ("before-staging", "after-staging", "after-rename"):
+                    for phase in (
+                        "mid-overlay",
+                        "before-staging",
+                        "after-staging",
+                        "after-rename",
+                    ):
                         for target in (
                             ("controller",) if single else ("controller", "worker")
                         ):
@@ -2145,6 +2184,397 @@ class InstanceCheckpointChainRun(SnapshotChainRun):
             raise
         self.summary["status"] = "passed"
         self.finish_fixture()
+
+
+def cache_state(path: Path) -> dict[str, int] | None:
+    """Unprivileged Linux cachestat; unavailable kernels report no counters."""
+    bounds = (ctypes.c_uint64 * 2)(0, 0)
+    counters = (ctypes.c_uint64 * 5)()
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    with path.open("rb") as stream:
+        result = libc.syscall(
+            451, stream.fileno(), ctypes.byref(bounds), ctypes.byref(counters), 0
+        )
+    if result:
+        code = ctypes.get_errno()
+        if code in (
+            errno.ENOSYS,
+            errno.EOPNOTSUPP,
+            errno.EINVAL,
+            errno.EPERM,
+            errno.EACCES,
+        ):
+            return None
+        raise OSError(code, os.strerror(code))
+    return dict(
+        zip(
+            ("resident", "dirty", "writeback", "evicted", "recently_evicted"),
+            counters,
+            strict=True,
+        )
+    )
+
+
+def runtime_sample(process: ChainVm, ram: Path | None) -> dict[str, Any]:
+    identities = [process.launcher_identity, *process.children]
+    io: dict[str, dict[str, int]] = {}
+    for identity in identities:
+        if identity is None or pid_identity(identity.pid) != identity:
+            raise RuntimeError("runtime-writeback source identity disappeared")
+        values: dict[str, int] = {}
+        for line in Path(f"/proc/{identity.pid}/io").read_text().splitlines():
+            name, number = line.split(":")
+            values[name] = int(number)
+        stat = Path(f"/proc/{identity.pid}/stat").read_text().rsplit(")", 1)[1].split()
+        values.update(minflt=int(stat[7]), majflt=int(stat[9]))
+        io[str(identity.pid)] = values
+    result: dict[str, Any] = {"time": time.monotonic(), "io": io}
+    if ram is not None:
+        metadata = ram.stat()
+        blocks = getattr(metadata, "st_blocks", None)
+        if blocks is None:
+            raise RuntimeError("runtime-writeback requires allocated-block counters")
+        result["ram"] = {
+            "inode": metadata.st_ino,
+            "device": metadata.st_dev,
+            "mtime_ns": metadata.st_mtime_ns,
+            "blocks": blocks,
+            "cache": cache_state(ram),
+        }
+    return result
+
+
+def require_runtime_writeback(
+    samples: Sequence[Mapping[str, Any]], *, private: bool, seconds: float
+) -> int:
+    if len(samples) < 2 or samples[-1]["time"] - samples[0]["time"] < seconds:
+        raise RuntimeError("runtime-writeback dwell was too short")
+    initial = samples[0]["io"]
+    if not initial:
+        raise RuntimeError("runtime-writeback process counters are missing")
+    total = 0
+    for pid, counters in initial.items():
+        previous = counters["write_bytes"]
+        for sample in samples[1:]:
+            if set(sample["io"]) != set(initial):
+                raise RuntimeError("runtime-writeback process counters are missing")
+            current = sample["io"][pid]["write_bytes"]
+            if current < previous:
+                raise RuntimeError("runtime-writeback process counters reset")
+            previous = current
+        total += previous - counters["write_bytes"]
+    if private:
+        if total > 256 * 1024:
+            raise RuntimeError(f"private RAM runtime writes exceed bound: {total}")
+        if "ram" in samples[0]:
+            before = samples[0]["ram"]
+            for sample in samples:
+                ram = sample["ram"]
+                if any(
+                    ram[key] != before[key]
+                    for key in ("inode", "device", "mtime_ns", "blocks")
+                ):
+                    raise RuntimeError("private RAM inode changed during dwell")
+                if ram["cache"] is not None and (
+                    ram["cache"]["dirty"] or ram["cache"]["writeback"]
+                ):
+                    raise RuntimeError(
+                        "private RAM has dirty/writeback page-cache pages"
+                    )
+    elif total <= 256 * 1024:
+        raise RuntimeError(
+            "shared RAM positive control did not exceed the writeback bound"
+        )
+    return total
+
+
+class SnapshotPrivateRuntimeRun(InstanceCheckpointChainRun):
+    """Private cold/restored writeback gate with same-job positive controls."""
+
+    def save(self) -> None:
+        (self.output / "snapshot-private-runtime-summary.json").write_text(
+            json.dumps(self.summary, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def runtime_cell(
+        self,
+        label: str,
+        *,
+        restored: bool,
+        explicit: bool = False,
+        memfd: bool = False,
+        verify: bool = False,
+    ) -> dict[str, Any]:
+        directory = self.root / label
+        case = ChainCase("ram", "instance-checkpoint")
+        if restored:
+            source, cold, _ = self.cold_capture(case, directory, f"{label}-seed")
+            destination = self.successor(source, directory / "B", case)
+            command = (
+                [
+                    *SnapshotChainRun.restore_command(self, source, case, destination),
+                    "--x-snapshot-memory-export",
+                    "verify",
+                ]
+                if verify
+                else self.restore_command(source, case, destination)
+            )
+        else:
+            directory.mkdir()
+            source = ChainArtifact(directory / "A", new_generation(), 0, 1)
+            destination = source
+            command = self.cold_command(case, source)
+            cold = {}
+            if explicit:
+                command[command.index("--memory") + 1] = (
+                    f"size=128M,file={directory / 'explicit-ram'}"
+                )
+            if memfd:
+                for flag in (
+                    "--snapshot-destination",
+                    "--snapshot-tier",
+                    "--snapshot-generation-id",
+                ):
+                    offset = command.index(flag)
+                    del command[offset : offset + 2]
+        with self.launch(command, label) as process:
+            vm = process.vm
+            if restored:
+                self.ready(process, source, case)
+            else:
+                vm.wait_for(BOOT_MARKER, self.timeout)
+                script = self.script_factory(case.upper, case.tier, "none", 0)
+                vm.send_bytes(
+                    (
+                        "cat >/run/nvx/snapshot-chain.sh <<'NVX_CHAIN_SCRIPT'\n"
+                        + script
+                        + "NVX_CHAIN_SCRIPT\nsh /run/nvx/snapshot-chain.sh\n"
+                    ).encode()
+                )
+                vm.wait_for_line(COLD_READY, self.timeout)
+                process.observe_children()
+            ready_ms = (time.perf_counter() - process.started) * 1000
+            ram = (
+                None
+                if memfd
+                else source.path / "memory.bin"
+                if restored
+                else directory / "explicit-ram"
+                if explicit
+                else next(directory.glob(".openvmm-microvm-memory-*"))
+            )
+            ready_observation = runtime_sample(process, ram)
+            vm.send_line("write")
+            hop, payloads = (1, 2) if restored else (0, 1)
+            vm.wait_for_line(
+                f"NVX-CHAIN-WRITTEN hop={hop} payloads={payloads}".encode(),
+                self.timeout,
+            )
+            self.check(
+                vm, ChainArtifact(source.path, source.generation, hop, payloads), case
+            )
+            worker = process.children[0].pid if process.children else vm.process.pid
+            maps = Path(f"/proc/{worker}/smaps").read_text()
+            ram_smaps: dict[str, int] = {}
+            if ram is not None and not explicit:
+                sections = re.split(r"(?m)^(?=[0-9a-f]+-[0-9a-f]+ )", maps)
+                views = [
+                    section
+                    for section in sections
+                    if section.splitlines() and str(ram) in section.splitlines()[0]
+                ]
+                flags = (
+                    re.search(r"(?m)^VmFlags:\s*(.*)", views[0])
+                    if len(views) == 1
+                    else None
+                )
+                if (
+                    len(views) != 1
+                    or views[0].split()[1] != "rw-p"
+                    or flags is None
+                    or "dc" not in flags[1].split()
+                ):
+                    raise RuntimeError(
+                        "runtime RAM is not the original DONTFORK private view"
+                    )
+                if re.search(r"(?m)^Swap:\s+[1-9]", views[0]):
+                    raise RuntimeError("invalid runtime fixture: guest RAM is swapped")
+                ram_smaps = {
+                    key: sum(
+                        int(value)
+                        for value in re.findall(rf"(?m)^{key}:\s+(\d+)", views[0])
+                    )
+                    for key in ("Rss", "Anonymous", "FilePmdMapped", "Swap")
+                }
+            seconds = 0.05 if verify or memfd else 75.0
+            samples = [runtime_sample(process, ram)]
+            start = time.monotonic()
+            while time.monotonic() - start < seconds:
+                time.sleep(min(1.0, max(0.0, seconds - (time.monotonic() - start))))
+                samples.append(runtime_sample(process, ram))
+            written = require_runtime_writeback(
+                samples, private=not explicit, seconds=seconds
+            )
+            (self.output / f"{label}-smaps.txt").write_text(maps, encoding="utf-8")
+            started = time.perf_counter()
+            vm.send_line("stop" if memfd else "capture")
+            result = vm.wait(self.timeout)
+            require_success(result)
+            capture_ms = (time.perf_counter() - started) * 1000
+        profiles = profile_records(result.output)
+        if not memfd:
+            if verify:
+                require_cow_m2_profiles(profiles)
+                if not any(
+                    record["phase"] == "memory_export_verify" for record in profiles
+                ):
+                    raise RuntimeError("M2 verify did not compare the paused VM")
+            elif not explicit:
+                require_direct_capture_profiles(profiles, restored=restored)
+            if restored:
+                if verify:
+                    require_independent(
+                        {
+                            "A": artifact_facts(source.path, case),
+                            "B": artifact_facts(destination.path, case),
+                        }
+                    )
+                else:
+                    require_in_place_memory(
+                        artifact_facts(source.path, case),
+                        artifact_facts(destination.path, case),
+                    )
+                retire_spent_instance(source)
+            follow = self.successor(destination, directory / "unused-C", case, writes=0)
+            with self.launch(
+                self.restore_command(destination, case, follow), f"{label}-successor"
+            ) as continued:
+                self.ready(continued, destination, case)
+                self.check(
+                    continued.vm,
+                    ChainArtifact(
+                        destination.path,
+                        destination.generation,
+                        destination.hop + 1,
+                        destination.payloads,
+                    ),
+                    case,
+                )
+                continued.vm.send_line("stop")
+                require_success(continued.vm.wait(self.timeout))
+        return {
+            "label": label,
+            "restored": restored,
+            "explicit_shared": explicit,
+            "memfd": memfd,
+            "worker_mode": "single" if self.single_process else "worker",
+            "write_bytes": written,
+            "samples": samples,
+            "cold_ready_ms": ready_ms if not restored else None,
+            "ready_observation": ready_observation,
+            "restore_timing": process.timing,
+            "ram_smaps_kib": ram_smaps,
+            "capture_ms": capture_ms,
+            "profiles": profiles,
+            "seed_capture": cold,
+        }
+
+    def cold_overlay_loss(self, label: str, target: str) -> dict[str, Any]:
+        directory = self.root / label
+        directory.mkdir()
+        case = ChainCase("ram", "instance-checkpoint")
+        artifact = ChainArtifact(directory / "A", new_generation(), 0, 1)
+        marker = directory / "overlay.pause"
+        command = [
+            *self.cold_command(case, artifact),
+            "--x-snapshot-memory-overlay-pause",
+            str(marker),
+        ]
+        try:
+            with self.launch(command, label) as process:
+                vm = process.vm
+                vm.wait_for(BOOT_MARKER, self.timeout)
+                script = self.script_factory(case.upper, case.tier, "none", 0)
+                vm.send_bytes(
+                    (
+                        "cat >/run/nvx/snapshot-chain.sh <<'NVX_CHAIN_SCRIPT'\n"
+                        + script
+                        + "NVX_CHAIN_SCRIPT\nsh /run/nvx/snapshot-chain.sh\n"
+                    ).encode()
+                )
+                vm.wait_for_line(COLD_READY, self.timeout)
+                process.observe_children()
+                vm.send_line("write")
+                vm.wait_for_line(b"NVX-CHAIN-WRITTEN hop=0 payloads=1", self.timeout)
+                vm.send_line("capture")
+                deadline = time.monotonic() + self.timeout
+                while not marker.exists():
+                    if vm.process.poll() is not None or time.monotonic() > deadline:
+                        raise RuntimeError("cold RAM did not reach mid-overlay pause")
+                    time.sleep(0.005)
+                if artifact.path.exists() or list(directory.glob(".A.staging-*")):
+                    raise RuntimeError(
+                        "cold snapshot published before overlay completed"
+                    )
+                if target == "worker":
+                    if len(process.children) != 1 or not signal_owned_pid(
+                        process.children[0]
+                    ):
+                        raise RuntimeError("cold fault requires one exact worker")
+                else:
+                    vm.process.kill()
+                    for child in process.children:
+                        signal_owned_pid(child)
+                result = vm.wait(self.timeout)
+                if result.returncode == 0:
+                    raise RuntimeError("cold overlay loss reported success")
+            if artifact.path.exists():
+                raise RuntimeError("cold overlay loss published a snapshot")
+            return {
+                "label": label,
+                "target": target,
+                "worker_mode": "single" if self.single_process else "worker",
+                "canonical_A": False,
+            }
+        finally:
+            marker.unlink(missing_ok=True)
+
+    def run(self) -> None:
+        self.summary.update(
+            scenario="snapshot-private-runtime", cells=[], cold_overlay_faults=[]
+        )
+        try:
+            for single in (True, False):
+                self.single_process = single
+                mode = "single" if single else "worker"
+                for suffix, options in (
+                    ("cold", {"restored": False}),
+                    ("restored", {"restored": True}),
+                    ("memfd", {"restored": False, "memfd": True}),
+                    ("m2-verify", {"restored": True, "verify": True}),
+                ):
+                    self.summary["cells"].append(
+                        self.runtime_cell(f"{mode}-{suffix}", **options)
+                    )
+                    self.save()
+                for target in ("controller",) if single else ("controller", "worker"):
+                    self.summary["cold_overlay_faults"].append(
+                        self.cold_overlay_loss(f"{mode}-cold-loss-{target}", target)
+                    )
+                    self.save()
+            self.single_process = True
+            self.summary["cells"].append(
+                self.runtime_cell("shared-positive", restored=False, explicit=True)
+            )
+            self.summary["status"] = "passed"
+            self.finish_fixture()
+        except BaseException as error:
+            self.summary.update(
+                status="failed", error=f"{type(error).__name__}: {error}"
+            )
+            self.finish_fixture(error)
+            raise
 
 
 def ordering_evidence(output: bytes, point: str, *, rollback: bool) -> dict[str, Any]:

@@ -29,13 +29,14 @@ class BenchmarkTests(unittest.TestCase):
             b"OPENVMM_SNAPSHOT_PROFILE_V1 operation=restore "
             b"phase=artifact_open exclusive=1 duration_ns=1500000 "
             b"process_elapsed_ns=2000000 pid=42 logical_bytes=1024 "
-            b"allocated_bytes=512\r"
+            b"allocated_bytes=512 skipped_zero_pages=123\r"
         )
 
         self.assertIsNotNone(record)
         assert record is not None
         self.assertEqual(record["operation"], "restore")
         self.assertEqual(record["duration_ns"], 1_500_000)
+        self.assertEqual(record["skipped_zero_pages"], 123)
         self.assertTrue(record["exclusive"])
         summary = benchmark.summarize_lifecycle_profiles(
             [{"records": [record, {**record, "duration_ns": 2_500_000}]}]
@@ -585,6 +586,17 @@ class BenchmarkTests(unittest.TestCase):
             "31.2 ms, queue 3.9, 99% busy; CPU 6% busy",
         )
         self.assertIsNone(benchmark.describe_capture_telemetry({"records": records}))
+        records[0]["phase"] = "memory_overlay_in_place"
+        telemetry = cast(dict[str, object], sample["storage_telemetry"])
+        windows = cast(dict[str, object], telemetry["phases"])
+        windows["capture.memory_overlay_in_place"] = windows.pop(
+            "capture.mapped_memory_flush"
+        )
+        self.assertEqual(
+            benchmark.describe_capture_telemetry(sample),
+            "memory_overlay_in_place 1165.315 ms: scratch F: write 128.4 MiB/s at "
+            "31.2 ms, queue 3.9, 99% busy; CPU 6% busy",
+        )
 
     def test_measure_once_observes_restore_marker_split_by_profile_record(self):
         record = (

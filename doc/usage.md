@@ -1408,7 +1408,8 @@ Alpine remains the default. Ubuntu and Azure Linux cannot act as sandbox
 control, so they reject
 the Alpine-control-only `interrupt-map`, `sandbox-blocks`, `scratch-snapshot`,
 `ram-upper-snapshot`, `scratch-upper-snapshot`, `snapshot-chain`,
-`instance-checkpoint-chain` (Linux/KVM-only raw in-place RAM), and
+`instance-checkpoint-chain` (Linux/KVM-only raw in-place RAM),
+`snapshot-private-runtime` (private RAM dwells and a shared writeback control), and
 `virtio-features` scenarios and
 the sandbox-control-dependent `snapshot-core`, `snapshot-tiers`,
 `platform-restore-processors`, `platform-zero-fill`, `platform-filesystem`,

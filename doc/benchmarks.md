@@ -601,7 +601,9 @@ counters only on demand, and the volume IOCTL returns none until a consumer asks
 sampler keeps the disk performance WMI data block, which every account may query, open while it
 samples; it changes no system setting. A failed read is recorded
 in `errors` and never fails the benchmark. The raw `samples` are retained, and `phases`
-summarizes `capture.snapshot_generation` and `capture.mapped_memory_flush`. Each counter group,
+summarizes `capture.snapshot_generation` and the RAM phase:
+`capture.memory_overlay_in_place` for private Linux/KVM captures or
+`capture.mapped_memory_flush` for retained shared captures. Each counter group,
 a volume, CPU times, cache counters, or Defender's processes, spans the samples nearest to each
 phase's start and end that carry it, so a failed read does not hide what neighboring samples
 recorded. The observer clock is aligned with OpenVMM's by the smallest observed-minus-reported
@@ -808,8 +810,12 @@ runner that measured a result.
 
 When investigating instability, compare each attempt's
 `snapshot_capture.<backend>.profile.raw_samples` with its `samples_ms`. For example, a
-slow `capture.mapped_memory_flush` with otherwise stable capture phases localizes
-the delay to host-side mapped RAM flushing, not guest boot or snapshot restore.
+slow `capture.memory_overlay_in_place` or `capture.mapped_memory_flush` with
+otherwise stable phases localizes the delay to RAM durability, not guest boot
+or snapshot restore. The private overlay exposes punch count and nanoseconds,
+and `skipped_zero_pages` for the first verified fresh sparse cold overlay;
+`written_bytes` excludes both punched and skipped pages.
+Cold RAM-inode cachestat residency and process faults must be measured separately.
 Extra time in `capture.quiesce`, `capture.save_state`, or between profiled phases
 while the flush and publication phases stay flat instead points to a host CPU stall,
 or to a process that reads OpenVMM's memory map during the capture, as the profile's
