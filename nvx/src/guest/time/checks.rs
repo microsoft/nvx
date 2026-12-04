@@ -11,8 +11,8 @@ use super::decoders::{self, CpuInfo, ZERO_HYPERV_LEAVES};
 use super::events::{CheckId, DETAIL_MAX, ViolationCode, escape_text};
 use super::state::{CheckState, CheckStatus, TimeState};
 use super::system::{
-    DAEMON_NAME, DAEMON_PID_PATH, DEFAULT_STALL_TIMEOUT_S, MsrDescriptor, PrivilegedOps, RealOps,
-    Runtime, msr_error, rates_load, state_apply_until, state_load,
+    DAEMON_NAME, DAEMON_PID_PATH, DEFAULT_STALL_TIMEOUT_S, MsrDescriptor, PrivilegedOps, Runtime,
+    msr_error, rates_load, state_apply_until, state_load,
 };
 use crate::guest::status::CommandError;
 use crate::guest::sys::x86::cpuid::{self, Register};
@@ -594,10 +594,10 @@ fn check_clocksource(runtime: &Runtime<'_>) -> Verdict {
 }
 
 /// Validates `/proc/timer_list` for the online CPUs, waiting up to `wait` for it to converge.
-pub(crate) fn check_timer_list(online: CpuMask, wait: Duration) -> Verdict {
+pub(crate) fn check_timer_list(runtime: &Runtime<'_>, online: CpuMask, wait: Duration) -> Verdict {
     let deadline = Instant::now() + wait;
     loop {
-        let text = read_kernel_file(&RealOps, CheckId::C7, kernel::TIMER_LIST)?;
+        let text = read_kernel_file(runtime.ops, CheckId::C7, kernel::TIMER_LIST)?;
         match decoders::timer_list_verdict(&text, online) {
             Ok(()) => return Ok(()),
             Err(detail) if Instant::now() >= deadline => {
@@ -609,25 +609,31 @@ pub(crate) fn check_timer_list(online: CpuMask, wait: Duration) -> Verdict {
 }
 
 /// Validates absence of unsupported platform devices and RCU settings.
-fn check_platform() -> Verdict {
-    if sys::path_exists(kernel::VMBUS) {
+fn check_platform(runtime: &Runtime<'_>) -> Verdict {
+    if runtime.ops.path_exists(kernel::VMBUS) {
         return Err(Failure::new(
             CheckId::C8,
             format!("{} exists", kernel::VMBUS.to_string_lossy()),
         ));
     }
-    if sys::path_exists(kernel::CPU_FREQUENCY_POLICY) {
+    if runtime.ops.path_exists(kernel::CPU_FREQUENCY_POLICY) {
         return Err(Failure::new(CheckId::C8, "cpufreq policy0 exists"));
     }
     // An unreadable setting prints as -1, as in the C program.
-    let suppress = sys::read_number::<i64>(kernel::RCU_STALL_SUPPRESS).unwrap_or(-1);
+    let suppress = runtime
+        .ops
+        .read_number(kernel::RCU_STALL_SUPPRESS)
+        .unwrap_or(-1);
     if suppress != 0 {
         return Err(Failure::new(
             CheckId::C8,
             format!("rcu_cpu_stall_suppress is {suppress}"),
         ));
     }
-    let timeout = sys::read_number::<i64>(kernel::RCU_STALL_TIMEOUT).unwrap_or(-1);
+    let timeout = runtime
+        .ops
+        .read_number(kernel::RCU_STALL_TIMEOUT)
+        .unwrap_or(-1);
     if timeout != DEFAULT_STALL_TIMEOUT_S {
         return Err(Failure::new(
             CheckId::C8,
@@ -831,7 +837,10 @@ pub(crate) fn run_boot_checks(
     let base = checks.clone();
     let selected = checks.online;
     let timer_list = |side: &mut Checks| {
-        side.record(runtime, check_timer_list(selected, TIMER_LIST_WAIT));
+        side.record(
+            runtime,
+            check_timer_list(runtime, selected, TIMER_LIST_WAIT),
+        );
     };
     let cpuinfo = |side: &mut Checks| {
         let verdict = check_cpuinfo(runtime, side, selected, true);
@@ -903,7 +912,7 @@ pub(crate) fn run_boot_checks(
 /// Runs the boot checks that run on the caller's thread: C9, C8, C6, and C11.
 fn run_boot_foreground(runtime: &Runtime<'_>, checks: &mut Checks) {
     checks.record(runtime, check_cmdline(runtime));
-    checks.record(runtime, check_platform());
+    checks.record(runtime, check_platform(runtime));
     checks.record(runtime, check_clocksource(runtime));
     checks.record(runtime, check_debug_watchdogs());
 }
@@ -945,7 +954,10 @@ pub(crate) fn run_capture_checks_until(
     sys::FileLock::check_deadline(deadline)?;
     checks.record(runtime, check_clocksource(runtime));
     sys::FileLock::check_deadline(deadline)?;
-    checks.record(runtime, check_timer_list(checks.online, Duration::ZERO));
+    checks.record(
+        runtime,
+        check_timer_list(runtime, checks.online, Duration::ZERO),
+    );
     sys::FileLock::check_deadline(deadline)?;
     checks.record(runtime, check_daemon());
     sys::FileLock::check_deadline(deadline)

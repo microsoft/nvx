@@ -1,4 +1,5 @@
 use super::*;
+use crate::guest::time::system::RealOps;
 use crate::guest::time::system::tests::FakeOps;
 
 /// Processor information from Tables 3.5 and 3.8 of doc/design/3.2-clock-and-time.md.
@@ -55,7 +56,10 @@ fn assert_processor_failure(verdict: Verdict, id: CheckId, cpu: usize, context: 
     let failure = verdict.expect_err("the invalid processor information must fail");
     assert_eq!(failure.id, id);
     let detail = String::from_utf8(failure.detail).unwrap();
-    assert!(detail.contains(&format!("cpu {cpu} ")), "{detail}");
+    assert!(
+        detail.starts_with(&format!("cpu {cpu} ")) || detail.starts_with(&format!("cpu {cpu}: ")),
+        "{detail}"
+    );
     assert!(detail.contains(context), "{detail}");
 }
 
@@ -203,6 +207,260 @@ fn kernel_ops(path: &CStr, contents: Result<Vec<u8>, Errno>) -> FakeOps {
     let mut ops = FakeOps::new([]);
     ops.files.insert(path.to_owned(), contents);
     ops
+}
+
+/// Identity-register values from Table 3.6 of doc/design/3.2-clock-and-time.md.
+fn register_ops(lapic_hz: u64) -> FakeOps {
+    let mut ops = FakeOps::new([]);
+    ops.msrs.extend([
+        (0x4000_0002, Ok(0)),
+        (0x4000_0022, Ok(2_000_000_000)),
+        (0x4000_0023, Ok(lapic_hz)),
+        (0x4000_0118, Ok(1)),
+        (0x4000_0000, Err(Errno::EIO)),
+        (0x4000_0001, Err(Errno::EIO)),
+        (0x4000_0020, Err(Errno::EIO)),
+    ]);
+    ops
+}
+
+#[test]
+fn registers_record_supported_rates_and_accept_them_on_later_checks() {
+    for lapic_hz in [200_000_000, 1_000_000_000] {
+        let ops = register_ops(lapic_hz);
+        let runtime = Runtime::new(&ops, true);
+        let mut checks = Checks::empty(Phase::Boot);
+        for _ in 0..2 {
+            assert_eq!(check_msrs(&runtime, &mut checks, 0, true), Ok(()));
+            assert_eq!(checks.tsc_hz, 2_000_000_000);
+            assert_eq!(checks.lapic_hz, lapic_hz);
+        }
+        assert_eq!(*ops.msr_cpus.lock().unwrap(), [0, 0]);
+    }
+}
+
+#[test]
+fn registers_reject_bad_values_and_unexpected_read_results() {
+    for (register, results) in [
+        (0x4000_0002, vec![Ok(1), Err(Errno::EIO)]),
+        (0x4000_0022, vec![Err(Errno::EACCES)]),
+        (0x4000_0023, vec![Ok(0), Ok(123), Err(Errno::EIO)]),
+        (0x4000_0118, vec![Ok(0), Ok(2), Err(Errno::EIO)]),
+        (0x4000_0000, vec![Ok(0), Err(Errno::EACCES)]),
+        (0x4000_0001, vec![Ok(0), Err(Errno::EACCES)]),
+        (0x4000_0020, vec![Ok(0), Err(Errno::EACCES)]),
+    ] {
+        for result in results {
+            let mut ops = register_ops(200_000_000);
+            ops.msrs.insert(register, result);
+            assert_processor_failure(
+                check_msrs(
+                    &Runtime::new(&ops, true),
+                    &mut Checks::empty(Phase::Boot),
+                    0,
+                    true,
+                ),
+                CheckId::C3,
+                0,
+                &format!("0x{register:08x}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn registers_reject_changed_rates_without_overwriting_the_previous_rate() {
+    for (tsc_hz, lapic_hz, register) in [
+        (3_000_000_000, 0, "0x40000022"),
+        (2_000_000_000, 1_000_000_000, "0x40000023"),
+    ] {
+        let ops = register_ops(200_000_000);
+        let mut checks = Checks::empty(Phase::Restore);
+        checks.tsc_hz = tsc_hz;
+        checks.lapic_hz = lapic_hz;
+        assert_processor_failure(
+            check_msrs(&Runtime::new(&ops, true), &mut checks, 0, true),
+            CheckId::C3,
+            0,
+            register,
+        );
+        assert_eq!((checks.tsc_hz, checks.lapic_hz), (tsc_hz, lapic_hz));
+    }
+}
+
+#[test]
+fn registers_report_open_failures_before_reading_any_register() {
+    let mut ops = register_ops(200_000_000);
+    ops.msr_open_error = Some(Errno::EACCES);
+    assert_processor_failure(
+        check_msrs(
+            &Runtime::new(&ops, true),
+            &mut Checks::empty(Phase::Boot),
+            3,
+            true,
+        ),
+        CheckId::C3,
+        3,
+        "/dev/cpu/3/msr",
+    );
+    assert_eq!(*ops.msr_cpus.lock().unwrap(), [3]);
+    assert!(ops.msr_reads.lock().unwrap().is_empty());
+}
+
+#[test]
+fn registers_limit_reads_by_processor_and_check_mode() {
+    for (cpu, full, expected) in [
+        (0, false, vec![0x4000_0022]),
+        (3, true, vec![0x4000_0002]),
+        (3, false, vec![]),
+    ] {
+        let mut ops = register_ops(200_000_000);
+        ops.msrs.insert(0x4000_0002, Ok(cpu as u64));
+        let mut checks = Checks::empty(Phase::Restore);
+        assert_eq!(
+            check_msrs(&Runtime::new(&ops, true), &mut checks, cpu, full),
+            Ok(())
+        );
+        assert_eq!(*ops.msr_cpus.lock().unwrap(), [cpu]);
+        assert_eq!(*ops.msr_reads.lock().unwrap(), expected);
+        assert_eq!(checks.tsc_hz, if cpu == 0 { 2_000_000_000 } else { 0 });
+        assert_eq!(checks.lapic_hz, 0);
+    }
+}
+
+fn timer_information() -> Vec<u8> {
+    b"Tick Device: mode: 1\nPer CPU device: 0\nClock Event Device: lapic\n\
+      mode: 3\nevent_handler: hrtimer_interrupt\n"
+        .to_vec()
+}
+
+#[test]
+fn timers_accept_one_shot_lapic_and_reject_invalid_or_missing_devices() {
+    let valid = String::from_utf8(timer_information()).unwrap();
+    for text in [
+        valid.clone(),
+        valid.replace("lapic", "lapic-deadline"),
+        valid.replace("mode: 3", "mode: 2"),
+        String::new(),
+    ] {
+        let ops = kernel_ops(kernel::TIMER_LIST, Ok(text.as_bytes().to_vec()));
+        let verdict = check_timer_list(
+            &Runtime::new(&ops, true),
+            CpuMask::EMPTY.with(0),
+            Duration::ZERO,
+        );
+        if text == valid {
+            assert_eq!(verdict, Ok(()));
+        } else {
+            let failure = verdict.expect_err("invalid timer configuration");
+            assert_eq!(failure.id, CheckId::C7);
+            assert!(String::from_utf8(failure.detail).unwrap().contains("cpu 0"));
+        }
+    }
+    let ops = kernel_ops(kernel::TIMER_LIST, Ok(timer_information()));
+    assert!(
+        check_timer_list(
+            &Runtime::new(&ops, true),
+            CpuMask::EMPTY.with(1),
+            Duration::ZERO
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn timers_retry_until_the_kernel_reports_a_valid_configuration() {
+    let ops = FakeOps::new([]);
+    ops.file_sequence
+        .lock()
+        .unwrap()
+        .extend([Ok(Vec::new()), Ok(timer_information())]);
+    assert_eq!(
+        check_timer_list(
+            &Runtime::new(&ops, true),
+            CpuMask::EMPTY.with(0),
+            Duration::from_secs(1)
+        ),
+        Ok(())
+    );
+    assert!(ops.file_sequence.lock().unwrap().is_empty());
+}
+
+#[test]
+fn timers_report_unreadable_files_without_retrying() {
+    for error in [Errno::ENOENT, Errno::EACCES] {
+        let ops = FakeOps::new([]);
+        ops.file_sequence
+            .lock()
+            .unwrap()
+            .extend([Err(error), Ok(timer_information())]);
+        let failure = check_timer_list(
+            &Runtime::new(&ops, true),
+            CpuMask::EMPTY.with(0),
+            Duration::from_secs(1),
+        )
+        .expect_err("unreadable timer list");
+        assert_eq!(failure.id, CheckId::C7);
+        let detail = String::from_utf8(failure.detail).unwrap();
+        assert!(detail.contains("/proc/timer_list"), "{detail}");
+        assert!(detail.contains(error.desc()), "{detail}");
+        assert_eq!(ops.file_sequence.lock().unwrap().len(), 1);
+    }
+}
+
+fn platform_ops() -> FakeOps {
+    let mut ops = FakeOps::new([]);
+    ops.paths.extend([
+        (kernel::VMBUS.to_owned(), false),
+        (kernel::CPU_FREQUENCY_POLICY.to_owned(), false),
+    ]);
+    ops.numbers.extend([
+        (kernel::RCU_STALL_SUPPRESS.to_owned(), Ok(0)),
+        (kernel::RCU_STALL_TIMEOUT.to_owned(), Ok(21)),
+    ]);
+    ops
+}
+
+#[test]
+fn platform_accepts_required_settings_and_rejects_unsupported_devices() {
+    assert_eq!(check_platform(&Runtime::new(&platform_ops(), true)), Ok(()));
+    for (path, context) in [
+        (kernel::VMBUS, "exists"),
+        (kernel::CPU_FREQUENCY_POLICY, "cpufreq policy0"),
+    ] {
+        let mut ops = platform_ops();
+        ops.paths.insert(path.to_owned(), true);
+        let failure = check_platform(&Runtime::new(&ops, true)).expect_err("unsupported device");
+        assert_eq!(failure.id, CheckId::C8);
+        assert!(String::from_utf8(failure.detail).unwrap().contains(context));
+    }
+}
+
+#[test]
+fn platform_rejects_invalid_unreadable_and_malformed_stall_settings() {
+    for (path, name, invalid) in [
+        (kernel::RCU_STALL_SUPPRESS, "rcu_cpu_stall_suppress", 1),
+        (kernel::RCU_STALL_TIMEOUT, "rcu_cpu_stall_timeout", 20),
+    ] {
+        for result in [
+            Ok(invalid),
+            Err(Errno::ENOENT),
+            Err(Errno::EACCES),
+            Err(Errno::EINVAL),
+        ] {
+            let mut ops = platform_ops();
+            ops.numbers.insert(path.to_owned(), result);
+            let failure =
+                check_platform(&Runtime::new(&ops, true)).expect_err("invalid stall setting");
+            assert_eq!(failure.id, CheckId::C8);
+            let detail = String::from_utf8(failure.detail).unwrap();
+            assert!(detail.contains(name), "{detail}");
+            assert!(
+                detail.contains(&format!("is {}", result.unwrap_or(-1))),
+                "{detail}"
+            );
+        }
+    }
 }
 
 /// CPU flags required by the guest-kernel contract in doc/design/3.2-clock-and-time.md.

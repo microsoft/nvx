@@ -142,6 +142,10 @@ pub(crate) trait PrivilegedOps: Sync {
     fn cpuid(&self, leaf: u32, subleaf: u32) -> x86::CpuidResult;
     /// Reads the whole of one kernel file.
     fn read_file(&self, path: &CStr) -> Result<Vec<u8>, Errno>;
+    /// Reads an integer from the first line of a kernel file.
+    fn read_number(&self, path: &CStr) -> Result<i64, Errno>;
+    /// Reports whether a kernel path exists.
+    fn path_exists(&self, path: &CStr) -> bool;
     /// Reads the time-stamp counter after the instructions before it.
     fn read_tsc(&self) -> u64;
     /// Reads the realtime clock, in nanoseconds since the Unix epoch.
@@ -189,6 +193,14 @@ impl PrivilegedOps for RealOps {
 
     fn read_file(&self, path: &CStr) -> Result<Vec<u8>, Errno> {
         sys::read_file(path)
+    }
+
+    fn read_number(&self, path: &CStr) -> Result<i64, Errno> {
+        sys::read_number(path)
+    }
+
+    fn path_exists(&self, path: &CStr) -> bool {
+        sys::path_exists(path)
     }
 
     fn read_tsc(&self) -> u64 {

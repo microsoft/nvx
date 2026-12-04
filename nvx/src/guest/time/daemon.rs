@@ -568,7 +568,7 @@ pub(crate) fn restore_work(
         );
     }
     release_suppression(runtime);
-    let verdict = checks::check_timer_list(checks.online, checks::TIMER_LIST_WAIT);
+    let verdict = checks::check_timer_list(runtime, checks.online, checks::TIMER_LIST_WAIT);
     checks.record(runtime, verdict);
     if let Err(error) = checks::record_check(
         runtime,
