@@ -131,6 +131,12 @@ name = "external-launch"
 path = "examples/external-launch.rs"
 required-features = ["host"]
 
+# The ignored test of a cold VM's lifecycle, which drives its guest with the `agent` client.
+[[test]]
+name = "vm_lifecycle"
+path = "tests/vm_lifecycle.rs"
+required-features = ["agent"]
+
 # Compile-only examples of the documented host and guest workflows, which nothing runs.
 [[example]]
 name = "host-workflows"

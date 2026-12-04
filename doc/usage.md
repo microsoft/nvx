@@ -1448,7 +1448,8 @@ then checks OpenVMM's outcome report and the guest console. The
 `tests/vm_lifecycle.rs` with Cargo, which creates and spawns a VM of nvx-init
 over the Ubuntu layer and a scratch copy through the public API of `nvx`,
 reattaches to it from the values that it saved, and stops it through its
-guest; the scenario then checks OpenVMM's outcome report. The
+guest with the client of the `agent` feature; the scenario then checks
+OpenVMM's outcome report. The
 `virtio-features` scenario boots a guest with every fixed virtio device: the
 NIC, the dormant host filesystem slot, both consoles, and both sandbox blocks.
 The guest reports, for each device, the base of its MMIO window, its virtio

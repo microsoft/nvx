@@ -8,41 +8,34 @@
 //! and [`vm::stop`] stops the VM through a request to its guest: the VM must exit on its own,
 //! before any forced termination, and report its success and a complete teardown. The guest is
 //! nvx-init, NVX's reference init, over the layered root that `nvx sandbox start` boots: the
-//! Ubuntu EROFS layer over an ext4 scratch upper.
+//! Ubuntu EROFS layer over an ext4 scratch upper. The test boots it with
+//! [`boot_command_line`] and the bundled guests' [`compatibility`], and drives it, on each
+//! connection, with an [`Agent`]: a ping each time, and the request to stop the VM.
 //!
 //! `scripts/nvx.py test-microvm --scenario vm-lifecycle` runs it on the selected backend, with
 //! `NVX_VM_LIFECYCLE` set to the JSON object of its [`Inputs`], and then checks the outcome report
 //! that OpenVMM wrote. The test keeps the VM's control capability in memory alone.
-#![cfg(all(feature = "host", any(target_os = "linux", windows)))]
+#![cfg(all(feature = "agent", any(target_os = "linux", windows)))]
 
 use std::env;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use nvx::host::agent::{Agent, boot_command_line, compatibility};
 use nvx::host::config::{Boot, ConsoleAttachment, LayeredRoot, RootConfig, UpperConfig, VmConfig};
 use nvx::host::process::{Opened, Process, ProcessRef};
 use nvx::host::report::Report;
 use nvx::host::runtime::{
-    ArtifactIdentity, CompatibilityIdentity, Hypervisor, LaunchOptions, Runtime, RuntimeIdentity,
-    probe_hypervisor,
+    ArtifactIdentity, Hypervisor, LaunchOptions, Runtime, RuntimeIdentity, probe_hypervisor,
 };
-use nvx::host::vm::{self, Connection, SavedVm, VmDir, VmOutputs};
+use nvx::host::vm::{self, SavedVm, VmDir, VmOutputs};
 use nvx::protocol::root::{Journal, OverlayMode, RootImage};
 use nvx::protocol::view::{MachineIdMode, View};
 use nvx::uuid::Uuid;
 
-/// The caller's kernel command-line tokens, which `nvx sandbox start` gives nvx-init too: it
-/// manages the VM, and runs workloads as the fixed identity `65534:65534`.
-const COMMAND_LINE: &str = "nvx_sandbox=1 nvx_mode=managed nvx_identity=65534:65534";
-
-/// The request of NVXC, nvx-init's protocol, that asks the guest whether it is ready.
-const PING: u8 = 1;
-/// The request of NVXC that asks the guest to end the VM.
-const STOP: u8 = 3;
-/// NVXC's acknowledgement of [`PING`].
-const READY: u8 = 0x81;
-/// NVXC's acknowledgement of [`STOP`].
-const STOPPED: u8 = 0x85;
+/// The identity, as both its UID and its GID, as which nvx-init runs workloads, the one that
+/// `nvx sandbox start` gives it too.
+const IDENTITY: u32 = 65534;
 
 /// The inputs of the test, which the scenario gives it as a JSON object in `NVX_VM_LIFECYCLE`.
 #[derive(serde::Deserialize)]
@@ -100,45 +93,6 @@ impl Drop for Started {
     }
 }
 
-/// The NVXC frame of `kind` for the request `request`, with status 0 and `payload`: the magic, the
-/// version, 2, the kind, two zero flag bytes, the request's ID, the status, and the payload's
-/// length, each integer little-endian, as version 2 of NVXC defines them.
-fn frame(kind: u8, request: u64, payload: &[u8]) -> Vec<u8> {
-    let length = u32::try_from(payload.len()).expect("a payload fits a frame");
-    [
-        &b"NVXC"[..],
-        &[2, kind, 0, 0],
-        &request.to_le_bytes(),
-        &0i32.to_le_bytes(),
-        &length.to_le_bytes(),
-        payload,
-    ]
-    .concat()
-}
-
-/// Sends the request `kind` of the caller's own protocol with its guest, and checks that the guest
-/// acknowledges it with `reply` by `deadline`; a `READY` names the protocol version, 2.
-///
-/// `nvx` carries the bytes of whatever protocol a caller speaks with its guest over the
-/// [`Connection`] that `vm::attach` returns, and leaves the protocol to the caller. This caller's
-/// guest is nvx-init, which speaks NVX's own protocol, NVXC; NVXC is private to `nvx`, so the
-/// caller encodes the few frames that it sends and expects itself, as any caller of a guest of its
-/// own would.
-fn acknowledged(connection: &mut Connection, kind: u8, request: u64, reply: u8, deadline: Instant) {
-    connection
-        .send(&frame(kind, request, &[]), Some(deadline))
-        .expect("the guest takes the request");
-    let response = connection
-        .receive(Some(deadline))
-        .expect("the guest answers the request");
-    let version: &[u8] = if reply == READY { &[2] } else { &[] };
-    assert_eq!(
-        response,
-        frame(reply, request, version),
-        "the guest acknowledges request {kind}"
-    );
-}
-
 #[test]
 #[ignore = "boots a VM; run scripts/nvx.py test-microvm --scenario vm-lifecycle"]
 fn a_cold_vm_is_attached_from_saved_values_and_stopped() {
@@ -162,7 +116,7 @@ fn a_cold_vm_is_attached_from_saved_values_and_stopped() {
             identity(&inputs.openvmm_sha256),
             identity(&inputs.kernel_sha256),
             identity(&inputs.initramfs_sha256),
-            CompatibilityIdentity::new("nvx-vm-lifecycle-test").expect("a compatibility identity"),
+            compatibility().expect("the bundled guests' compatibility identity"),
         ),
         hypervisor,
         cpu_profile: None,
@@ -191,7 +145,8 @@ fn a_cold_vm_is_attached_from_saved_values_and_stopped() {
         filesystem: None,
         console: ConsoleAttachment::Disconnected,
         boot: Some(Boot {
-            command_line: COMMAND_LINE.to_owned(),
+            command_line: boot_command_line(IDENTITY, IDENTITY, false)
+                .expect("the guest agent takes the identity"),
             memory_capacity_mib: None,
             capture: None,
         }),
@@ -208,11 +163,14 @@ fn a_cold_vm_is_attached_from_saved_values_and_stopped() {
         "no VM runs before the spawn"
     );
     let launched = vm::spawn(prepared).expect("the public API spawns the cold VM");
-    let mut connection = launched
+    let connection = launched
         .connect(Instant::now() + timeout)
         .expect("the launched VM accepts its control connection");
-    acknowledged(&mut connection, PING, 1, READY, Instant::now() + timeout);
-    drop(connection);
+    let mut agent = Agent::new(connection);
+    agent
+        .ping(Instant::now() + timeout)
+        .expect("the guest agent is ready");
+    drop(agent);
     let saved = SavedVm {
         vm_dir: dir,
         endpoint: launched.outputs.endpoint.clone(),
@@ -228,38 +186,41 @@ fn a_cold_vm_is_attached_from_saved_values_and_stopped() {
     // The caller keeps only what it saved.
     drop(launched);
 
-    let mut attached = vm::attach(&saved, &runtime, Instant::now() + timeout)
+    let attached = vm::attach(&saved, &runtime, Instant::now() + timeout)
         .expect("the saved values attach the VM");
     assert_eq!(attached.process.reference(), &saved.process);
-    acknowledged(
-        &mut attached.connection,
-        PING,
-        2,
-        READY,
-        Instant::now() + timeout,
-    );
-    drop(attached);
-    let mut attached = vm::attach(&saved, &runtime, Instant::now() + timeout)
+    Agent::new(attached.connection)
+        .ping(Instant::now() + timeout)
+        .expect("the attached guest agent is ready");
+    drop(attached.process);
+    let attached = vm::attach(&saved, &runtime, Instant::now() + timeout)
         .expect("the saved values attach the VM again, with a new connection");
-    acknowledged(
-        &mut attached.connection,
-        PING,
-        3,
-        READY,
-        Instant::now() + timeout,
-    );
+    let mut agent = Agent::new(attached.connection);
+    agent
+        .ping(Instant::now() + timeout)
+        .expect("the guest agent is ready again");
     let grace = Instant::now() + timeout;
+    let mut acknowledged = None;
     let stopped = vm::stop(
         &attached.process,
         &started.outputs,
         |deadline| {
-            acknowledged(&mut attached.connection, STOP, 4, STOPPED, deadline);
-            true
+            let result = agent.stop(deadline);
+            if let Err(error) = &result {
+                eprintln!("the guest agent did not stop the VM: {error}");
+            }
+            acknowledged = Some(result.is_ok());
+            result.is_ok()
         },
         grace,
         grace + timeout,
     )
     .expect("the VM's exit is confirmed");
+    assert_eq!(
+        acknowledged,
+        Some(true),
+        "the guest agent acknowledges the request to stop the VM that the test sends"
+    );
     assert!(
         stopped.self_exited && !stopped.forced,
         "the guest stops the VM without a forced termination: {stopped:?}"
