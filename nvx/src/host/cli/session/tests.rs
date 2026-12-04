@@ -619,6 +619,78 @@ fn a_failed_read_of_the_standard_input_cancels_the_workload() {
 }
 
 #[test]
+fn a_response_timeout_cancels_the_workload() {
+    let (mut session, worker) = session_with(|guest| {
+        let (_, request_id, _) = guest.request();
+        // No frame follows. The host gives up, which would leave the workload running in the guest
+        // for as long as the session lasts.
+        assert_eq!(guest.request(), (CANCEL, request_id, Vec::new()));
+    });
+    let (_input, receiver) = mpsc::channel();
+    let result = session.exec_with(
+        &request(&["/bin/sleep", "60"]),
+        0.3,
+        || receiver,
+        || false,
+        |_, _| Ok(()),
+    );
+    assert_eq!(message(result), "managed control response timed out");
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_response_timeout_stays_a_response_timeout_when_the_cancellation_cannot_be_sent() {
+    let (host, guest) = stream_pair(1);
+    let (release, released) = mpsc::channel::<()>();
+    let worker = thread::spawn(move || {
+        let mut guest = Guest::new(guest);
+        guest.accept();
+        // The guest reads nothing more, so the request fills the stream and the cancellation that
+        // follows the host's timeout finds it full.
+        let _ = released.recv_timeout(Duration::from_secs(10));
+    });
+    let mut session = Session::attach(Box::new(host), &CAPABILITY, 5.0, None).unwrap();
+    let (_input, receiver) = mpsc::channel();
+    let result = session.exec_with(
+        &request(&["/bin/sleep", "60"]),
+        0.3,
+        || receiver,
+        || false,
+        |_, _| Ok(()),
+    );
+    assert_eq!(message(result), "managed control response timed out");
+    release.send(()).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_failed_write_of_the_output_cancels_the_workload() {
+    let (mut session, worker) = session_with(|guest| {
+        let (_, request_id, _) = guest.request();
+        guest.send(request_id, Frame::Stdout(b"lost"));
+        // The host cannot write the output and gives up, but its session goes on: without the
+        // cancellation, the workload would run until the session closes.
+        assert_eq!(guest.request(), (CANCEL, request_id, Vec::new()));
+    });
+    let (_input, receiver) = mpsc::channel();
+    let result = session.exec_with(
+        &request(&["/bin/yes"]),
+        5.0,
+        || receiver,
+        || false,
+        |_, _| Err(io::ErrorKind::BrokenPipe.into()),
+    );
+    assert_eq!(
+        failure(result),
+        (
+            ErrorCode::Io,
+            io::Error::from(io::ErrorKind::BrokenPipe).to_string()
+        )
+    );
+    worker.join().unwrap();
+}
+
+#[test]
 fn exec_rejects_unbounded_or_relative_arguments() {
     let (mut session, worker) = session_with(|_| {});
     assert_eq!(

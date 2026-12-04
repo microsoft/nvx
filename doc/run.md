@@ -2003,7 +2003,9 @@ input ends, and the workload's standard output and standard error back as
 they arrive, without a limit on their size; the workload must end within
 `--timeout`, which bounds the whole exchange, or `exec` fails with
 `timed-out`. Ctrl-C asks the guest to end the workload, and `exec` exits with
-status 130 without waiting for it, while the sandbox runs on.
+status 130 without waiting for it, while the sandbox runs on. An error of
+`exec`'s own that ends it while the workload runs, such as `timed-out`, asks
+the guest to end the workload too.
 
 The `managed-exec-config` scenario of `test-microvm --backend BACKEND` is the
 authoritative acceptance for these public options. It invokes

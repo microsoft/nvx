@@ -353,8 +353,10 @@ workload. The workload must end within `--timeout`, or the command fails with
 `timed-out`. An error of the command's own follows the workload's output on a
 new line. Ctrl-C asks the guest to end the workload, and the command exits with
 status 130 without waiting for it: an `exec` leaves its sandbox running, while a
-`run` ends its VM. Options take their values as those of [`run`](#run) do, and
-their names cannot be abbreviated either.
+`run` ends its VM. An error of the command's own that ends it while the workload
+runs, such as `timed-out`, asks the guest to end the workload too. Options take
+their values as those of [`run`](#run) do, and their names cannot be
+abbreviated either.
 
 | Option | Default | Description |
 | --- | --- | --- |
