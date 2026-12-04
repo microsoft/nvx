@@ -634,6 +634,25 @@ source it then is: `TimedOut`, `Exited` and `Io` keep their kinds,
 `InvalidRequest` and `Finished` are `Unsupported`, and any other failure is
 `Protocol`.
 
+The module also names what a program needs to boot the bundled guests that this
+client drives. `BOOT_CONTRACT_VERSION`, `CONTROL_SESSION_PROTOCOL_VERSION`, and
+`CONTROL_CONTRACT_REVISION` are the versions of their boot, control session, and
+control contract, and `compatibility` joins them into the `CompatibilityIdentity`,
+`nvx-boot-v5+nvxs-v1+nvx-microvm-v2-control-v2`, that the program names in the
+`RuntimeIdentity` of each VM that it starts. `boot_command_line(uid, gid,
+create_account)` renders the kernel command-line tokens that hand a layered
+root's boot to the guest agent, `nvx_sandbox=1 nvx_mode=managed
+nvx_identity=UID:GID`, and `nvx_workload_account=create` when `create_account`
+is set. The account of the UID and GID is usable when the root's `/etc/passwd`
+holds one well-formed entry for the UID, whose primary group is the GID and
+whose home is an existing absolute directory, and `/etc/group` holds an entry
+for the GID. Without `create_account`, nvx-init writes neither database and
+fails the boot for any other account. With it, nvx-init adds the group `nvx`
+when no entry has the GID, keeps a usable account as it is, and replaces any
+other: it removes every passwd entry of the UID and adds `nvx`, with `/tmp` as
+its home. The function fails with `Unsupported` for a UID or GID that nvx-init
+refuses at boot: zero, or `u32::MAX`.
+
 ### `nvx::host::snapshot`
 
 `Snapshot::open` checks the one strict snapshot format: a private directory of
@@ -1884,8 +1903,11 @@ keeps running: it never ends OpenVMM otherwise, except one of another
 the SHA-256 digests of OpenVMM, the kernel, and the Alpine initramfs, and the
 compatibility identity of the CLI's bundled guests,
 `nvx-boot-v5+nvxs-v1+nvx-microvm-v2-control-v2`, which joins this build's boot
-contract, control session, and control contract versions. The CLI defines them,
-privately, with the changes that make each one change. The boot contract covers
+contract, control session, and control contract versions. With feature `agent`,
+`nvx::host::agent` exports them as `BOOT_CONTRACT_VERSION`,
+`CONTROL_SESSION_PROTOCOL_VERSION`, and `CONTROL_CONTRACT_REVISION`, with the
+changes that make each one change, and `compatibility` returns the identity.
+The boot contract covers
 the microVM ABI, the kernel command-line tokens that configure the guest, such
 as those of `nvx::protocol::root`, and the root that the guest assembles from
 them. The digests come from the root's install metadata, and no artifact is

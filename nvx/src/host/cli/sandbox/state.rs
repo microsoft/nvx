@@ -44,6 +44,7 @@ use serde_json::Value;
 use super::lifecycle::ProvisionConfig;
 use super::{MAX_MEMORY_MIB, path_string, sandbox_network};
 use crate::ErrorCode;
+use crate::host::agent::boot_command_line;
 use crate::host::cli::cpu_profile;
 use crate::host::cli::json::{Object, pretty_serde, read_object};
 use crate::host::cli::network::{NativeRules, NetworkOptions};
@@ -748,7 +749,7 @@ impl Config {
             },
         };
         let (uid, gid) = self.workload_identity();
-        let mut command_line = format!("nvx_sandbox=1 nvx_mode=managed nvx_identity={uid}:{gid}");
+        let mut command_line = boot_command_line(uid, gid, false)?;
         if !self.cmdline.is_empty() {
             command_line.push(' ');
             command_line.push_str(&self.cmdline);
