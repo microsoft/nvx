@@ -42,6 +42,9 @@ impl Suppression<'_> {
     }
 }
 
+/// One scripted register write: its register, value, and result.
+type MsrWriteResult = (u32, u64, Result<(), Errno>);
+
 /// Privileged operations that record their requests and replay canned port input.
 pub(crate) struct FakeOps {
     /// Processor-information results by leaf and subleaf; unconfigured reads fail the test.
@@ -62,6 +65,12 @@ pub(crate) struct FakeOps {
     pub(crate) msr_cpus: Mutex<Vec<usize>>,
     /// MSR reads, in order.
     pub(crate) msr_reads: Mutex<Vec<u32>>,
+    /// Scripted register reads, checked in order before the per-register responses.
+    pub(crate) msr_read_sequence: Mutex<VecDeque<(u32, Result<u64, Errno>)>>,
+    /// Scripted register writes and their results.
+    pub(crate) msr_write_sequence: Mutex<VecDeque<MsrWriteResult>>,
+    /// Register writes, in order.
+    pub(crate) msr_writes: Mutex<Vec<(u32, u64)>>,
     /// The error with which the kernel refuses to grant the port permission, if any.
     pub(crate) grant_error: Option<Errno>,
     /// Per-range grant results used before falling back to `grant_error`.
@@ -122,6 +131,9 @@ impl FakeOps {
             msr_open_error: None,
             msr_cpus: Mutex::new(Vec::new()),
             msr_reads: Mutex::new(Vec::new()),
+            msr_read_sequence: Mutex::new(VecDeque::new()),
+            msr_write_sequence: Mutex::new(VecDeque::new()),
+            msr_writes: Mutex::new(Vec::new()),
             grant_error: None,
             grant_errors: Mutex::new(VecDeque::new()),
             revoke_error: None,
@@ -285,6 +297,10 @@ impl PrivilegedOps for FakeOps {
 
     fn read_msr(&self, _: &MsrDescriptor, register: u32) -> Result<u64, Errno> {
         self.msr_reads.lock().unwrap().push(register);
+        if let Some((expected, result)) = self.msr_read_sequence.lock().unwrap().pop_front() {
+            assert_eq!(register, expected);
+            return result;
+        }
         if let Some(result) = self.msrs.get(&register) {
             return *result;
         }
@@ -294,8 +310,15 @@ impl PrivilegedOps for FakeOps {
         }
     }
 
-    fn write_msr(&self, _: &MsrDescriptor, _: u32, _: u64) -> Result<(), Errno> {
-        Err(Errno::EIO)
+    fn write_msr(&self, _: &MsrDescriptor, register: u32, value: u64) -> Result<(), Errno> {
+        self.msr_writes.lock().unwrap().push((register, value));
+        match self.msr_write_sequence.lock().unwrap().pop_front() {
+            Some((expected, written, result)) => {
+                assert_eq!((register, value), (expected, written));
+                result
+            }
+            None => Err(Errno::EIO),
+        }
     }
 
     fn adjust_clock(&self, adjustment: ClockAdjustment) -> Result<ClockDiscipline, Errno> {
