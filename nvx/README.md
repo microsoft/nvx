@@ -41,7 +41,8 @@ workspace.
 | `host` (default) | The `host` module. It enables `serde` |
 | `guest` | The `guest` module, for Linux guests, and the [guest binaries](#guest-binaries), which the `guest` profile builds as static `x86_64-unknown-linux-musl` executables |
 | `serde` | The serde form of `net::Ipv4Cidr` |
-| `cli` | NVX's own `nvx` binary; it adds no API, and enables `host`. See [The nvx CLI](#the-nvx-cli) |
+| `agent` | The `host::agent` module: the failures of calls to the guest agent that a layered root runs. It enables `host` |
+| `cli` | NVX's own `nvx` binary; it adds no API of its own, and enables `host` and `agent`. See [The nvx CLI](#the-nvx-cli) |
 | `testing` | NVX's own `nvx-fake-openvmm` binary, a fake OpenVMM for tests; see [Test hooks](#test-hooks). It adds no API |
 
 Without default features, the crate has only `protocol`, `guest_restore`, `net`,
@@ -69,9 +70,10 @@ nvx/
 │   ├── error.rs     nvx::Error, its ErrorKind, and the stable codes that the CLI prints
 │   ├── host/        feature `host` (default): runtimes, VM configurations, VM directories and
 │   │                their launches, snapshots, restores, network and export lowering, verified
-│   │                connections, processes, and outcome reports; and code private to the crate,
-│   │                such as the platform layer and, with feature `cli`, the control session, the
-│   │                restore driver, and the `nvx` CLI
+│   │                connections, processes, and outcome reports; with feature `agent`, the
+│   │                failures of calls to the guest agent; and code private to the crate, such as
+│   │                the platform layer and, with feature `cli`, the restore driver and the `nvx`
+│   │                CLI
 │   ├── testing/     feature `testing`: NVX's fake OpenVMM
 │   ├── guest/       feature `guest`: the guest's control connection and terminal, the host's
 │   │                mapping table, the time ABI's steps, a capture, a guest restore, and the
@@ -111,6 +113,7 @@ changes only when the module's purpose does.
 | [`nvx::Error`](#nvxerror) | `Error`, `ErrorKind`, and `Result`: the crate's error, which only `nvx` makes, and whose kinds callers act on |
 | [`nvx::host::runtime`](#nvxhostruntime) | `Runtime`: what every launch shares, the runtime's files and their identity, the hypervisor and its probe, and the launch options |
 | [`nvx::host::vm`](#nvxhostvm) | A private VM directory, cold, capture and restore preparation, owned launch commands, verified detached launch, confirmed stop, and control and console connections |
+| [`nvx::host::agent`](#nvxhostagent) | `AgentError`: the failure of a call to the guest agent that a layered root runs, classified by `AgentErrorKind` |
 | [`nvx::host::snapshot`](#nvxhostsnapshot) | Strict private snapshots, post-exit capture finishing, verified metadata, VM compatibility, captured NIC addresses, and time eligibility |
 | [`nvx::host::config`](#nvxhostconfig) | `VmConfig` and `CaptureConfig`: pure configuration, cold-boot kernel/OpenVMM arguments, portable length checks, and capture identity |
 | [`nvx::host::restore`](#nvxhostrestore) | A caller-driven restore to Ready without I/O or a clock, and its peer-verified restore-ready listener |
@@ -548,6 +551,21 @@ spawn's inheritance lock is internal to it. Creation refuses Linux socket
 names that OpenVMM cannot take before it creates any output, and checks the
 whole Windows command line on every host; the spawn refuses a Windows VM
 directory whose path is too long, before it creates a process.
+
+### `nvx::host::agent`
+
+Feature `agent`. The guest agent that a layered root runs, nvx-init, serves
+NVX's control protocol over a VM's control `Connection`. The protocol's frames,
+payload codecs, and session stay private to the crate; a call to the guest
+agent fails with an `AgentError`, classified by its `AgentErrorKind`:
+`TimedOut`, a session that the VM `Closed` or `Reset`, the `Exited` VM process,
+another `Io` failure of the host, or a `Protocol` failure, which includes the
+guest agent's refusal of a request and a foreign process at the control
+endpoint. `AgentError::is_lost` tells a closed or reset session, after which
+the caller may connect again. The error keeps its description and, where there
+is one, the I/O error that caused it, and converts into the crate's `Error`,
+whose source it then is: `TimedOut`, `Exited` and `Io` keep their kinds, and
+any other failure is `Protocol`.
 
 ### `nvx::host::snapshot`
 
@@ -2404,8 +2422,8 @@ kept, rewritten, or retired.
 The
 [`check-nvx`](../.github/actions/check-nvx/action.yml) action runs
 rustfmt, Clippy with warnings denied for all features, for the library
-with and without default features, and for the `serde`, `cli` and `testing`
-features alone, the tests, a build and the tests of the library
+with and without default features, and for the `serde`, `agent`, `cli` and
+`testing` features alone, the tests, a build and the tests of the library
 without default features, rustdoc with
 warnings denied, the minimum supported Rust version (1.89), and a macOS check.
 On Linux, it also lints, builds, and tests the guest binaries through `nvx.py`,

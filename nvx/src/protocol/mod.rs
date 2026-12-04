@@ -87,7 +87,7 @@ pub(crate) use app::APP_CAPTURE;
 #[cfg(all(feature = "guest", target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use app::APP_EXIT;
 #[cfg(any(
-    feature = "cli",
+    feature = "agent",
     feature = "testing",
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]
@@ -95,7 +95,7 @@ pub(crate) use app::APP_HEADER_LEN;
 #[cfg(all(feature = "guest", target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use app::AppFrame;
 #[cfg(any(
-    feature = "cli",
+    feature = "agent",
     feature = "testing",
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]
@@ -111,7 +111,7 @@ pub(crate) use app::encode_activation_record;
 #[cfg(feature = "cli")]
 pub(crate) use app::encode_capture_payload;
 #[cfg(any(
-    feature = "cli",
+    feature = "agent",
     feature = "testing",
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]

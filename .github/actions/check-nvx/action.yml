@@ -48,11 +48,13 @@ runs:
           -- -D warnings
         cargo "+${{ steps.toolchains.outputs.toolchain }}" clippy --locked --lib --no-default-features \
           -- -D warnings
-        # The serde, cli and testing features alone, so that the compiler checks the code that each
-        # feature set builds, which other features' code may otherwise use. The guest feature
+        # The serde, agent, cli and testing features alone, so that the compiler checks the code that
+        # each feature set builds, which other features' code may otherwise use. The guest feature
         # alone is checked with the guest binaries, below, for the guests' target.
         cargo "+${{ steps.toolchains.outputs.toolchain }}" clippy --locked --lib \
           --no-default-features --features serde -- -D warnings
+        cargo "+${{ steps.toolchains.outputs.toolchain }}" clippy --locked --lib \
+          --no-default-features --features agent -- -D warnings
         cargo "+${{ steps.toolchains.outputs.toolchain }}" clippy --locked --lib --bins \
           --features cli -- -D warnings
         cargo "+${{ steps.toolchains.outputs.toolchain }}" clippy --locked --lib --bins \
@@ -68,7 +70,10 @@ runs:
         # Without features, the library still holds the protocol.
         cargo "+${{ steps.toolchains.outputs.toolchain }}" build --locked --lib --no-default-features
         cargo "+${{ steps.toolchains.outputs.toolchain }}" test --locked --lib --no-default-features
-
+        # The agent feature alone builds the control session without the CLI's parts of it, so the
+        # tests that remain must compile and pass without them.
+        cargo "+${{ steps.toolchains.outputs.toolchain }}" test --locked --lib \
+          --no-default-features --features agent
     - name: Build documentation
       shell: bash
       working-directory: nvx

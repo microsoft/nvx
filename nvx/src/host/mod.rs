@@ -23,6 +23,8 @@
 //!   [`vm::attach`] open, carries the bytes of the caller's own protocol to and from the guest
 //!   over the VM's authenticated control endpoint, and a [`Console`](vm::Console) those of its
 //!   boot console.
+//! - `agent`, with feature `agent`, holds `AgentError`, the failure of a call to the guest agent
+//!   that a layered root runs, classified by its `AgentErrorKind`.
 //! - [`snapshot`] holds the strict snapshot directory, [`Snapshot`](snapshot::Snapshot), the
 //!   finish of a capture, [`finish_capture`](snapshot::finish_capture), the compatibility key,
 //!   [`SnapshotKey`](snapshot::SnapshotKey), derived from a capture's context and
@@ -62,6 +64,8 @@
 //! `core::arch` intrinsic, which the crate's minimum Rust version still marks unsafe.
 #![deny(unsafe_code)]
 
+#[cfg(feature = "agent")]
+pub mod agent;
 pub(crate) mod artifacts;
 #[cfg(feature = "cli")]
 #[doc(hidden)]
@@ -79,7 +83,7 @@ mod restore_driver;
 pub mod runtime;
 mod sandbox;
 mod seal;
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 pub(crate) mod session;
 pub mod snapshot;
 mod spawn;

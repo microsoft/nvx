@@ -525,6 +525,17 @@ variant nvx::guest_restore::Upper::Tmpfs
 field nvx::guest_restore::Upper::Tmpfs::max_memory_percent
 const nvx::guest_restore::VERSION
 mod nvx::host
+mod nvx::host::agent
+struct nvx::host::agent::AgentError
+method nvx::host::agent::AgentError::is_lost
+method nvx::host::agent::AgentError::kind
+enum nvx::host::agent::AgentErrorKind
+variant nvx::host::agent::AgentErrorKind::Closed
+variant nvx::host::agent::AgentErrorKind::Exited
+variant nvx::host::agent::AgentErrorKind::Io
+variant nvx::host::agent::AgentErrorKind::Protocol
+variant nvx::host::agent::AgentErrorKind::Reset
+variant nvx::host::agent::AgentErrorKind::TimedOut
 mod nvx::host::cli (hidden)
 fn nvx::host::cli::main (hidden)
 mod nvx::host::config
