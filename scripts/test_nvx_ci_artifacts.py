@@ -69,6 +69,11 @@ class CiConfigurationTests(unittest.TestCase):
             )
 
         jobs: dict[str, dict[str, Any]] = load("ci.yml")["jobs"]
+        # ARM has one namespaced handoff, checked by test_arm_ci; retain the
+        # original independent x86 component/consumer equality below.
+        arm_jobs = {"artifacts-arm64"}
+        self.assertTrue(arm_jobs <= jobs.keys())
+        jobs = {name: job for name, job in jobs.items() if name not in arm_jobs}
         scratch = UbuntuBuildConstants.SCRATCH_TEMPLATE_NAME
         components = {
             "guest-kernel": {
@@ -288,10 +293,11 @@ class CiConfigurationTests(unittest.TestCase):
                 ) and str(arguments.get("name", arguments.get("pattern"))).startswith(
                     "guest-"
                 ):
+                    if not holds(step.get("if"), context):
+                        continue
                     self.assertNotIn("pattern", arguments)
                     self.assertEqual(arguments["path"], "build")
-                    if holds(step.get("if"), context):
-                        downloads.add(arguments["name"])
+                    downloads.add(arguments["name"])
             if not downloads:
                 return None
             read: set[str] = set()
@@ -556,6 +562,21 @@ class CiConfigurationTests(unittest.TestCase):
                 self.assertNotIn("target:", job)
                 self.assertNotIn("build-mode:", job)
                 self.assertNotIn("strategy:", job)
+                self.assertNotIn("architecture:", job)
+
+        arm_microvm = (
+            BuildConstants.REPO_ROOT / ".github" / "workflows" / "run-arm64-whp.yml"
+        ).read_text(encoding="utf-8")
+        for job_name in (
+            "build-openvmm-windows-arm64",
+            "build-nvx-windows-arm64",
+            "nvx-microvm-tests-whp-arm64",
+            "nvx-microvm-debug-whp-arm64",
+            "package-whp-arm64",
+        ):
+            self.assertNotIn(f"  {job_name}:", workflow)
+        for suffix in ("executable", "provenance"):
+            self.assertIn(f"name: openvmm-windows-arm64-{suffix}", arm_microvm)
 
         consumers = {
             "nvx-microvm-tests-kvm": (
@@ -721,10 +742,41 @@ class CiConfigurationTests(unittest.TestCase):
         ):
             self.assertIn("path: openvmm/target/release", consumer_workflow)
             self.assertIn("path: build", consumer_workflow)
-            self.assertEqual(
-                consumer_workflow.count("uses: actions/download-artifact@"),
-                download_count,
-            )
+            if consumer_workflow == package_workflow:
+                downloads = [
+                    step
+                    for step in yaml.safe_load(package_workflow)["jobs"]["package"][
+                        "steps"
+                    ]
+                    if str(step.get("uses", "")).startswith(
+                        "actions/download-artifact@"
+                    )
+                ]
+                self.assertEqual(
+                    sum(
+                        step.get("if") != "inputs.architecture == 'aarch64'"
+                        for step in downloads
+                    ),
+                    download_count,
+                )
+                arm_downloads = [
+                    step
+                    for step in downloads
+                    if step.get("if") != "inputs.architecture == 'x86_64'"
+                ]
+                self.assertEqual(
+                    {step["with"]["name"] for step in arm_downloads},
+                    {
+                        "guest-aarch64",
+                        "${{ inputs.openvmm-artifact }}-executable",
+                        "${{ inputs.openvmm-artifact }}-provenance",
+                    },
+                )
+            else:
+                self.assertEqual(
+                    consumer_workflow.count("uses: actions/download-artifact@"),
+                    download_count,
+                )
             self.assertIn(
                 "run: chmod +x openvmm/target/release/openvmm",
                 consumer_workflow,
@@ -846,8 +898,12 @@ class CiConfigurationTests(unittest.TestCase):
         prepare = _workflow_step(
             setup, "copilot-setup-steps", "Prepare OpenVMM cache restore"
         )
-        for revision_source in (checkout_action, prepare):
-            self.assertIn("sha=$(git rev-parse :openvmm)", revision_source)
+        self.assertIn(
+            'sha=$(git -c "safe.directory=${GITHUB_WORKSPACE}" '
+            '-C "${GITHUB_WORKSPACE}" rev-parse :openvmm)',
+            checkout_action,
+        )
+        self.assertIn("sha=$(git rev-parse :openvmm)", prepare)
 
         def tool_links(configuration: str) -> list[str]:
             return [
@@ -1338,6 +1394,12 @@ class CiConfigurationTests(unittest.TestCase):
                     for component in step["with"]["components"].split():
                         builders[component] = job_name
         uploads = _guest_uploads()
+        arm_uploads = {
+            name: files
+            for name, files in uploads.items()
+            if files[0] == "artifacts-arm64"
+        }
+        self.assertEqual(set(arm_uploads), {"guest-aarch64"})
         self.assertEqual(
             set(guest_artifact_reuse.COMPONENT_ARTIFACTS),
             set(release.GUEST_ARTIFACT_COMPONENTS),
@@ -1355,7 +1417,10 @@ class CiConfigurationTests(unittest.TestCase):
                     sorted(files),
                     sorted(release.GUEST_ARTIFACT_COMPONENTS[component]),
                 )
-        self.assertEqual(set(uploads) - handed_over, {"guest-debug-kernel"})
+        self.assertTrue(set(arm_uploads).isdisjoint(handed_over))
+        self.assertEqual(
+            set(uploads) - set(arm_uploads) - handed_over, {"guest-debug-kernel"}
+        )
 
     def test_ci_compares_the_copies_of_openvmm_data_in_the_cli_jobs(self):
         # nvx's protocol tests read copies of OpenVMM's control-session

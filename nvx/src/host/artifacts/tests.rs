@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::ErrorKind;
-use crate::host::runtime::{ArtifactIdentity, RuntimeIdentity};
+use crate::host::runtime::{ArtifactIdentity, GuestArchitecture, RuntimeIdentity};
 
 const COMPATIBLE_MANIFEST: &str = r#"{"openvmm":{"microvm_abi_version":1,
         "time_abi_version":1,"restore_packet_version":1,
@@ -414,6 +414,52 @@ fn a_release_identifies_its_runtime_by_its_checksum_list() {
     fails("lists guest/vmlinux twice".to_owned());
     fs::remove_file(&list).unwrap();
     fails("is missing, so the runtime cannot be identified: the release is incomplete".to_owned());
+}
+
+#[test]
+fn an_arm_release_identifies_its_selected_kernel_without_an_x86_fallback() {
+    let directory = tempfile::tempdir().unwrap();
+    release(directory.path());
+    let root = directory.path();
+    fs::rename(
+        root.join("guest").join("vmlinux"),
+        root.join("guest").join("Image"),
+    )
+    .unwrap();
+    let mut manifest: Value = serde_json::from_str(COMPATIBLE_MANIFEST).unwrap();
+    manifest["distribution"] = serde_json::json!({"architecture": "aarch64"});
+    manifest["nvx"] = serde_json::json!({"target": "aarch64-pc-windows-msvc"});
+    fs::write(root.join(MANIFEST_NAME), manifest.to_string()).unwrap();
+    let artifacts = ArtifactDir::release(root)
+        .unwrap()
+        .with_architecture(GuestArchitecture::Aarch64)
+        .unwrap();
+    let digests = ["1", "2", "3"].map(|digit| digit.repeat(64));
+    let openvmm = format!("bin/{}", openvmm_executable());
+    let common = format!(
+        "{}  {openvmm}\n{}  guest/initramfs.cpio.gz\n",
+        digests[0], digests[2]
+    );
+    let image = format!("{}  guest/Image\n", digests[1]);
+    let foreign = format!("{}  guest/vmlinux\n", "f".repeat(64));
+    let list = root.join(CHECKSUMS_NAME);
+    fs::write(&list, format!("{common}{image}")).unwrap();
+    assert_eq!(artifacts.runtime_identity().unwrap(), identity_of(&digests));
+    fs::write(&list, format!("{common}{image}{foreign}")).unwrap();
+    assert_eq!(artifacts.runtime_identity().unwrap(), identity_of(&digests));
+    for (lines, message) in [
+        (format!("{common}{foreign}"), "does not list guest/Image"),
+        (format!("{common}{image}{image}"), "lists guest/Image twice"),
+        (
+            format!("{common}{}  guest/Image\n", "g".repeat(64)),
+            "has a malformed line",
+        ),
+    ] {
+        fs::write(&list, lines).unwrap();
+        let error = artifacts.runtime_identity().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unavailable);
+        assert!(error.message().contains(message), "{error:?}");
+    }
 }
 
 #[test]

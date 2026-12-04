@@ -801,6 +801,34 @@ commit. Shared guest binaries and development release packages move through
 short-lived workflow artifacts alongside the OpenVMM handoff and benchmark
 results. Caches only accelerate reproducible build inputs and outputs; consumers
 do not depend on them as a handoff.
+Both ARM producers check out that pinned source before `nvx.py verify`.
+The slim ARM guest container installs Git before its initial NVX checkout,
+so checkout creates a Git working tree rather than a source archive. Pin
+resolution fails on a Git error or an invalid commit SHA before it emits
+an output or permits the OpenVMM checkout.
+Container checkout can leave the workspace owned by a different user, and
+checkout's temporary Git configuration does not persist to later steps.
+The pin resolver and source verifier therefore scope `safe.directory` to
+the exact repository of each read, on that Git command alone; they never
+write a global exception or trust other directories.
+The GitHub-hosted ARM guest producer also runs for fork pull requests: it
+uses the read-only job token for the public OpenVMM checkout, and receives
+the deploy key only in trusted repository contexts. The reusable native
+Windows ARM build declares that key for explicit callers.
+Self-hosted Windows x86 selectors require `X64`, while ARM selectors require
+`ARM64`, so the build and WHP test pools do not overlap.
+No Windows ARM runner pool is currently available, so automatic CI does not
+invoke the native ARM NVX build or CLI checks, OpenVMM build, WHP cold or debug
+scenarios, or ARM release packaging. Their reusable definitions remain
+available. The Linux-hosted ARM guest artifact producer remains selected and
+required, and the independent OpenVMM pinned-revision CI gate still checks
+its ARM requirements. Development release publication requires exactly the
+three automatically produced x86 platform packages, not an absent ARM package.
+The managed lifecycle fixture resolves Windows paths before constructing
+its owned state and image arguments. A correct stale-image refusal therefore
+names the same canonical image even when the service account's temporary
+directory originally uses an 8.3 alias; wrong images and missing refusal
+markers still fail.
 Pull requests and merge groups gate regressions against recent matching-platform
 history, and successful pushes to `dev` record their p50 values, which a full
 run of `dev` then appends under `data/` (see

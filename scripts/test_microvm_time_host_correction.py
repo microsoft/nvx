@@ -17,6 +17,7 @@ from microvm_testing import (
     posix_shell as _posix_shell,
 )
 from nvx_tools import (  # noqa: E402
+    common,
     microvm_tests,
 )
 
@@ -984,6 +985,103 @@ class TimeHostCorrectionTests(unittest.TestCase):
             f"the host's own correction is {host_ppm:+.3f} ppm", stdout.getvalue()
         )
         self.assertIn(f"frequency_ppb={held} frequency_limited=1", stdout.getvalue())
+
+    def test_arm_correction_keeps_full_hz_instead_of_x86_khz_rounding(self):
+        self.assertEqual(
+            microvm_tests.time_host_correction_guest_ppm(
+                120, 2_194_804_321, architecture="aarch64"
+            ),
+            120,
+        )
+        self.assertNotEqual(
+            microvm_tests.time_host_correction_guest_ppm(120, 2_194_804_321),
+            120,
+        )
+        with self.assertRaisesRegex(RuntimeError, "ARM counter rate"):
+            microvm_tests.time_host_correction_guest_ppm(
+                120, 0x1_0000_0000, architecture="aarch64"
+            )
+
+    def test_arm_cold_projection_runs_both_cold_checks_but_never_captures(self):
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(
+                microvm_tests, "run_guest_script", return_value={"output": "observed"}
+            ) as run,
+            patch.object(
+                microvm_tests,
+                "time_host_correction_host",
+                return_value=(0.0, 19_200_001),
+            ),
+            patch.object(
+                microvm_tests, "check_time_host_correction", return_value="checked"
+            ) as check,
+            patch.object(microvm_tests, "capture_snapshot") as capture,
+            redirect_stdout(io.StringIO()),
+        ):
+            microvm_tests.run_time_host_correction(
+                Path("openvmm"),
+                Path("Image"),
+                Path("initrd"),
+                "whp",
+                cold_only=True,
+                memory_mib=256,
+                timeout=30,
+                output_dir=Path(temporary),
+                architecture="aarch64",
+            )
+            self.assertEqual(run.call_count, 2)
+            self.assertTrue(
+                all(
+                    call.kwargs["architecture"] == "aarch64"
+                    for call in run.call_args_list
+                )
+            )
+            self.assertEqual(check.call_args.kwargs["architecture"], "aarch64")
+            capture.assert_not_called()
+            run.reset_mock()
+            with self.assertRaisesRegex(common.ScriptError, "explicit cold projection"):
+                microvm_tests.run_time_host_correction(
+                    Path("openvmm"),
+                    Path("Image"),
+                    Path("initrd"),
+                    "whp",
+                    memory_mib=256,
+                    timeout=30,
+                    output_dir=Path(temporary),
+                    architecture="aarch64",
+                )
+            run.assert_not_called()
+
+    def test_arm_held_frequency_has_no_x86_khz_allowance(self):
+        rate = 19_200_001
+        for scaled, reported in ((13_107_229, 200_000), (13_107_250, 200_001)):
+            for sign in (-1, 1):
+                with self.subTest(scaled=sign * scaled):
+                    output = self.report(
+                        frequency_ppb=sign * reported,
+                        correction_ppb=sign * reported,
+                        tsc_hz=rate,
+                        samples=((1_000, sign * scaled), (1_500, sign * scaled)),
+                        host_ppm=sign * scaled / 65_536,
+                    )
+                    microvm_tests.check_time_host_correction(
+                        output, context="ARM phase", architecture="aarch64"
+                    )
+        output = self.report(frequency_ppb=200_000, correction_ppb=200_000, tsc_hz=rate)
+        changed = output.replace("frequency_ppb=200000", "frequency_ppb=201000")
+        self.assertNotEqual(changed, output)
+        self.assertGreater(
+            microvm_tests.time_host_correction_frequency_allowance_ppb(rate, 200_000),
+            1_000,
+        )
+        with self.assertRaisesRegex(
+            RuntimeError,
+            r"holds a frequency correction of 201000 ppb.*allowance 0 ppb",
+        ):
+            microvm_tests.check_time_host_correction(
+                changed, context="ARM phase", architecture="aarch64"
+            )
 
 
 if __name__ == "__main__":

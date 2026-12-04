@@ -142,6 +142,21 @@ The development release job checks that each package ships OpenVMM and
 [Continuous integration](ci.md) describes the jobs that gate and publish the
 resulting development release.
 
+With no ARM runner available, automatic CI does not invoke ARM Windows
+packaging or require its archive for development publication. Explicit ARM
+packaging and the release library's opt-in four-package inventory remain
+supported; the automatic publisher strictly requires the three packages above.
+The ARM Windows package uses explicit architecture selection, actual ARM64
+PE executables, an `aarch64-pc-windows-msvc` NVX provenance target, and the
+namespaced ARM guest producers. Its guest kernel is `Image`; Alpine and
+Ubuntu manifests identify their ARM artifacts, and Azure Linux is omitted.
+Architecture matching is additional to the existing hashes, source/config
+provenance and compatibility checks. Runtime identity reads `guest/Image`
+from an extracted ARM package's checksum list, never an x86 `guest/vmlinux`
+entry; a missing or duplicate selected kernel digest is refused.
+It does not admit ARM snapshot restore
+or change the legacy x86 package/default contract.
+
 A documentation-only push, in which every changed path is under `doc/` or ends
 in `.md`, skips the platform and package jobs, as
 [Change classification](ci.md#change-classification) describes. Such a commit

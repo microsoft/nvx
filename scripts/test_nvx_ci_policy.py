@@ -1042,8 +1042,9 @@ class CiConfigurationTests(unittest.TestCase):
                         continue
                 writes[source] = writes.get(source, 0) + 1
 
+        arm_action = "actions/build-arm64-guest-artifacts/action.yml"
         self.assertEqual(
-            writes,
+            {source: count for source, count in writes.items() if source != arm_action},
             {
                 "actions/build-openvmm/action.yml": 6,
                 "actions/build-guest-artifacts/action.yml": 6,
@@ -1051,26 +1052,41 @@ class CiConfigurationTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            save_cache_actions,
+            {source: count for source, count in writes.items() if source == arm_action},
+            {arm_action: 1},
+        )
+        self.assertEqual(
+            save_cache_actions - {arm_action},
             {
                 "actions/build-guest-artifacts/action.yml",
                 "actions/check-quality/action.yml",
             },
         )
+        self.assertIn(arm_action, save_cache_actions)
         save_cache_calls = [
-            (name, arguments)
+            (name, callee, arguments)
             for name, callee, arguments in calls
             if callee in save_cache_actions
         ]
-        self.assertEqual(len(save_cache_calls), 4)
-        for name, arguments in save_cache_calls:
+        self.assertEqual(
+            sum(callee != arm_action for _, callee, _ in save_cache_calls), 4
+        )
+        self.assertEqual(
+            sum(callee == arm_action for _, callee, _ in save_cache_calls), 1
+        )
+        for name, _, arguments in save_cache_calls:
             with self.subTest(call=name):
                 self.assertEqual(arguments.get("save-cache"), save_cache)
         # No other push-only job condition is allowed in this workflow: only
         # the release, performance persistence, the four save-cache arguments,
-        # and the two reuse arguments name the push event; ci.yml itself writes
-        # no cache.
-        self.assertEqual(workflow.count("github.event_name == 'push'"), 8)
+        # and the two reuse arguments name the push event by default. ARM adds
+        # exactly its own save-cache argument; ci.yml itself writes no cache.
+        arm_artifacts = _workflow_job(workflow, "artifacts-arm64")
+        self.assertEqual(
+            workflow.replace(arm_artifacts, "", 1).count("github.event_name == 'push'"),
+            8,
+        )
+        self.assertEqual(arm_artifacts.count("github.event_name == 'push'"), 1)
 
     def test_ci_checks_openvmm_ci_instead_of_running_openvmm_tests(self):
         workflow_text = (
@@ -1109,7 +1125,7 @@ class CiConfigurationTests(unittest.TestCase):
         self.assertEqual(check["env"]["GH_TOKEN"], "${{ github.token }}")
         self.assertEqual(
             check["run"],
-            'python3 scripts/nvx.py check-openvmm-ci --wait-minutes "${WAIT_MINUTES}" '
+            'python3 scripts/nvx.py check-openvmm-ci --include-arm64 --wait-minutes "${WAIT_MINUTES}" '
             '--summary "${GITHUB_STEP_SUMMARY}"',
         )
         # A pull request, whose pin promotion passes once OpenVMM's CI does,

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # pyright: reportPrivateUsage=false
 
+import os
+import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +17,9 @@ from microvm_testing import (  # noqa: E402
 )
 from microvm_testing import (
     FAKE_PUBLIC_RUN as _FAKE_PUBLIC_RUN,
+)
+from microvm_testing import (
+    posix_shell as _posix_shell,
 )
 from nvx_tools import (  # noqa: E402
     microvm_tests,
@@ -44,6 +50,7 @@ class FilesystemSharesScenarioTests(unittest.TestCase):
         guest_writes_toolcache: bool = False,
         guest_links_children: bool = False,
         guest_writes_settings: bool = False,
+        cold_only: bool = False,
     ) -> list[list[str]]:
         launched: list[list[str]] = []
         children = self._children
@@ -180,6 +187,7 @@ class FilesystemSharesScenarioTests(unittest.TestCase):
                 memory_mib=128,
                 timeout=40,
                 output_dir=Path(temporary),
+                cold_only=cold_only,
             )
         link, target = symlink.call_args.args
         self.assertEqual(
@@ -286,6 +294,80 @@ class FilesystemSharesScenarioTests(unittest.TestCase):
         for name in ("filesystem-shares.sh", "filesystem-shares-snapshot.sh"):
             script = microvm_tests._read_script(name)
             self.assertIn("nvx-exit 0", script)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX shell and file modes")
+    def test_read_only_chmod_attempts_a_real_change_and_requires_its_refusal(self):
+        shell = _posix_shell()
+        if shell is None:
+            self.skipTest("requires a POSIX shell")
+        script = microvm_tests._read_script("filesystem-shares.sh")
+        expect = script[
+            script.index("expect_read_only() {") : script.index("\n\n# One virtio")
+        ]
+        check = script[
+            script.index("readonly_mode=") : script.index(
+                "[ ! -e /run/nvx/shares/0/secrets ]"
+            )
+        ]
+        for mode, allows, message, mutates, status in (
+            ("777", False, "Read-only file system", False, 0),
+            ("444", False, "Read-only file system", False, 0),
+            ("4755", False, "Read-only file system", False, 0),
+            ("777", True, "", False, 77),
+            ("777", False, "Permission denied", False, 78),
+            ("777", False, "Read-only file system", True, 107),
+        ):
+            with self.subTest(
+                mode=mode, allows=allows, message=message, mutates=mutates
+            ):
+                with tempfile.TemporaryDirectory() as temporary:
+                    record = Path(temporary) / "requested-mode"
+                    quoted = shlex.quote(record.as_posix())
+                    controls = (
+                        f"record={quoted}\n"
+                        "stat() {\n"
+                        f'  if [ "{int(mutates)}" = 1 ] && [ -f "$record" ]; then\n'
+                        '    cat "$record"\n'
+                        f"  else printf '%s\\n' {mode}; fi\n"
+                        "}\n"
+                        "chmod() {\n"
+                        '  printf "%s\\n" "$1" >"$record"\n'
+                        f'  if [ "$1" = "{mode}" ] || [ "{int(allows)}" = 1 ]; then return 0; fi\n'
+                        f"  printf '%s\\n' {shlex.quote(message)} >&2\n"
+                        "  return 1\n"
+                        "}\n"
+                    )
+                    result = subprocess.run(
+                        [
+                            shell,
+                            "-c",
+                            'set -eu\nfail() { exit "$1"; }\n'
+                            + expect
+                            + "\n"
+                            + controls
+                            + check,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertNotEqual(
+                        int(record.read_text(encoding="utf-8").strip(), 8),
+                        int(mode, 8),
+                    )
+
+    def test_cold_projection_retains_every_share_and_all_nine_preboot_refusals(self):
+        launched = self._run(cold_only=True)
+        self.assertEqual(len(launched), 10)
+        self.assertTrue(
+            all("--snapshot-destination" not in command for command in launched)
+        )
+        self.assertTrue(
+            all("--restore-snapshot" not in command for command in launched)
+        )
+        with self.assertRaisesRegex(RuntimeError, "modified the read-only share"):
+            self._run(cold_only=True, guest_writes_toolcache=True)
 
 
 class FilesystemPolicyScenarioTests(unittest.TestCase):

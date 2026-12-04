@@ -219,13 +219,26 @@ class _FakeSandboxCli:
             return self._error("sandbox-provisioned", "sandbox is already provisioned")
         state.mkdir(parents=True, exist_ok=True)
         (state / "sandbox.lock").touch()
+        config: dict[str, object] = {
+            "user": values.get("--workload-user", "65534:65534"),
+            "hypervisor": values["--hypervisor"],
+        }
+        image = Path(values["--layer"].split(",")[1])
+        if image.parent.name == "restage-image":
+            binding = {
+                "image": {"mtime_ns": image.stat().st_mtime_ns},
+                "policy": {"revision": 1, "result": "accepted"},
+            }
+            if "restage-keeps-binding" in self.faults and hasattr(
+                self, "first_restage_binding"
+            ):
+                binding = self.first_restage_binding
+            elif not hasattr(self, "first_restage_binding"):
+                self.first_restage_binding = binding
+            config["image"] = {"path": str(image)}
+            config["distro_binding"] = binding
         (state / "config.json").write_text(
-            json.dumps(
-                {
-                    "user": values.get("--workload-user", "65534:65534"),
-                    "hypervisor": values["--hypervisor"],
-                }
-            ),
+            json.dumps(config),
             encoding="utf-8",
         )
         return 0, b"", b""
@@ -237,6 +250,18 @@ class _FakeSandboxCli:
         refusal = self._missing(state)
         if refusal is not None:
             return refusal
+        config = json.loads((state / "config.json").read_text(encoding="utf-8"))
+        if "distro_binding" in config and "ignores-stale-layer" not in self.faults:
+            image = Path(config["image"]["path"])
+            if (
+                image.stat().st_mtime_ns
+                != config["distro_binding"]["image"]["mtime_ns"]
+            ):
+                return self._error(
+                    "unavailable",
+                    f"{image} changed after its distro binding was made: its modification time "
+                    "differs; deprovision the sandbox and provision it again",
+                )
         runtime_path = state / "runtime.json"
         if runtime_path.exists() and "duplicate-start" not in self.faults:
             runtime = json.loads(runtime_path.read_text(encoding="utf-8"))
@@ -611,7 +636,19 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
         "exec",
         "stop",
         "deprovision",
+        # A changed owned image refuses, then its new binding boots and stops.
+        "provision",
+        "start",
+        "exec",
+        "deprovision",
         # Provision, and the operations that need a running sandbox.
+        "provision",
+        "start",
+        "exec",
+        "stop",
+        "exec",
+        "stop",
+        "deprovision",
         "provision",
         "provision",
         "exec",
@@ -747,6 +784,12 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
                 "sandbox-lifecycle-streamed-output-outcome.json",
                 "sandbox-lifecycle-outcome.json",
                 "sandbox-lifecycle-openvmm.log",
+                "sandbox-lifecycle-restage-before-config.json",
+                "sandbox-lifecycle-restage-after-config.json",
+                "sandbox-lifecycle-restage-refusal.log",
+                "sandbox-lifecycle-restage-probe.log",
+                "sandbox-lifecycle-restage-outcome.json",
+                "sandbox-lifecycle-restage-source.json",
             },
         )
         self.assertEqual(
@@ -816,7 +859,9 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
             ),
             "duplicate-start": "start returned 0, expected 1",
             "exec-loses-state": "the state-reading request returned status 1",
-            "probe-fails": "exec returned 1, expected 0",
+            "probe-fails": "the restaged image's guest probe failed",
+            "ignores-stale-layer": "the changed layer start returned 0",
+            "restage-keeps-binding": "re-provision kept the stale distro binding",
             "capped-output": "exec returned 125, expected 0",
             "short-output": "the streamed output forwarded 2064384 stdout",
             "overwrite-report": "exec returned 0, expected 1",
@@ -849,9 +894,9 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
                 "after exec of a crashed sandbox: the state directory holds"
             ),
             "exec-skips-lock": (
-                "after exec before start: the state directory holds "
-                "['config.json', 'sandbox.lock'], expected "
-                "['config.json', 'exec.lock', 'sandbox.lock']"
+                "after restaged guest exec: the state directory holds "
+                f"{sorted(sandbox_lifecycle_tests.RUNNING_ENTRIES)}, expected "
+                f"{sorted(sandbox_lifecycle_tests.RUNNING_ENTRIES | {sandbox_lifecycle_tests.EXEC_LOCK})}"
             ),
             "deprovision-removes-foreign": "deprovision returned 0, expected 1",
         }
@@ -899,13 +944,14 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
             fake = _FakeSandboxCli("probe-fails", "cleanup-deprovision-fails")
             with self.assertRaisesRegex(
                 RuntimeError,
-                "(?s)exec returned 1, expected 0.*fixture preserved for recovery",
+                "(?s)the restaged image's guest probe failed.*fixture preserved for recovery",
             ) as raised:
                 self._run(root, fake)
             fixtures = list(root.glob("nvx-public-lifecycle-*"))
 
             self.assertEqual(len(fixtures), 1)
-            self.assertIn(str(fixtures[0]), str(raised.exception))
+            fixture = fixtures[0].resolve() if sys.platform == "win32" else fixtures[0]
+            self.assertIn(str(fixture), str(raised.exception))
             self.assertTrue((fixtures[0] / "state" / "config.json").is_file())
             self.assertFalse(any(fake.running.values()))
             self.assertTrue(
@@ -942,7 +988,12 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
                     (root / "results" / "sandbox-lifecycle-checks.json").is_file()
                 )
                 if preserved:
-                    self.assertIn(str(fixtures[0]), stderr.getvalue())
+                    fixture = (
+                        fixtures[0].resolve()
+                        if sys.platform == "win32"
+                        else fixtures[0]
+                    )
+                    self.assertIn(str(fixture), stderr.getvalue())
                     self.assertRegex(
                         stderr.getvalue(),
                         "^warning: cleanup after the interruption: .*"
@@ -1594,6 +1645,21 @@ class _FakeRamUpperSandboxCli(_FakeSandboxCli):
     ) -> _CliResult:
         assert state is not None
         state_path = sandbox_ram_upper_tests.STATE_PATH
+        if (
+            values["--entrypoint"] == sandbox_lifecycle_tests.PROBE
+            and "ram-fill" in arguments
+        ):
+            _, refusal = self._running(state)
+            if refusal is not None:
+                return refusal
+            fill = b"" if "drops-fill" in self.faults else self.SMOKE_FILL
+            if "fill-never-enospc" in self.faults:
+                fill = fill.replace(b"dd_status=1", b"dd_status=0")
+            if "fill-bad-accounting" in self.faults:
+                fill = fill.replace(b"written=134213632", b"written=134217729")
+            if "fill-no-recovery" in self.faults:
+                fill = fill.replace(b"after=nvx-ram-upper", b"after=wrong")
+            return 0, self.SMOKE_RUN + fill, b""
         if values["--entrypoint"] != "/bin/sh" or arguments[1].startswith("test ! -e "):
             return super()._exec(state, values, arguments)
         _, refusal = self._running(state)
@@ -1609,6 +1675,13 @@ class _FakeRamUpperSandboxCli(_FakeSandboxCli):
             )
             return 0, b"", b""
         raise AssertionError(f"unexpected script {script!r}")
+
+    SMOKE_FILL = (
+        sandbox_ram_upper_tests.RAM_FILL_MARKER
+        + b" page=4096 memory=268435456 total=134217728 available=134213632"
+        + b" written=134213632 dd_status=1 error=ENOSPC after=nvx-ram-upper"
+        + b" cleanup=complete\n"
+    )
 
 
 class PublicSandboxRamUpperTests(unittest.TestCase):
@@ -1712,6 +1785,7 @@ class PublicSandboxRamUpperTests(unittest.TestCase):
                 "sandbox-ram-upper-run.log",
                 "sandbox-ram-upper-run-outcome.json",
                 "sandbox-ram-upper-probe.log",
+                "sandbox-ram-upper-ram-fill.json",
                 "sandbox-ram-upper-view.log",
                 "sandbox-ram-upper-first-stop-outcome.json",
                 "sandbox-ram-upper-second-stop-outcome.json",
@@ -1751,6 +1825,10 @@ class PublicSandboxRamUpperTests(unittest.TestCase):
             "records-old-format": "provision recorded the RAM upper as",
             "records-other-cap": "provision recorded the RAM upper as",
             "has-scratch-device": "has the virtio block devices ['vda', 'vdb']",
+            "drops-fill": "0 complete observations",
+            "fill-never-enospc": "did not prove ENOSPC and recovery",
+            "fill-bad-accounting": "byte accounting exceeds its original slack",
+            "fill-no-recovery": "did not prove ENOSPC and recovery",
             "keeps-state": "the restarted sandbox's empty upper returned status 1",
         }
         for fault, message in regressions.items():
@@ -2136,6 +2214,38 @@ class PublicSandboxGptLayerTests(unittest.TestCase):
                 ):
                     microvm_tests.write_gpt_disk(path, layer_bytes)
                 self.assertFalse(path.exists())
+
+    def test_arm_gpt_threads_isa_through_disk_boot_and_public_root_options(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            distro = root / "distro.erofs"
+            distro.write_bytes(b"owned fixture")
+            artifacts = managed_exec_tests.WorkloadArtifacts(
+                distro, "12345678-1234-1234-1234-123456789abc", root / "scratch"
+            )
+            acceptance = microvm_tests.GptLayerAcceptance(
+                "whp",
+                timeout=30,
+                output_dir=root / "results",
+                artifacts=artifacts,
+                root=root,
+                executable=Path("openvmm"),
+                kernel=Path("Image"),
+                initrd=Path("initrd"),
+                architecture="aarch64",
+            )
+            with (
+                patch.object(
+                    microvm_tests, "write_gpt_disk", return_value="owned-guid"
+                ),
+                patch.object(microvm_tests, "run_guest_script") as guest,
+            ):
+                acceptance.write_disk()
+            self.assertEqual(guest.call_args.kwargs["architecture"], "aarch64")
+            boot = guest.call_args.args[0]
+            self.assertEqual(boot[boot.index("--cpu-profile") + 1], "auto")
+            options = acceptance.options("ram", "unused")
+            self.assertEqual(options[options.index("--architecture") + 1], "aarch64")
 
 
 if __name__ == "__main__":

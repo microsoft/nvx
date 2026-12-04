@@ -646,6 +646,11 @@ no earlier target tree: it builds in a fresh target directory beside its
 output, without incremental compilation, and removes it afterwards. It keeps
 the environment's `RUSTC_WRAPPER`, though, so where that names sccache, Cargo
 runs rustc through sccache, which can return a compilation from its own cache.
+An owned ARM output from before `nvx-time-probe` was added can be rebuilt in
+place: its ARM manifest must record exactly the eight existing executables,
+and only the new probe may be absent. A partial build, foreign target or
+unrelated output is still refused before compilation, and that older output
+is not admitted as a current build for installation.
 CI restores no Cargo target tree of the package, but the services of the
 self-hosted runners set `RUSTC_WRAPPER=sccache`, with a persistent cache in
 `_work/_sccache`, so the jobs that compile the package there, such as the

@@ -1236,7 +1236,7 @@ class ConsoleTests(unittest.TestCase):
             and node.name == "run_managed_lifecycle"
         )
         self.assertIn(
-            "TimeAbiMonitor(command)",
+            "TimeAbiMonitor(command, **architecture_kwargs(architecture))",
             [
                 ast.unparse(node)
                 for node in ast.walk(managed)

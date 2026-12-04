@@ -698,6 +698,26 @@ class DevelopmentReleaseTests(unittest.TestCase):
         self.assertIn(f"development release {TAG} is release {release.id}", output)
         self.assertIn(f"published development prerelease {TAG}", output)
 
+    def test_arm_package_count_is_opt_in_and_strict(self):
+        packages = self._packages()
+        arm = self._package("nvx-windows-whp-aarch64.zip", b"arm64")
+        for selected, options, count in (
+            ([*packages, arm], {}, "three"),
+            (packages, {"include_arm64": True}, "four"),
+        ):
+            with (
+                self.subTest(count=count),
+                self.assertRaisesRegex(ScriptError, f"exactly {count} packages"),
+            ):
+                development_release.publish_development_release(
+                    REPOSITORY,
+                    TARGET,
+                    "1.2.3",
+                    [package.path for package in selected],
+                    **options,
+                )
+        self.assertEqual(self.github.operations, [])
+
     def test_publication_addresses_its_release_by_id(self):
         packages = self._packages()
 

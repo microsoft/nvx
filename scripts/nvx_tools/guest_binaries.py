@@ -294,11 +294,12 @@ def _validate_owned_output(
         for binary in GuestRustBuildConstants.RETIRED_BINARIES
         if architecture == "x86_64" and binary in actual
     )
-    missing = tuple(
-        binary
-        for binary in GuestRustBuildConstants.ADDED_BINARIES
-        if architecture == "x86_64" and binary not in actual
+    added = (
+        GuestRustBuildConstants.ADDED_BINARIES
+        if architecture == "x86_64"
+        else GuestRustBuildConstants.ARM_ADDED_BINARIES
     )
+    missing = tuple(binary for binary in added if binary not in actual)
     present = tuple(binary for binary in recipe.binaries if binary not in missing)
     expected = {
         GuestRustBuildConstants.BUILD_MANIFEST_NAME,
@@ -335,6 +336,11 @@ def _validate_owned_output(
                 binary in cast(dict[str, object], recorded) for binary in retired
             )
             or any(binary in cast(dict[str, object], recorded) for binary in missing)
+            or (
+                architecture == "aarch64"
+                and missing
+                and set(cast(dict[str, object], recorded)) != set(present)
+            )
         ):
             raise ScriptError(
                 f"guest binary output is not owned by this builder: {output}"

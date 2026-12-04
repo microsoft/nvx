@@ -896,7 +896,7 @@ jobs:
     uses: ./.github/workflows/build-openvmm-binary.yml
     with:
       display-name: Windows MSVC
-      runner: '["self-hosted", "windows", "whp", "virtual-machine", "general"]'
+      runner: '["self-hosted", "windows", "X64", "whp", "virtual-machine", "general"]'
       backend: whp
       artifact: openvmm-windows-msvc
       binary: openvmm/target/release/openvmm.exe
@@ -950,6 +950,7 @@ jobs:
             }}
         run: >-
           python3 scripts/nvx.py check-openvmm-ci
+          --include-arm64
           --wait-minutes "${WAIT_MINUTES}"
           --summary "${GITHUB_STEP_SUMMARY}"
 
@@ -1069,7 +1070,7 @@ jobs:
     uses: ./.github/workflows/run-nvx-microvm-tests.yml
     with:
       display-name: Windows / WHP / Shard ${{ matrix.shard }} of ${{ strategy.job-total }}
-      runner: '["self-hosted", "windows", "whp", "virtual-machine", "general"]'
+      runner: '["self-hosted", "windows", "X64", "whp", "virtual-machine", "general"]'
       backend: whp
       openvmm-artifact: openvmm-windows-msvc
       nvx-artifact: nvx-windows-msvc
@@ -1180,7 +1181,7 @@ jobs:
     uses: ./.github/workflows/run-nvx-microvm-tests.yml
     with:
       display-name: Windows / WHP / Guests and sandboxes
-      runner: '["self-hosted", "windows", "whp", "virtual-machine", "general"]'
+      runner: '["self-hosted", "windows", "X64", "whp", "virtual-machine", "general"]'
       backend: whp
       openvmm-artifact: openvmm-windows-msvc
       nvx-artifact: nvx-windows-msvc
@@ -1277,7 +1278,7 @@ jobs:
     uses: ./.github/workflows/run-nvx-microvm-tests.yml
     with:
       display-name: Windows / WHP / Debug kernel
-      runner: '["self-hosted", "windows", "whp", "virtual-machine", "general"]'
+      runner: '["self-hosted", "windows", "X64", "whp", "virtual-machine", "general"]'
       backend: whp
       openvmm-artifact: openvmm-windows-msvc
       nvx-artifact: nvx-windows-msvc
@@ -1396,7 +1397,7 @@ jobs:
     uses: ./.github/workflows/run-platform.yml
     with:
       display-name: Windows / WHP / Virtual machine
-      runner: '["self-hosted", "windows", "whp", "virtual-machine", "benchmark", "intel"]'
+      runner: '["self-hosted", "windows", "X64", "whp", "virtual-machine", "benchmark", "intel"]'
       backend: whp
       benchmark-platform: windows-whp-virtual-machine
       openvmm-artifact: openvmm-windows-msvc
@@ -1504,7 +1505,7 @@ jobs:
     uses: ./.github/workflows/run-platform.yml
     with:
       display-name: Windows / WHP / Virtual machine / AMD
-      runner: '["self-hosted", "windows", "whp", "virtual-machine", "benchmark", "amd"]'
+      runner: '["self-hosted", "windows", "X64", "whp", "virtual-machine", "benchmark", "amd"]'
       backend: whp
       benchmark-platform: windows-whp-virtual-machine-amd
       openvmm-artifact: openvmm-windows-msvc
@@ -1628,6 +1629,7 @@ jobs:
   release:
     name: Publish development release
     needs:
+      - required-status-check
       - debug-kernel
       - quality
       - nvx
@@ -1663,6 +1665,7 @@ jobs:
         github.event_name == 'push' &&
         github.ref == 'refs/heads/dev' &&
         !cancelled() &&
+        needs.required-status-check.result == 'success' &&
         needs.debug-kernel.result == 'success' &&
         needs.quality.result == 'success' &&
         needs.nvx.result == 'success' &&
@@ -1725,7 +1728,8 @@ jobs:
         needs.package-whp.result == 'success'
       }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Four packages' complete bounded retries plus the checkout/setup margin.
+    timeout-minutes: 110
     permissions:
       actions: read
       contents: write
@@ -1737,6 +1741,66 @@ jobs:
 
       - name: Publish development release
         uses: ./.github/actions/publish-development-release
+
+  # ARM products and jobs have their own identities. Architecture labels
+  # separate the runner pools; x86 shards, cache keys and status names stay put.
+  artifacts-arm64:
+    name: Build ARM64 guest artifacts
+    needs: [openvmm-changes]
+    if: >-
+      ${{
+        always() && !cancelled() &&
+        (github.event_name != 'pull_request' || github.event.pull_request.draft == false) &&
+        (
+          needs.openvmm-changes.result != 'success' ||
+          needs.openvmm-changes.outputs.run-guest-artifacts == 'true'
+        )
+      }}
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: rust:1.97.1-slim-bookworm@sha256:2775a09d208ff0d7c1f50490c45b62db929e87ba1dcbc3f2132ac71a704bcdd3
+    timeout-minutes: 90
+    steps:
+      - name: Install Git before NVX checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git
+          git --version
+
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build ARM guest artifacts
+        uses: ./.github/actions/build-arm64-guest-artifacts
+        with:
+          ssh-key: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.OPENVMM_DEPLOY_KEY || '' }}
+          save-cache: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+
+      - name: Upload ARM guest artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-aarch64
+          path: |
+            build/aarch64/Image
+            build/aarch64/Image.config
+            build/aarch64/Image.provenance.json
+            build/aarch64/Image-debug
+            build/aarch64/Image-debug.config
+            build/aarch64/Image-debug.provenance.json
+            build/aarch64/initramfs.cpio.gz
+            build/aarch64/initramfs.cpio.gz.packages.json
+            build/aarch64/initramfs.provenance.json
+            build/aarch64/initramfs-ubuntu.cpio.gz
+            build/aarch64/initramfs-ubuntu.cpio.gz.packages.json
+            build/aarch64/ubuntu-distro.erofs
+            build/aarch64/ubuntu-distro.erofs.manifest.json
+            build/aarch64/ubuntu-smoke-scratch.ext4
+          if-no-files-found: error
+          retention-days: 1
 
   performance-gate:
     name: Performance regression gate
@@ -1785,6 +1849,7 @@ jobs:
   required-status-check:
     name: Required status check
     needs:
+      - artifacts-arm64
       - quality
       - nvx
       - build-nvx-linux-musl
@@ -1885,6 +1950,36 @@ jobs:
           --run-openvmm-ci-check "${RUN_OPENVMM_CI_CHECK}"
           --run-microvm-tests "${RUN_MICROVM_TESTS}"
           --run-benchmarks "${RUN_BENCHMARKS}"
+
+      # The existing checker retains the x86 job inventory and its defaults.
+      # Hosted ARM guest production remains a selected obligation. Native ARM
+      # jobs are not invoked until their runner pool is available.
+      - name: Verify selected ARM64 jobs
+        if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+        shell: python3 {0}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          SAME_REPOSITORY: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          import json
+          import os
+
+          needs = json.loads(os.environ["NEEDS"])
+          changes = needs["openvmm-changes"]
+          def selected(output):
+              return changes["result"] != "success" or changes["outputs"].get(output) != "false"
+          expected = {
+              "artifacts-arm64": selected("run-guest-artifacts"),
+          }
+          failures = []
+          for job, required in expected.items():
+              result = needs.get(job, {}).get("result", "missing")
+              wanted = "success" if required else "skipped"
+              if result != wanted:
+                  failures.append(f"{job}: {result}, expected {wanted}")
+          if failures:
+              raise SystemExit("\n".join(failures))
+          print("Selected ARM64 jobs passed; unselected jobs were skipped.")
 
   # A dev push records its performance results for a full run of dev to
   # persist, rather than committing them to dev: every push to dev outside the

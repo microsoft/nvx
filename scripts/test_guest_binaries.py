@@ -24,7 +24,11 @@ from nvx_tools.build_constants import (  # noqa: E402
 
 
 def _write_build_output(
-    output: Path, binaries: tuple[str, ...], *, recorded: tuple[str, ...]
+    output: Path,
+    binaries: tuple[str, ...],
+    *,
+    recorded: tuple[str, ...],
+    architecture: str = "x86_64",
 ) -> None:
     """Write the output of an earlier build whose manifest records ``recorded``."""
     output.mkdir()
@@ -33,7 +37,7 @@ def _write_build_output(
     manifest = {
         "domain": GuestRustBuildConstants.BUILD_MANIFEST_DOMAIN,
         "format": GuestRustBuildConstants.BUILD_MANIFEST_FORMAT,
-        "target": GuestRustBuildConstants.TARGET,
+        "target": guest_binaries.guest_binary_architecture(architecture).target,
         "binaries": {binary: "0" * 64 for binary in recorded},
     }
     (output / GuestRustBuildConstants.BUILD_MANIFEST_NAME).write_text(
@@ -130,7 +134,7 @@ class GuestBinaryBuildTests(unittest.TestCase):
                 set(result.binaries), set(GuestRustBuildConstants.ARM_BINARIES)
             )
             self.assertNotIn("nvx-mmio-write", result.binaries)
-            self.assertNotIn("nvx-time-probe", result.binaries)
+            self.assertIn("nvx-time-probe", result.binaries)
             manifest = json.loads((output / "manifest.json").read_text())
             self.assertEqual(manifest["target"], "aarch64-unknown-linux-musl")
             self.assertEqual(manifest["binaries"], result.binaries)
@@ -153,6 +157,91 @@ class GuestBinaryBuildTests(unittest.TestCase):
                 guest_binaries.build_guest_binaries(output, architecture="aarch64")
             self.assertEqual(_contents(output), before)
             self.assertEqual(cargo.call_count, 1)
+
+    def test_arm_rebuild_adds_only_the_new_time_probe_to_the_owned_previous_build(self):
+        previous = tuple(
+            name
+            for name in GuestRustBuildConstants.ARM_BINARIES
+            if name != "nvx-time-probe"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "arm"
+            _write_build_output(
+                output, previous, recorded=previous, architecture="aarch64"
+            )
+            before = _contents(output)
+            with self.assertRaises(guest_binaries.ScriptError):
+                guest_binaries.inspect_guest_binaries(output, architecture="aarch64")
+            self.assertEqual(_contents(output), before)
+            with _fake_guest_build() as cargo:
+                result = guest_binaries.build_guest_binaries(
+                    output, architecture="aarch64"
+                )
+                self.assertEqual(
+                    guest_binaries.inspect_guest_binaries(
+                        output, architecture="aarch64"
+                    ),
+                    result,
+                )
+            cargo.assert_called_once()
+            self.assertEqual(
+                {path.name for path in output.iterdir()},
+                {*GuestRustBuildConstants.ARM_BINARIES, "manifest.json"},
+            )
+            self.assertEqual(
+                (output / "nvx-time-probe").read_bytes(), b"nvx-time-probe"
+            )
+            self.assertEqual(
+                json.loads((output / "manifest.json").read_text())["binaries"],
+                result.binaries,
+            )
+            self.assertFalse(any(output.parent.glob(".arm.work-*")))
+
+    def test_arm_upgrade_refuses_partial_or_foreign_previous_outputs(self):
+        previous = tuple(
+            name
+            for name in GuestRustBuildConstants.ARM_BINARIES
+            if name != "nvx-time-probe"
+        )
+        partial = tuple(name for name in previous if name != "nvx-init")
+        for case, files, recorded, architecture in (
+            ("missing existing executable", partial, previous, "aarch64"),
+            ("unrecorded existing executable", previous, partial, "aarch64"),
+            (
+                "missing probe already recorded",
+                previous,
+                GuestRustBuildConstants.ARM_BINARIES,
+                "aarch64",
+            ),
+            (
+                "foreign recorded executable",
+                previous,
+                (*previous, "nvx-mmio-write"),
+                "aarch64",
+            ),
+            (
+                "foreign output executable",
+                (*previous, "nvx-mmio-write"),
+                previous,
+                "aarch64",
+            ),
+            ("foreign output file", (*previous, "user-work"), previous, "aarch64"),
+            ("foreign manifest target", previous, previous, "x86_64"),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                output = Path(temporary) / "arm"
+                _write_build_output(
+                    output, files, recorded=recorded, architecture=architecture
+                )
+                before = _contents(output)
+                with (
+                    _fake_guest_build() as cargo,
+                    self.assertRaises(guest_binaries.ScriptError),
+                ):
+                    guest_binaries.build_guest_binaries(output, architecture="aarch64")
+                cargo.assert_not_called()
+                self.assertEqual(_contents(output), before)
+                self.assertFalse(any(output.parent.glob(".arm.work-*")))
 
     def test_unsupported_architecture_cannot_create_output(self):
         with tempfile.TemporaryDirectory() as temporary:

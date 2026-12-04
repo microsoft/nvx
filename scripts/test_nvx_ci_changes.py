@@ -118,6 +118,7 @@ class CiConfigurationTests(unittest.TestCase):
                 (*ci.REQUIRED_CI_PLATFORM_JOBS, *ci.REQUIRED_CI_PACKAGE_JOBS),
                 "run-benchmarks",
             ),
+            "artifacts-arm64": "run-guest-artifacts",
         }
         self.assertEqual(set(selections.values()), set(ci.CI_CHANGE_OUTPUTS))
         for job_name, output in selections.items():
