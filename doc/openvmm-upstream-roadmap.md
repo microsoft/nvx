@@ -4,16 +4,19 @@
 
 - OpenVMM fork base: `adf1669546b223a394c11237b907bacbd154e4a6`, upstream main on 2026-12-03.
   The v9.1 rebase moved the chain from `de11aa1b6efb34256630c8417fb03f81440099e7`, the fork base of v9.0.
-- Mapped fork tip: `9168435413a791af32be680b8ce28b1d798e4010`, position 424, NVX's pin. The graph,
-  PR summary, and exact mapping cover positions 001-424: positions 001-126 keep their PRs, and
+- Mapped fork tip: `9168435413a791af32be680b8ce28b1d798e4010`, position 424, the head of
+  `feature/microvm/release/v9.1`. The graph, PR summary, and exact mapping cover positions 001-424,
+  and PR21's fixup at position 425: positions 001-126 keep their PRs, and
   the v9.1 mapping assigned positions 127-424, which followed the earlier mapped tip,
   `283627522f67dc6c09493f8a313827aac23d43ae`, position 126, to PRs; see [How positions 127-424 were
   assigned](#how-positions-127-424-were-assigned).
-- NVX's pinned OpenVMM revision: `9168435413a791af32be680b8ce28b1d798e4010`, position 424, the head
+- NVX's pinned OpenVMM revision: `64d6d9c813389c874a50ca5029e6b74bc30c95bf`, position 425, the head
+  of `feature/microvm/dev`, which microsoft/openvmm#5391 fast-forwarded from `916843541`, the head
   of `feature/microvm/release/v9.1`. Positions 001-406 rebase the v9.0 line through its last NVX
   pin, `7ce90ae350c1b0a60e5e941d73e48f170a5821ee`, without the three commits that upstream landed,
-  and positions 407-424 are the rebase's fixups. The pin is the mapped tip, so no position is
-  unassigned; see [Commits after the mapped tip](#commits-after-the-mapped-tip).
+  and positions 407-424 are the rebase's fixups. The pin is 1 commit past the mapped tip: position
+  425, a PR21 fixup that folds into position 096, so no position is unassigned; see [Commits after
+  the mapped tip](#commits-after-the-mapped-tip).
 - Upstream main: `66aa5ddd7b3ebf61ec546e46155b505441c0c3ef` (2026-12-03), one commit past the fork
   base; see [Upstream main past the fork base](#upstream-main-past-the-fork-base).
 
@@ -1936,7 +1939,7 @@ flowchart TB
         P18["PR18<br/>Host attachments<br/>P - 18 commits"]
         P19["PR19<br/>Block roles + tiers<br/>N/P - 18 commits"]
         P20["PR20<br/>Restore activation<br/>P - 11 commits"]
-        P21["PR21<br/>Network policy + listeners<br/>P/N - 13 commits"]
+        P21["PR21<br/>Network policy + listeners<br/>P/N - 13 commits + 1 fixup"]
         P22["PR22<br/>Filesystem policy + aggregates<br/>P - 34 commits"]
         P23["PR23<br/>Authenticated control console<br/>N - 13 commits"]
         P24["PR24<br/>Managed workload/reporting<br/>N - 7 commits"]
@@ -2066,7 +2069,8 @@ adf166954
   -> PR09 fixup [415] -> PR30 fixup [416] -> PR23 fixup [417] -> PR30 fixup [418-421]
   -> PR13 fixup [422] -> PR01 fixup [423] -> PR25 fixup [424]
   -> 916843541 (mapped tip)
-   = 916843541 (NVX pin)
+  -> PR21 fixup [425]
+  -> 64d6d9c81 (NVX pin)
 ```
 
 For upstream review, PR01-PR03, PR05, PR06, PR14, PR32, and PR33 can be rebased independently onto
@@ -2095,7 +2099,8 @@ reorganization](#the-v60-reorganization), [The v7.0 reorganization](#the-v70-reo
 v8.0 reorganization](#the-v80-reorganization), and [The v9.0
 reorganization](#the-v90-reorganization). The v9.1 rebase's fixups at positions 407-424 name the
 commits that the next reorganization folds them into; see [Conflicts of the v9.1
-rebase](#conflicts-of-the-v91-rebase).
+rebase](#conflicts-of-the-v91-rebase). Fold the unicast ARP probe fix at position 425 into PR21's
+position 096.
 
 ### How positions 127-424 were assigned
 
@@ -2154,7 +2159,8 @@ of PR17 can drop them from those positions instead.
 
 ## Commits after the mapped tip
 
-The mapped tip is NVX's pin, so no commit follows it. A later pin's commits go in the table below,
+The NVX pin extends the chain past the mapped tip, position 424, without merges, by 1 commit:
+position 425, which fixes PR21's position 096. A later pin's commits go in the table below,
 unassigned to PRs unless they fix a commit that a PR maps, and this paragraph counts them. Positions
 127-424 were here until the v9.1 mapping assigned them to PRs: the [exact
 mapping](#exact-commit-to-pr-mapping) gives each of them the earlier positions that this table gave,
@@ -2162,6 +2168,12 @@ and [Remarks on positions 127-424](#remarks-on-positions-127-424) say what each 
 
 | Position | Commit | Topic |
 | ---: | --- | --- |
+| 425 | `64d6d9c81` | net_backend_resources: admit unicast ARP neighbor probes (microsoft/openvmm#5391); fold into 096 |
+
+Position 425 corrects the ARP request check that PR21's position 096 introduced. PR21's positions
+163, 169, and 192 also changed `egress.rs`. The regression uses position 163's port-rule fixture;
+when folding the fix into 096, use an endpoint policy there and keep the port-rule case with 163.
+Position 425 conflicts in `egress.rs` on upstream main at `66aa5ddd7` and cannot go upstream alone.
 
 ## Remarks on positions 127-424
 
@@ -6399,7 +6411,7 @@ mapping assigned to the PR, fixups among them; see
 | PR18 | P | microVM host attachments and device persistence | 076-085, 158-159, 166-167, 220, 309, 336, 341 | `ebde9ba72..ac10bbd8c`, `f2c1ad158..fec39e1bc`, `ad86c84a0..86b79ee86`, `4aa53b4c0`, `e6bb0eadb`, `fe6127b65`, `79eff2b81` | 18 | PR17 |
 | PR19 | N/P | Sandbox block roles and snapshot tiers | 086-088, 161-162, 171, 182-184, 186-187, 199, 210-211, 227, 230, 232, 239 | `776f10b90..31485283c`, `f399a8833..3f41353bf`, `e8c0eb824`, `37a002b69..2b5db242c`, `85d00de7d..9c99a6474`, `1ccc217cf`, `70728b2d2..29ebea857`, `f9821d031`, `66d344c34`, `3c5e1c71a`, `db18aa9b1` | 18 | PR18; position 230's PR20-dependent test portions move into 092, keeping the tuning checks and ordinary tuning coverage here |
 | PR20 | P | Restore-time processor and memory activation | 089-095, 203, 221, 231, 373 | `2ce1c1a2f..9f83211df`, `aa6286c5c`, `cf0067074`, `4129f28ef`, `ef112b9d1` | 11 | PR19 |
-| PR21 | P/N | Network egress policy and published listeners | 096-101, 163, 169, 173-174, 192-193, 271 | `707a188ab..5bebad2f0`, `cc7b6fb54`, `800f7a019`, `ad8ca53ea..52494f0d6`, `33551a761..e24d4ee34`, `e45814f0d` | 13 | PR20; core can start after PR13 |
+| PR21 | P/N | Network egress policy and published listeners | 096-101, 163, 169, 173-174, 192-193, 271, 425 | `707a188ab..5bebad2f0`, `cc7b6fb54`, `800f7a019`, `ad8ca53ea..52494f0d6`, `33551a761..e24d4ee34`, `e45814f0d`, `64d6d9c81` | 13 + 1 fixup | PR20; core can start after PR13 |
 | PR22 | P | Filesystem access policy and aggregate shares | 102-103, 160, 164-165, 168, 175, 194, 197, 330, 332-335, 339-340, 343, 345-350, 354-355, 362-364, 370, 381, 385, 390-391, 406 | `f1ef6d4eb..b87c53c5b`, `8b6bd0979`, `4670d9db7..53f9d847e`, `98d77f848`, `8b72df382`, `99a090a52`, `cdc2f2653`, `1244aee79`, `bbb8d6f79..472f99f3c`, `27f2c7631..e6651f51c`, `1b19f0ced`, `b3a177e92..08a738249`, `09ae50277..929b181c1`, `9ad7ef089..4ff262a94`, `84353b179`, `223b62a68`, `e3f04f11a`, `91b835ebb..c2984f7af`, `5a7bbaf49` | 34 | PR21 |
 | PR23 | N | Authenticated control console | 104-113, 191, 411, 417 | `b967286ee..9e2b5ff68`, `ce13f5dc4`, `c15f1df5e`, `0e16ac085` | 13 | PR22; protocol/broker can start after PR13 |
 | PR24 | N | Managed workload and outcome reporting | 114-118, 179, 201 | `bac8cfe66..8219e52d8`, `e2d3969ec`, `dd7a96cbf` | 7 | PR23 |
@@ -6432,7 +6444,8 @@ followed it, positions 207-213 followed the v5.0 reorganization, positions 214 a
 rebase, positions 216-253 the v6.0 reorganization, positions 254-296 the v6.1 rebase, positions
 297-314 the v7.0 reorganization, positions 315-331 the v7.1 rebase, positions 332-355 the v7.2
 rebase, positions 356-391 the v8.0 reorganization, position 392 the v8.1 rebase, and positions
-393-406 the v9.0 reorganization, and positions 407-424 are the v9.1 rebase's fixups. Through
+393-406 the v9.0 reorganization, and positions 407-424 are the v9.1 rebase's fixups. Position 425,
+past the mapped tip, is a PR21 fixup for 096. Through
 position 368, a commit's v9.0 and v8.1 positions are its own, and each of positions 369-406 is its
 v9.0 position less the number of v9.0 positions 369, 393, and 397 before it, which the v9.1 rebase
 dropped. Through position 301, a commit's v7.2 position is its own, since the v8.0 reorganization
@@ -6858,7 +6871,7 @@ Landed upstream and dropped from the chain:
 </details>
 
 <details>
-<summary><strong>PR21 - Network egress policy and published listeners (P/N)</strong> - 13 commits</summary>
+<summary><strong>PR21 - Network egress policy and published listeners (P/N)</strong> - 13 commits + 1 fixup</summary>
 
 - 096 `707a188ab` - net_backend_resources: define a canonical bound IPv4 egress policy (v6.1 094, v6.0 101, v4.0 105, v3.0 114, v2.4 114)
 - 097 `80ab6ceb6` - net_backend: let endpoints accept a run-scoped egress policy (v6.1 095, v6.0 102, v4.0 106, v3.0 115, v2.4 115)
@@ -6873,6 +6886,7 @@ Landed upstream and dropped from the chain:
 - 192 `33551a761` - net_backend_resources: give the egress policy digest a single encoding (v6.1 190, v6.0 197, v5.1 198, v4.0 202; changes 096, 101, 163, 169, and 173; its changes to the lines of 176 and 188 move into those commits)
 - 193 `e24d4ee34` - microVM: give every NIC an IPv6 identity (v6.1 191, v6.0 198, v5.1 199, v4.0 203; changes 078, 101, 163, 173-174, and 192; its changes to the lines of 176 move into that commit)
 - 271 `e45814f0d` - consomme: poll a TCP listener again after it accepts a connection (v6.1 290; microsoft/openvmm#5109)
+- 425 `64d6d9c81` - net_backend_resources: admit unicast ARP neighbor probes (microsoft/openvmm#5391); fold into 096
 
 </details>
 
