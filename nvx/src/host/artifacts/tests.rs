@@ -10,7 +10,7 @@ use crate::ErrorKind;
 use crate::host::runtime::{ArtifactIdentity, RuntimeIdentity};
 
 const COMPATIBLE_MANIFEST: &str = r#"{"openvmm":{"microvm_abi_version":1,
-        "time_abi_version":1,"restore_packet_version":1,
+        "boot_contract_version":5,"time_abi_version":1,"restore_packet_version":1,
         "control_session_protocol_version":1,
         "control_contract_revision":"nvx-microvm-v2-control-v2"}}"#;
 
