@@ -617,6 +617,306 @@ fn exhaustive_faults_reject_success_and_wrong_errors_at_each_register() {
     }
 }
 
+#[test]
+fn exhaustive_scans_accept_zero_and_permitted_out_of_range_responses() {
+    let fallback = CpuidResult {
+        eax: 7,
+        ..cpuid::ZERO
+    };
+    for (first, last, step, unit) in [
+        (0x4000_000e, 0x4000_0010, 1, "leaves"),
+        (0x4000_0100, 0x4000_0301, 0x100, "bases"),
+    ] {
+        let mut ops = FakeOps::new([]);
+        for (index, leaf) in (first..=last).step_by(step).enumerate() {
+            ops.cpuid
+                .insert((leaf, 0), if index == 2 { fallback } else { cpuid::ZERO });
+        }
+        assert_eq!(
+            exhaustive_leaves(&Runtime::new(&ops, true), (first, last, step), fallback),
+            Ok(format!("3 {unit} read zero or the highest basic leaf"))
+        );
+    }
+}
+
+#[test]
+fn exhaustive_scans_report_each_single_failure_and_summarize_multiple_failures() {
+    for failing in [vec![0], vec![1], vec![2], vec![0, 2]] {
+        let mut ops = FakeOps::new([]);
+        for index in 0..3 {
+            ops.cpuid.insert(
+                (0x4000_0100 + index * 0x100, 0),
+                CpuidResult {
+                    eax: u32::from(failing.contains(&index)),
+                    ..cpuid::ZERO
+                },
+            );
+        }
+        let detail = exhaustive_leaves(
+            &Runtime::new(&ops, true),
+            (0x4000_0100, 0x4000_0300, 0x100),
+            cpuid::ZERO,
+        )
+        .expect_err("invalid processor-information response");
+        let first = 0x4000_0100 + failing[0] * 0x100;
+        assert!(
+            detail.starts_with(&format!("leaf 0x{first:08x} is ")),
+            "{detail}"
+        );
+        if failing.len() == 1 {
+            assert!(!detail.contains("of 3 fail"), "{detail}");
+        } else {
+            assert!(detail.ends_with("; 2 of 3 fail"), "{detail}");
+        }
+    }
+}
+
+#[test]
+fn exhaustive_scans_reject_out_of_range_fallback_for_explicit_zero_leaves() {
+    let fallback = CpuidResult {
+        eax: 7,
+        ..cpuid::ZERO
+    };
+    for leaf in [0x4000_0006, 0x4000_000f, 0x4000_0080, 0x4000_0082] {
+        let mut ops = FakeOps::new([]);
+        ops.cpuid.insert((leaf, 0), fallback);
+        let detail = exhaustive_leaves(&Runtime::new(&ops, true), (leaf, leaf, 1), fallback)
+            .expect_err("the ABI requires an explicit zero");
+        assert!(detail.contains(&format!("leaf 0x{leaf:08x}")), "{detail}");
+        assert!(detail.ends_with("expected zero"), "{detail}");
+    }
+}
+
+/// NVX identity and configuration values from Tables 3.5 and 3.7 of the time ABI.
+fn profile_ops(amd: bool, cpu: u32) -> (FakeOps, CpuidResult) {
+    let mut ops = FakeOps::new([]);
+    ops.cpuid.insert(
+        (0x4000_0002, 0),
+        CpuidResult {
+            eax: 0x0058_564e,
+            ebx: 0x0001_0000,
+            ..cpuid::ZERO
+        },
+    );
+    let vendor = if amd {
+        *b"AuthenticAMD"
+    } else {
+        *b"GenuineIntel"
+    };
+    let basic = CpuidResult {
+        eax: 0x16,
+        ebx: u32::from_le_bytes(vendor[..4].try_into().unwrap()),
+        edx: u32::from_le_bytes(vendor[4..8].try_into().unwrap()),
+        ecx: u32::from_le_bytes(vendor[8..].try_into().unwrap()),
+    };
+    if amd {
+        ops.cpuid.insert(
+            (0x8000_0000, 0),
+            CpuidResult {
+                eax: 0x8000_001e,
+                ..cpuid::ZERO
+            },
+        );
+        ops.cpuid.insert(
+            (0x8000_001e, 0),
+            CpuidResult {
+                eax: cpu,
+                ebx: cpu,
+                ..cpuid::ZERO
+            },
+        );
+        for (register, value) in [(0xc001_0015, 0x100_0000), (0xc001_1029, 2)] {
+            ops.msrs.insert(register, Ok(value));
+            ops.msr_write_sequence
+                .lock()
+                .unwrap()
+                .extend([(register, value, Ok(())), (register, 0, Err(Errno::EIO))]);
+        }
+    }
+    (ops, basic)
+}
+
+#[test]
+fn exhaustive_profiles_accept_intel_and_amd_configuration_rules() {
+    for amd in [false, true] {
+        for cpu in [0, 3] {
+            let (ops, basic) = profile_ops(amd, cpu);
+            let expected = if amd {
+                format!("HWCR=0x1000000 DE_CFG=0x2 fixed; APIC and compute unit {cpu}, node 0")
+            } else {
+                "Intel: HWCR and DE_CFG accesses rejected".to_owned()
+            };
+            assert_eq!(
+                exhaustive_profile(
+                    &Runtime::new(&ops, true),
+                    &MsrDescriptor::Fake,
+                    cpu as usize,
+                    basic
+                ),
+                Ok(expected)
+            );
+            assert_eq!(
+                *ops.msr_writes.lock().unwrap(),
+                [
+                    (0xc001_0015, 0x100_0000),
+                    (0xc001_0015, 0),
+                    (0xc001_1029, 2),
+                    (0xc001_1029, 0)
+                ]
+            );
+            assert_eq!(
+                *ops.msr_reads.lock().unwrap(),
+                if amd {
+                    vec![0xc001_0015, 0xc001_0015, 0xc001_1029, 0xc001_1029]
+                } else {
+                    vec![0xc001_0015, 0xc001_1029]
+                }
+            );
+            assert!(ops.msr_write_sequence.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn exhaustive_profiles_refuse_non_nvx_guests_before_accessing_configuration_registers() {
+    for register in [Register::Eax, Register::Ebx] {
+        let (mut ops, basic) = profile_ops(true, 3);
+        *register_mut(ops.cpuid.get_mut(&(0x4000_0002, 0)).unwrap(), register) ^= 1;
+        assert_eq!(
+            exhaustive_profile(&Runtime::new(&ops, true), &MsrDescriptor::Fake, 3, basic),
+            Err("not an NVX time ABI guest".to_owned())
+        );
+        assert!(ops.msr_reads.lock().unwrap().is_empty());
+        assert!(ops.msr_writes.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn exhaustive_profiles_refuse_unknown_vendors_before_accessing_configuration_registers() {
+    let (ops, _) = profile_ops(false, 0);
+    let basic = CpuidResult {
+        ebx: u32::from_le_bytes(*b"Unkn"),
+        edx: u32::from_le_bytes(*b"ownV"),
+        ecx: u32::from_le_bytes(*b"endr"),
+        ..cpuid::ZERO
+    };
+    assert_eq!(
+        exhaustive_profile(&Runtime::new(&ops, true), &MsrDescriptor::Fake, 0, basic),
+        Err("unknown profile vendor UnknownVendr".to_owned())
+    );
+    assert!(ops.msr_reads.lock().unwrap().is_empty());
+    assert!(ops.msr_writes.lock().unwrap().is_empty());
+}
+
+#[test]
+fn exhaustive_profiles_require_advertised_and_valid_amd_topology() {
+    for invalid in [
+        None,
+        Some(Register::Eax),
+        Some(Register::Ebx),
+        Some(Register::Ecx),
+    ] {
+        let (mut ops, basic) = profile_ops(true, 3);
+        let context = match invalid {
+            None => {
+                ops.cpuid.get_mut(&(0x8000_0000, 0)).unwrap().eax = 0x8000_001d;
+                "does not advertise CPUID 0x8000001e"
+            }
+            Some(register) => {
+                *register_mut(ops.cpuid.get_mut(&(0x8000_001e, 0)).unwrap(), register) ^= 1;
+                "CPUID 0x8000001e is"
+            }
+        };
+        let detail = exhaustive_profile(&Runtime::new(&ops, true), &MsrDescriptor::Fake, 3, basic)
+            .expect_err("missing or invalid AMD topology");
+        assert!(detail.contains(context), "{detail}");
+        assert!(ops.msr_reads.lock().unwrap().is_empty());
+        assert!(ops.msr_writes.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn exhaustive_profiles_propagate_configuration_read_and_write_failures() {
+    for amd in [false, true] {
+        for register in [0xc001_0015, 0xc001_1029] {
+            let (mut ops, basic) = profile_ops(amd, 3);
+            ops.msrs
+                .insert(register, if amd { Err(Errno::EACCES) } else { Ok(0) });
+            let detail =
+                exhaustive_profile(&Runtime::new(&ops, true), &MsrDescriptor::Fake, 3, basic)
+                    .expect_err("configuration read violates the profile");
+            assert!(detail.contains(&format!("MSR {register:#x}")), "{detail}");
+            assert!(
+                !ops.msr_writes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|&(written, _)| written == register)
+            );
+        }
+    }
+    for index in [0, 2] {
+        let (ops, basic) = profile_ops(true, 3);
+        let register = ops.msr_write_sequence.lock().unwrap()[index].0;
+        ops.msr_write_sequence.lock().unwrap()[index].2 = Err(Errno::EACCES);
+        let detail = exhaustive_profile(&Runtime::new(&ops, true), &MsrDescriptor::Fake, 3, basic)
+            .expect_err("valid AMD configuration write failed");
+        assert!(
+            detail.contains(&format!("MSR {register:#x} failed")),
+            "{detail}"
+        );
+        assert_eq!(ops.msr_writes.lock().unwrap().len(), index + 1);
+    }
+}
+
+#[test]
+fn exhaustive_reports_format_results_escape_details_and_count_only_failures() {
+    let mut state = exhaustive_state();
+    state.failures = 2;
+    let mut output = Vec::new();
+    exhaustive_report(&mut output, &mut state, "X1", 3, &Ok("valid".to_owned()));
+    assert_eq!(state.failures, 2);
+    exhaustive_report(
+        &mut output,
+        &mut state,
+        "X7",
+        1,
+        &Err("bad \"clock\"\\\n".to_owned()),
+    );
+    assert_eq!(state.failures, 3);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        concat!(
+            "NVX-TIME-ABI-EXHAUSTIVE: v=1 check=X1 cpu=3 status=pass detail=\"valid\"\n",
+            "NVX-TIME-ABI-EXHAUSTIVE: v=1 check=X7 cpu=1 status=fail detail=\"",
+            r#"bad \"clock\"\\\x0a"#,
+            "\"\n",
+        )
+    );
+}
+
+#[test]
+fn exhaustive_reports_bound_details_without_splitting_an_escape() {
+    for (plain, escaped) in [(379, true), (382, false)] {
+        let mut state = exhaustive_state();
+        let mut output = Vec::new();
+        let detail = format!("{}\nz", "a".repeat(plain));
+        exhaustive_report(&mut output, &mut state, "X2", 0, &Err(detail));
+        let expected = format!(
+            "{}{}",
+            "a".repeat(plain),
+            if escaped { r"\x0a" } else { "" }
+        );
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!(
+                "NVX-TIME-ABI-EXHAUSTIVE: v=1 check=X2 cpu=0 status=fail detail=\"{expected}\"\n"
+            )
+        );
+        assert_eq!(state.failures, 1);
+    }
+}
+
 fn timer_information() -> Vec<u8> {
     b"Tick Device: mode: 1\nPer CPU device: 0\nClock Event Device: lapic\n\
       mode: 3\nevent_handler: hrtimer_interrupt\n"

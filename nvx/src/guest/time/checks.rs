@@ -1047,14 +1047,18 @@ fn exhaustive_report(
 }
 
 /// Scans a sparse CPUID leaf range, `(first, last, step)`, for X1 or X2, and summarizes it.
-fn exhaustive_leaves((first, last, step): (u32, u32, usize), out_of_range: CpuidResult) -> Outcome {
+fn exhaustive_leaves(
+    runtime: &Runtime<'_>,
+    (first, last, step): (u32, u32, usize),
+    out_of_range: CpuidResult,
+) -> Outcome {
     let mut count = 0;
     let mut failing = 0;
     let mut first_failure = None;
     for leaf in (first..=last).step_by(step) {
         count += 1;
         if let Err(detail) =
-            decoders::exhaustive_leaf_ok(leaf, sys::x86::cpuid(leaf, 0), out_of_range)
+            decoders::exhaustive_leaf_ok(leaf, runtime.ops.cpuid(leaf, 0), out_of_range)
         {
             failing += 1;
             first_failure.get_or_insert(detail);
@@ -1272,7 +1276,7 @@ fn exhaustive_profile(
     basic: CpuidResult,
 ) -> Outcome {
     // Never probe writes to CPU configuration MSRs outside an NVX guest.
-    let build = sys::x86::cpuid(cpuid::LEAF_HYPERVISOR + 2, 0);
+    let build = runtime.ops.cpuid(cpuid::LEAF_HYPERVISOR + 2, 0);
     if [build.eax, build.ebx] != HYPERV_BUILD {
         return Err("not an NVX time ABI guest".to_owned());
     }
@@ -1288,10 +1292,10 @@ fn exhaustive_profile(
         }
     };
     if amd {
-        if sys::x86::cpuid(cpuid::LEAF_EXTENDED_MAXIMUM, 0).eax < cpuid::LEAF_AMD_TOPOLOGY {
+        if runtime.ops.cpuid(cpuid::LEAF_EXTENDED_MAXIMUM, 0).eax < cpuid::LEAF_AMD_TOPOLOGY {
             return Err("AMD profile does not advertise CPUID 0x8000001e".to_owned());
         }
-        check_amd_topology(cpu, sys::x86::cpuid(cpuid::LEAF_AMD_TOPOLOGY, 0))?;
+        check_amd_topology(cpu, runtime.ops.cpuid(cpuid::LEAF_AMD_TOPOLOGY, 0))?;
     }
     check_amd_config_msrs(
         amd,
@@ -1342,7 +1346,7 @@ pub(crate) fn exhaustive(
         let basic = sys::x86::cpuid(cpuid::LEAF_MAXIMUM, 0);
         let out_of_range = sys::x86::cpuid(basic.eax, 0);
         for (id, leaves) in [("X1", EXHAUSTIVE_LEAVES), ("X2", EXHAUSTIVE_BASES)] {
-            let outcome = exhaustive_leaves(leaves, out_of_range);
+            let outcome = exhaustive_leaves(runtime, leaves, out_of_range);
             exhaustive_report(output, &mut state, id, cpu, &outcome);
         }
         let descriptor = match runtime.ops.open_msr(cpu, MsrAccess::ReadWrite) {
