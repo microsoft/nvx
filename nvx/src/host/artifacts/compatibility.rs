@@ -23,9 +23,13 @@
 //!   carries: the requests and responses of NVX's own control protocol, which NVX's guest agents
 //!   serve. It changes with them.
 //!
-//! A release declares the microVM ABI, time ABI, restore-packet, control-session, and control
-//! contract versions of its artifacts in its `SOURCE-MANIFEST.json`, which `nvx download`
-//! checks against these and against the versions that the CLI's snapshot decoder reads.
+//! A release declares the microVM ABI, boot contract, time ABI, restore-packet, control-session,
+//! and control contract versions of its artifacts in its `SOURCE-MANIFEST.json`, which
+//! `nvx download` checks against these and against the versions that the CLI's snapshot decoder
+//! reads. A crate and a release pair when the release declares the versions that the crate's
+//! constants hold: `BOOT_CONTRACT_VERSION`, `CONTROL_SESSION_PROTOCOL_VERSION`, and
+//! `CONTROL_CONTRACT_REVISION` are the manifest's `boot_contract_version`,
+//! `control_session_protocol_version`, and `control_contract_revision`.
 
 use crate::error::Result;
 use crate::host::runtime::CompatibilityIdentity;

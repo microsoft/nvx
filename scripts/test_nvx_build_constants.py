@@ -218,6 +218,10 @@ class BuildConstantsTests(unittest.TestCase):
             manifest["openvmm"]["microvm_abi_version"],
         )
         self.assertEqual(
+            OpenVMMBuildConstants.BOOT_CONTRACT_VERSION,
+            manifest["openvmm"]["boot_contract_version"],
+        )
+        self.assertEqual(
             OpenVMMBuildConstants.CONTROL_SESSION_PROTOCOL_VERSION,
             manifest["openvmm"]["control_session_protocol_version"],
         )

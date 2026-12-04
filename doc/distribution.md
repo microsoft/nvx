@@ -126,8 +126,8 @@ checkout, everything or nothing. It leaves the checkout's `nvx`,
 which Cargo builds, alone, and so installs releases from before packages
 shipped `nvx` too. It warns when a release, such as that of an ancestor,
 declares other OpenVMM contracts than the `nvx` that installs it speaks,
-such as another microVM ABI, time ABI, restore packet, or control contract,
-and names each field of its manifest that differs.
+such as another microVM ABI, boot contract, time ABI, restore packet, or
+control contract, and names each field of its manifest that differs.
 
 CI follows the binary-only path. A package job for each of the `linux-kvm`,
 `linux-mshv`, and `windows-whp` platforms stages
@@ -167,6 +167,15 @@ The version that `nvx/Cargo.toml` declares is the lowest that CI
 publishes. A pull request changes it to start another series, as the breaking
 release started `0.2.0-alpha.1`. Only `nvx`'s version changes in
 `nvx/Cargo.lock`.
+
+A crate that uses the `agent` feature drives the bundled guests through the
+boot contract, control session, and control contract that
+[`nvx::host::agent::compatibility`](../nvx/README.md#nvxhostagent) reports,
+and a release pairs with it when its `SOURCE-MANIFEST.json` declares the same
+`boot_contract_version`, `control_session_protocol_version`, and
+`control_contract_revision`. A pull request that changes one of them changes the
+crate's constant, the manifest, and the scripts' constants together; the tests of
+`nvx` and of the scripts compare the repository's manifest with the constants.
 
 When CI cannot publish, as when the newest version on crates.io records no
 commit that `dev` holds, or a directory that its commit lacks, a pull request
