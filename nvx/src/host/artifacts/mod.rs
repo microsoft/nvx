@@ -23,7 +23,7 @@
 //! The runtime identity of a directory's artifacts names the compatibility of the CLI's
 //! contracts with its bundled guests, which `compatibility` declares.
 
-#[cfg(feature = "cli")]
+#[cfg(feature = "agent")]
 pub(crate) mod compatibility;
 #[cfg(feature = "cli")]
 mod dir;
