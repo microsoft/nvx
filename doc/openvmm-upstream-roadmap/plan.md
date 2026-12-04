@@ -7,10 +7,11 @@ grew. This plan repacks them for upstream: by how critical each commit is to NVX
 upstream main wherever a commit needs no other, so that the most critical work goes up first and
 waits on as little as possible. The roadmap PRs keep mapping the commits; a pack only says which of
 them go up together, and on what. The plan was checked on 2026-12-04 against the fork base
-`adf166954` and upstream main `1d97ebff6`, for positions 001-425, the chain at `64d6d9c81`. NVX's
-pin, `82db10a24`, adds only position 426, a backport of the open upstream microsoft/openvmm#4267,
-which no pack carries; see [Open upstream pull requests that overlap the
-chain](#open-upstream-pull-requests-that-overlap-the-chain).
+`adf166954` and upstream main `1d97ebff6`: positions 001-425 at the chain's `64d6d9c81`, and
+position 427 at NVX's pin, `3eb55b25b`. Of the pin's two later positions, 426 backports the open
+upstream microsoft/openvmm#4267, which no pack carries; see [Open upstream pull requests that overlap
+the chain](#open-upstream-pull-requests-that-overlap-the-chain). 427, which releases the handle of a
+FUSE open whose reply cannot be sent, builds on PR31's session tests, so S23 carries it.
 
 ## Criticality
 
@@ -106,7 +107,7 @@ microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each decla
 | S20 | T2 | 007 (PR05) | Race-free MSHV `RUN_VP` cancellation | main | applies, applies | Linux passes | Nothing |
 | S21 | T2 | 317, 319, 337, 351, 386, 388-389 (PR31) | Request checks in FUSE and virtio-fs, and Windows `lxutil` fixes | main | applies, applies | Windows and Linux pass | Nothing |
 | S22 | T2 | 320 (PR31) | SETATTR times with out-of-range nanoseconds | main | fails at 320 | Not checked | Rebase it without the confinement check that PR27's 126 adds beside its line |
-| S23 | T2 | 321-328, 356, 365-366, 368 (PR31) | FUSE reply lengths, error codes, and `FUSE_INIT` | S08, S11 | applies, applies | Windows and Linux pass | Nothing |
+| S23 | T2 | 321-328, 356, 365-366, 368 (PR31), 427 (unassigned) | FUSE reply lengths, error codes, `FUSE_INIT`, and the handles of opens whose reply cannot be sent | S08, S11 | fails at 427, in lines of 367 | Windows and Linux pass, with 427 split | 427's changes to the lines of PR31's 367, an import and a call in its test, move into 367, which stays with the microVM profile |
 | S24 | T2 | 250-253, 255, 315-316, 357, 359-360, 369 (PR32) | PIT, RTC, and IOAPIC fixes, and device wiring and range checks | main | applies, applies | Windows and Linux pass | Nothing |
 | S25 | T2 | 170, 172, 270, 374, 380, 395, 402, 404-405 (PR33) | Disk, network, topology, io-uring, VPCI, and fault-handler fixes | main | applies, applies | Windows and Linux pass | Nothing |
 | S26 | T2 | 396-397 (PR33) | A unit's references and dependency cycles, checked when it is added | S24 | applies, applies | Fails in 397's test on Windows | 397's test drops `.unwrap()` from `start`, `start_stopped_units`, and `stop`, as [PR33](prs/pr33.md) says, and its `unwrap_err`, which needs the `Debug` of `SpawnedUnit` that microsoft/openvmm#5365 removed |

@@ -211,9 +211,11 @@ the chain.
 Two pull requests to `feature/microvm/dev` are open too: microsoft/openvmm#5045, ARM64 microVM cold
 boot on WHP, and the draft microsoft/openvmm#5096, an NVIDIA N1X CPU profile, carry five and seven
 commits on a v9.0 revision of the chain, so each needs a rebase onto the v9.1 chain before it can
-merge. A third, microsoft/openvmm#5403, merged on 2026-12-04 as position 426: it cherry-picks the
-open upstream microsoft/openvmm#4267, which notifies a guest when a packed virtqueue completion
-passes its armed position, unchanged, so the rebase after microsoft/openvmm#4267 merges drops it.
+merge. Two others merged on 2026-12-04. microsoft/openvmm#5403, position 426, cherry-picks the open
+upstream microsoft/openvmm#4267, which notifies a guest when a packed virtqueue completion passes its
+armed position, unchanged, so the rebase after microsoft/openvmm#4267 merges drops it.
+microsoft/openvmm#5407, position 427, releases the handle of a FUSE open whose reply cannot be sent,
+which the [submission plan](plan.md#wave-2-fixes) puts with PR31's FUSE fixes in S23.
 
 Until 2026-12-02, every commit of PR01-PR03, PR05, PR06, and PR09 except positions 001, 003, 004,
 and 012 was in an upstream pull request, one commit to each of 10 pull requests, which the table

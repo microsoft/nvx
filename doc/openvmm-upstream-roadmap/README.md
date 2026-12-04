@@ -106,7 +106,7 @@ flowchart TB
         S20["S20 007<br/>MSHV RUN_VP"]
         S21["S21 PR31: 7 commits<br/>request checks"]
         S22["S22 320<br/>SETATTR times"]
-        S23["S23 PR31: 12 commits<br/>FUSE replies"]
+        S23["S23 PR31: 12 commits, and 427<br/>FUSE replies"]
         S24["S24 PR32: 11 commits<br/>chipset fixes"]
         S25["S25 PR33: 9 commits<br/>host fixes"]
         S26["S26 396-397<br/>unit checks"]
