@@ -73,6 +73,15 @@ dependencies that replays miss, which the plan keeps too:
   dev-dependency of `fuse` on every host, so S23 waits for S11, which carries 318.
 - 036's test uses `test_with_tracing`, which only PR10's 026 makes a dev-dependency of `virt_whp`;
   S15 adds that dependency itself.
+- On Linux, 033 calls 031's `nix_error`, as the `OpenedSnapshotDirectory` that it takes from 031
+  does, and its test `source_ram_removal_after_open_keeps_the_memory_generation` publishes through
+  031's `initialize_snapshot_memory_backing_file` and `write_snapshot_from_owned_memory_file`: it
+  checks that a `memory.bin` that 031 links to the source RAM keeps its generation once the source's
+  name is removed, so it needs both 031 and 033. When S15 goes up before S33, 033 takes `nix_error`
+  with `OpenedSnapshotDirectory`, less the two methods that only 031's publication calls, and the
+  test goes up with S33. So changed, at position 030 without 031's publication, 033 type-checks for
+  `openvmm_helpers`, whose unit tests pass, on Linux and on Windows, the latter with the
+  `X64_CR4_TSD` adaptation that [the v9.1 rebase](releases/v9.1.md) describes made in place.
 - 045 and 046 add fields to `ConsommeHandle` and `VirtioNetHandle` that upstream's `virtio_bounce`
   test does not set, which the chain sets only in PR29's 407, a fixup of the v9.1 rebase. Those
   lines of 407 move into 045 and 046.
@@ -114,7 +123,7 @@ microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each decla
 | S12 | T1 | 038 (PR13) | Input gate through the virtio transports | S02, S06 | applies, applies | Fork base passes on Windows; fails on S02 | Follow S02's `InputGateWait` |
 | S13 | T1 | 004 (PR02), 039-041, 208 (PR13) | Console attachments, write failures, and buffered console I/O across a restore | S12 | applies, applies | Fork base passes on Windows | Follow S02's `InputGateWait` |
 | S14 | T1 | 046, 207, 238 (PR13) | Drained virtio-net queues across a restore | S07, S13 | applies, applies | Fails in `vmm_tests` | Move 407's `virtio_bounce` lines for 046 into it; follow S02's `InputGateWait`; agree it with microsoft/openvmm#4713 |
-| S15 | T1 | 033-036 (PR12), 401 (PR33) | Private copy-on-write restore, restore readiness, and WHP's lazy RAM registration | S01, S03, S05 | fails at 033, which needs 031's `OpenedSnapshotDirectory` | Not rechecked; with 032, the fork base failed in `virt_whp`'s test | Take 031's `OpenedSnapshotDirectory` into 033 unless S33 goes up first, and keep 033's restore tests, which replace the one that S05 changes; leave the profiling spans of 034 and 035, and 035's use of 032's counters, in the fork; add 036's dev-dependency; adapt 035 to S01's VM worker, which tears the VM down after a failed load, and to its REPL's handling of a resume; build on microsoft/openvmm#5357 |
+| S15 | T1 | 033-036 (PR12), 401 (PR33) | Private copy-on-write restore, restore readiness, and WHP's lazy RAM registration | S01, S03, S05 | fails at 033, which needs 031's `OpenedSnapshotDirectory` | Not rechecked as a pack; 033, changed as the next column says, type-checks for `openvmm_helpers` at position 030 on Windows and Linux, where its unit tests pass; with 032, the fork base failed in `virt_whp`'s test | Unless S33 goes up first, take into 033 031's `OpenedSnapshotDirectory`, without its two publication methods, and its `nix_error`, and leave 033's test `source_ram_removal_after_open_keeps_the_memory_generation`, which publishes through 031, to S33; keep 033's other restore tests, which replace the one that S05 changes; leave the profiling spans of 034 and 035, and 035's use of 032's counters, in the fork; add 036's dev-dependency; adapt 035 to S01's VM worker, which tears the VM down after a failed load, and to its REPL's handling of a resume; build on microsoft/openvmm#5357 |
 | S16 | T1 | 015 (PR10) | Guest time across stopped downtime | S01, S02, S03, S09 | applies, fails at 015 | Fork base passes on Windows | Adapt to S01's documentation of `start`, and move its check of a time advance in the terminal state into S01's tests, which lack 011's `tests/terminal.rs` |
 | S17 | T1 | 018-020, 195 (PR10) | RTC and PIT state across a restore | S09, S16 | applies, waits for S16 | Fork base passes on Windows | Agree it with microsoft/openvmm#5112 and microsoft/openvmm#5113 |
 | S18 | T1 | 236, 415 (PR09), 237 (PR10) | Failed stops, and the other state changes that meet a lost unit | S01, S02; S16 for 237 | fails at 236 | Not checked | The splits that [PR09](prs/pr09.md) records: 236's changes to the lines of 015, 035, 067-068, and 090 move into those commits, and its change to the test that S34's 205 adds moves into 205; adapt to S01 and S02 |
@@ -148,10 +157,11 @@ microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each decla
 
 Upstream declined 008 in microsoft/openvmm#4607, but PR28's MSHV time ABI registers its CPUID on the
 BSP that 008 creates, so the fork keeps it until PR28 needs it no more. S33 leaves 031's profiling
-spans in the fork, and if S15 goes up first, its 033 takes 031's `OpenedSnapshotDirectory`. S34's
-changes to the lines of PR17's 071 and PR25's 120 move into those commits, as [PR09](prs/pr09.md)
-says, and it adapts to S01 and S02. S35 needs S25 only for 404, which passes the faults that it
-reports to the previous handler.
+spans in the fork. If S15 goes up first, its 033 takes 031's `OpenedSnapshotDirectory` and
+`nix_error`, and S33 adds 033's test `source_ram_removal_after_open_keeps_the_memory_generation`,
+which needs both. S34's changes to the lines of PR17's 071 and PR25's 120 move into those commits,
+as [PR09](prs/pr09.md) says, and it adapts to S01 and S02. S35 needs S25 only for 404, which passes
+the faults that it reports to the previous handler.
 
 ### Withdrawn from the upstream plan
 
