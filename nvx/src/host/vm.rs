@@ -58,6 +58,8 @@ use crate::{Error, Result};
 mod connection;
 mod handle;
 
+#[cfg(feature = "agent")]
+pub(crate) use connection::io_kind;
 pub use connection::{Connection, ConnectionError, ConnectionErrorKind, Console};
 pub use handle::InheritedHandle;
 

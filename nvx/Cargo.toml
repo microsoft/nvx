@@ -12,7 +12,7 @@ categories = ["virtualization"]
 publish = ["crates-io"]
 
 [package.metadata.docs.rs]
-features = ["cli", "testing", "guest"]
+features = ["agent", "cli", "testing", "guest"]
 targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 
 [lib]
@@ -33,9 +33,13 @@ host = [
 ]
 # NVX's own `nvx-fake-openvmm` binary, a fake OpenVMM for tests. It adds no API.
 testing = ["dep:getrandom", "dep:serde", "dep:serde_json", "dep:nix", "dep:windows-sys"]
+# The failures of the host's calls to the guest agent that a layered root's nvx-init runs: the
+# `host::agent` module, and the control session that it builds on.
+agent = ["host"]
 # NVX's own `nvx` binary, the command-line interface that runs NVX's microVMs and sandboxes,
-# compiles egress policies, looks up artifacts, and downloads releases. It adds no API.
-cli = ["host", "dep:crossterm"]
+# compiles egress policies, looks up artifacts, and downloads releases. It talks to the guest agent
+# through the `agent` feature's control session, and adds no API of its own.
+cli = ["agent", "dep:crossterm"]
 # The serde form of `net::Ipv4Cidr`. The `host` feature enables it.
 serde = ["dep:serde"]
 # The programs that run in Linux guests: the `guest` module and the `nvx-*` guest binaries. Build

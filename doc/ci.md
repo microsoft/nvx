@@ -2704,9 +2704,10 @@ which holds the NVX mechanics, on GitHub-hosted Ubuntu and Windows runners
 through the [`check-nvx`](../.github/actions/check-nvx/action.yml)
 action, on the Rust release that `rust-toolchain.toml` pins. It runs rustfmt,
 Clippy with warnings denied for all targets and features, for the library with
-and without default features, and for the `serde`, `cli` and `testing`
+and without default features, and for the `serde`, `agent`, `cli` and `testing`
 features alone, the crate's tests with every feature and with the default
-features, and the library's without default features, rustdoc with warnings
+features, and the library's without default features and with `agent` alone,
+rustdoc with warnings
 denied, the minimum Rust version check, and the macOS cross-check. The tests
 are the unit tests of each module, among them the protocol's conformance-vector
 and property tests and the process tests of `nvx::host::process`, and the
@@ -2721,7 +2722,7 @@ documentation states for a VM's directory and outputs and for a snapshot's
 directory; and a test that the direct children of `nvx::host` depend on one
 another without cycles. The crate's [Testing](../nvx/README.md#testing)
 section describes them, and the ignored tests that other jobs run.
-Clippy checks `serde`, `cli` and `testing` alone so that the compiler checks the
+Clippy checks `serde`, `agent`, `cli` and `testing` alone so that the compiler checks the
 code that each of them builds, which the code of other features may
 otherwise use; the musl check of the guest binaries checks `guest` alone.
 Clippy's checks of all targets compile the crate's examples, among them the
