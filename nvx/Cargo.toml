@@ -33,8 +33,8 @@ host = [
 ]
 # NVX's own `nvx-fake-openvmm` binary, a fake OpenVMM for tests. It adds no API.
 testing = ["dep:getrandom", "dep:serde", "dep:serde_json", "dep:nix", "dep:windows-sys"]
-# The failures of the host's calls to the guest agent that a layered root's nvx-init runs: the
-# `host::agent` module, and the control session that it builds on.
+# The host's client of the guest agent that a layered root's nvx-init runs: the `host::agent`
+# module, and the control session that it builds on.
 agent = ["host"]
 # NVX's own `nvx` binary, the command-line interface that runs NVX's microVMs and sandboxes,
 # compiles egress policies, looks up artifacts, and downloads releases. It talks to the guest agent

@@ -382,7 +382,7 @@ impl HostConnection {
     }
 
     /// Fails if an earlier failure ended the connection.
-    fn check(&self) -> Result<(), HostConnectionError> {
+    pub(crate) fn check(&self) -> Result<(), HostConnectionError> {
         if self.ended {
             Err(HostConnectionError::Ended)
         } else {

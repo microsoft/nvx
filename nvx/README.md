@@ -18,8 +18,9 @@ NVX's own programs build on the library and live in its package, private to
 it: the `nvx` command-line interface, which runs NVX's microVMs and
 sandboxes; the [guest binaries](#guest-binaries), among them `nvx-init`, NVX's
 PID 1 for layered roots, and the managed agent; and the fake OpenVMM of the
-tests. So is the code that only they use, such as NVX's own control protocol,
-`NVXC`, the CLI's stores, locks, path rules, and image staging, and nvx-init's
+tests. So is the code that only they use, such as the frames and codecs of
+NVX's own control protocol, `NVXC`, the CLI's stores, locks, path rules, and
+image staging, and nvx-init's
 space. Each binary calls a `main` that `#[doc(hidden)]` hides, and CI checks
 the public API against its snapshots, as [Testing](#testing) describes.
 
@@ -41,7 +42,7 @@ workspace.
 | `host` (default) | The `host` module. It enables `serde` |
 | `guest` | The `guest` module, for Linux guests, and the [guest binaries](#guest-binaries), which the `guest` profile builds as static `x86_64-unknown-linux-musl` executables |
 | `serde` | The serde form of `net::Ipv4Cidr` |
-| `agent` | The `host::agent` module: the failures of calls to the guest agent that a layered root runs. It enables `host` |
+| `agent` | The `host::agent` module: the client of the guest agent that a layered root runs. It enables `host` |
 | `cli` | NVX's own `nvx` binary; it adds no API of its own, and enables `host` and `agent`. See [The nvx CLI](#the-nvx-cli) |
 | `testing` | NVX's own `nvx-fake-openvmm` binary, a fake OpenVMM for tests; see [Test hooks](#test-hooks). It adds no API |
 
@@ -71,7 +72,7 @@ nvx/
 │   ├── host/        feature `host` (default): runtimes, VM configurations, VM directories and
 │   │                their launches, snapshots, restores, network and export lowering, verified
 │   │                connections, processes, and outcome reports; with feature `agent`, the
-│   │                failures of calls to the guest agent; and code private to the crate, such as
+│   │                client of the guest agent; and code private to the crate, such as
 │   │                the platform layer and, with feature `cli`, the restore driver and the `nvx`
 │   │                CLI
 │   ├── testing/     feature `testing`: NVX's fake OpenVMM
@@ -113,7 +114,7 @@ changes only when the module's purpose does.
 | [`nvx::Error`](#nvxerror) | `Error`, `ErrorKind`, and `Result`: the crate's error, which only `nvx` makes, and whose kinds callers act on |
 | [`nvx::host::runtime`](#nvxhostruntime) | `Runtime`: what every launch shares, the runtime's files and their identity, the hypervisor and its probe, and the launch options |
 | [`nvx::host::vm`](#nvxhostvm) | A private VM directory, cold, capture and restore preparation, owned launch commands, verified detached launch, confirmed stop, and control and console connections |
-| [`nvx::host::agent`](#nvxhostagent) | `AgentError`: the failure of a call to the guest agent that a layered root runs, classified by `AgentErrorKind` |
+| [`nvx::host::agent`](#nvxhostagent) | `Agent`: the client of the guest agent that a layered root runs, which maps host paths and stops the VM, and its `AgentError` |
 | [`nvx::host::snapshot`](#nvxhostsnapshot) | Strict private snapshots, post-exit capture finishing, verified metadata, VM compatibility, captured NIC addresses, and time eligibility |
 | [`nvx::host::config`](#nvxhostconfig) | `VmConfig` and `CaptureConfig`: pure configuration, cold-boot kernel/OpenVMM arguments, portable length checks, and capture identity |
 | [`nvx::host::restore`](#nvxhostrestore) | A caller-driven restore to Ready without I/O or a clock, and its peer-verified restore-ready listener |
@@ -149,8 +150,10 @@ session's DATA records through the VM's control connection,
 an application message may span DATA records, and the application's own framing
 reassembles it.
 
-NVX's own control protocol, `NVXC`, is private to the crate too: only NVX's
-programs speak it, the CLI, nvx-init, the managed agent, and the fake OpenVMM.
+NVX's own control protocol, `NVXC`, is private to the crate too: its frames and
+codecs are, and, apart from NVX's own programs, the CLI, nvx-init, the managed
+agent, and the fake OpenVMM, only the `agent` feature's
+[`Agent`](#nvxhostagent) speaks it, for the guest agent of a layered root.
 Its version 2, the only one that they speak, carries every control path, one
 frame per DATA record, and streams an execution's standard input, of which at
 most 64 KiB may wait for the guest's acknowledgement, and its output and error.
@@ -555,17 +558,38 @@ directory whose path is too long, before it creates a process.
 ### `nvx::host::agent`
 
 Feature `agent`. The guest agent that a layered root runs, nvx-init, serves
-NVX's control protocol over a VM's control `Connection`. The protocol's frames,
-payload codecs, and session stay private to the crate; a call to the guest
-agent fails with an `AgentError`, classified by its `AgentErrorKind`:
+NVX's control protocol over a VM's control `Connection`. An `Agent` owns that
+connection, speaks the protocol, whose frames, payload codecs, and session stay
+private to the crate, and asks the guest agent to map host paths
+(`map_host_paths`) and to stop the VM (`stop`), after a `ping` for its
+readiness; `Agent::new` takes the connection and `into_connection` returns it
+where the agent left its stream, which may have ended, or hold the unread
+answer of a request that timed out. The guest agent ends its session on data
+that is not a request of its protocol, so the caller sends nothing of its own
+on that connection. Every call takes a deadline. The guest agent serves one
+request at a time, so the agent is the connection's one client, and it is
+`Send`. An agent serves a VM that booted cold: a restored clone answers `ping`
+with a `READY` that reports its restore, which the agent does not interpret, so
+`ping` refuses it with `Protocol` rather than discard a report that a restore
+checks, and leaves the stream usable.
+
+A call fails with an `AgentError`, classified by its `AgentErrorKind`:
 `TimedOut`, a session that the VM `Closed` or `Reset`, the `Exited` VM process,
-another `Io` failure of the host, or a `Protocol` failure, which includes the
+another `Io` failure of the host, a `Protocol` failure, which includes the
 guest agent's refusal of a request and a foreign process at the control
-endpoint. `AgentError::is_lost` tells a closed or reset session, after which
-the caller may connect again. The error keeps its description and, where there
-is one, the I/O error that caused it, and converts into the crate's `Error`,
-whose source it then is: `TimedOut`, `Exited` and `Io` keep their kinds, and
-any other failure is `Protocol`.
+endpoint, an `InvalidRequest` that the protocol cannot carry, such as an empty
+mapping table, and `Ended`. `map_host_paths` checks the table before it sends
+anything, so an invalid one leaves the agent usable. After any other failure
+the caller treats the agent as ended: a failure of the stream ends it, and
+later calls fail with `Ended`; a timeout may have ended it, or left its request
+outstanding, which the guest agent may still answer, or have sent nothing; and
+a refusal by the guest agent leaves the stream open, but the caller does not
+rely on the guest agent's state after it. `AgentError::is_lost` tells a closed
+or reset session, after which the caller may connect again. The error keeps its
+description and, where there is one, the I/O error that caused it, and converts
+into the crate's `Error`, whose source it then is: `TimedOut`, `Exited` and
+`Io` keep their kinds, `InvalidRequest` is `Unsupported`, and any other failure
+is `Protocol`.
 
 ### `nvx::host::snapshot`
 

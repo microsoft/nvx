@@ -18,22 +18,22 @@ const INSTANCE: [u8; 16] = [7; 16];
 
 /// The codes of the kinds of requests that version 2 shares with version 1, as its header holds
 /// them.
-const PING: u8 = 0x01;
+pub(crate) const PING: u8 = 0x01;
 const EXEC: u8 = 0x02;
-const STOP: u8 = 0x03;
+pub(crate) const STOP: u8 = 0x03;
 const CANCEL: u8 = 0x04;
-const MAPS: u8 = 0x06;
+pub(crate) const MAPS: u8 = 0x06;
 const CAPTURE: u8 = 0x07;
 const STDIN: u8 = 0x09;
 const STDIN_END: u8 = 0x0a;
 
 /// Returns the bytes of `frame` with `request_id`.
-fn encode(request_id: u64, frame: Frame<'_>) -> Vec<u8> {
+pub(crate) fn encode(request_id: u64, frame: Frame<'_>) -> Vec<u8> {
     frame.encode(request_id).unwrap()
 }
 
 /// Returns a `READY` of the protocol version for `request_id`, which reports `activation`.
-fn ready_frame(request_id: u64, activation: &[u8]) -> Vec<u8> {
+pub(crate) fn ready_frame(request_id: u64, activation: &[u8]) -> Vec<u8> {
     encode(
         request_id,
         Frame::Ready {
@@ -89,16 +89,16 @@ struct Wire {
 /// Transport of a scripted guest, whose records the test supplies at any time. A read
 /// without input times out, or ends the stream once the test closed it.
 #[derive(Clone, Default)]
-struct Scripted(Arc<Mutex<Wire>>);
+pub(crate) struct Scripted(Arc<Mutex<Wire>>);
 
 impl Scripted {
     /// Supplies records for the host to read.
-    fn supply(&self, records: &[Vec<u8>]) {
+    pub(crate) fn supply(&self, records: &[Vec<u8>]) {
         self.0.lock().unwrap().input.extend(records.concat());
     }
 
     /// Ends the stream after the records that the test supplied.
-    fn close(&self) {
+    pub(crate) fn close(&self) {
         self.0.lock().unwrap().closed = true;
     }
 
@@ -131,7 +131,7 @@ impl Transport for Scripted {
     }
 }
 
-fn outer(record_type: u8, epoch: u64, sequence: u64, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn outer(record_type: u8, epoch: u64, sequence: u64, payload: &[u8]) -> Vec<u8> {
     let instance = if epoch == 0 { [0; 16] } else { INSTANCE };
     encode_outer(record_type, &instance, epoch, sequence, payload).unwrap()
 }
@@ -142,7 +142,7 @@ fn patched(mut record: Vec<u8>, offset: usize, bytes: &[u8]) -> Vec<u8> {
     record
 }
 
-fn deadline() -> Instant {
+pub(crate) fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
 
@@ -157,13 +157,13 @@ fn scripted(records: &[Vec<u8>]) -> (Result<ControlSession, SessionError>, Scrip
 
 /// Attaches through a scripted guest whose broker attaches the host at its sequence 0, in
 /// epoch 1.
-fn ready() -> (ControlSession, Scripted) {
+pub(crate) fn ready() -> (ControlSession, Scripted) {
     let (session, wire) = scripted(&[outer(OUTER_READY, 1, 0, &[])]);
     (session.unwrap(), wire)
 }
 
 /// Kind and payload of each application request that a guest received.
-type Requests = Arc<Mutex<Vec<(u8, Vec<u8>)>>>;
+pub(crate) type Requests = Arc<Mutex<Vec<(u8, Vec<u8>)>>>;
 
 /// The frames with which a guest answers a request, from its kind and request ID.
 type Answer = Box<dyn Fn(u8, u64) -> Vec<Vec<u8>> + Send>;
@@ -214,7 +214,7 @@ fn attached(answer: fn(u8, u64) -> Vec<u8>) -> ControlSession {
 
 /// Attaches to a guest that answers each application request with `answer`, and returns the
 /// kind and payload of each request that the guest receives.
-fn attached_recording(answer: fn(u8, u64) -> Vec<u8>) -> (ControlSession, Requests) {
+pub(crate) fn attached_recording(answer: fn(u8, u64) -> Vec<u8>) -> (ControlSession, Requests) {
     responding(Box::new(move |kind, request_id| {
         vec![answer(kind, request_id)]
     }))
