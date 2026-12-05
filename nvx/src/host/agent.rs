@@ -97,7 +97,7 @@ impl Agent {
     /// A `READY` that reports a restore, as a restored clone's does, is not an acknowledgement
     /// that an [`Agent`] takes: the call fails with [`AgentErrorKind::Protocol`].
     pub fn ping(&mut self, deadline: Instant) -> Result<(), AgentError> {
-        self.call(|session| session.ping(deadline))
+        self.call(|session| session.ping(deadline).map_err(Into::into))
     }
 
     /// Hands the guest agent the host mapping table `maps`, in as many requests as it takes, and
@@ -113,12 +113,14 @@ impl Agent {
         maps: &[HostMap],
         deadline: Instant,
     ) -> Result<(), AgentError> {
-        protocol::encode_maps_payloads(maps, v2::MAX_PAYLOAD).map_err(|error| AgentError {
-            kind: AgentErrorKind::InvalidRequest,
-            message: error.into_message(),
-            source: None,
-        })?;
-        self.call(|session| session.map_host_paths(maps, deadline))
+        self.call(|session| {
+            protocol::encode_maps_payloads(maps, v2::MAX_PAYLOAD).map_err(|error| AgentError {
+                kind: AgentErrorKind::InvalidRequest,
+                message: error.into_message(),
+                source: None,
+            })?;
+            session.map_host_paths(maps, deadline).map_err(Into::into)
+        })
     }
 
     /// Asks the guest agent to shut the VM down, and waits until `deadline` for its
@@ -128,13 +130,13 @@ impl Agent {
     /// program calls this from the `graceful` callback of [`vm::stop`](super::vm::stop), which
     /// confirms the exit.
     pub fn stop(&mut self, deadline: Instant) -> Result<(), AgentError> {
-        self.call(|session| session.stop(deadline))
+        self.call(|session| session.stop(deadline).map_err(Into::into))
     }
 
     /// Runs `call` on the session, unless an earlier failure ended the agent.
     fn call<T>(
         &mut self,
-        call: impl FnOnce(&mut ControlSession) -> Result<T, SessionError>,
+        call: impl FnOnce(&mut ControlSession) -> Result<T, AgentError>,
     ) -> Result<T, AgentError> {
         if self.session.connection.check().is_err() {
             return Err(AgentError {
@@ -143,7 +145,7 @@ impl Agent {
                 source: None,
             });
         }
-        Ok(call(&mut self.session)?)
+        call(&mut self.session)
     }
 }
 

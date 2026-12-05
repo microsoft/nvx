@@ -66,12 +66,21 @@ fn failures_end_the_agent_and_the_loss_of_the_session_is_told_apart() {
         agent.stop(deadline()).unwrap_err().kind(),
         AgentErrorKind::Ended
     );
+    assert_eq!(
+        agent.map_host_paths(&[], deadline()).unwrap_err().kind(),
+        AgentErrorKind::Ended
+    );
 
     let (session, wire) = ready();
     wire.supply(&[outer(OUTER_RESET, 2, 1, &[])]);
-    let error = Agent::from_session(session).ping(deadline()).unwrap_err();
+    let mut agent = Agent::from_session(session);
+    let error = agent.ping(deadline()).unwrap_err();
     assert_eq!(error.kind(), AgentErrorKind::Reset);
     assert!(error.is_lost());
+    assert_eq!(
+        agent.map_host_paths(&[], deadline()).unwrap_err().kind(),
+        AgentErrorKind::Ended
+    );
 
     let (session, _wire) = ready();
     let error = Agent::from_session(session)
