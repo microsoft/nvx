@@ -1352,7 +1352,7 @@ fn restore_finish(runtime: &Runtime<'_>, request: RestoreFinish) -> Result<(), T
     }
     let Some(daemon) = daemon else {
         let timing = daemon::inline_restore_timing(start);
-        let _ = daemon::restore_work(runtime, new_cpus, true, &timing);
+        let _ = daemon::restore_work(runtime, new_cpus, true, &timing, &daemon::RealRestoreOps);
         return Ok(());
     };
     daemon::queue_restore(daemon, start).map_err(|_| {

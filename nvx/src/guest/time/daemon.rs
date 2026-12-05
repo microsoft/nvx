@@ -596,6 +596,75 @@ pub(crate) fn fork_deferred_restore(
     forked
 }
 
+/// External work coordinated by repair step 7.
+pub(crate) trait RestoreOps {
+    /// Loads processor information for the check phase.
+    fn load_checks(&self, phase: Phase) -> Result<Checks, Errno>;
+    /// Runs restore checks, including those for newly online processors.
+    fn run_checks(&self, runtime: &Runtime<'_>, checks: &mut Checks, new_cpus: CpuMask);
+    /// Reads elapsed time independently of wall-clock corrections.
+    fn monotonic_ns(&self) -> i64;
+    /// Accounts for the deferred worker's CPU time.
+    fn cpu_ns(&self, timing: &RestoreTiming) -> i64;
+    /// Forces a grace period, bounded by the stall timeout.
+    fn release_with_deadline(&self, timeout_s: i64) -> bool;
+    /// Forces a grace period without a separate deadline.
+    fn grace_period_release(&self) -> bool;
+    /// Restores the saved detector settings and reports failures.
+    fn release_suppression(&self, runtime: &Runtime<'_>);
+    /// Persists the check result and timing without updating the saved clock rates.
+    fn record_check(
+        &self,
+        runtime: &Runtime<'_>,
+        checks: &Checks,
+        elapsed_us: i64,
+        cpu_us: i64,
+    ) -> Result<(), Errno>;
+}
+
+/// The restore coordinator's production operations.
+pub(crate) struct RealRestoreOps;
+
+impl RestoreOps for RealRestoreOps {
+    fn load_checks(&self, phase: Phase) -> Result<Checks, Errno> {
+        Checks::load(phase)
+    }
+
+    fn run_checks(&self, runtime: &Runtime<'_>, checks: &mut Checks, new_cpus: CpuMask) {
+        checks::run_restore_checks(runtime, checks, new_cpus);
+    }
+
+    fn monotonic_ns(&self) -> i64 {
+        clock_ns(sys::Clock::Monotonic)
+    }
+
+    fn cpu_ns(&self, timing: &RestoreTiming) -> i64 {
+        deferred_restore_cpu_ns(timing)
+    }
+
+    fn release_with_deadline(&self, timeout_s: i64) -> bool {
+        release_with_deadline(timeout_s)
+    }
+
+    fn grace_period_release(&self) -> bool {
+        grace_period_release()
+    }
+
+    fn release_suppression(&self, runtime: &Runtime<'_>) {
+        release_suppression(runtime);
+    }
+
+    fn record_check(
+        &self,
+        runtime: &Runtime<'_>,
+        checks: &Checks,
+        elapsed_us: i64,
+        cpu_us: i64,
+    ) -> Result<(), Errno> {
+        checks::record_check(runtime, checks, elapsed_us, cpu_us, 0, 0)
+    }
+}
+
 /// Repair step 7, fail-fast: the restore checks, the grace-period release, the saved watchdog
 /// settings, the deferred C7, and the restore check's record. A child of the daemon runs it at
 /// `SCHED_IDLE` from `DEFERRED_START_NS` after the acknowledgement; the daemon raises it to
@@ -608,8 +677,9 @@ pub(crate) fn restore_work(
     new_cpus: CpuMask,
     with_deadline: bool,
     timing: &RestoreTiming,
+    ops: &impl RestoreOps,
 ) -> bool {
-    let mut checks = match Checks::load(Phase::Restore) {
+    let mut checks = match ops.load_checks(Phase::Restore) {
         Ok(checks) => checks,
         Err(_) => {
             let mut checks = Checks::empty(Phase::Restore);
@@ -618,16 +688,18 @@ pub(crate) fn restore_work(
         }
     };
     if !checks.online.is_empty() {
-        checks::run_restore_checks(runtime, &mut checks, new_cpus);
+        ops.run_checks(runtime, &mut checks, new_cpus);
     }
-    let elapsed = clock_ns(sys::Clock::Monotonic).wrapping_sub(timing.start_ns);
-    let cpu = deferred_restore_cpu_ns(timing);
-    let timeout =
-        sys::read_number::<i64>(kernel::RCU_STALL_TIMEOUT).unwrap_or(DEFAULT_STALL_TIMEOUT_S);
+    let elapsed = ops.monotonic_ns().wrapping_sub(timing.start_ns);
+    let cpu = ops.cpu_ns(timing);
+    let timeout = runtime
+        .ops
+        .read_number(kernel::RCU_STALL_TIMEOUT)
+        .unwrap_or(DEFAULT_STALL_TIMEOUT_S);
     let released = if with_deadline {
-        release_with_deadline(timeout)
+        ops.release_with_deadline(timeout)
     } else {
-        grace_period_release()
+        ops.grace_period_release()
     };
     if !released {
         runtime.repair_failure(
@@ -635,16 +707,14 @@ pub(crate) fn restore_work(
             b"the RCU grace-period release failed",
         );
     }
-    release_suppression(runtime);
+    ops.release_suppression(runtime);
     let verdict = checks::check_timer_list(runtime, checks.online, checks::TIMER_LIST_WAIT);
     checks.record(runtime, verdict);
-    if let Err(error) = checks::record_check(
+    if let Err(error) = ops.record_check(
         runtime,
         &checks,
         timing.readiness_us.wrapping_add(elapsed / NSEC_PER_USEC),
         cpu / NSEC_PER_USEC,
-        0,
-        0,
     ) {
         checks.fail(
             runtime,
@@ -697,7 +767,7 @@ fn start_restore(runtime: &Runtime<'_>, daemon: &mut Daemon, restore: PendingRes
     };
     let process = match fork_deferred_restore(cpu_start, &mut timing, || {}) {
         Ok(ForkResult::Child) => {
-            let released = restore_work(runtime, new_cpus, false, &timing);
+            let released = restore_work(runtime, new_cpus, false, &timing, &RealRestoreOps);
             sys::exit_immediately(u8::from(!released));
         }
         Ok(ForkResult::Parent(process)) => process,

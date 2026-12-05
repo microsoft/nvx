@@ -494,6 +494,250 @@ fn discipline_polls_log_port_release_failures_without_logging_other_sample_error
     }
 }
 
+/// Scripted restore work without guest files, processes, or detector changes.
+struct FakeRestoreOps {
+    /// Processor information or its load failure.
+    checks: Result<Checks, Errno>,
+    /// Coordinator operation order.
+    events: RefCell<Vec<&'static str>>,
+    /// Monotonic time, advanced by simulated cleanup.
+    now: Cell<i64>,
+    /// Whether grace-period cleanup succeeds.
+    released: bool,
+    /// Deadline requested by the coordinator, if any.
+    timeout: Cell<Option<i64>>,
+    /// Check information and timing supplied for persistence.
+    recorded: RefCell<Option<(Checks, i64, i64)>>,
+    /// Failure to persist the check result.
+    record_error: Option<Errno>,
+}
+
+impl FakeRestoreOps {
+    /// Supplies a successful restore for processor zero.
+    fn new() -> Self {
+        let mut checks = Checks::empty(Phase::Restore);
+        checks.possible = 2;
+        checks.online = CpuMask::EMPTY.with(0);
+        Self {
+            checks: Ok(checks),
+            events: RefCell::new(Vec::new()),
+            now: Cell::new(4_567_890),
+            released: true,
+            timeout: Cell::new(None),
+            recorded: RefCell::new(None),
+            record_error: None,
+        }
+    }
+}
+
+impl RestoreOps for FakeRestoreOps {
+    fn load_checks(&self, phase: Phase) -> Result<Checks, Errno> {
+        assert_eq!(phase, Phase::Restore);
+        self.events.borrow_mut().push("load");
+        self.checks.clone()
+    }
+
+    fn run_checks(&self, _: &Runtime<'_>, checks: &mut Checks, new_cpus: CpuMask) {
+        assert_eq!(checks.phase, Phase::Restore);
+        assert_eq!(checks.online, CpuMask::EMPTY.with(0));
+        assert_eq!(new_cpus, CpuMask::EMPTY.with(1));
+        self.events.borrow_mut().push("checks");
+    }
+
+    fn monotonic_ns(&self) -> i64 {
+        self.events.borrow_mut().push("clock");
+        self.now.get()
+    }
+
+    fn cpu_ns(&self, timing: &RestoreTiming) -> i64 {
+        assert_eq!(timing.start_ns, 1_000_123);
+        self.events.borrow_mut().push("cpu");
+        2_345_678
+    }
+
+    fn release_with_deadline(&self, timeout_s: i64) -> bool {
+        self.events.borrow_mut().push("deadline");
+        self.timeout.set(Some(timeout_s));
+        self.now.set(self.now.get() + NSEC_PER_SEC);
+        self.released
+    }
+
+    fn grace_period_release(&self) -> bool {
+        self.events.borrow_mut().push("grace");
+        self.now.set(self.now.get() + NSEC_PER_SEC);
+        self.released
+    }
+
+    fn release_suppression(&self, _: &Runtime<'_>) {
+        self.events.borrow_mut().push("suppression");
+    }
+
+    fn record_check(
+        &self,
+        _: &Runtime<'_>,
+        checks: &Checks,
+        elapsed_us: i64,
+        cpu_us: i64,
+    ) -> Result<(), Errno> {
+        self.events.borrow_mut().push("record");
+        *self.recorded.borrow_mut() = Some((checks.clone(), elapsed_us, cpu_us));
+        self.record_error.map_or(Ok(()), Err)
+    }
+}
+
+/// Supplies a valid timer record and a seven-second stall timeout.
+fn restore_runtime_ops() -> FakeOps {
+    let mut ops = FakeOps::new([]);
+    ops.numbers
+        .insert(kernel::RCU_STALL_TIMEOUT.to_owned(), Ok(7));
+    ops.files.insert(
+        kernel::TIMER_LIST.to_owned(),
+        Ok(
+            b"Tick Device: mode: 1\nPer CPU device: 0\nClock Event Device: lapic\n\
+             mode: 3\nevent_handler: hrtimer_interrupt\n"
+                .to_vec(),
+        ),
+    );
+    ops
+}
+
+/// Distinct start and readiness times for checking elapsed accounting.
+fn restore_timing() -> RestoreTiming {
+    RestoreTiming {
+        start_ns: 1_000_123,
+        readiness_us: 37,
+        ..empty_restore_timing()
+    }
+}
+
+#[test]
+fn restore_work_runs_checks_and_records_timing_before_cleanup() {
+    for (with_deadline, timeout) in [(false, Ok(7)), (true, Ok(7)), (true, Err(Errno::EACCES))] {
+        let mut ops = restore_runtime_ops();
+        ops.numbers
+            .insert(kernel::RCU_STALL_TIMEOUT.to_owned(), timeout);
+        let work = FakeRestoreOps::new();
+        assert!(restore_work(
+            &Runtime::new(&ops, true),
+            CpuMask::EMPTY.with(1),
+            with_deadline,
+            &restore_timing(),
+            &work,
+        ));
+        let recorded = work.recorded.borrow();
+        let (checks, elapsed_us, cpu_us) = recorded.as_ref().unwrap();
+        assert_eq!(checks.phase, Phase::Restore);
+        assert_eq!(checks.online, CpuMask::EMPTY.with(0));
+        assert_eq!(checks.failures, 0);
+        assert_eq!((*elapsed_us, *cpu_us), (3_604, 2_345));
+        assert_eq!(
+            work.timeout.get(),
+            with_deadline.then_some(timeout.unwrap_or(DEFAULT_STALL_TIMEOUT_S))
+        );
+        assert_eq!(
+            *work.events.borrow(),
+            [
+                "load",
+                "checks",
+                "clock",
+                "cpu",
+                if with_deadline { "deadline" } else { "grace" },
+                "suppression",
+                "record",
+            ]
+        );
+        assert!(ops.console.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn restore_work_reports_unreadable_cpu_sets_and_skips_processor_checks() {
+    let ops = restore_runtime_ops();
+    let mut work = FakeRestoreOps::new();
+    work.checks = Err(Errno::EACCES);
+    assert!(restore_work(
+        &Runtime::new(&ops, true),
+        CpuMask::EMPTY.with(1),
+        false,
+        &restore_timing(),
+        &work,
+    ));
+    assert!(!work.events.borrow().contains(&"checks"));
+    let recorded = work.recorded.borrow();
+    let (checks, _, _) = recorded.as_ref().unwrap();
+    assert!(checks.online.is_empty());
+    assert_eq!(checks.failures, 1);
+    let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+    assert!(console.contains("G_CONFORMANCE_C6"), "{console}");
+    assert!(console.contains("phase=restore"), "{console}");
+    assert!(console.contains("cannot read the CPU sets"), "{console}");
+}
+
+#[test]
+fn restore_work_reports_failed_cleanup_but_still_releases_suppression_and_records() {
+    let ops = restore_runtime_ops();
+    let mut work = FakeRestoreOps::new();
+    work.released = false;
+    assert!(!restore_work(
+        &Runtime::new(&ops, true),
+        CpuMask::EMPTY.with(1),
+        false,
+        &restore_timing(),
+        &work,
+    ));
+    assert!(work.events.borrow().ends_with(&["suppression", "record"]));
+    let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+    assert!(console.contains("G_REPAIR_SUPPRESSION"), "{console}");
+    assert!(console.contains("phase=restore"), "{console}");
+    assert!(
+        console.contains("the RCU grace-period release failed"),
+        "{console}"
+    );
+}
+
+#[test]
+fn restore_work_records_timer_check_failures() {
+    let mut ops = restore_runtime_ops();
+    ops.files
+        .insert(kernel::TIMER_LIST.to_owned(), Err(Errno::EACCES));
+    let work = FakeRestoreOps::new();
+    assert!(restore_work(
+        &Runtime::new(&ops, true),
+        CpuMask::EMPTY.with(1),
+        false,
+        &restore_timing(),
+        &work,
+    ));
+    assert_eq!(work.recorded.borrow().as_ref().unwrap().0.failures, 1);
+    let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+    assert!(console.contains("G_CONFORMANCE_C7"), "{console}");
+    assert!(console.contains("phase=restore"), "{console}");
+    assert!(console.contains("/proc/timer_list"), "{console}");
+}
+
+#[test]
+fn restore_work_reports_failed_recording_without_changing_the_cleanup_result() {
+    let ops = restore_runtime_ops();
+    let mut work = FakeRestoreOps::new();
+    work.record_error = Some(Errno::ENOSPC);
+    assert!(restore_work(
+        &Runtime::new(&ops, true),
+        CpuMask::EMPTY.with(1),
+        false,
+        &restore_timing(),
+        &work,
+    ));
+    let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+    assert!(console.contains("G_CONFORMANCE_C10"), "{console}");
+    assert!(
+        console.contains(&format!(
+            "cannot record the restore check: {}",
+            Errno::ENOSPC.desc()
+        )),
+        "{console}"
+    );
+}
+
 #[test]
 fn poll_deadlines_round_up_to_milliseconds() {
     let now = clock_ns(sys::Clock::Monotonic);
