@@ -244,7 +244,75 @@ fn watch_kernel_log(runtime: &Runtime<'_>, daemon: &Daemon) {
 
 /// Takes one host sample and updates Linux clock discipline and state.
 fn discipline_poll(runtime: &Runtime<'_>, daemon: &mut Daemon) {
-    let stalls = sys::read_number::<i64>(kernel::RCU_STALL_COUNT).unwrap_or(0);
+    discipline_poll_with(
+        runtime,
+        &mut daemon.polls,
+        &mut daemon.last_accepted_ns,
+        &RealPollOps,
+    );
+}
+
+/// System operations around one discipline poll, separate from daemon signal and timer resources.
+trait PollOps {
+    /// Holds the port-window lock until dropped.
+    type Guard;
+
+    /// Locks the sample and its state update against other port-window transactions.
+    fn lock_portb(&self) -> Result<Self::Guard, Errno>;
+    /// Selects a host sample with the poll's budget and expected generation.
+    fn best_sample(
+        &self,
+        runtime: &Runtime<'_>,
+        attempts: usize,
+        bound_ns: i64,
+        generation: u32,
+    ) -> Result<(SampleResult, BestSample), SampleError>;
+    /// Reads elapsed time independently of wall-clock corrections.
+    fn monotonic_ns(&self) -> i64;
+    /// Applies an update under the state lock and persists it.
+    fn state_apply(&self, update: impl FnOnce(&mut TimeState)) -> Result<(), Errno>;
+}
+
+/// The daemon's production poll operations.
+struct RealPollOps;
+
+impl PollOps for RealPollOps {
+    type Guard = sys::FileLock;
+
+    fn lock_portb(&self) -> Result<Self::Guard, Errno> {
+        system::lock_portb()
+    }
+
+    fn best_sample(
+        &self,
+        runtime: &Runtime<'_>,
+        attempts: usize,
+        bound_ns: i64,
+        generation: u32,
+    ) -> Result<(SampleResult, BestSample), SampleError> {
+        system::best_sample(runtime, attempts, bound_ns, generation)
+    }
+
+    fn monotonic_ns(&self) -> i64 {
+        clock_ns(sys::Clock::Monotonic)
+    }
+
+    fn state_apply(&self, update: impl FnOnce(&mut TimeState)) -> Result<(), Errno> {
+        state_apply(update)
+    }
+}
+
+/// Runs one poll without requiring the daemon's signal and timer resources.
+fn discipline_poll_with(
+    runtime: &Runtime<'_>,
+    polls: &mut i32,
+    last_accepted_ns: &mut Option<i64>,
+    ops: &impl PollOps,
+) {
+    let stalls = runtime
+        .ops
+        .read_number(kernel::RCU_STALL_COUNT)
+        .unwrap_or(0);
     if stalls != 0 {
         runtime.fail_fatal(
             PowerOffStatus::Violation,
@@ -254,14 +322,14 @@ fn discipline_poll(runtime: &Runtime<'_>, daemon: &mut Daemon) {
             format!("rcu_stall_count is {stalls}").as_bytes(),
         );
     }
-    let fast = daemon.polls < FAST_POLLS;
-    daemon.polls += 1;
+    let fast = *polls < FAST_POLLS;
+    *polls += 1;
     // The port-B lock serializes the sample with the other port transactions, and the state
     // update with the sample.
-    let lock = system::lock_portb().ok();
+    let lock = ops.lock_portb().ok();
     let mut outcome = PollOutcome::Rejected(SampleRejection::Invalid);
     if lock.is_some() {
-        let sample = system::best_sample(
+        let sample = ops.best_sample(
             runtime,
             SAMPLE_ATTEMPTS,
             SAMPLE_BOUND_NS,
@@ -281,16 +349,16 @@ fn discipline_poll(runtime: &Runtime<'_>, daemon: &mut Daemon) {
         };
     }
     if matches!(outcome, PollOutcome::Accepted { .. }) {
-        daemon.last_accepted_ns = Some(clock_ns(sys::Clock::Monotonic));
+        *last_accepted_ns = Some(ops.monotonic_ns());
     }
-    let synchronized = daemon.last_accepted_ns.is_some_and(|accepted_ns| {
-        clock_ns(sys::Clock::Monotonic).wrapping_sub(accepted_ns) <= SYNCHRONIZED_AGE_NS
+    let synchronized = last_accepted_ns.is_some_and(|accepted_ns| {
+        ops.monotonic_ns().wrapping_sub(accepted_ns) <= SYNCHRONIZED_AGE_NS
     });
     let mut disrupted = false;
-    let _ = state_apply(|state| disrupted = apply_poll(state, &outcome, synchronized));
+    let _ = ops.state_apply(|state| disrupted = apply_poll(state, &outcome, synchronized));
     // A disruption restarts the discipline at the fast cadence, as a restore does.
     if disrupted {
-        daemon.polls = 0;
+        *polls = 0;
     }
     drop(lock);
 }

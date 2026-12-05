@@ -1,6 +1,8 @@
 use super::*;
 use crate::guest::sys::{ClockAdjustment, FrequencyHold};
 use crate::guest::time::system::tests::FakeOps;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 #[test]
 fn daemon_timing_constants_match_the_abi() {
@@ -116,6 +118,380 @@ fn a_correction_slews_or_steps_while_holding_the_host_frequency() {
             ClockAdjustment::Frequency(hold),
         ]
     );
+}
+
+/// One selected sample or its failure.
+type PollSample = Result<(SampleResult, BestSample), SampleError>;
+
+/// One poll's inputs and state, without guest paths, timers, or signal handlers.
+struct FakePollOps {
+    /// The sample result, consumed once.
+    sample: RefCell<Option<PollSample>>,
+    /// In-memory counterpart of the persisted state.
+    state: RefCell<TimeState>,
+    /// Lock, sample, state-update, and unlock order.
+    events: Rc<RefCell<Vec<&'static str>>>,
+    /// Whether the sample transaction is still locked.
+    locked: Rc<Cell<bool>>,
+    /// Failure to acquire the sample transaction lock.
+    lock_error: Option<Errno>,
+    /// Failure before the state update runs.
+    state_lock_error: Option<Errno>,
+    /// Failure to persist the updated state.
+    state_store_error: Option<Errno>,
+    /// Scripted monotonic time.
+    now: i64,
+    /// Number of monotonic-clock reads.
+    clock_reads: Cell<usize>,
+    /// Generation required by the sample request.
+    generation: u32,
+}
+
+impl FakePollOps {
+    /// Supplies one sample result and an initially empty time state.
+    fn new(sample: PollSample) -> Self {
+        Self {
+            sample: RefCell::new(Some(sample)),
+            state: RefCell::new(TimeState::default()),
+            events: Rc::default(),
+            locked: Rc::default(),
+            lock_error: None,
+            state_lock_error: None,
+            state_store_error: None,
+            now: 200_000_000_000,
+            clock_reads: Cell::new(0),
+            generation: 0,
+        }
+    }
+}
+
+/// Records when a poll releases its sample lock.
+struct PollGuard {
+    /// The poll's operation order.
+    events: Rc<RefCell<Vec<&'static str>>>,
+    /// Whether the sample transaction is still locked.
+    locked: Rc<Cell<bool>>,
+}
+
+impl Drop for PollGuard {
+    fn drop(&mut self) {
+        assert!(self.locked.replace(false));
+        self.events.borrow_mut().push("unlock");
+    }
+}
+
+impl PollOps for FakePollOps {
+    type Guard = PollGuard;
+
+    fn lock_portb(&self) -> Result<Self::Guard, Errno> {
+        self.events.borrow_mut().push("lock");
+        if let Some(error) = self.lock_error {
+            return Err(error);
+        }
+        assert!(!self.locked.replace(true));
+        Ok(PollGuard {
+            events: Rc::clone(&self.events),
+            locked: Rc::clone(&self.locked),
+        })
+    }
+
+    fn best_sample(
+        &self,
+        _: &Runtime<'_>,
+        attempts: usize,
+        bound_ns: i64,
+        generation: u32,
+    ) -> Result<(SampleResult, BestSample), SampleError> {
+        assert!(self.locked.get());
+        assert_eq!(
+            (attempts, bound_ns, generation),
+            (3, 100_000, self.generation)
+        );
+        self.events.borrow_mut().push("sample");
+        self.sample.borrow_mut().take().expect("one sample request")
+    }
+
+    fn monotonic_ns(&self) -> i64 {
+        self.clock_reads.set(self.clock_reads.get() + 1);
+        self.now
+    }
+
+    fn state_apply(&self, update: impl FnOnce(&mut TimeState)) -> Result<(), Errno> {
+        assert_eq!(self.locked.get(), self.lock_error.is_none());
+        self.events.borrow_mut().push("state");
+        if let Some(error) = self.state_lock_error {
+            return Err(error);
+        }
+        let mut state = self.state.borrow().clone();
+        update(&mut state);
+        if let Some(error) = self.state_store_error {
+            return Err(error);
+        }
+        *self.state.borrow_mut() = state;
+        Ok(())
+    }
+}
+
+/// Runtime operations with no kernel stall reported.
+fn poll_runtime_ops() -> FakeOps {
+    let mut ops = FakeOps::new([]);
+    ops.numbers
+        .insert(kernel::RCU_STALL_COUNT.to_owned(), Ok(0));
+    ops
+}
+
+#[test]
+fn discipline_polls_accept_samples_with_the_initial_and_steady_correction_modes() {
+    for (prior_polls, time_constant) in [(0, 4), (3, 4), (4, 6)] {
+        let ops = poll_runtime_ops();
+        let runtime = Runtime::new(&ops, true);
+        runtime.set_generation(7);
+        let mut poll = FakePollOps::new(Ok((SampleResult::Accepted, polled(5))));
+        poll.generation = 7;
+        let mut polls = prior_polls;
+        let mut last = None;
+        discipline_poll_with(&runtime, &mut polls, &mut last, &poll);
+        assert_eq!((polls, last), (prior_polls + 1, Some(poll.now)));
+        let state = poll.state.borrow();
+        assert_eq!(
+            (state.samples, state.rejected_samples, state.synchronized),
+            (1, 0, true)
+        );
+        assert_eq!(state.host_disruption, 5);
+        assert_eq!(state.offset_ns, 1_500);
+        assert!(matches!(
+            ops.adjustments.lock().unwrap().as_slice(),
+            [ClockAdjustment::Slew { time_constant: actual, .. }] if *actual == time_constant
+        ));
+        assert_eq!(*poll.events.borrow(), ["lock", "sample", "state", "unlock"]);
+        assert!(!poll.locked.get());
+    }
+}
+
+#[test]
+fn discipline_polls_record_rejections_without_refreshing_the_last_accepted_time() {
+    for (sample, reason) in [
+        (
+            Ok((SampleResult::Wide, polled(0))),
+            SampleRejection::Uncertain,
+        ),
+        (Err(SampleError::NoTimeWindow(0)), SampleRejection::Invalid),
+        (
+            Err(SampleError::TscRate(Err(Errno::EIO))),
+            SampleRejection::Invalid,
+        ),
+        (
+            Err(SampleError::Invalid(Some(decoders::TimeSampleError::Tsc {
+                tsc: 3,
+                before: 1,
+                after: 2,
+            }))),
+            SampleRejection::Tsc,
+        ),
+        (
+            Err(SampleError::Ports(PortError::Grant(Errno::EACCES))),
+            SampleRejection::Invalid,
+        ),
+    ] {
+        let ops = poll_runtime_ops();
+        let poll = FakePollOps::new(sample);
+        let mut polls = 0;
+        let prior = Some(poll.now - 1);
+        let mut last = prior;
+        discipline_poll_with(&Runtime::new(&ops, true), &mut polls, &mut last, &poll);
+        let state = poll.state.borrow();
+        assert_eq!(
+            (
+                state.samples,
+                state.rejected_samples,
+                state.last_sample_error
+            ),
+            (0, 1, reason)
+        );
+        assert!(state.synchronized);
+        assert_eq!((polls, last), (1, prior));
+        assert!(ops.adjustments.lock().unwrap().is_empty());
+        assert_eq!(*poll.events.borrow(), ["lock", "sample", "state", "unlock"]);
+    }
+}
+
+#[test]
+fn discipline_polls_expire_synchronization_only_after_the_allowed_sample_age() {
+    for (age, synchronized) in [
+        (None, false),
+        (Some(127_999_999_999), true),
+        (Some(128_000_000_000), true),
+        (Some(128_000_000_001), false),
+    ] {
+        let ops = poll_runtime_ops();
+        let poll = FakePollOps::new(Err(SampleError::Invalid(None)));
+        let mut polls = 4;
+        let prior = age.map(|age| poll.now - age);
+        let mut last = prior;
+        discipline_poll_with(&Runtime::new(&ops, true), &mut polls, &mut last, &poll);
+        assert_eq!(poll.state.borrow().synchronized, synchronized);
+        assert_eq!((polls, last), (5, prior));
+    }
+}
+
+#[test]
+fn discipline_polls_restart_fast_sampling_only_after_an_established_disruption() {
+    for (samples, disruption, expected_polls) in [(0, 4, 5), (1, 5, 5), (1, 4, 0)] {
+        let ops = poll_runtime_ops();
+        let poll = FakePollOps::new(Ok((SampleResult::Accepted, polled(5))));
+        {
+            let mut state = poll.state.borrow_mut();
+            state.samples = samples;
+            state.host_disruption = disruption;
+        }
+        let mut polls = 4;
+        let mut last = None;
+        discipline_poll_with(&Runtime::new(&ops, true), &mut polls, &mut last, &poll);
+        assert_eq!(polls, expected_polls);
+        assert_eq!(poll.state.borrow().samples, samples + 1);
+        assert_eq!(poll.state.borrow().host_disruption, 5);
+    }
+}
+
+#[test]
+fn discipline_polls_leave_state_unchanged_for_another_vm_generation() {
+    let ops = poll_runtime_ops();
+    let poll = FakePollOps::new(Err(SampleError::Generation {
+        sample: 8,
+        expected: 7,
+    }));
+    let before = poll.state.borrow().to_string();
+    let mut polls = 3;
+    let mut last = Some(42);
+    discipline_poll_with(&Runtime::new(&ops, true), &mut polls, &mut last, &poll);
+    assert_eq!((polls, last), (4, Some(42)));
+    assert_eq!(poll.state.borrow().to_string(), before);
+    assert_eq!(poll.clock_reads.get(), 0);
+    assert!(ops.adjustments.lock().unwrap().is_empty());
+    assert_eq!(*poll.events.borrow(), ["lock", "sample", "unlock"]);
+    assert!(!poll.locked.get());
+}
+
+#[test]
+fn discipline_polls_skip_sampling_when_the_transaction_lock_fails() {
+    let ops = poll_runtime_ops();
+    let mut poll = FakePollOps::new(Ok((SampleResult::Accepted, polled(0))));
+    poll.lock_error = Some(Errno::EACCES);
+    let mut polls = 0;
+    let mut last = None;
+    discipline_poll_with(&Runtime::new(&ops, true), &mut polls, &mut last, &poll);
+    assert!(poll.sample.borrow().is_some());
+    assert!(ops.adjustments.lock().unwrap().is_empty());
+    let state = poll.state.borrow();
+    assert_eq!(
+        (state.rejected_samples, state.last_sample_error),
+        (1, SampleRejection::Invalid)
+    );
+    assert!(!state.synchronized);
+    assert_eq!((polls, last), (1, None));
+    assert_eq!(*poll.events.borrow(), ["lock", "state"]);
+}
+
+#[test]
+fn discipline_polls_reject_failed_clock_adjustments_without_marking_acceptance() {
+    let mut ops = poll_runtime_ops();
+    ops.adjust_error = Some(Errno::EACCES);
+    let poll = FakePollOps::new(Ok((SampleResult::Accepted, polled(0))));
+    let mut polls = 0;
+    let mut last = None;
+    discipline_poll_with(&Runtime::new(&ops, true), &mut polls, &mut last, &poll);
+    let state = poll.state.borrow();
+    assert_eq!(
+        (
+            state.samples,
+            state.rejected_samples,
+            state.last_sample_error
+        ),
+        (0, 1, SampleRejection::Invalid)
+    );
+    assert!(!state.synchronized);
+    assert_eq!(last, None);
+    assert_eq!(ops.adjustments.lock().unwrap().len(), 1);
+    assert_eq!(*poll.events.borrow(), ["lock", "sample", "state", "unlock"]);
+}
+
+#[test]
+fn discipline_polls_keep_existing_behavior_when_state_locking_or_storage_fails() {
+    for before_update in [true, false] {
+        let ops = poll_runtime_ops();
+        let mut poll = FakePollOps::new(Ok((SampleResult::Accepted, polled(5))));
+        poll.state.borrow_mut().samples = 1;
+        if before_update {
+            poll.state_lock_error = Some(Errno::EACCES);
+        } else {
+            poll.state_store_error = Some(Errno::ENOSPC);
+        }
+        let before = poll.state.borrow().to_string();
+        let mut polls = 4;
+        let mut last = None;
+        discipline_poll_with(&Runtime::new(&ops, true), &mut polls, &mut last, &poll);
+        assert_eq!(polls, if before_update { 5 } else { 0 });
+        assert_eq!(last, Some(poll.now));
+        assert_eq!(poll.state.borrow().to_string(), before);
+        assert_eq!(*poll.events.borrow(), ["lock", "sample", "state", "unlock"]);
+        assert!(!poll.locked.get());
+    }
+}
+
+#[test]
+fn discipline_polls_report_stalls_but_treat_an_unreadable_counter_as_zero() {
+    for stalls in [Ok(2), Ok(0), Err(Errno::EACCES)] {
+        let mut ops = poll_runtime_ops();
+        ops.numbers
+            .insert(kernel::RCU_STALL_COUNT.to_owned(), stalls);
+        let poll = FakePollOps::new(Err(SampleError::Invalid(None)));
+        let mut polls = 0;
+        let mut last = None;
+        discipline_poll_with(&Runtime::new(&ops, true), &mut polls, &mut last, &poll);
+        let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+        if stalls == Ok(2) {
+            assert!(console.contains("G_RCU_STALL"), "{console}");
+            assert!(console.contains("source=watcher"), "{console}");
+            assert!(console.contains("phase=runtime"), "{console}");
+            assert!(console.contains("rcu_stall_count is 2"), "{console}");
+        } else {
+            assert!(console.is_empty(), "{console}");
+        }
+        assert_eq!(poll.state.borrow().rejected_samples, 1);
+    }
+}
+
+#[test]
+fn discipline_polls_log_port_release_failures_without_logging_other_sample_errors() {
+    for revoke in [true, false] {
+        let ops = poll_runtime_ops();
+        let error = if revoke {
+            PortError::Revoke(Errno::ENOMEM)
+        } else {
+            PortError::Grant(Errno::ENOMEM)
+        };
+        let poll = FakePollOps::new(Err(SampleError::Ports(error)));
+        let mut polls = 0;
+        let mut last = None;
+        discipline_poll_with(&Runtime::new(&ops, true), &mut polls, &mut last, &poll);
+        let log = String::from_utf8(ops.kernel_log.lock().unwrap().clone()).unwrap();
+        if revoke {
+            assert!(
+                log.contains(&format!(
+                    "nvx-time: ioperm revoke: {}\n",
+                    Errno::ENOMEM.desc()
+                )),
+                "{log}"
+            );
+        } else {
+            assert!(log.is_empty(), "{log}");
+        }
+        assert_eq!(
+            poll.state.borrow().last_sample_error,
+            SampleRejection::Invalid
+        );
+        assert_eq!(*poll.events.borrow(), ["lock", "sample", "state", "unlock"]);
+    }
 }
 
 #[test]
