@@ -43,7 +43,7 @@ fn restore(cli: &mut Cli<'_>, store: &Path, name: &str, state: &Path, success: b
     )
 }
 
-fn concurrent_restore(
+fn two_restore_attempts(
     cli: &mut Cli<'_>,
     store: &Path,
     active: &mut PathBuf,
@@ -79,7 +79,7 @@ fn concurrent_restore(
     while first.child().try_wait().unwrap().is_none()
         || second.child().try_wait().unwrap().is_none()
     {
-        assert!(Instant::now() < deadline, "concurrent restore timed out");
+        assert!(Instant::now() < deadline, "restore attempts timed out");
         std::thread::sleep(Duration::from_millis(5));
     }
     let first_output = first.finish();
@@ -108,6 +108,11 @@ fn concurrent_restore(
     };
     assert!(String::from_utf8_lossy(&failed.stderr).contains("consumed by sandbox"));
     if loser.exists() {
+        assert!(
+            String::from_utf8_lossy(&failed.stderr)
+                .trim_end()
+                .ends_with("; instance reconciliation: no STATE transaction was created")
+        );
         for name in [
             "openvmm",
             "openvmm.log",
@@ -306,7 +311,7 @@ fn chain(cli: &mut Cli<'_>, ram: bool) -> Value {
     assert!(!one_off_state.exists());
     reject_foreign_runtime(cli, &store, &wrong_runtime, &actual);
     assert_eq!(checkpoint_evidence(&a_path), a);
-    let first = concurrent_restore(cli, &store, &mut states[0], &mut rejected);
+    let first = two_restore_attempts(cli, &store, &mut states[0], &mut rejected);
     let first_syncs = durability(&first);
     assert!(!a_path.exists());
     assert!(states[0].join("openvmm/resume.claim").exists());
@@ -392,7 +397,7 @@ fn chain(cli: &mut Cli<'_>, ram: bool) -> Value {
         "defaultTierRefused": true, "streamingExecRefused": true,
         "oneOffRestoreRefused": true,
         "secondRestoreWithoutState": true, "receiptSurvivesPublication": true,
-        "concurrentRestoresSingleOwner": true,
+        "twoRestoreAttemptsSingleConsume": true,
         "deprovisionReleasesWhileSuccessorRuns": true, "releaseIsStrictAndNonDestructive": true,
         "nameReused": true, "spentStartNoColdFallback": true,
         "noStrayState": true, "noStrayStore": true,

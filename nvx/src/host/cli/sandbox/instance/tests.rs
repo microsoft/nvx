@@ -4,6 +4,7 @@ use crate::host::cli::store::StateDir;
 use crate::host::snapshot::tests::SnapshotFixture;
 use crate::host::snapshot::{DESCRIPTION_FILE, KEY_FILE};
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 
 struct FakeHost {
     environment: Option<&'static str>,
@@ -105,6 +106,106 @@ impl Fixture {
             .join("snapshots")
             .join(crate::hex::hex(self.name.to_string().as_bytes()))
             .exists()
+    }
+}
+
+#[test]
+fn a_competing_consume_after_state_creation_preserves_the_winner_and_no_losing_ownership() {
+    for ram in [true, false] {
+        let fixture = Fixture::new(ram);
+        let competitor = StateDir::open(&fixture.state)
+            .unwrap()
+            .inspect_lock()
+            .unwrap();
+        let loser = fixture.root.path().join("loser");
+        let expected = {
+            let named = fixture
+                .store
+                .lock(&fixture.name, Deadline::after(1.0))
+                .unwrap();
+            let snapshot = named.inspect_instance().unwrap();
+            super::super::state::Source {
+                snapshot: fixture.name.clone(),
+                store: fixture.root.path().join("store"),
+                mode: super::super::state::SourceMode::Instance {
+                    artifact_id: snapshot.key().workload().unwrap().artifact_id,
+                    transfer_id: crate::host::snapshot::StorageGenerationId::random().unwrap(),
+                },
+            }
+        };
+        let inventory = || {
+            let mut files = Vec::new();
+            for directory in [OPENVMM_DIR, transfer::SOURCE] {
+                for entry in fs::read_dir(competitor.dir().join(directory)).unwrap() {
+                    let path = entry.unwrap().path();
+                    let metadata = fs::metadata(&path).unwrap();
+                    files.push((
+                        path.clone(),
+                        crate::host::platform::file_identity(&path).unwrap(),
+                        metadata.len(),
+                        metadata.modified().unwrap(),
+                        metadata.nlink(),
+                    ));
+                }
+            }
+            files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            files
+        };
+        let receipt = fixture.root.path().join("store/transfers/41.json");
+        let anchor = competitor.dir().join("restore-transfer.json");
+        let mut before = None;
+        let error = super::super::consume_owned(
+            &fixture.root.path().join("store"),
+            "A",
+            &loser,
+            1.0,
+            Some(&expected),
+            || {
+                assert!(
+                    loser
+                        .join(crate::host::cli::store::StateFile::Lock.name())
+                        .exists()
+                );
+                let owned = fixture
+                    .store
+                    .lock(&fixture.name, Deadline::after(1.0))?
+                    .transfer(&competitor)?;
+                before = Some((
+                    fs::read(&receipt).unwrap(),
+                    fs::read(&anchor).unwrap(),
+                    inventory(),
+                ));
+                Ok((fixture.runtime.clone(), owned))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), Some(ErrorCode::Unavailable));
+        assert!(
+            error
+                .to_string()
+                .ends_with("; instance reconciliation: no STATE transaction was created"),
+            "{error}"
+        );
+        // Dropping an unprovisioned lifecycle removes its lock; inspection recreates only that lock.
+        assert_eq!(fs::read_dir(&loser).unwrap().count(), 0);
+        let loser = StateDir::open(&loser).unwrap().inspect_lock().unwrap();
+        let entries = fs::read_dir(loser.dir())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(entries, [crate::host::cli::store::StateFile::Lock.name()]);
+        let (receipt_before, anchor_before, files_before) = before.unwrap();
+        assert_eq!(fs::read(receipt).unwrap(), receipt_before);
+        assert_eq!(fs::read(anchor).unwrap(), anchor_before);
+        assert_eq!(inventory(), files_before);
+        assert!(!fixture.named_exists());
+        assert!(
+            !competitor
+                .dir()
+                .join(OPENVMM_DIR)
+                .join("resume.claim")
+                .exists()
+        );
     }
 }
 

@@ -505,6 +505,35 @@ fn durable_named_instance_survives_failed_final_bookkeeping() {
 }
 
 #[test]
+fn durable_named_instance_survives_state_cleanup_sync_failure_and_retry() {
+    for ram in [true, false] {
+        let fixture = Fixture::owned(ram, "publish");
+        let fault = crate::host::platform::durability::tests::FailSync::at("instance-cleanup", 1);
+        let error = checkpoint(&fixture, request_and_wait).unwrap_err();
+        drop(fault);
+        assert!(
+            error
+                .to_string()
+                .contains("named instance checkpoint was published; STATE cleanup failed"),
+            "{error}"
+        );
+        let path = fixture.root.path().join("store/snapshots/42");
+        let published = StoredSnapshot::open(&path).unwrap();
+        check_links(&published).unwrap();
+        let receipt = fixture.root.path().join("store/transfers/41.json");
+        let receipt_before = fs::read(&receipt).unwrap();
+        let mut lock = LifecycleLock::acquire(fixture.saved.vm_dir.path(), 2.0, false).unwrap();
+        assert!(lock.locked().runtime().unwrap().is_some());
+        lock.clear_runtime().unwrap();
+        assert!(lock.locked().runtime().unwrap().is_none());
+        assert!(lock.locked().capture_plan().unwrap().is_none());
+        assert_eq!(StoredSnapshot::open(&path).unwrap().key(), published.key());
+        check_links(&StoredSnapshot::open(&path).unwrap()).unwrap();
+        assert_eq!(fs::read(receipt).unwrap(), receipt_before);
+    }
+}
+
+#[test]
 fn abandoned_instance_command_cannot_launch_again_or_publish_from_another_checkpoint() {
     for ram in [true, false] {
         let fixture = Fixture::owned(ram, "publish");
