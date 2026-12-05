@@ -5,8 +5,9 @@
 The [roadmap PRs](prs/README.md) group the chain's commits by topic, in the order in which the chain
 grew. This plan repacks them for upstream: by how critical each commit is to NVX's microVM, and on
 upstream main wherever a commit needs no other, so that the most critical work goes up first and
-waits on as little as possible. The roadmap PRs keep mapping the commits; a pack only says which of
-them go up together, and on what. The plan was checked on 2026-12-04 against the fork base
+waits on as little as possible. What serves only NVX's own tooling stays in the fork; see
+[Fork-only commits](#fork-only-commits). The roadmap PRs keep mapping the commits; a pack only says
+which of them go up together, and on what. The plan was checked on 2026-12-04 against the fork base
 `adf166954` and upstream main `1d97ebff6`: positions 001-425 at the chain's `64d6d9c81`, and
 position 427 at `3eb55b25b`, NVX's pin before positions 428 and 429. Of the later positions, 426
 backports the open upstream microsoft/openvmm#4267, which no pack carries; see [Open upstream pull
@@ -20,10 +21,14 @@ checked with them yet. See [Commits after the mapped tip](chain.md#commits-after
 
 | Tier | Meaning |
 | --- | --- |
-| T1 | Without it, the microVM cannot capture or restore correctly, or a guest can exhaust host memory |
+| T1 | Upstream needs it for a working, reliable microVM: without it, the microVM cannot capture or restore correctly, or a guest can exhaust host memory |
 | T2 | It fixes a failure that a guest, the host, or a backend can trigger, or keeps a supported host working, but the microVM captures and restores without it |
-| T3 | Diagnostics, profiling, performance, or test infrastructure that no contract of NVX needs |
+| T3 | Diagnostics, performance, or test infrastructure that upstream may take, but that no contract of NVX needs |
 | W | Withdrawn: the microVM does not need it, so it goes upstream only if upstream asks for it |
+
+A commit, or the part of one, that serves only NVX's own tooling, such as its snapshot profiling,
+its benchmarks, and their counters, is fork-only and in no tier: no pack carries it, and the
+commits that go up drop what they add for it, as [Fork-only commits](#fork-only-commits) says.
 
 The classes of the [legend](README.md#legend) still apply: a P commit needs an accepted microVM
 profile upstream, and N and F commits stay in the fork.
@@ -42,10 +47,23 @@ Windows and for x86_64-unknown-linux-gnu under WSL 2. Crates such as `virt_kvm` 
 on Windows, so only the Linux check covers them. A pack that waits on an open upstream pull request
 was type-checked on Windows, on the fork base, with the chain's commits in place of the pull request.
 
+On 2026-12-04, after the plan left NVX's snapshot profiling in the fork, the packs that it changed
+were checked again on upstream main `c2cb3051a`, with microsoft/openvmm#4872 and
+microsoft/openvmm#5404 standing in for S01 and S02. S05, and S05 with S33, replay without the spans
+that 030 and 031 add, type-check on Windows and Linux, and pass the unit tests of
+`openvmm_helpers`. S25 replays without 405, and `trycopy`, the only crate that 405 changes, then
+type-checks on both. Replays of S15 without 032, of S18 without 205, and of S34 found what their
+rows say.
+
 Replays find false dependencies, which the plan ignores. Positions 013 and 014 meet the `mod` lines
 of 011 and 013 in `state_unit`, 008 meets those of 007 in `virt_mshv`, 007 a line of 002's guide
-section, 207 lines of PR21's 100, 251 a test of PR28's 134, and 403 the lines of 049, but none needs
-the commit beside it. Type-checking finds dependencies that replays miss, which the plan keeps:
+section, 207 lines of PR21's 100, 251 a test of PR28's 134, 403 the lines of 049, and 034 a
+profiling span beside the partition finalization of 008, but none needs the commit beside it. They
+also find two real dependencies, which the plan keeps: 033 opens snapshot artifacts through the
+`OpenedSnapshotDirectory` that 031 adds, so S15 takes that type into 033 unless S33 goes up first,
+and the slow-unit test that 205 adds stops its units through `StateUnits::stop`, which 236 makes
+fallible, so 205 unwraps that result when it follows S18, as 236 does. Type-checking finds
+dependencies that replays miss, which the plan keeps too:
 
 - 038 makes the virtio transports implement the input gate of 014, and 041 and 046 implement it for
   their devices, so S12, S13, and S14 wait for S02.
@@ -64,7 +82,6 @@ the commit beside it. Type-checking finds dependencies that replays miss, which 
 - 262 builds its XSAVE masks from `x86defs` constants that upstream replaced with `XsaveFeatures`
   in microsoft/openvmm#5342; PR30's 413, a fixup of the v9.1 rebase, adapts it, and folds into it
   at the next reorganization, as it says.
-- PR26's 121 builds snapshot manifests with fields of PR17 and PR19, so it stays behind them.
 - microsoft/openvmm#5404 makes `ChangeDeviceState::quiesce_input` and `resume_input` synchronous
   calls that return an `InputGateWait` for the caller to await, where 014 made them async, so every
   chain implementation of them, from 038 on, follows that form.
@@ -86,8 +103,8 @@ microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each decla
 | Pack | Tier | Positions | Topic | Base | Replay: fork base, main | Type-check | Before it goes up |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | S03 | T1 | 013 (PR09) | Exact state-unit inventory in saved state | main | applies, applies | Windows and Linux pass | Nothing |
-| S04 | T1 | 005 (PR02) | Bounded flush of file-backed mappings, which a capture needs before it links guest RAM | main | applies, applies | Windows and Linux pass | Nothing |
-| S05 | T1 | 028-031 (PR11) | Profiling spans, a versioned manifest, durable staged publication, and the exact RAM handle | main | applies, applies | Windows and Linux pass | Nothing; 229 joins S29 |
+| S04 | T1 | 005 (PR02) | Bounded flush of file-backed mappings, which a capture needs before it publishes guest RAM | main | applies, applies | Windows and Linux pass | Leave its ignored timing test, `profile_fragmented_file_flush`, in the fork |
+| S05 | T1 | 029-030 (PR11) | A versioned manifest and durable staged publication | main | applies, applies | Windows and Linux pass, and so do the unit tests of `openvmm_helpers` | Leave 030's profiling spans in the fork; since 030 refuses to publish RAM of the wrong length, upstream's `memory_length_must_match_the_manifest` test shortens `memory.bin` after publication instead; 229 joins S29 |
 | S06 | T1 | 037, 212 (PR13) | Device-private virtio state, restored while the device is stopped, and the queue progress that a failed start keeps | main | applies, applies | Windows and Linux pass | Nothing |
 | S07 | T1 | 042-045, 422 (PR13) | Endpoint queue quiesce, the static IPv4 identity, and virtio-net's save support | main | applies, applies | Fails in `vmm_tests` | Move 407's `virtio_bounce` lines for 045 into it |
 | S08 | T1 | 047-048 (PR13) | FUSE session state and virtio-fs inode aliases | main | applies, applies | Windows and Linux pass | Nothing |
@@ -97,10 +114,10 @@ microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each decla
 | S12 | T1 | 038 (PR13) | Input gate through the virtio transports | S02, S06 | applies, applies | Fork base passes on Windows; fails on S02 | Follow S02's `InputGateWait` |
 | S13 | T1 | 004 (PR02), 039-041, 208 (PR13) | Console attachments, write failures, and buffered console I/O across a restore | S12 | applies, applies | Fork base passes on Windows | Follow S02's `InputGateWait` |
 | S14 | T1 | 046, 207, 238 (PR13) | Drained virtio-net queues across a restore | S07, S13 | applies, applies | Fails in `vmm_tests` | Move 407's `virtio_bounce` lines for 046 into it; follow S02's `InputGateWait`; agree it with microsoft/openvmm#4713 |
-| S15 | T1 | 032-036 (PR12), 401 (PR33) | Private copy-on-write restore, restore readiness, and WHP's lazy RAM registration | S01, S03, S05 | applies, fails at 035 | Fork base fails in `virt_whp`'s test | Add 036's dev-dependency; adapt 035 to S01's VM worker, which tears the VM down after a failed load, and to its REPL's handling of a resume; build on microsoft/openvmm#5357 |
+| S15 | T1 | 033-036 (PR12), 401 (PR33) | Private copy-on-write restore, restore readiness, and WHP's lazy RAM registration | S01, S03, S05 | fails at 033, which needs 031's `OpenedSnapshotDirectory` | Not rechecked; with 032, the fork base failed in `virt_whp`'s test | Take 031's `OpenedSnapshotDirectory` into 033 unless S33 goes up first, and keep 033's restore tests, which replace the one that S05 changes; leave the profiling spans of 034 and 035, and 035's use of 032's counters, in the fork; add 036's dev-dependency; adapt 035 to S01's VM worker, which tears the VM down after a failed load, and to its REPL's handling of a resume; build on microsoft/openvmm#5357 |
 | S16 | T1 | 015 (PR10) | Guest time across stopped downtime | S01, S02, S03, S09 | applies, fails at 015 | Fork base passes on Windows | Adapt to S01's documentation of `start`, and move its check of a time advance in the terminal state into S01's tests, which lack 011's `tests/terminal.rs` |
 | S17 | T1 | 018-020, 195 (PR10) | RTC and PIT state across a restore | S09, S16 | applies, waits for S16 | Fork base passes on Windows | Agree it with microsoft/openvmm#5112 and microsoft/openvmm#5113 |
-| S18 | T1 | 205, 236, 415 (PR09), 237 (PR10) | Failed stops, lost units, and the units that a state change waits for | S01, S02; S16 for 237 | fails at 205 and 236 | Not checked | The splits that [PR09](prs/pr09.md) records: 205's changes to the lines of 071 and 120, and 236's to those of 015, 035, 067-068, and 090, move into those commits; adapt to S01 and S02 |
+| S18 | T1 | 236, 415 (PR09), 237 (PR10) | Failed stops, and the other state changes that meet a lost unit | S01, S02; S16 for 237 | fails at 236 | Not checked | The splits that [PR09](prs/pr09.md) records: 236's changes to the lines of 015, 035, 067-068, and 090 move into those commits, and its change to the test that S34's 205 adds moves into 205; adapt to S01 and S02 |
 | S19 | T1 | 209, 213, 233, 306-307, 310 (PR13) | Device start confirmation and its restore cases | S12, S14, S16 | fails at 209, waits for S16 | Not checked | The splits that [PR13](prs/pr13.md) records: 209's changes to the lines of 084 and 119, and 213's to those of 178, move into those commits; reconcile 307 with microsoft/openvmm#4725 |
 
 ### Wave 2: fixes
@@ -112,7 +129,7 @@ microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each decla
 | S22 | T2 | 320 (PR31) | SETATTR times with out-of-range nanoseconds | main | fails at 320 | Not checked | Rebase it without the confinement check that PR27's 126 adds beside its line |
 | S23 | T2 | 321-328, 356, 365-366, 368 (PR31), 427 (unassigned) | FUSE reply lengths, error codes, `FUSE_INIT`, and the handles of opens whose reply cannot be sent | S08, S11 | fails at 427, in lines of 367 | Windows and Linux pass, with 427 split | 427's changes to the lines of PR31's 367, an import and a call in its test, move into 367, which stays with the microVM profile |
 | S24 | T2 | 250-253, 255, 315-316, 357, 359-360, 369 (PR32) | PIT, RTC, and IOAPIC fixes, and device wiring and range checks | main | applies, applies | Windows and Linux pass | Nothing |
-| S25 | T2 | 170, 172, 270, 374, 380, 395, 402, 404-405 (PR33) | Disk, network, topology, io-uring, VPCI, and fault-handler fixes | main | applies, applies | Windows and Linux pass | Nothing |
+| S25 | T2 | 170, 172, 270, 374, 380, 395, 402, 404 (PR33) | Disk, network, topology, io-uring, VPCI, and fault-handler fixes | main | applies, applies | Windows and Linux pass | Nothing |
 | S26 | T2 | 396-397 (PR33) | A unit's references and dependency cycles, checked when it is added | S24 | applies, applies | Fails in 397's test on Windows | 397's test drops `.unwrap()` from `start`, `start_stopped_units`, and `stop`, as [PR33](prs/pr33.md) says, and its `unwrap_err`, which needs the `Debug` of `SpawnedUnit` that microsoft/openvmm#5365 removed |
 | S27 | T2 | 177 (PR33) | The ranges of guest memory that a device may access | main | applies, fails at 177 | Not checked | Rebase onto microsoft/openvmm#5365's `guestmem` |
 | S28 | T2 | 403 (PR33) | A removed VPCI bus kept open while its channel is revoked | S25 | applies, applies | Windows passes | Nothing |
@@ -125,10 +142,16 @@ microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each decla
 | --- | --- | --- | --- | --- | --- | --- |
 | S31 | T3 | 006 (PR03) | Linux descriptor-table pre-expansion, which shortens a restore | main | applies, applies | Linux passes |
 | S32 | T3 | 008 (PR05) | MSHV BSP created after guest RAM, about 10 ms less per launch and restore | S20 | applies, applies | Linux passes |
+| S33 | T3 | 031 (PR11) | OpenVMM-owned guest RAM published as the exact file, which spares a capture the copy of guest RAM | S05 | applies, applies, without its spans | Windows and Linux pass, and so do the unit tests of `openvmm_helpers` |
+| S34 | T3 | 205 (PR09) | A log of the units that a state change still waits for | S01, S02 | fails at 205 | Not checked |
+| S35 | T3 | 405 (PR33) | Where a fault outside `trycopy`'s recovery regions happened, written to stderr before the process ends | S25 | applies, applies | Windows and Linux pass |
 
 Upstream declined 008 in microsoft/openvmm#4607, but PR28's MSHV time ABI registers its CPUID on the
-BSP that 008 creates, so the fork keeps it until PR28 needs it no more. PR26's 121 waits for PR17 and
-PR19, and 032's fault accounting goes with S15, whose restore profile reports it.
+BSP that 008 creates, so the fork keeps it until PR28 needs it no more. S33 leaves 031's profiling
+spans in the fork, and if S15 goes up first, its 033 takes 031's `OpenedSnapshotDirectory`. S34's
+changes to the lines of PR17's 071 and PR25's 120 move into those commits, as [PR09](prs/pr09.md)
+says, and it adapts to S01 and S02. S35 needs S25 only for 404, which passes the faults that it
+reports to the previous handler.
 
 ### Withdrawn from the upstream plan
 
@@ -141,16 +164,35 @@ PR19, and 032's fault accounting goes with S15, whose restore profile reports it
 | 049 | PR14 | MADT overrides for level-triggered IRQs; a microVM builds no ACPI tables and has no level-triggered IRQ | Drop it, moving the tests that PR15's 185 extends; 403 does not need it |
 | 398 | PR33 | microsoft/openvmm#5385 fixes the same panic on upstream main | Drop it at the next rebase |
 
+### Fork-only commits
+
+These commits, and parts of commits, only measure OpenVMM for NVX: the opt-in profiler that writes
+`OPENVMM_SNAPSHOT_PROFILE_V1` records to stderr when `OPENVMM_STARTUP_PROFILE` is set, which NVX's
+[benchmarks](../benchmarks.md#snapshot-lifecycle-profile) and its `snapshot-rollback` microVM
+scenario read, the fault counters that feed it, the benchmark that the `phase2` suite of NVX's
+[`benchmark`](../usage.md#benchmark) command runs, and a manual timing test. A working, reliable
+microVM needs none of them, so no pack carries them, and the commits that go up drop what they add
+for them.
+
+| Positions | Roadmap PR | What stays in the fork | For the commits that go up |
+| --- | --- | --- | --- |
+| 028 | PR11 | The profiler | 030, 031, 034, and 035 go up without their spans, and so do the commits of the microVM profile |
+| 032 | PR12 | Counters of guest-memory faults and of the bytes that resolving them populates, which only the restore profile reads; microsoft/openvmm#5328 landed the copy-on-write mapping that the commit carried | 035 goes up without them; upstream counts the guest faults of each mapping for `inspect` |
+| 121 | PR26 | `phase2_snapshot_bench`, a benchmark of publication and private restore | At the next reorganization, PR28's 142 leaves its removal of two of the benchmark's lines to 121 |
+| Part of 005 | PR02 | `profile_fragmented_file_flush`, an ignored manual timing test of the Windows flush | 005 goes up in S04 without it |
+
 ### The microVM profile
 
 The other commits stay in the stack of roadmap PRs: PR15-PR18, PR20, PR22, PR25, PR27, PR28, and
-PR29 (P), PR19, PR21, PR23, and PR24 (N), PR26, PR30's other 64 commits, which need PR28's time ABI,
+PR29 (P), PR19, PR21, PR23, and PR24 (N), PR30's other 64 commits, which need PR28's time ABI,
 PR31's 329, 331, 338, 344, 352, 358, 361, 367, and 387, PR32's 256, and PR33's 214. They are the
 microVM itself, so they are T1 for NVX, but they cannot go up on upstream main alone: each of these
-PRs but PR26 conflicts there at its first commit or soon after, PR26's benchmark builds manifests
-with fields of PR17 and PR19, and blame within the chain ties the other commits to the PRs whose
-code they change, as the [PR summary](README.md#pr-summary) says. Only PR16's 308 sends a part
-ahead: S30 carries its PCI change, and its virtio-mmio change stays with PR16.
+PRs conflicts there at its first commit or soon after, and blame within the chain ties the other
+commits to the PRs whose code they change, as the [PR summary](README.md#pr-summary) says. Only
+PR16's 308 sends a part ahead: S30 carries its PCI change, and its virtio-mmio change stays with
+PR16. The profiling spans that 067, 071, 073, 087, 089, 090, 092, 114, 134, and 142 add or change
+stay in the fork. PR17's 071 and PR19's 087 publish OpenVMM-owned guest RAM through S33's 031, so
+they go up after S33, or publish through S05's copy instead.
 
 PR10's 021, 022, and 024-027 and PR17's 070, 072, 073, and 075 keep at most 34% of their lines at
 the pin, and 021 and 070 none, since position 142 and later PR28 commits rewrite them. A

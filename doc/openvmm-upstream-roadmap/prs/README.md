@@ -2,7 +2,8 @@
 
 [OpenVMM upstream roadmap](../README.md)
 
-Each pull request that the roadmap plans for upstream has a page, and so does the fork-only tail:
+Each pull request that the roadmap plans for upstream has a page, and so do PR26 and the fork-only
+tail, which stay in the fork:
 [PR01](pr01.md), [PR02](pr02.md), [PR03](pr03.md), [PR04](pr04.md), [PR05](pr05.md),
 [PR06](pr06.md), [PR07](pr07.md), [PR08](pr08.md), [PR09](pr09.md), [PR10](pr10.md),
 [PR11](pr11.md), [PR12](pr12.md), [PR13](pr13.md), [PR14](pr14.md), [PR15](pr15.md),

@@ -171,7 +171,8 @@ Upstream also landed parts of commits that remain in the chain:
 - microsoft/openvmm#5328 (`8fe608925`) maps guest RAM privately copy-on-write, as position 032 did.
   Position 032 keeps its subject but now only adds its fault accounting to upstream's
   `FileMappingMode` and `MappingBacking::CopyOnWriteFile`; its `SharedMemoryBacking` mode and
-  `MappingBacking::is_file_backed` are gone.
+  `MappingBacking::is_file_backed` are gone. Only NVX's restore profile reads that accounting, so
+  the [submission plan](plan.md#fork-only-commits) keeps 032 in the fork.
 - microsoft/openvmm#5329 (`b64eb8903`) opens a snapshot once for both restore paths with an
   `OpenedSnapshot`, which is a narrower form of position 033's, so position 033 keeps its own, and
   position 029 reads the manifest and state of upstream's through its bounded decoding.
