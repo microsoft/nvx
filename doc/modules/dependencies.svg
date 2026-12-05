@@ -62,12 +62,12 @@
 <!-- nvx::host&#45;&gt;nvx::protocol -->
 <g id="edge6" class="edge">
 <title>nvx::host&#45;&gt;nvx::protocol</title>
-<g id="a_edge6"><a xlink:title="nvx::host uses nvx::protocol: 6 pairs of modules">
+<g id="a_edge6"><a xlink:title="nvx::host uses nvx::protocol: 8 pairs of modules">
 <path fill="none" stroke="#8b5cf6" d="M76.66,-96.06C96.79,-117.07 133.41,-150.6 173,-164 218.05,-179.25 234.88,-179.02 280,-164 306.04,-155.33 330.61,-135.81 347.4,-120.06"/>
 <polygon fill="#8b5cf6" stroke="#8b5cf6" points="349.23,-121.45 352.35,-115.31 346.08,-118.16 349.23,-121.45"/>
 </a>
 </g>
-<text text-anchor="middle" x="226.5" y="-178" font-family="Liberation Sans,Arial,Helvetica,sans-serif" font-size="10.00" fill="#52677d">6</text>
+<text text-anchor="middle" x="226.5" y="-178" font-family="Liberation Sans,Arial,Helvetica,sans-serif" font-size="10.00" fill="#52677d">8</text>
 </g>
 <!-- nvx::protocol&#45;&gt;nvx::uuid -->
 <g id="edge7" class="edge">

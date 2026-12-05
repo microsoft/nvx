@@ -54,7 +54,7 @@ to a module that it contains.
 
 ### `nvx::host`
 
-`nvx::host`, in [`nvx/src/host/mod.rs`](../../nvx/src/host/mod.rs), contains 9
+`nvx::host`, in [`nvx/src/host/mod.rs`](../../nvx/src/host/mod.rs), contains 10
 modules.
 
 ![The modules that nvx::host contains](nvx-host.svg)
