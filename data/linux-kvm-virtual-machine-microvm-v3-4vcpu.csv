@@ -613,3 +613,11 @@ linux-kvm-virtual-machine,3,4,53d3356d9c4b3cc77a3e432928bfd0af178e6303,shell_sna
 linux-kvm-virtual-machine,3,4,53b31bf1a26924b2dce2c77ec9249fb279ad92e9,shell_snapshot_restore_512_mib,ms,lower,75.3
 linux-kvm-virtual-machine,3,4,735f4a3d2c43f71997958b7afc3e51e05027d8f2,shell_snapshot_restore_512_mib,ms,lower,59.3
 linux-kvm-virtual-machine,3,4,be41dec04aa76e653fadf051c340a33e5d3298db,shell_snapshot_restore_512_mib,ms,lower,67.5
+linux-kvm-virtual-machine,3,4,6179b4d0f0d84260eda87a54482f5d2f8ba4d5f9,shell_snapshot_restore_512_mib,ms,lower,66.2
+linux-kvm-virtual-machine,3,4,107b22a63f304b44de7a04a401eb09c6a4dbc2ef,shell_snapshot_restore_512_mib,ms,lower,69.6
+linux-kvm-virtual-machine,3,4,1921e522fffdfec43f12e0646505fbdcbd39a1b4,shell_snapshot_restore_512_mib,ms,lower,63.4
+linux-kvm-virtual-machine,3,4,b54374caa045caebafadfc75b504a8b35e517198,shell_snapshot_restore_512_mib,ms,lower,68.3
+linux-kvm-virtual-machine,3,4,e99c740fe9a814f37af413cbbf01f197d899be1a,shell_snapshot_restore_512_mib,ms,lower,69.4
+linux-kvm-virtual-machine,3,4,3f7c15be4192c63560985f31a77bdc27df473a0f,shell_snapshot_restore_512_mib,ms,lower,63.4
+linux-kvm-virtual-machine,3,4,5cae06d02046eaf0a1cecfd498bcbaeee1877b3d,shell_snapshot_restore_512_mib,ms,lower,66.5
+linux-kvm-virtual-machine,3,4,10ac7868b7644e41e7f028eb3f49ab79e8e3729e,shell_snapshot_restore_512_mib,ms,lower,70.8
