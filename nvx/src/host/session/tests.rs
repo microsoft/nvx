@@ -19,7 +19,7 @@ const INSTANCE: [u8; 16] = [7; 16];
 /// The codes of the kinds of requests that version 2 shares with version 1, as its header holds
 /// them.
 pub(crate) const PING: u8 = 0x01;
-const EXEC: u8 = 0x02;
+pub(crate) const EXEC: u8 = 0x02;
 pub(crate) const STOP: u8 = 0x03;
 const CANCEL: u8 = 0x04;
 pub(crate) const MAPS: u8 = 0x06;
@@ -166,7 +166,7 @@ pub(crate) fn ready() -> (ControlSession, Scripted) {
 pub(crate) type Requests = Arc<Mutex<Vec<(u8, Vec<u8>)>>>;
 
 /// The frames with which a guest answers a request, from its kind and request ID.
-type Answer = Box<dyn Fn(u8, u64) -> Vec<Vec<u8>> + Send>;
+pub(crate) type Answer = Box<dyn Fn(u8, u64) -> Vec<Vec<u8>> + Send>;
 
 /// The frame with which a guest answers a request, from its kind and request ID.
 type Reply = fn(u8, u64) -> Vec<u8>;
@@ -222,7 +222,7 @@ pub(crate) fn attached_recording(answer: fn(u8, u64) -> Vec<u8>) -> (ControlSess
 
 /// Attaches to a guest that answers each application request with the frames that `answer`
 /// returns, and returns the kind and payload of each request that the guest receives.
-fn responding(answer: Answer) -> (ControlSession, Requests) {
+pub(crate) fn responding(answer: Answer) -> (ControlSession, Requests) {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let guest = Responder {
         input: outer(OUTER_READY, 1, 0, &[]).into(),

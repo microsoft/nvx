@@ -4,11 +4,12 @@
 //! [`Agent`] speaks that protocol, whose frames, payload codecs, and session stay private to this
 //! crate. A program that launches VMs with [`vm`](super::vm) opens a [`Connection`] once the guest
 //! acknowledged the session, wraps it in an [`Agent`], and from then on asks the guest agent to
-//! map host paths, and to stop the VM. A [`Workload`] describes a program for the guest agent to
-//! run, and [`Workload::validate`] checks it against what the guest agent accepts. Every call
-//! takes a deadline, and fails with an [`AgentError`], whose [`AgentErrorKind`] tells a timeout, a
-//! session that the VM closed or reset, the exit of the VM's process, and a refusal or violation
-//! of the protocol apart.
+//! map host paths, to run a workload, and to stop the VM. A [`Workload`] describes a program for
+//! the guest agent to run, and [`Workload::validate`] checks it against what the guest agent
+//! accepts; [`Agent::exec`] starts it, and the [`Execution`] that it returns streams the
+//! workload's [`ExecEvent`]s. Every call takes a deadline, and fails with an [`AgentError`],
+//! whose [`AgentErrorKind`] tells a timeout, a session that the VM closed or reset, the exit of
+//! the VM's process, and a refusal or violation of the protocol apart.
 //!
 //! The guest agent serves one request at a time, and an agent is the one client of its
 //! connection: while an [`Agent`] holds a [`Connection`], the program sends and receives nothing
@@ -18,13 +19,15 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::time::Instant;
 
-use super::session::{ControlSession, SessionError};
+use super::session::{self, ControlSession, SessionError};
 use super::vm::{Connection, ConnectionErrorKind, io_kind};
 use crate::protocol::{self, HostMap, v2};
 use crate::{Error, ErrorKind};
 
+mod execution;
 mod workload;
 
+pub use execution::{ExecEvent, Execution, Outcome};
 pub use workload::{Environment, Workload};
 
 /// A client of the guest agent of a VM, over the VM's authenticated control [`Connection`].
@@ -44,7 +47,12 @@ pub use workload::{Environment, Workload};
 /// later calls fail with [`AgentErrorKind::Ended`]. A call that times out may have ended it as
 /// well, or have left its request outstanding, and the guest agent may still answer it, which a
 /// later call refuses as an answer to another request. A refusal by the guest agent does not end
-/// the stream, but a program does not rely on the guest agent's state after it.
+/// the stream, but a program does not rely on the guest agent's state after it. A timeout of
+/// [`Execution::next_event`] is the exception: it is a poll, and leaves the agent usable.
+///
+/// The guest agent runs one workload at a time. [`Agent::exec`] lends the agent to the
+/// [`Execution`] that it returns, which a program reads to its end before it calls the agent
+/// again.
 ///
 /// # Example
 ///
@@ -52,7 +60,7 @@ pub use workload::{Environment, Workload};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use std::time::{Duration, Instant};
 ///
-/// use nvx::host::agent::Agent;
+/// use nvx::host::agent::{Agent, ExecEvent, Workload};
 /// use nvx::host::vm;
 /// # let prepared: vm::Prepared = unimplemented!();
 ///
@@ -60,6 +68,16 @@ pub use workload::{Environment, Workload};
 /// let deadline = Instant::now() + Duration::from_secs(30);
 /// let mut agent = Agent::new(launched.connect(deadline)?);
 /// agent.ping(deadline)?;
+/// let mut execution = agent.exec(&Workload::new(["/bin/echo", "hello"]), deadline)?;
+/// let status = loop {
+///     match execution.next_event(Some(deadline))? {
+///         ExecEvent::Stdout(data) => print!("{}", String::from_utf8_lossy(&data)),
+///         ExecEvent::Exit { status, .. } => break status,
+///         _ => {}
+///     }
+/// };
+/// assert_eq!(status, 0);
+/// drop(execution);
 /// // The guest agent shuts the VM down on request, and `vm::stop` waits for its process to exit.
 /// let grace = Instant::now() + Duration::from_secs(10);
 /// vm::stop(
@@ -90,10 +108,10 @@ impl Agent {
         Self { session }
     }
 
-    /// Returns the control connection where the agent left its stream: it may have ended, or hold
-    /// the guest agent's unread answer to a request that timed out. The guest agent ends its
-    /// session on data that is not a request of NVX's control protocol, so the program sends it
-    /// nothing of its own.
+    /// Returns the control connection where the agent left its stream: it may have ended, hold
+    /// the guest agent's unread answer to a request that timed out, or hold the unread events of
+    /// an execution that the program dropped. The guest agent ends its session on data that is
+    /// not a request of NVX's control protocol, so the program sends it nothing of its own.
     pub fn into_connection(self) -> Connection {
         Connection::from_host(self.session.connection)
     }
@@ -124,6 +142,28 @@ impl Agent {
         self.call(|session| session.map_host_paths(maps, deadline))
     }
 
+    /// Asks the guest agent to run `workload`, and waits until `deadline` for it to take the
+    /// request.
+    ///
+    /// The guest agent answers with the workload's events, which the [`Execution`] returns, not
+    /// with an acknowledgement: a workload that the guest agent refuses, such as one with a
+    /// working directory that it cannot enter, ends with [`ExecEvent::Rejected`]. A workload that
+    /// [`Workload::validate`] refuses fails with [`AgentErrorKind::InvalidRequest`] before
+    /// anything is sent.
+    pub fn exec(
+        &mut self,
+        workload: &Workload,
+        deadline: Instant,
+    ) -> Result<Execution<'_>, AgentError> {
+        let payload = workload.encode()?;
+        let request_id = self.call(|session| {
+            let request_id = session::request_id()?;
+            session.start_exec(request_id, &payload, deadline)?;
+            Ok(request_id)
+        })?;
+        Ok(Execution::new(self, request_id))
+    }
+
     /// Asks the guest agent to shut the VM down, and waits until `deadline` for its
     /// acknowledgement.
     ///
@@ -140,11 +180,10 @@ impl Agent {
         call: impl FnOnce(&mut ControlSession) -> Result<T, SessionError>,
     ) -> Result<T, AgentError> {
         if self.session.connection.check().is_err() {
-            return Err(AgentError {
-                kind: AgentErrorKind::Ended,
-                message: "the agent ended after an earlier failure".to_owned(),
-                source: None,
-            });
+            return Err(AgentError::new(
+                AgentErrorKind::Ended,
+                "the agent ended after an earlier failure",
+            ));
         }
         Ok(call(&mut self.session)?)
     }
@@ -175,6 +214,9 @@ pub enum AgentErrorKind {
     Io,
     /// The protocol cannot carry the request, which sent nothing: the agent stays usable.
     InvalidRequest,
+    /// The execution that the call names already ended, which sent nothing: the agent stays
+    /// usable.
+    Finished,
     /// An earlier failure ended the agent.
     Ended,
 }
@@ -194,13 +236,18 @@ pub struct AgentError {
 }
 
 impl AgentError {
-    /// Returns the failure of a request that the protocol cannot carry.
-    fn invalid_request(message: impl Into<String>) -> Self {
+    /// Returns the failure of kind `kind` with `message`, and no cause.
+    fn new(kind: AgentErrorKind, message: impl Into<String>) -> Self {
         Self {
-            kind: AgentErrorKind::InvalidRequest,
+            kind,
             message: message.into(),
             source: None,
         }
+    }
+
+    /// Returns the failure of a request that the protocol cannot carry.
+    fn invalid_request(message: impl Into<String>) -> Self {
+        Self::new(AgentErrorKind::InvalidRequest, message)
     }
 
     /// Returns the classification of this failure.
@@ -265,7 +312,7 @@ impl From<AgentError> for Error {
             AgentErrorKind::TimedOut => ErrorKind::TimedOut,
             AgentErrorKind::Exited => ErrorKind::Exited,
             AgentErrorKind::Io => ErrorKind::Io,
-            AgentErrorKind::InvalidRequest => ErrorKind::Unsupported,
+            AgentErrorKind::InvalidRequest | AgentErrorKind::Finished => ErrorKind::Unsupported,
             AgentErrorKind::Closed
             | AgentErrorKind::Reset
             | AgentErrorKind::Protocol
