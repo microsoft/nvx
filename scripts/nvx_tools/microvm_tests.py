@@ -98,6 +98,7 @@ from .sandbox_lifecycle_tests import (
     kill_openvmm,
     managed_report,
     openvmm_processes,
+    read_build_provenance,
     read_runtime,
     recorded_pid,
     run_acceptance,
@@ -208,6 +209,7 @@ MICROVM_TEST_SCENARIOS = (
     "snapshot-private-runtime",
     "instance-family-snapshot",
     "owned-instance-checkpoint",
+    "managed-instance-checkpoint-chain",
     "snapshot-core",
     "snapshot-rollback",
     "snapshot-tiers",
@@ -247,6 +249,7 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "snapshot-private-runtime",
         "instance-family-snapshot",
         "owned-instance-checkpoint",
+        "managed-instance-checkpoint-chain",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -276,6 +279,7 @@ PUBLIC_SANDBOX_SCENARIOS = frozenset(
         "snapshot-private-runtime",
         "instance-family-snapshot",
         "owned-instance-checkpoint",
+        "managed-instance-checkpoint-chain",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -1823,6 +1827,37 @@ INSTANCE_FAMILY_SNAPSHOT_TEST = (
     "host::session::tests::workload_rooted_snapshot::instance::instance_family_snapshot"
 )
 OWNED_INSTANCE_CHECKPOINT_TEST = "host::session::tests::workload_rooted_snapshot::instance::owned::owned_instance_checkpoint"
+MANAGED_INSTANCE_CHECKPOINT_TEST = "host::session::tests::workload_rooted_snapshot::instance::managed::managed_instance_checkpoint_chain"
+
+
+def run_managed_instance_checkpoint_chain(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
+) -> None:
+    """Run public consuming instance chains and installed-runtime checks."""
+    if sys.platform != "linux" or backend != "kvm":
+        raise ScriptError(
+            "managed-instance-checkpoint-chain requires Linux/KVM "
+            f"(host={sys.platform}, backend={backend})"
+        )
+    run_workload_rooted_snapshot(
+        executable,
+        kernel,
+        initrd,
+        backend,
+        memory_mib=memory_mib,
+        timeout=timeout,
+        output_dir=output_dir,
+        cpu_profile=cpu_profile,
+        managed_instance=True,
+    )
 
 
 def run_owned_instance_checkpoint(
@@ -1897,17 +1932,22 @@ def run_workload_rooted_snapshot(
     cpu_profile: str | None = None,
     instance_family: bool = False,
     owned_instance: bool = False,
+    managed_instance: bool = False,
 ) -> None:
     """Prove rooted workload capture, rollback and per-clone repair through Rust."""
     scenario = (
-        "owned-instance-checkpoint"
+        "managed-instance-checkpoint-chain"
+        if managed_instance
+        else "owned-instance-checkpoint"
         if owned_instance
         else "instance-family-snapshot"
         if instance_family
         else "workload-rooted-snapshot"
     )
     prefix = (
-        "owned-instance"
+        "managed-instance"
+        if managed_instance
+        else "owned-instance"
         if owned_instance
         else "instance-family"
         if instance_family
@@ -1935,7 +1975,33 @@ def run_workload_rooted_snapshot(
             "memory_mib": memory_mib,
             "timeout_seconds": timeout,
         }
-        if instance_family or owned_instance:
+        if managed_instance:
+            cli_root = root / "runtime"
+            build = cli_root / BuildConstants.BUILD_DIRECTORY_NAME
+            build.mkdir(parents=True)
+            binary = cli_root / "openvmm" / "target" / "release" / "openvmm"
+            binary.parent.mkdir(parents=True)
+            binary.symlink_to(executable.resolve())
+            (build / KernelBuildConstants.BINARY_NAME).symlink_to(kernel.resolve())
+            (build / guest_descriptor("alpine").initramfs_name).symlink_to(
+                initrd.resolve()
+            )
+            provenance = read_build_provenance()
+            if (
+                kernel.resolve()
+                != (
+                    BuildConstants.BUILD_DIR / KernelBuildConstants.BINARY_NAME
+                ).resolve()
+            ):
+                provenance[KernelBuildConstants.PROVENANCE_NAME] = json.loads(
+                    (
+                        kernel.parent / KernelBuildConstants.DEBUG_PROVENANCE_NAME
+                    ).read_text(encoding="utf-8")
+                )
+            for name, record in provenance.items():
+                (build / name).write_text(json.dumps(record), encoding="utf-8")
+            inputs["cli"] = nvx_cli.command_line((), root=cli_root)
+        elif instance_family or owned_instance:
             inputs["cli"] = nvx_cli.command_line(())
         command = [
             cargo,
@@ -1950,7 +2016,9 @@ def run_workload_rooted_snapshot(
             "--ignored",
             "--nocapture",
             "--exact",
-            OWNED_INSTANCE_CHECKPOINT_TEST
+            MANAGED_INSTANCE_CHECKPOINT_TEST
+            if managed_instance
+            else OWNED_INSTANCE_CHECKPOINT_TEST
             if owned_instance
             else INSTANCE_FAMILY_SNAPSHOT_TEST
             if instance_family
@@ -1960,12 +2028,16 @@ def run_workload_rooted_snapshot(
         print(f">> {shlex.join(command)} (log {log_path})", flush=True)
         try:
             with log_path.open("wb") as log:
+                environment = dict(
+                    os.environ, NVX_WORKLOAD_ROOTED_SNAPSHOT=json.dumps(inputs)
+                )
+                if managed_instance:
+                    environment["OPENVMM_STARTUP_PROFILE"] = "1"
+                    environment.pop("NVX_OPENVMM", None)
                 process = subprocess.Popen(
                     command,
                     cwd=BuildConstants.REPO_ROOT,
-                    env=dict(
-                        os.environ, NVX_WORKLOAD_ROOTED_SNAPSHOT=json.dumps(inputs)
-                    ),
+                    env=environment,
                     stdout=log,
                     stderr=subprocess.STDOUT,
                 )
@@ -13822,6 +13894,7 @@ def run(args: argparse.Namespace) -> int:
         unsupported_scenarios.add("snapshot-private-runtime")
         unsupported_scenarios.add("instance-family-snapshot")
         unsupported_scenarios.add("owned-instance-checkpoint")
+        unsupported_scenarios.add("managed-instance-checkpoint-chain")
     managed_chain_error = workload_chain_support_error(args.backend)
     if managed_chain_error is not None:
         unsupported_scenarios.add("workload-snapshot-chain")
@@ -13880,6 +13953,15 @@ def run(args: argparse.Namespace) -> int:
                 raise ScriptError(
                     chain_support_error.replace(
                         "snapshot-chain", "owned-instance-checkpoint"
+                    )
+                )
+            if (
+                "managed-instance-checkpoint-chain" in unsupported
+                and chain_support_error is not None
+            ):
+                raise ScriptError(
+                    chain_support_error.replace(
+                        "snapshot-chain", "managed-instance-checkpoint-chain"
                     )
                 )
             if (
@@ -14252,6 +14334,21 @@ def _run_scenarios(
             f"Running internal consuming ownership on OpenVMM/{args.backend}",
         )
         run_owned_instance_checkpoint(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+            **launch_options,
+        )
+    if "managed-instance-checkpoint-chain" in scenarios:
+        report.start(
+            "managed-instance-checkpoint-chain",
+            f"Running public consuming instance chains on OpenVMM/{args.backend}",
+        )
+        run_managed_instance_checkpoint_chain(
             executable,
             kernel,
             initrd,

@@ -27,12 +27,12 @@ fn saved(state: &Path) -> SavedVm {
     }
 }
 
-fn upper(path: &Path) -> Value {
+pub(super) fn upper(path: &Path) -> Value {
     let metadata = fs::metadata(path).unwrap();
     json!({"device": metadata.dev(), "inode": metadata.ino(), "length": metadata.len(), "links": metadata.nlink()})
 }
 
-fn checkpoint_evidence(path: &Path) -> Value {
+pub(super) fn checkpoint_evidence(path: &Path) -> Value {
     let stored = StoredSnapshot::open(path).unwrap();
     let workload = stored.key().workload().unwrap();
     json!({
@@ -53,7 +53,7 @@ fn counters(cli: &mut Cli<'_>, state: &Path) -> Vec<u64> {
     .collect()
 }
 
-fn continuation(cli: &mut Cli<'_>, state: &Path, identity: &str) -> Value {
+pub(super) fn continuation(cli: &mut Cli<'_>, state: &Path, identity: &str) -> Value {
     assert_eq!(
         cli.shell(state, "cat /etc/machine-id /proc/sys/kernel/hostname"),
         identity

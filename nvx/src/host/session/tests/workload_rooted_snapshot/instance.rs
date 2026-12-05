@@ -6,6 +6,8 @@ use std::ffi::OsString;
 use std::process::{Command, Output, Stdio};
 
 #[cfg(target_os = "linux")]
+mod managed;
+#[cfg(target_os = "linux")]
 mod owned;
 
 struct Cli<'a> {
@@ -371,25 +373,24 @@ fn family_case(cli: &mut Cli<'_>, runtime: &Runtime, ram: bool, instance: bool) 
             false,
         );
         assert!(String::from_utf8_lossy(&refusal.stderr).contains("--restore-snapshot"));
-        for operation in ["snapshot", "run"] {
-            let mut args = if operation == "snapshot" {
-                vec!["snapshot".into(), "restore".into(), label.clone()]
-            } else {
-                vec!["run".into(), "--restore-snapshot".into(), label.clone()]
-            };
-            args.extend([
+        let refusal = cli.call(
+            vec![
+                "run".into(),
+                "--restore-snapshot".into(),
+                label.clone(),
                 "--hypervisor=kvm".into(),
                 "--store-dir".into(),
                 store.display().to_string(),
                 "--state-dir".into(),
                 target.display().to_string(),
-            ]);
-            let refusal = cli.call(args, false);
-            assert!(String::from_utf8_lossy(&refusal.stderr).contains("instance-checkpoint"));
-            assert!(!target.exists());
-            assert!(!artifact.join("openvmm/resume.claim").exists());
-            assert_eq!(fs::read(artifact.join("key.bin")).unwrap(), stored_key);
-        }
+            ],
+            false,
+        );
+        assert!(String::from_utf8_lossy(&refusal.stderr).contains("cannot reattach"));
+        assert!(!target.exists());
+        assert!(!artifact.join("openvmm/resume.claim").exists());
+        assert_eq!(fs::read(artifact.join("key.bin")).unwrap(), stored_key);
+        assert!(crate::host::snapshot::Snapshot::open(&artifact).is_err());
         let running = raw_restore(inputs, runtime, &artifact, &target, &[]);
         let timeout = running.timeout;
         let mut session = running.connect();

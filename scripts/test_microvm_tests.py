@@ -1399,6 +1399,7 @@ class _FakeSandboxCli:
                         "initramfs": "sha256:" + "3" * 64,
                         "compatibility": "nvx-boot-v5+nvxs-v1+nvx-microvm-v2-control-v2",
                     },
+                    "transaction": None,
                 }
             ),
             encoding="utf-8",
@@ -1627,6 +1628,9 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
             path = state / "runtime.json"
             saved = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(sandbox_lifecycle_tests.read_runtime(state), saved)
+            instance = saved | {"transaction": [1] + [0] * 15}
+            path.write_text(json.dumps(instance), encoding="utf-8")
+            self.assertEqual(sandbox_lifecycle_tests.read_runtime(state), instance)
             other = root / "other"
             other.mkdir()
             old = {
@@ -1641,6 +1645,15 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
                 (saved | {"vmDir": str(other)}, "another VM directory"),
                 (saved | {"capability": [0] * 31}, "invalid capability"),
                 (saved | {"capability": mismatched}, "differs from its owned file"),
+                (saved | {"transaction": [0] * 16}, "invalid transaction"),
+                (saved | {"transaction": [1] * 15}, "invalid transaction"),
+                (saved | {"transaction": [True] * 16}, "invalid transaction"),
+                (saved | {"transaction": [256] * 16}, "invalid transaction"),
+                (saved | {"transaction": "1" * 32}, "invalid transaction"),
+                (
+                    instance | {"capability": mismatched},
+                    "differs from its owned file",
+                ),
             ):
                 with self.subTest(message=message):
                     path.write_text(json.dumps(record), encoding="utf-8")
@@ -4030,6 +4043,7 @@ class _FakeSnapshotCli:
                     "process": {"pid": pid, "startTime": pid * 7, "boot": "b" * 32},
                     "endpoint": str(state / "control.sock"),
                     "runtime": {},
+                    "transaction": None,
                 }
             ),
             encoding="utf-8",
@@ -8134,6 +8148,157 @@ class WorkloadRootedSnapshotTests(unittest.TestCase):
             )
         self.assertEqual(run.call_args.kwargs["cpu_profile"], "host")
         self.assertEqual(run.call_count, 1)
+
+
+class ManagedInstanceCheckpointTests(unittest.TestCase):
+    def test_inventory_dispatch_and_linux_kvm_guard(self):
+        name = "managed-instance-checkpoint-chain"
+        for inventory in (
+            microvm_tests.MICROVM_TEST_SCENARIOS,
+            microvm_tests.PUBLIC_SANDBOX_SCENARIOS,
+            microvm_tests.SANDBOX_CONTROL_SCENARIOS,
+        ):
+            self.assertIn(name, inventory)
+        args = nvx.parse_args(
+            ["test-microvm", "--backend", "kvm", "--cpu-profile", "host"]
+        )
+        with patch.object(
+            microvm_tests, "run_managed_instance_checkpoint_chain"
+        ) as run:
+            microvm_tests._run_scenarios(
+                MagicMock(),
+                args,
+                (name,),
+                descriptor=microvm_tests.guest_descriptor("alpine"),
+                executable=Path("openvmm"),
+                kernel=Path("kernel"),
+                initrd=Path("initrd"),
+                output_dir=Path("results"),
+            )
+        self.assertEqual(run.call_args.kwargs["cpu_profile"], "host")
+        for platform, backend in [("win32", "kvm"), ("linux", "mshv")]:
+            with patch.object(sys, "platform", platform):
+                with self.assertRaisesRegex(common.ScriptError, "requires Linux/KVM"):
+                    microvm_tests.run_managed_instance_checkpoint_chain(
+                        Path("openvmm"),
+                        Path("kernel"),
+                        Path("initrd"),
+                        backend,
+                        memory_mib=128,
+                        timeout=60,
+                        output_dir=Path("results"),
+                    )
+
+    def test_real_selected_kernel_and_provenance_reach_the_public_cli(self):
+        for debug in (False, True):
+            with (
+                self.subTest(debug=debug),
+                tempfile.TemporaryDirectory(
+                    prefix="nvx-managed-instance-"
+                ) as directory,
+            ):
+                root = Path(directory).resolve()
+                build = root / "build"
+                build.mkdir()
+                normal = build / microvm_tests.KernelBuildConstants.BINARY_NAME
+                normal.write_bytes(b"normal")
+                kernel = build / "debug-kernel" if debug else normal
+                kernel.write_bytes(b"kernel")
+                debug_record = {"format": 1, "kernel_sha256": "b" * 64}
+                (
+                    build / microvm_tests.KernelBuildConstants.DEBUG_PROVENANCE_NAME
+                ).write_text(json.dumps(debug_record), encoding="utf-8")
+                provenance = {
+                    microvm_tests.KernelBuildConstants.PROVENANCE_NAME: {
+                        "format": 1,
+                        "kernel_sha256": "a" * 64,
+                    }
+                }
+                artifacts = managed_exec_tests.WorkloadArtifacts(
+                    root / "distro.erofs",
+                    str(uuid.UUID(int=1)),
+                    root / "scratch.ext4",
+                )
+                calls: list[tuple[list[str], dict[str, str]]] = []
+
+                def start(
+                    command: list[str],
+                    *,
+                    expected_kernel: Path = kernel,
+                    expected_digest: str = "b" * 64 if debug else "a" * 64,
+                    recorded: list[tuple[list[str], dict[str, str]]] = calls,
+                    **options: Any,
+                ) -> MagicMock:
+                    environment = cast(dict[str, str], options["env"])
+                    recorded.append((command, environment))
+                    inputs = json.loads(environment["NVX_WORKLOAD_ROOTED_SNAPSHOT"])
+                    runtime = Path(inputs["cli"][-1])
+                    self.assertEqual(
+                        (
+                            runtime
+                            / "build"
+                            / microvm_tests.KernelBuildConstants.BINARY_NAME
+                        ).resolve(),
+                        expected_kernel,
+                    )
+                    installed = json.loads(
+                        (
+                            runtime
+                            / "build"
+                            / microvm_tests.KernelBuildConstants.PROVENANCE_NAME
+                        ).read_text(encoding="utf-8")
+                    )
+                    self.assertEqual(installed["kernel_sha256"], expected_digest)
+                    self.assertEqual(environment["OPENVMM_STARTUP_PROFILE"], "1")
+                    self.assertNotIn("NVX_OPENVMM", environment)
+                    vm = Path(inputs["vm_dir"])
+                    vm.mkdir()
+                    (vm / "evidence.json").write_text("managed", encoding="ascii")
+                    child = MagicMock()
+                    child.wait.return_value = 0
+                    return child
+
+                def cli_command(_: object, *, root: Path) -> list[str]:
+                    return ["nvx", "--root", str(root)]
+
+                with (
+                    patch.object(sys, "platform", "linux"),
+                    patch.object(microvm_tests.shutil, "which", return_value="cargo"),
+                    patch.object(
+                        microvm_tests, "load_workload_artifacts", return_value=artifacts
+                    ),
+                    patch.object(
+                        microvm_tests, "read_build_provenance", return_value=provenance
+                    ),
+                    patch.object(microvm_tests.BuildConstants, "BUILD_DIR", build),
+                    patch.object(
+                        microvm_tests.nvx_cli, "command_line", side_effect=cli_command
+                    ),
+                    patch.object(microvm_tests.subprocess, "Popen", side_effect=start),
+                    patch.object(
+                        microvm_tests, "end_openvmm_processes", return_value=()
+                    ),
+                    patch.dict(os.environ, {"NVX_OPENVMM": "not-the-private-runtime"}),
+                    redirect_stdout(io.StringIO()),
+                ):
+                    microvm_tests.run_managed_instance_checkpoint_chain(
+                        root / "openvmm",
+                        kernel,
+                        root / "initrd",
+                        "kvm",
+                        memory_mib=128,
+                        timeout=60,
+                        output_dir=root / "results",
+                    )
+                self.assertEqual(
+                    calls[0][0][-1], microvm_tests.MANAGED_INSTANCE_CHECKPOINT_TEST
+                )
+                self.assertEqual(
+                    (root / "results/managed-instance-evidence.json").read_text(
+                        encoding="ascii"
+                    ),
+                    "managed",
+                )
 
 
 class OwnedInstanceCheckpointTests(unittest.TestCase):

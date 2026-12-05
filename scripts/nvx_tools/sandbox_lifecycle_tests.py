@@ -112,7 +112,9 @@ LOCK = "sandbox.lock"
 # that finds no VM, and the lock stays until deprovision removes the sandbox.
 EXEC_LOCK = "exec.lock"
 # The fields of the store's runtime record.
-RUNTIME_FIELDS = frozenset({"capability", "endpoint", "process", "runtime", "vmDir"})
+RUNTIME_FIELDS = frozenset(
+    {"capability", "endpoint", "process", "runtime", "transaction", "vmDir"}
+)
 PROVISIONED_ENTRIES = frozenset({CONFIG, LOCK})
 # Windows hosts serve the control endpoint as a named pipe outside the state.
 RUNNING_ENTRIES = frozenset(
@@ -375,6 +377,19 @@ def read_runtime(state: Path) -> dict[str, Any]:
     runtime = cast(dict[str, Any], value)
     if frozenset(runtime) != RUNTIME_FIELDS:
         raise RuntimeError(f"sandbox runtime record has unexpected fields: {path}")
+    transaction = runtime["transaction"]
+    if transaction is not None:
+        generation = (
+            cast(list[object], transaction) if isinstance(transaction, list) else []
+        )
+        if (
+            len(generation) != 16
+            or any(type(byte) is not int or not 0 <= byte <= 255 for byte in generation)
+            or not any(generation)
+        ):
+            raise RuntimeError(
+                f"sandbox runtime record has an invalid transaction: {path}"
+            )
     vm_dir = runtime["vmDir"]
     capability = runtime["capability"]
     if not isinstance(capability, list):
