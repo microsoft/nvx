@@ -16,6 +16,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -1656,7 +1657,11 @@ def require_direct_capture_profiles(
         raise RuntimeError("direct instance capture used a memory exporter")
     if "mapped_memory_flush" in phases:
         raise RuntimeError("private instance capture used a shared RAM flush")
-    required = {"memory_overlay_in_place", "memory_handle_flush", "publication_memory"}
+    memory_phase = "memory_overlay_in_place" if restored else "memory_copy_out_memfd"
+    wrong_phase = "memory_copy_out_memfd" if restored else "memory_overlay_in_place"
+    if wrong_phase in phases:
+        raise RuntimeError("capture used the wrong RAM source engine")
+    required = {memory_phase, "memory_handle_flush", "publication_memory"}
     if restored:
         required.add("direct_claimed_section_create")
     if scratch:
@@ -1669,7 +1674,7 @@ def require_direct_capture_profiles(
             + ", ".join(sorted(required - phases))
         )
     for phase in (
-        "memory_overlay_in_place",
+        memory_phase,
         "memory_handle_flush",
         "publication_memory",
     ):
@@ -2216,6 +2221,147 @@ def cache_state(path: Path) -> dict[str, int] | None:
     )
 
 
+def live_ram_observation(
+    process: ChainVm, fallback: Path | None = None
+) -> dict[str, Any]:
+    worker = process.children[0].pid if process.children else process.vm.process.pid
+    smaps = Path(f"/proc/{worker}/smaps").read_text()
+    expected = fallback.stat() if fallback is not None else None
+    major = cast(Callable[[int], int] | None, getattr(os, "major", None))
+    minor = cast(Callable[[int], int] | None, getattr(os, "minor", None))
+    if major is None or minor is None:
+        raise RuntimeError("live RAM observation requires Linux device IDs")
+    groups: dict[tuple[int, int, int], list[str]] = {}
+    for section in re.split(r"(?m)^(?=[0-9a-f]+-[0-9a-f]+ )", smaps):
+        if not section.splitlines():
+            continue
+        fields = section.splitlines()[0].split()
+        if len(fields) < 5 or "-" not in fields[0]:
+            continue
+        device = tuple(int(value, 16) for value in fields[3].split(":"))
+        inode = int(fields[4])
+        if "memfd:guest-ram" in section.splitlines()[0] or (
+            expected is not None
+            and inode == expected.st_ino
+            and device == (major(expected.st_dev), minor(expected.st_dev))
+        ):
+            groups.setdefault((device[0], device[1], inode), []).append(section)
+    if len(groups) != 1:
+        raise RuntimeError("cannot identify the complete live RAM backing")
+    identity, sections = next(iter(groups.items()))
+    fd_path = None
+    fd_target = ""
+    for candidate in Path(f"/proc/{worker}/fd").iterdir():
+        try:
+            metadata = candidate.stat()
+            if (
+                major(metadata.st_dev),
+                minor(metadata.st_dev),
+                metadata.st_ino,
+            ) == identity:
+                fd_path = candidate
+                fd_target = os.readlink(candidate)
+                break
+        except FileNotFoundError:
+            continue
+    if fd_path is None:
+        raise RuntimeError("live RAM descriptor is missing")
+    counters = {
+        key: sum(
+            int(value)
+            for section in sections
+            for value in re.findall(rf"(?m)^{key}:\s+(\d+)", section)
+        )
+        for key in ("Rss", "Anonymous", "FilePmdMapped", "ShmemPmdMapped", "Swap")
+    }
+    flag_sets: list[set[str]] = []
+    for section in sections:
+        match = re.search(r"(?m)^VmFlags:\s*(.*)", section)
+        if match is None:
+            raise RuntimeError("live RAM smaps flags are missing")
+        flag_sets.append(set(match[1].split()))
+    flags = flag_sets[0].intersection(*flag_sets[1:])
+    cache = cache_state(fd_path)
+    return {
+        "worker_pid": worker,
+        "fd_path": str(fd_path),
+        "fd_target": fd_target,
+        "inode": identity[2],
+        "device": list(identity[:2]),
+        "permissions": sorted({section.split()[1] for section in sections}),
+        "flags": sorted(flags),
+        "memfd": fd_target.startswith("/memfd:"),
+        "smaps_kib": counters,
+        "cache": cache,
+        "resident_bytes": None
+        if cache is None
+        else counters["Anonymous"] * 1024 + cache["resident"] * 4096,
+    }
+
+
+def capture_with_peak(
+    process: ChainVm,
+    live: Mapping[str, Any],
+    destination: Path,
+    timeout: float,
+) -> tuple[OpenvmmProcessResult, float, dict[str, Any]]:
+    """Observe cache without retaining the memfd after the worker exits."""
+    stopped = threading.Event()
+    samples: list[dict[str, Any]] = []
+    errors: list[str] = []
+    peak = 0
+    started = time.perf_counter()
+
+    def sample() -> None:
+        nonlocal peak
+        while not stopped.is_set():
+            try:
+                source_cache = cache_state(Path(live["fd_path"]))
+                target_cache = cache_state(destination)
+                if source_cache is not None and target_cache is not None:
+                    resident = (
+                        live["smaps_kib"]["Anonymous"] * 1024
+                        + (source_cache["resident"] + target_cache["resident"]) * 4096
+                    )
+                    peak = max(peak, resident)
+                    if len(samples) < 2048:
+                        samples.append(
+                            {
+                                "elapsed_ms": (time.perf_counter() - started) * 1000,
+                                "source_bytes": source_cache["resident"] * 4096,
+                                "destination_bytes": target_cache["resident"] * 4096,
+                                "resident_bytes": resident,
+                            }
+                        )
+            except (FileNotFoundError, ProcessLookupError):
+                break
+            except OSError as error:
+                errors.append(str(error))
+                break
+            stopped.wait(0.005)
+
+    thread = threading.Thread(target=sample, name="cold-copy-peak")
+    thread.start()
+    try:
+        started = time.perf_counter()
+        process.vm.send_line("capture")
+        result = process.vm.wait(timeout)
+        elapsed = (time.perf_counter() - started) * 1000
+    finally:
+        stopped.set()
+        thread.join()
+    return (
+        result,
+        elapsed,
+        {
+            "peak_resident_bytes": peak,
+            "samples": samples,
+            "errors": errors,
+            "gated": False,
+        },
+    )
+
+
 def runtime_sample(process: ChainVm, ram: Path | None) -> dict[str, Any]:
     identities = [process.launcher_identity, *process.children]
     io: dict[str, dict[str, int]] = {}
@@ -2227,9 +2373,16 @@ def runtime_sample(process: ChainVm, ram: Path | None) -> dict[str, Any]:
             name, number = line.split(":")
             values[name] = int(number)
         stat = Path(f"/proc/{identity.pid}/stat").read_text().rsplit(")", 1)[1].split()
-        values.update(minflt=int(stat[7]), majflt=int(stat[9]))
+        values.update(
+            minflt=int(stat[7]),
+            majflt=int(stat[9]),
+            utime_ticks=int(stat[11]),
+            stime_ticks=int(stat[12]),
+        )
         io[str(identity.pid)] = values
     result: dict[str, Any] = {"time": time.monotonic(), "io": io}
+    sysconf = cast(Callable[[str], int] | None, getattr(os, "sysconf", None))
+    result["clock_ticks"] = None if sysconf is None else sysconf("SC_CLK_TCK")
     if ram is not None:
         metadata = ram.stat()
         blocks = getattr(metadata, "st_blocks", None)
@@ -2365,6 +2518,7 @@ class SnapshotPrivateRuntimeRun(InstanceCheckpointChainRun):
                 else next(directory.glob(".openvmm-microvm-memory-*"))
             )
             ready_observation = runtime_sample(process, ram)
+            ready_live_ram = live_ram_observation(process, ram)
             vm.send_line("write")
             hop, payloads = (1, 2) if restored else (0, 1)
             vm.wait_for_line(
@@ -2374,39 +2528,21 @@ class SnapshotPrivateRuntimeRun(InstanceCheckpointChainRun):
             self.check(
                 vm, ChainArtifact(source.path, source.generation, hop, payloads), case
             )
-            worker = process.children[0].pid if process.children else vm.process.pid
+            live_ram = live_ram_observation(process, ram)
+            worker = live_ram["worker_pid"]
             maps = Path(f"/proc/{worker}/smaps").read_text()
-            ram_smaps: dict[str, int] = {}
-            if ram is not None and not explicit:
-                sections = re.split(r"(?m)^(?=[0-9a-f]+-[0-9a-f]+ )", maps)
-                views = [
-                    section
-                    for section in sections
-                    if section.splitlines() and str(ram) in section.splitlines()[0]
-                ]
-                flags = (
-                    re.search(r"(?m)^VmFlags:\s*(.*)", views[0])
-                    if len(views) == 1
-                    else None
-                )
+            ram_smaps = live_ram["smaps_kib"]
+            if not explicit and not memfd:
+                expected_permissions = "rw-p" if restored else "rw-s"
                 if (
-                    len(views) != 1
-                    or views[0].split()[1] != "rw-p"
-                    or flags is None
-                    or "dc" not in flags[1].split()
+                    live_ram["permissions"] != [expected_permissions]
+                    or "dc" not in live_ram["flags"]
                 ):
-                    raise RuntimeError(
-                        "runtime RAM is not the original DONTFORK private view"
-                    )
-                if re.search(r"(?m)^Swap:\s+[1-9]", views[0]):
-                    raise RuntimeError("invalid runtime fixture: guest RAM is swapped")
-                ram_smaps = {
-                    key: sum(
-                        int(value)
-                        for value in re.findall(rf"(?m)^{key}:\s+(\d+)", views[0])
-                    )
-                    for key in ("Rss", "Anonymous", "FilePmdMapped", "Swap")
-                }
+                    raise RuntimeError("runtime RAM is not the original DONTFORK view")
+                if not restored and not live_ram["memfd"]:
+                    raise RuntimeError("automatic cold RAM is not memfd-backed")
+            if ram_smaps["Swap"]:
+                raise RuntimeError("invalid runtime fixture: guest RAM is swapped")
             seconds = 0.05 if verify or memfd else 75.0
             samples = [runtime_sample(process, ram)]
             start = time.monotonic()
@@ -2473,6 +2609,8 @@ class SnapshotPrivateRuntimeRun(InstanceCheckpointChainRun):
             "samples": samples,
             "cold_ready_ms": ready_ms if not restored else None,
             "ready_observation": ready_observation,
+            "ready_live_ram": ready_live_ram,
+            "live_ram": live_ram,
             "restore_timing": process.timing,
             "ram_smaps_kib": ram_smaps,
             "capture_ms": capture_ms,
@@ -2480,15 +2618,15 @@ class SnapshotPrivateRuntimeRun(InstanceCheckpointChainRun):
             "seed_capture": cold,
         }
 
-    def cold_overlay_loss(self, label: str, target: str) -> dict[str, Any]:
+    def cold_copy_loss(self, label: str, target: str) -> dict[str, Any]:
         directory = self.root / label
         directory.mkdir()
         case = ChainCase("ram", "instance-checkpoint")
         artifact = ChainArtifact(directory / "A", new_generation(), 0, 1)
-        marker = directory / "overlay.pause"
+        marker = directory / "copy.pause"
         command = [
             *self.cold_command(case, artifact),
-            "--x-snapshot-memory-overlay-pause",
+            "--x-snapshot-memory-copy-pause",
             str(marker),
         ]
         try:
@@ -2542,7 +2680,7 @@ class SnapshotPrivateRuntimeRun(InstanceCheckpointChainRun):
 
     def run(self) -> None:
         self.summary.update(
-            scenario="snapshot-private-runtime", cells=[], cold_overlay_faults=[]
+            scenario="snapshot-private-runtime", cells=[], cold_copy_faults=[]
         )
         try:
             for single in (True, False):
@@ -2559,8 +2697,8 @@ class SnapshotPrivateRuntimeRun(InstanceCheckpointChainRun):
                     )
                     self.save()
                 for target in ("controller",) if single else ("controller", "worker"):
-                    self.summary["cold_overlay_faults"].append(
-                        self.cold_overlay_loss(f"{mode}-cold-loss-{target}", target)
+                    self.summary["cold_copy_faults"].append(
+                        self.cold_copy_loss(f"{mode}-cold-loss-{target}", target)
                     )
                     self.save()
             self.single_process = True
@@ -2575,6 +2713,225 @@ class SnapshotPrivateRuntimeRun(InstanceCheckpointChainRun):
             )
             self.finish_fixture(error)
             raise
+
+
+def cold_memory_guest_script(script: str) -> str:
+    original = "size=50%,mode=0755,nosuid,nodev"
+    if script.count(original) != 1:
+        raise RuntimeError("cold characterization RAM tmpfs recipe changed")
+    return script.replace(original, "size=90%,mode=0755,nosuid,nodev")
+
+
+def cold_footprint_results(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    cells = {(row["worker_mode"], row["memory_mib"], row["dense_mib"]) for row in rows}
+    for mode, memory_mib, dense_mib in sorted(cells):
+        samples = [
+            row
+            for row in rows
+            if (row["worker_mode"], row["memory_mib"], row["dense_mib"])
+            == (mode, memory_mib, dense_mib)
+        ]
+        controls = [row for row in samples if row["control"]]
+        captures = [row for row in samples if not row["control"]]
+        if len(controls) < 3 or len(captures) != len(controls):
+            raise RuntimeError("cold footprint requires >=3 complete matched trials")
+        baseline = statistics.median(row["ready"]["resident_bytes"] for row in controls)
+        measured = statistics.median(row["ready"]["resident_bytes"] for row in captures)
+        limit = baseline + max(8 << 20, baseline * 0.05)
+        if measured > limit:
+            raise RuntimeError(
+                f"cold Ready footprint exceeds memfd control: {measured} > {limit}"
+            )
+        for row in captures:
+            cache = row["destination_ready_cache"]
+            if (
+                not row["ready"]["memfd"]
+                or row["destination_ready_blocks"]
+                or cache is None
+                or any(cache[key] for key in ("resident", "dirty", "writeback"))
+            ):
+                raise RuntimeError(
+                    "cold disk destination has pre-copy residency/allocation"
+                )
+        results.append(
+            {
+                "worker_mode": mode,
+                "memory_mib": memory_mib,
+                "dense_mib": dense_mib,
+                "trials_per_arm": len(controls),
+                "control_ready_bytes": baseline,
+                "capture_ready_bytes": measured,
+                "footprint_limit_bytes": limit,
+                "capture_median_ms": statistics.median(
+                    row["capture_ms"] for row in captures
+                ),
+                "peak_capture_bytes": max(
+                    row["peak"]["peak_resident_bytes"] for row in captures
+                ),
+                "peak_gated": False,
+            }
+        )
+    return results
+
+
+class SnapshotColdMemoryRun(InstanceCheckpointChainRun):
+    """Small footprint seal or separately requested full characterization."""
+
+    def save(self) -> None:
+        (self.output / "snapshot-cold-memory-summary.json").write_text(
+            json.dumps(self.summary, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def cold_cell(
+        self, label: str, *, memory_mib: int, dense_mib: int, control: bool
+    ) -> dict[str, Any]:
+        directory = self.root / label
+        directory.mkdir()
+        case = ChainCase("ram", "instance-checkpoint")
+        artifact = ChainArtifact(directory / "A", new_generation(), 0, 1)
+        # The arm, not the runner's --memory-mib, selects its actual RAM size.
+        command = self.cold_command(case, artifact, memory_mib=memory_mib)
+        if control:
+            for flag in (
+                "--snapshot-destination",
+                "--snapshot-tier",
+                "--snapshot-generation-id",
+            ):
+                offset = command.index(flag)
+                del command[offset : offset + 2]
+        with self.launch(command, label) as process:
+            vm = process.vm
+            vm.wait_for(BOOT_MARKER, self.timeout)
+            boot_ready_ms = (time.perf_counter() - process.started) * 1000
+            process.observe_children()
+            automatic = (
+                None if control else next(directory.glob(".openvmm-microvm-memory-*"))
+            )
+            boot_resources = runtime_sample(process, automatic)
+            boot = live_ram_observation(process, automatic)
+            script = cold_memory_guest_script(
+                self.script_factory(case.upper, case.tier, "none", dense_mib)
+            )
+            vm.send_bytes(
+                (
+                    "cat >/run/nvx/snapshot-chain.sh <<'NVX_CHAIN_SCRIPT'\n"
+                    + script
+                    + "NVX_CHAIN_SCRIPT\nsh /run/nvx/snapshot-chain.sh\n"
+                ).encode()
+            )
+            vm.wait_for_line(COLD_READY, self.timeout)
+            ready_ms = (time.perf_counter() - process.started) * 1000
+            ready = live_ram_observation(process, automatic)
+            ready_resources = runtime_sample(process, automatic)
+            if ready["resident_bytes"] is None:
+                raise RuntimeError(
+                    "footprint gate requires cachestat, not RSS-only fallback"
+                )
+            if ready["smaps_kib"]["Swap"]:
+                raise RuntimeError("cold characterization fixture is swapped")
+            destination_cache = None if automatic is None else cache_state(automatic)
+            destination_blocks = (
+                0 if automatic is None else getattr(automatic.stat(), "st_blocks", None)
+            )
+            vm.send_line("write")
+            vm.wait_for_line(b"NVX-CHAIN-WRITTEN hop=0 payloads=1", self.timeout)
+            before_capture = live_ram_observation(process, automatic)
+            if control:
+                vm.send_line("stop")
+                result = vm.wait(self.timeout)
+                capture_ms, peak = None, {}
+            else:
+                assert automatic is not None
+                result, capture_ms, peak = capture_with_peak(
+                    process, before_capture, automatic, self.timeout
+                )
+            require_success(result)
+        profiles = profile_records(result.output)
+        allocated = None
+        post_exit_cache = None
+        if not control:
+            require_direct_capture_profiles(profiles, restored=False)
+            allocated = artifact_facts(artifact.path, case)["memory.bin"][
+                "allocated_bytes"
+            ]
+            post_exit_cache = cache_state(artifact.path / "memory.bin")
+            follow = self.successor(artifact, directory / "unused-B", case, writes=0)
+            with self.launch(
+                self.restore_command(artifact, case, follow), f"{label}-restore"
+            ) as resumed:
+                self.ready(resumed, artifact, case)
+                self.check(
+                    resumed.vm,
+                    ChainArtifact(artifact.path, artifact.generation, 1, 1),
+                    case,
+                )
+                resumed.vm.send_line("stop")
+                require_success(resumed.vm.wait(self.timeout))
+        row = {
+            "label": label,
+            "worker_mode": "single" if self.single_process else "worker",
+            "memory_mib": memory_mib,
+            "dense_mib": dense_mib,
+            "control": control,
+            "recorded_command": command,
+            "boot_ready_ms": boot_ready_ms,
+            "fixture_ready_ms": ready_ms,
+            "boot": boot,
+            "boot_resources": boot_resources,
+            "ready": ready,
+            "ready_resources": ready_resources,
+            "before_capture": before_capture,
+            "destination_ready_cache": destination_cache,
+            "destination_ready_blocks": destination_blocks,
+            "capture_ms": capture_ms,
+            "allocated_bytes": allocated,
+            "post_exit_cache": post_exit_cache,
+            "profiles": profiles,
+            "peak": peak,
+        }
+        shutil.rmtree(directory)
+        return row
+
+    def run(self, *, characterize: bool = False, cli_memory_mib: int = 128) -> None:
+        recipes = ((128, 0), (1024, 0), (1024, 768)) if characterize else ((128, 0),)
+        trials = 5 if characterize else 3
+        self.summary.update(
+            scenario="snapshot-cold-memory",
+            characterization=characterize,
+            cli_memory_mib=cli_memory_mib,
+            trials_per_arm=trials,
+            cells=[],
+        )
+        try:
+            for single in (True, False):
+                self.single_process = single
+                mode = "single" if single else "worker"
+                for memory_mib, dense_mib in recipes:
+                    for trial in range(trials):
+                        # Alternate the arm order to avoid a fixed cold/control bias.
+                        for control in (
+                            (False, True) if trial % 2 == 0 else (True, False)
+                        ):
+                            label = f"{mode}-{memory_mib}-{dense_mib}-{trial}-{'control' if control else 'capture'}"
+                            self.summary["cells"].append(
+                                self.cold_cell(
+                                    label,
+                                    memory_mib=memory_mib,
+                                    dense_mib=dense_mib,
+                                    control=control,
+                                )
+                            )
+                            self.save()
+            self.summary["results"] = cold_footprint_results(self.summary["cells"])
+        except BaseException as error:
+            self.summary.update(
+                status="failed", error=f"{type(error).__name__}: {error}"
+            )
+            self.finish_fixture(error)
+            raise
+        self.summary["status"] = "passed"
+        self.finish_fixture()
 
 
 def ordering_evidence(output: bytes, point: str, *, rollback: bool) -> dict[str, Any]:

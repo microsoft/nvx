@@ -602,7 +602,8 @@ sampler keeps the disk performance WMI data block, which every account may query
 samples; it changes no system setting. A failed read is recorded
 in `errors` and never fails the benchmark. The raw `samples` are retained, and `phases`
 summarizes `capture.snapshot_generation` and the RAM phase:
-`capture.memory_overlay_in_place` for private Linux/KVM captures or
+`capture.memory_copy_out_memfd` for Linux/KVM cold copies,
+`capture.memory_overlay_in_place` for restored private captures, or
 `capture.mapped_memory_flush` for retained shared captures. Each counter group,
 a volume, CPU times, cache counters, or Defender's processes, spans the samples nearest to each
 phase's start and end that carry it, so a failed read does not hide what neighboring samples
@@ -810,11 +811,13 @@ runner that measured a result.
 
 When investigating instability, compare each attempt's
 `snapshot_capture.<backend>.profile.raw_samples` with its `samples_ms`. For example, a
-slow `capture.memory_overlay_in_place` or `capture.mapped_memory_flush` with
+slow `capture.memory_copy_out_memfd`, `capture.memory_overlay_in_place` or
+`capture.mapped_memory_flush` with
 otherwise stable phases localizes the delay to RAM durability, not guest boot
-or snapshot restore. The private overlay exposes punch count and nanoseconds,
-and `skipped_zero_pages` for the first verified fresh sparse cold overlay;
-`written_bytes` excludes both punched and skipped pages.
+or snapshot restore. Cold copy has its own `copy_zero_pages`, `copy_extents`
+and `copy_read_bytes`: allocated zero shmem pages are not private-overlay hole
+skips. The restored overlay exposes punch count/time and exact-hole skip counters;
+`written_bytes` excludes punched, skipped or omitted zero pages as applicable.
 Cold RAM-inode cachestat residency and process faults must be measured separately.
 Extra time in `capture.quiesce`, `capture.save_state`, or between profiled phases
 while the flush and publication phases stay flat instead points to a host CPU stall,

@@ -29,7 +29,8 @@ class BenchmarkTests(unittest.TestCase):
             b"OPENVMM_SNAPSHOT_PROFILE_V1 operation=restore "
             b"phase=artifact_open exclusive=1 duration_ns=1500000 "
             b"process_elapsed_ns=2000000 pid=42 logical_bytes=1024 "
-            b"allocated_bytes=512 skipped_zero_pages=123\r"
+            b"allocated_bytes=512 skipped_zero_pages=123 copy_zero_pages=7 "
+            b"copy_extents=3 copy_read_bytes=32768\r"
         )
 
         self.assertIsNotNone(record)
@@ -37,6 +38,9 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(record["operation"], "restore")
         self.assertEqual(record["duration_ns"], 1_500_000)
         self.assertEqual(record["skipped_zero_pages"], 123)
+        self.assertEqual(record["copy_zero_pages"], 7)
+        self.assertEqual(record["copy_extents"], 3)
+        self.assertEqual(record["copy_read_bytes"], 32768)
         self.assertTrue(record["exclusive"])
         summary = benchmark.summarize_lifecycle_profiles(
             [{"records": [record, {**record, "duration_ns": 2_500_000}]}]
@@ -595,6 +599,15 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(
             benchmark.describe_capture_telemetry(sample),
             "memory_overlay_in_place 1165.315 ms: scratch F: write 128.4 MiB/s at "
+            "31.2 ms, queue 3.9, 99% busy; CPU 6% busy",
+        )
+        records[0]["phase"] = "memory_copy_out_memfd"
+        windows["capture.memory_copy_out_memfd"] = windows.pop(
+            "capture.memory_overlay_in_place"
+        )
+        self.assertEqual(
+            benchmark.describe_capture_telemetry(sample),
+            "memory_copy_out_memfd 1165.315 ms: scratch F: write 128.4 MiB/s at "
             "31.2 ms, queue 3.9, 99% busy; CPU 6% busy",
         )
 

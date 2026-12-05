@@ -6,12 +6,31 @@
   The v9.0 reorganization moved the chain from `2df58398b634dc67ec0106cc35776953d69592d3`, the fork base of v8.1.
 - Mapped fork tip: `2fe7c87e1f25f41448dfb6859b1bc609455fc759`, position 126. The graph, PR summary, and exact mapping
   cover positions 001-126.
-- NVX's pinned OpenVMM revision: `78536a30a9252d24343fb8419017d20a6d5f8b6a`, position 394, the head
+- NVX's pinned OpenVMM revision: `e29208656d88ae8e1a25000ff4039928ac73964d`, position 429,
+  on the workload-snapshots prototype branch. The pin is 303 commits past the mapped tip.
+  Positions 127-429 remain unassigned.
+- The v9.0 release pin before the workload-snapshots prototype: `78536a30a9252d24343fb8419017d20a6d5f8b6a`, position 394, the head
   of `feature/microvm/release/v9.0`. Positions 001-394 reorganize the v8.1 line through its last NVX
   pin, `8a41259cf5222fa61a0b3cf36b925e702b683bf3`, with its nine fixups folded into the commits that
-  they fix. The pin is 268 commits past the mapped tip. Positions 127-394 remain unassigned.
+  they fix. The release map is unchanged by the prototype.
 - Upstream main: `c47844ce83f6b2e0f0270326568afdb2445e180e` (2026-11-30), 21 commits past the
   fork base; see [Upstream main past the fork base](#upstream-main-past-the-fork-base).
+
+### Workload-snapshots prototype pin
+
+The prototype pin is `e29208656d88ae8e1a25000ff4039928ac73964d`,
+after L1c `6c9130136be49f80284514120d86daf55f284b5c`. These L1d commits
+are not assigned upstream PRs and do not renumber the release map:
+
+| Commit | Scope |
+|---|---|
+| `838afaa` | Sealed execution-local snapshot memfd, sparse nonzero copy and nonresident-input tests |
+| `1b75578` | Retryable worker copy RPC, independent observation and required cold publication proof |
+| `9077c6f` | Linux/KVM automatic cold selection; removal of ColdPrivateFile/fresh_sparse; scoped pause validation |
+| `e292086` | Independent final restored-only exact SEEK_DATA hole skip; M2/cold copy unchanged |
+
+The pin-only commit is separate from the NVX scenario/telemetry documentation.
+MSHV/WHP and explicit shared RAM keep their existing paths.
 
 ## Upstream status
 

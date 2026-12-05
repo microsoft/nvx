@@ -118,6 +118,7 @@ from .shard_plans import parse_shard
 from .snapshot_chain_tests import (
     ChainVm,
     InstanceCheckpointChainRun,
+    SnapshotColdMemoryRun,
     SnapshotPrivateRuntimeRun,
     pid_identity,
     profile_records,
@@ -207,6 +208,8 @@ MICROVM_TEST_SCENARIOS = (
     "snapshot-chain",
     "instance-checkpoint-chain",
     "snapshot-private-runtime",
+    "snapshot-cold-memory",
+    "snapshot-cold-memory-characterization",
     "instance-family-snapshot",
     "owned-instance-checkpoint",
     "managed-instance-checkpoint-chain",
@@ -247,6 +250,8 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "snapshot-chain",
         "instance-checkpoint-chain",
         "snapshot-private-runtime",
+        "snapshot-cold-memory",
+        "snapshot-cold-memory-characterization",
         "instance-family-snapshot",
         "owned-instance-checkpoint",
         "managed-instance-checkpoint-chain",
@@ -277,6 +282,8 @@ PUBLIC_SANDBOX_SCENARIOS = frozenset(
         "snapshot-chain",
         "instance-checkpoint-chain",
         "snapshot-private-runtime",
+        "snapshot-cold-memory",
+        "snapshot-cold-memory-characterization",
         "instance-family-snapshot",
         "owned-instance-checkpoint",
         "managed-instance-checkpoint-chain",
@@ -11500,8 +11507,9 @@ def run_snapshot_cold_rollback(
     timeout: float,
     output_dir: Path,
     cpu_profile: str | None,
+    copy_failure: bool = False,
 ) -> None:
-    """Retry a successful cold-private overlay after exact-link staging rollback."""
+    """Retry cold copy or publication failure in the same live memfd VM."""
     rows: list[dict[str, object]] = []
 
     def launch(command: list[str], label: str, *, single: bool) -> ChainVm:
@@ -11520,11 +11528,17 @@ def run_snapshot_cold_rollback(
 
     for single in (True, False):
         label = f"snapshot-rollback-cold-{'single' if single else 'worker'}"
+        if copy_failure:
+            label += "-copy-error"
         with tempfile.TemporaryDirectory(prefix="nvx-cold-rollback-") as temporary:
             root = Path(temporary)
             destination = root / "snapshot"
             pause = root / "publication.pause"
-            pause.write_text("fail after exact RAM staging\n", encoding="ascii")
+            copy_pause = root / "copy.pause"
+            failure_pause = copy_pause if copy_failure else pause
+            failure_pause.write_text(
+                "fail once after a real mutation\n", encoding="ascii"
+            )
             command = [
                 *workload_boot_command(
                     executable,
@@ -11540,6 +11554,8 @@ def run_snapshot_cold_rollback(
                 "--x-snapshot-publish-pause",
                 str(pause),
             ]
+            if copy_failure:
+                command.extend(("--x-snapshot-memory-copy-pause", str(copy_pause)))
             with launch(command, f"{label}-capture", single=single) as process:
                 vm = process.vm
                 vm.wait_for(BOOT_MARKER, timeout)
@@ -11574,7 +11590,7 @@ def run_snapshot_cold_rollback(
                     for item in identities
                 ):
                     raise RuntimeError("cold rollback replaced or lost a VM process")
-                pause.unlink()
+                failure_pause.unlink()
                 vm.send_line(
                     "printf after-rollback > /run/nvx/cold-rollback-state; "
                     + snapshot_request_line(
@@ -11587,6 +11603,16 @@ def run_snapshot_cold_rollback(
                     + ' [ "$action" = stop ] || { nvx-exit 1; exit 1; }; nvx-exit 0'
                 )
                 deadline = time.monotonic() + timeout
+                if copy_failure:
+                    while not copy_pause.exists():
+                        if (
+                            vm.process.poll() is not None
+                            or time.monotonic() >= deadline
+                        ):
+                            raise RuntimeError("cold retry did not reach copy pause")
+                        time.sleep(0.005)
+                    require_cold_rollback_cleanup(memory, destination)
+                    copy_pause.unlink()
                 while not pause.exists():
                     if vm.process.poll() is not None or time.monotonic() >= deadline:
                         raise RuntimeError("cold retry did not reach exact RAM staging")
@@ -11608,19 +11634,21 @@ def run_snapshot_cold_rollback(
                 if source.returncode != 0:
                     raise RuntimeError("cold retry failed to publish")
             profiles = profile_records(source.output)
-            require_direct_capture_profiles(profiles, restored=False, captures=2)
-            overlays = [
+            require_direct_capture_profiles(
+                profiles, restored=False, captures=1 if copy_failure else 2
+            )
+            copies = [
                 record
                 for record in profiles
-                if record["phase"] == "memory_overlay_in_place"
+                if record["phase"] == "memory_copy_out_memfd"
             ]
-            if (
-                overlays[0].get("punch_operations") != 0
-                or overlays[0].get("skipped_zero_pages") in (None, 0)
-                or overlays[1].get("skipped_zero_pages") != 0
-                or overlays[1].get("punch_operations") in (None, 0)
+            if any(
+                "skipped_zero_pages" in record
+                or not isinstance(record.get("copy_zero_pages"), int)
+                or not record.get("copy_extents")
+                for record in copies
             ):
-                raise RuntimeError("cold retry lost fresh/owned overlay provenance")
+                raise RuntimeError("cold retry lost distinct memfd-copy counters")
             published = (destination / "memory.bin").stat()
             if (
                 (published.st_dev, published.st_ino) != (before.st_dev, before.st_ino)
@@ -11649,6 +11677,7 @@ def run_snapshot_cold_rollback(
             rows.append(
                 {
                     "worker_mode": "single" if single else "worker",
+                    "copy_failure": copy_failure,
                     "same_controller_pid": identity.pid,
                     "same_controller_start_ticks": identity.start_ticks,
                     "rollback_memory_links": links,
@@ -11658,13 +11687,30 @@ def run_snapshot_cold_rollback(
                     "profiles": profiles,
                 }
             )
-        (output_dir / "snapshot-cold-rollback-summary.json").write_text(
+        name = (
+            "snapshot-cold-copy-failure-summary.json"
+            if copy_failure
+            else "snapshot-cold-rollback-summary.json"
+        )
+        (output_dir / name).write_text(
             json.dumps(
                 {"status": "passed" if len(rows) == 2 else "running", "cells": rows},
                 indent=2,
             )
             + "\n",
             encoding="utf-8",
+        )
+    if not copy_failure:
+        run_snapshot_cold_rollback(
+            executable,
+            kernel,
+            initrd,
+            backend,
+            memory_mib=memory_mib,
+            timeout=timeout,
+            output_dir=output_dir,
+            cpu_profile=cpu_profile,
+            copy_failure=True,
         )
 
 
@@ -13571,6 +13617,31 @@ def run_snapshot_private_runtime(
     ).run()
 
 
+def run_snapshot_cold_memory(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
+    characterize: bool = False,
+) -> None:
+    SnapshotColdMemoryRun(
+        executable,
+        kernel,
+        initrd,
+        backend,
+        memory_mib=128,
+        timeout=timeout,
+        output_dir=output_dir.resolve(),
+        cpu_profile=cpu_profile,
+        script_factory=_snapshot_chain_script,
+    ).run(characterize=characterize, cli_memory_mib=memory_mib)
+
+
 def _workload_upper_identity(output: bytes, clone: str) -> str:
     prefix = b"NVX-UPPER-STATE "
     states = [
@@ -13892,6 +13963,9 @@ def run(args: argparse.Namespace) -> int:
         unsupported_scenarios.add("snapshot-chain")
         unsupported_scenarios.add("instance-checkpoint-chain")
         unsupported_scenarios.add("snapshot-private-runtime")
+        unsupported_scenarios.update(
+            ("snapshot-cold-memory", "snapshot-cold-memory-characterization")
+        )
         unsupported_scenarios.add("instance-family-snapshot")
         unsupported_scenarios.add("owned-instance-checkpoint")
         unsupported_scenarios.add("managed-instance-checkpoint-chain")
@@ -13911,7 +13985,11 @@ def run(args: argparse.Namespace) -> int:
     elif args.scenario is None:
         defaults = DEBUG_KERNEL_SCENARIOS if debug_kernel else MICROVM_TEST_SCENARIOS
         scenarios = tuple(
-            scenario for scenario in defaults if scenario not in unsupported_scenarios
+            scenario
+            for scenario in defaults
+            if scenario not in unsupported_scenarios
+            and scenario
+            not in ("snapshot-cold-memory", "snapshot-cold-memory-characterization")
         )
     else:
         scenarios = tuple(dict.fromkeys(args.scenario))
@@ -14651,6 +14729,24 @@ def _run_scenarios(
             timeout=args.timeout,
             output_dir=output_dir,
             **launch_options,
+        )
+    for scenario in ("snapshot-cold-memory", "snapshot-cold-memory-characterization"):
+        if scenario not in scenarios:
+            continue
+        report.start(
+            scenario,
+            f"Running cold memfd footprint and capture checks on OpenVMM/{args.backend}",
+        )
+        run_snapshot_cold_memory(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+            **launch_options,
+            characterize=scenario.endswith("-characterization"),
         )
     for upper in ("ram", "scratch"):
         scenario = f"{upper}-upper-snapshot"

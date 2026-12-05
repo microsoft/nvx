@@ -937,6 +937,11 @@ def parse_snapshot_profile_line(line: bytes) -> dict[str, object] | None:
             "punch_operations",
             "punch_duration_ns",
             "skipped_zero_pages",
+            "copy_zero_pages",
+            "copy_read_bytes",
+            "copy_extents",
+            "hole_probe_operations",
+            "hole_probe_duration_ns",
         }:
             fields[name] = int(value)
         elif name == "exclusive":
@@ -1303,10 +1308,13 @@ def describe_capture_telemetry(sample: dict[str, object]) -> str | None:
     volumes = telemetry.get("volumes")
     if not isinstance(phases, dict) or not isinstance(volumes, dict):
         return None
-    phase = (
-        "memory_overlay_in_place"
-        if "capture.memory_overlay_in_place" in phases
-        else "mapped_memory_flush"
+    phase = next(
+        (
+            name
+            for name in ("memory_copy_out_memfd", "memory_overlay_in_place")
+            if f"capture.{name}" in phases
+        ),
+        "mapped_memory_flush",
     )
     window = cast(dict[str, object], phases).get(f"capture.{phase}")
     flush = next(

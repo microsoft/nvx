@@ -5898,6 +5898,139 @@ class SnapshotChainScenarioTests(unittest.TestCase):
             + b"\n"
         )
 
+    def test_cold_footprint_gate_rejects_unmapped_cache_duplication(self):
+        script = microvm_tests._snapshot_chain_script(
+            "ram", "instance-checkpoint", "none", 768
+        )
+        configured = snapshot_chain_tests.cold_memory_guest_script(script)
+        self.assertIn("size=90%,mode=0755,nosuid,nodev", configured)
+        self.assertNotIn("size=50%,mode=0755,nosuid,nodev", configured)
+        rows: list[dict[str, Any]] = []
+        for control in (True, False):
+            for _ in range(3):
+                rows.append(
+                    {
+                        "worker_mode": "single",
+                        "memory_mib": 128,
+                        "dense_mib": 0,
+                        "control": control,
+                        "ready": {
+                            "resident_bytes": (60 if control else 62) << 20,
+                            "memfd": True,
+                        },
+                        "destination_ready_blocks": 0,
+                        "destination_ready_cache": {
+                            "resident": 0,
+                            "dirty": 0,
+                            "writeback": 0,
+                        },
+                        "capture_ms": None if control else 120.0,
+                        "peak": {"peak_resident_bytes": 125 << 20},
+                    }
+                )
+        self.assertEqual(len(snapshot_chain_tests.cold_footprint_results(rows)), 1)
+        for row in rows:
+            if not row["control"]:
+                row["ready"]["resident_bytes"] = 128 << 20
+        with self.assertRaisesRegex(RuntimeError, "exceeds memfd control"):
+            snapshot_chain_tests.cold_footprint_results(rows)
+        for row in rows:
+            if not row["control"]:
+                row["ready"]["resident_bytes"] = 62 << 20
+        rows[-1]["destination_ready_cache"]["resident"] = 1
+        with self.assertRaisesRegex(RuntimeError, "pre-copy residency"):
+            snapshot_chain_tests.cold_footprint_results(rows)
+
+    def test_cold_smoke_stays_small_and_full_job_uses_each_arm_ram_size(self):
+        for characterize in (False, True):
+            with tempfile.TemporaryDirectory() as temporary:
+                run = cast(
+                    snapshot_chain_tests.SnapshotColdMemoryRun,
+                    self.make_run(
+                        Path(temporary), snapshot_chain_tests.SnapshotColdMemoryRun
+                    ),
+                )
+                calls: list[tuple[bool, int, int, bool]] = []
+
+                def cell(
+                    _label: str,
+                    *,
+                    memory_mib: int,
+                    dense_mib: int,
+                    control: bool,
+                    runner: snapshot_chain_tests.SnapshotColdMemoryRun = run,
+                    recorded: list[tuple[bool, int, int, bool]] = calls,
+                ) -> dict[str, Any]:
+                    recorded.append(
+                        (runner.single_process, memory_mib, dense_mib, control)
+                    )
+                    return {}
+
+                with (
+                    patch.object(run, "cold_cell", side_effect=cell),
+                    patch.object(run, "save"),
+                    patch.object(run, "finish_fixture"),
+                    patch.object(
+                        snapshot_chain_tests, "cold_footprint_results", return_value=[]
+                    ),
+                ):
+                    run.run(characterize=characterize, cli_memory_mib=512)
+                self.assertEqual(len(calls), 60 if characterize else 12)
+                self.assertEqual(
+                    {row[1] for row in calls}, {128, 1024} if characterize else {128}
+                )
+                self.assertEqual({row[0] for row in calls}, {False, True})
+                if characterize:
+                    self.assertIn(768, {row[2] for row in calls})
+                with patch.object(
+                    run, "launch", side_effect=RuntimeError("captured command")
+                ) as launch:
+                    with self.assertRaisesRegex(RuntimeError, "captured command"):
+                        run.cold_cell(
+                            "explicit-arm",
+                            memory_mib=1024,
+                            dense_mib=768,
+                            control=False,
+                        )
+                command = launch.call_args.args[0]
+                self.assertEqual(
+                    command[command.index("--memory") + 1].removeprefix("size="),
+                    "1024M",
+                )
+
+    def test_cold_scenarios_bypass_the_chain_cli_memory_restriction(self):
+        def require(path: Path, _description: str) -> Path:
+            return path
+
+        for name in ("snapshot-cold-memory", "snapshot-cold-memory-characterization"):
+            self.assertIn(name, microvm_tests.MICROVM_TEST_SCENARIOS)
+            self.assertNotIn(name, microvm_tests.default_suite())
+            with (
+                tempfile.TemporaryDirectory() as temporary,
+                patch.object(microvm_tests, "validate_openvmm_test_backend"),
+                patch.object(microvm_tests, "require_file", side_effect=require),
+                patch.object(microvm_tests, "_run_scenarios") as run_scenarios,
+                patch.object(
+                    microvm_tests, "snapshot_chain_support_error", return_value=None
+                ),
+            ):
+                microvm_tests.run(
+                    nvx.parse_args(
+                        [
+                            "test-microvm",
+                            "--backend",
+                            "kvm",
+                            "--scenario",
+                            name,
+                            "--memory-mib",
+                            "512",
+                            "--output-dir",
+                            temporary,
+                        ]
+                    )
+                )
+            run_scenarios.assert_called_once()
+
     def test_in_place_memory_refuses_an_exported_or_resized_successor(self):
         source = {"memory.bin": {"st_dev": 1, "st_ino": 10, "logical_bytes": 128 << 20}}
         snapshot_chain_tests.require_in_place_memory(source, source)
@@ -6197,12 +6330,16 @@ class SnapshotChainScenarioTests(unittest.TestCase):
         cold = [
             {"phase": phase}
             for phase in (
-                "memory_overlay_in_place",
+                "memory_copy_out_memfd",
                 "memory_handle_flush",
                 "publication_memory",
             )
         ]
-        restored = [*cold, {"phase": "direct_claimed_section_create"}]
+        restored = [
+            {"phase": "memory_overlay_in_place"},
+            *cold[1:],
+            {"phase": "direct_claimed_section_create"},
+        ]
         snapshot_chain_tests.require_direct_capture_profiles(cold, restored=False)
         snapshot_chain_tests.require_direct_capture_profiles(restored, restored=True)
         for records, restoring in ((cold, False), (restored, True)):
@@ -6232,7 +6369,7 @@ class SnapshotChainScenarioTests(unittest.TestCase):
                     [*records, {"phase": "mapped_memory_flush"}], restored=restoring
                 )
             for phase in (
-                "memory_overlay_in_place",
+                "memory_overlay_in_place" if restoring else "memory_copy_out_memfd",
                 "memory_handle_flush",
                 "publication_memory",
             ):
@@ -6289,7 +6426,7 @@ class SnapshotChainScenarioTests(unittest.TestCase):
             profiles = [
                 {"phase": phase}
                 for phase in (
-                    "memory_overlay_in_place",
+                    "memory_copy_out_memfd",
                     "memory_handle_flush",
                     "publication_memory",
                 )
@@ -23973,10 +24110,18 @@ class MicrovmShardTests(unittest.TestCase):
             patch.object(microvm_tests.sys, "platform", "linux"),
         ):
             selected = self._run_shard(Path(temporary), "--backend", "kvm")
-        self.assertEqual(selected, list(microvm_tests.MICROVM_TEST_SCENARIOS))
+        explicit = {"snapshot-cold-memory", "snapshot-cold-memory-characterization"}
+        self.assertEqual(
+            selected,
+            [
+                name
+                for name in microvm_tests.MICROVM_TEST_SCENARIOS
+                if name not in explicit
+            ],
+        )
         self.assertEqual(
             set(selected) - set(microvm_tests.default_suite()),
-            microvm_tests.PUBLIC_SANDBOX_SCENARIOS,
+            microvm_tests.PUBLIC_SANDBOX_SCENARIOS - explicit,
         )
         self.assertIn("managed-exec-config", selected)
         self.assertNotIn("smp-lapic", selected)

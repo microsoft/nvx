@@ -1700,7 +1700,8 @@ def _storage_telemetry_lines(
         (
             "Each row describes one measured capture. Rates and averages span "
             "the telemetry samples nearest to the start and end of its "
-            "RAM capture phase (`capture.memory_overlay_in_place` or "
+            "RAM capture phase (`capture.memory_copy_out_memfd`, "
+            "`capture.memory_overlay_in_place` or "
             "`capture.mapped_memory_flush`). Other volumes are the "
             "monitored workspace and system volumes that do not hold scratch."
         ),
@@ -1725,10 +1726,13 @@ def _storage_telemetry_table(document: dict[str, object], backend: str) -> list[
         if not telemetry:
             continue
         phase_windows = _optional_object(telemetry.get("phases"))
-        phase = (
-            "memory_overlay_in_place"
-            if "capture.memory_overlay_in_place" in phase_windows
-            else "mapped_memory_flush"
+        phase = next(
+            (
+                name
+                for name in ("memory_copy_out_memfd", "memory_overlay_in_place")
+                if f"capture.{name}" in phase_windows
+            ),
+            "mapped_memory_flush",
         )
         window = _optional_object(phase_windows.get(f"capture.{phase}"))
         roles = _optional_object(telemetry.get("volumes"))

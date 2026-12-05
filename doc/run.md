@@ -1356,16 +1356,19 @@ and no private staging result is promoted during cleanup.
 
 The matrix also kills the controller or execution worker after a real first
 overlay mutation, before sync or staging; those sources are terminal and spent.
-Linux/KVM automatic cold backing and direct RAM are private. Other backends'
-automatic backing and explicit file-backed RAM retain their shared flush.
+Linux/KVM automatic cold RAM is a worker-local sealed memfd; restored direct
+RAM stays private. Other backends' automatic backing and explicit file-backed
+RAM retain their shared flush.
 
 On Linux/KVM, `snapshot-rollback` additionally tests automatic cold RAM in both
 worker modes, while keeping its explicit-shared-file cell. A pre-existing
-publication marker forces rollback after a successful private overlay and
-exact-link staging. The same VM continues with one temporary RAM link and no
-staging, writes new guest state, re-overlays with an owned receipt, exact-links
-again and restores the new state. `snapshot-cold-rollback-summary.json` records
-the two overlays and inode/link/process evidence.
+publication marker forces rollback after a complete memfd copy and owned
+staging. The same VM continues with one output RAM link and no staging, writes
+new guest state, resets and re-copies with a new receipt, then restores it.
+`snapshot-cold-rollback-summary.json` records two copies and inode/link/PID
+evidence. The additional `snapshot-cold-copy-failure-summary.json` cells inject
+an error after a real first copy write and prove the same worker resumes and
+successfully retries; these are not terminal overlay errors.
 
 `instance-checkpoint-chain-summary.json`, command/log/resource receipts and
 bounded copied-out fixture diagnostics remain in the output directory.
@@ -1375,13 +1378,14 @@ it for diagnosis. Use a fresh output suffix for each attempt.
 ### Private RAM runtime writeback
 
 `snapshot-private-runtime` uses the same Linux/KVM-only fixture and prerequisites.
-It runs both worker modes with private automatic cold RAM and direct-restored
+It runs both worker modes with automatic cold memfd RAM and direct-restored
 RAM, each for 75 seconds after a verified eight-MiB guest write. Owned-process
-`write_bytes` must stay within 256 KiB; the RAM inode's mtime and allocation
-must remain unchanged, and cachestat dirty/writeback pages must stay zero
+`write_bytes` must stay within 256 KiB; the restored RAM inode or the cold
+disk destination's mtime/allocation remain unchanged, and dirty/writeback stay zero
 where supported. A retained explicit shared-file positive control must exceed
 the bound in the same job. Two M2=M1 verify controls, short memfd controls and
-cold mid-overlay losses are included.
+cold mid-copy losses are included. Cold live shmem may change mtime/allocation
+as the guest writes; its separate disk destination must remain untouched.
 
 ```bash
 python3 scripts/nvx.py test-microvm --backend kvm --cpu-profile host \
@@ -1391,12 +1395,28 @@ python3 scripts/nvx.py test-microvm --backend kvm --cpu-profile host \
 
 The summary retains per-PID I/O/fault samples, RAM inode/cache observations,
 smaps, cold fixture Ready/restore/capture timings and punch count/time profiles.
-`skipped_zero_pages` counts already-hole zero pages skipped only on the first
-verified fresh sparse cold overlay; restored and owned overlays never skip them.
+`copy_zero_pages` counts allocated zero shmem pages read but not written by
+`memory_copy_out_memfd`; `copy_extents` and `copy_read_bytes` describe that walk.
+It is not the overlay's private-page `skipped_zero_pages` counter.
 This is a correctness smoke gate, not a randomized performance comparison.
-Private cold RAM can retain clean page-cache folios in addition to anonymous
-written pages; THP advice is unchanged. The shared explicit-file control is
+Cold memfd RAM has ordinary memfd residency at Ready/runtime. Capture adds
+real-data destination cache temporarily; after exit that clean reclaimable
+cache remains memcg-charged. THP/write-behind stay unchanged, with no O_DIRECT
+or default DONTNEED. The shared explicit-file control is
 intentionally not covered by the zero-runtime-writeback promise.
+
+`snapshot-cold-memory` is a hard footprint smoke: 128-MiB sparse, both worker
+modes, three trials each against the ordinary no-destination memfd control.
+The Ready bound is control + max(8 MiB, 5%), with zero pre-copy disk cache and
+allocation. It counts RAM Anonymous plus actual RAM-inode cachestat once;
+RSS alone would miss the old clean unmapped surplus. Capture peak is reported,
+not gated. The probe opens and closes `/proc/PID/fd` per sample and never
+keeps live memfd storage alive after producer exit.
+
+Run `snapshot-cold-memory-characterization` separately for five trials of
+128-sparse, 1024-sparse and 1024-dense in both modes. Each arm records/passes
+its own RAM size regardless of CLI `--memory-mib`; these explicit-only jobs
+stay outside default shards and the full characterization stays out of seals.
 
 ### Raw snapshot chains
 
@@ -2137,10 +2157,11 @@ and verified lower binding without booting a probe. At the first start,
 the guest must establish a private cgroup v2 freezer before admitting any
 workload.
 
-An opted-in cold start is capture-capable from boot, using private file-backed
-guest RAM in the private state directory for the VM's lifetime. This reserves
-host filesystem backing; instance recapture overlays private pages in place
-only after the source has been claimed. NVX renders `--memory-capacity` equal to boot memory,
+An opted-in cold start is capture-capable from boot, using worker-local memfd
+guest RAM on Linux/KVM and a separate sparse capture output in the private
+state directory. Cold capture copies nonzero allocated shmem pages; it does not
+keep a private disk-file RAM mapping. Instance recapture still overlays private
+pages in place only after the source has been claimed. NVX renders `--memory-capacity` equal to boot memory,
 reserving no growth; opted-in `--memory-mib` must therefore be a multiple of
 128 MiB. A RAM upper keeps its provisioned storage generation. Every
 scratch-upper launch reserves a fresh generation for its one capture,
