@@ -187,14 +187,15 @@ pub(in crate::host::cli) fn run(root: Option<&str>, options: Options) -> Result 
     check_hypervisor(options.hypervisor)?;
     {
         let store = create_store(&options)?;
+        let deadline = Deadline::after(f64::from(options.timeout));
         #[cfg(target_os = "linux")]
-        store.reconcile_transfer(
+        store.reconcile_transfer_until(
             options
                 .name
                 .as_ref()
                 .expect("the parser requires a snapshot name"),
+            deadline,
         )?;
-        let deadline = Deadline::after(f64::from(options.timeout));
         let _lock = store.root.lock(deadline)?;
         remove_capture(&store, deadline)?;
     }
@@ -236,14 +237,15 @@ fn capture(
     spawn: impl FnOnce(Prepared) -> crate::Result<Process>,
 ) -> Result {
     let store = create_store(options)?;
+    let deadline = Deadline::after(f64::from(options.timeout));
     #[cfg(target_os = "linux")]
-    store.reconcile_transfer(
+    store.reconcile_transfer_until(
         options
             .name
             .as_ref()
             .expect("the parser requires a snapshot name"),
+        deadline,
     )?;
-    let deadline = Deadline::after(f64::from(options.timeout));
     // This persistent outer lock protects removal of the inner VM directory and its lock file.
     let _capture_lock = store.root.lock(deadline)?;
     remove_capture(&store, deadline)?;

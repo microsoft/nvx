@@ -56,7 +56,7 @@ pub(in crate::host::cli) fn run_with(
     let store_path = paths::resolve(Path::new(store_path)).map_err(Exit::from_os_error)?;
     crate::host::cli::snapshots::outside_store(&store_path, Path::new(state_path))?;
     match Store::open(&store_path) {
-        Ok(store) => store.reconcile_transfer(name)?,
+        Ok(store) => store.reconcile_transfer_until(name, Deadline::after(timeout))?,
         Err(error) if error.code() == Some(ErrorCode::NotFound) => {}
         Err(error) => return Err(error),
     }

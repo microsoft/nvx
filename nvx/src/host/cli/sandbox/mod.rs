@@ -55,9 +55,10 @@ fn consume_owned<G>(
     let name = Name::try_from(name.to_owned())?;
     let store = Store::open(store_path)?;
     crate::host::cli::snapshots::outside_store(store_path, state)?;
-    store.reconcile_transfer(&name)?;
+    let deadline = Deadline::after(timeout);
+    store.reconcile_transfer_until(&name, deadline)?;
     {
-        let named = store.lock(&name, Deadline::after(timeout))?;
+        let named = store.lock(&name, deadline)?;
         let snapshot = named.inspect_instance()?;
         if let Some(source) = expected {
             source.check_stored(&snapshot)?;

@@ -452,9 +452,10 @@ pub(super) fn restore_source(
         inherit_default_environment: false,
     })?;
     let snapshots = Store::open(&store)?;
+    let deadline = Deadline::after(options.timeout);
     #[cfg(target_os = "linux")]
-    snapshots.reconcile_transfer(&snapshot)?;
-    let held = snapshots.lock(&snapshot, Deadline::after(options.timeout))?;
+    snapshots.reconcile_transfer_until(&snapshot, deadline)?;
+    let held = snapshots.lock(&snapshot, deadline)?;
     let opened = held.inspect()?;
     let nic = opened.nic();
     let mode = match opened.key().tier() {

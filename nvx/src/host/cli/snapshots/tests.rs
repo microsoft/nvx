@@ -320,6 +320,45 @@ fn checkpoint_requires_a_same_filesystem_and_uses_only_owned_staging_basenames()
 }
 
 #[test]
+fn restore_resolution_uses_the_callers_deadline_even_before_receipt_inspection() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::create(&root.path().join("store")).unwrap();
+    let snapshot_name = name("A");
+    let named = store.lock(&snapshot_name, Deadline::after(1.0)).unwrap();
+    named.publish(staged(&named)).unwrap();
+    drop(named);
+    let state = root.path().join("target");
+    for timeout in [0.02, 2.0] {
+        let path = store.root.dir().to_owned();
+        let snapshot = snapshot_name.clone();
+        let (ready, held) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let store = Store::open(&path).unwrap();
+            let _named = store.lock(&snapshot, Deadline::after(1.0)).unwrap();
+            ready.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        });
+        held.recv().unwrap();
+        let result = restore_source(
+            snapshot_name.clone(),
+            store.root.dir().to_str().unwrap(),
+            &sandbox::Options {
+                state_dir: Some(state.to_str().unwrap().to_owned()),
+                timeout,
+                ..Default::default()
+            },
+        );
+        holder.join().unwrap();
+        if timeout < 1.0 {
+            assert_eq!(result.unwrap_err().code(), Some(ErrorCode::SandboxBusy));
+        } else {
+            assert_eq!(result.unwrap().0.snapshot, snapshot_name);
+        }
+        assert!(!state.exists());
+    }
+}
+
+#[test]
 fn persistent_restore_resolves_instance_family_without_clone_authority_or_new_state() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::create(&root.path().join("store")).unwrap();

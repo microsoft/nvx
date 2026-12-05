@@ -68,7 +68,7 @@ pub(super) fn run(
     crate::host::cli::snapshots::outside_store(Path::new(store_path), Path::new(state_path))?;
     #[cfg(target_os = "linux")]
     match Store::open(Path::new(store_path)) {
-        Ok(store) => store.reconcile_transfer(name)?,
+        Ok(store) => store.reconcile_transfer_until(name, Deadline::after(timeout))?,
         Err(error) if error.code() == Some(ErrorCode::NotFound) => {}
         Err(error) => return Err(error),
     }
