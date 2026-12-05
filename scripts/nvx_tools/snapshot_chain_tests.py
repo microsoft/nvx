@@ -2649,12 +2649,10 @@ class SnapshotPrivateRuntimeRun(InstanceCheckpointChainRun):
                 deadline = time.monotonic() + self.timeout
                 while not marker.exists():
                     if vm.process.poll() is not None or time.monotonic() > deadline:
-                        raise RuntimeError("cold RAM did not reach mid-overlay pause")
+                        raise RuntimeError("cold RAM did not reach mid-copy pause")
                     time.sleep(0.005)
                 if artifact.path.exists() or list(directory.glob(".A.staging-*")):
-                    raise RuntimeError(
-                        "cold snapshot published before overlay completed"
-                    )
+                    raise RuntimeError("cold snapshot published before copy completed")
                 if target == "worker":
                     if len(process.children) != 1 or not signal_owned_pid(
                         process.children[0]
@@ -2666,9 +2664,9 @@ class SnapshotPrivateRuntimeRun(InstanceCheckpointChainRun):
                         signal_owned_pid(child)
                 result = vm.wait(self.timeout)
                 if result.returncode == 0:
-                    raise RuntimeError("cold overlay loss reported success")
+                    raise RuntimeError("cold copy loss reported success")
             if artifact.path.exists():
-                raise RuntimeError("cold overlay loss published a snapshot")
+                raise RuntimeError("cold copy loss published a snapshot")
             return {
                 "label": label,
                 "target": target,
