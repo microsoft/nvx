@@ -8,7 +8,7 @@ use super::super::Artifacts;
 use super::super::checkpoint::{CaptureResult, request_and_wait};
 use super::super::lifecycle::{Running, prepare_state_directory, running_vm};
 use super::super::lock::LifecycleLock;
-use super::super::state::{Config, SourceMode, read_config};
+use super::super::state::{Config, read_config};
 use crate::ErrorCode;
 use crate::host::cli::deadline::Deadline;
 use crate::host::cli::exec_lock::ExecLock;
@@ -29,7 +29,6 @@ pub(in crate::host::cli) fn run(
     name: &Name,
     artifacts: &Artifacts<'_>,
     timeout: f64,
-    allow_owned: bool,
 ) -> Result {
     run_with(
         state_path,
@@ -37,7 +36,6 @@ pub(in crate::host::cli) fn run(
         name,
         artifacts,
         timeout,
-        allow_owned,
         (request_and_wait, |_, _| Ok(())),
     )
 }
@@ -48,7 +46,6 @@ pub(in crate::host::cli) fn run_with(
     name: &Name,
     artifacts: &Artifacts<'_>,
     timeout: f64,
-    allow_owned: bool,
     hooks: (
         impl FnOnce(&str, &[u8; crate::protocol::CAPABILITY_LEN], &Process, f64) -> CaptureResult,
         impl FnOnce(&crate::host::cli::store::LockedState, &Path) -> Result,
@@ -79,14 +76,10 @@ pub(in crate::host::cli) fn run_with(
         ));
     }
     let record = transfer::anchor(lock.locked())?;
-    if matches!(
-        config.source()?.map(|source| source.mode),
-        Some(SourceMode::Instance { .. })
-    ) && !allow_owned
-    {
+    if record.is_some() && lock.locked().runtime()?.is_none() {
         return Err(Exit::error(
-            ErrorCode::Unsupported,
-            "managed consuming checkpoint is not exposed yet",
+            ErrorCode::SandboxExited,
+            "instance source is spent; explicitly restore a named successor before checkpointing",
         ));
     }
     config.check()?;
@@ -274,6 +267,7 @@ pub(in crate::host::cli) fn run_with(
             .workload()
             .expect("checked instance family")
             .artifact_id;
+        crate::host::platform::durability::phase("instance-publish");
         match named.publish_instance(
             crate::host::cli::store::StateDir::open(&stage_path)?,
             plan.publication
@@ -295,12 +289,14 @@ pub(in crate::host::cli) fn run_with(
                 return Err(failure.error);
             }
         }
+        crate::host::platform::durability::phase("instance-bookkeeping");
         plan.publication = None;
         lock.locked().write_capture_plan(&plan)?;
         Ok(())
     })();
     drop(named);
     drop(process);
+    crate::host::platform::durability::phase("instance-cleanup");
     let cleanup = lock.clear_runtime();
     match publication {
         Ok(()) => cleanup.map_err(|error| {

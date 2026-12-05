@@ -541,7 +541,7 @@ fn restore(root: Option<&str>, options: Options) -> Result {
         )));
     }
     let (source, nic) = snapshots::restore_source(name, store_dir, &sandbox)?;
-    if source.is_workload() {
+    if source.is_workload() || source.is_instance() {
         return Err(refused(
             "workload snapshots restore with nvx snapshot restore; run cannot reattach a captured execution"
                 .to_owned(),

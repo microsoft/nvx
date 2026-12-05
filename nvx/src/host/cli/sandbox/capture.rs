@@ -24,7 +24,12 @@ pub(super) fn cleanup(state: &LockedState) -> Result {
             .and_then(|plan| plan.publication)
             .and_then(|publication| publication.owned)
             .is_some_and(|owned| owned.abandoned);
-        crate::host::cli::snapshots::transfer::reconcile(state)?;
+        crate::host::cli::snapshots::transfer::reconcile(state).map_err(|error| {
+            Exit::error(
+                error.code().unwrap_or(ErrorCode::Io),
+                crate::host::cli::snapshots::transfer::retained_message(state, &error),
+            )
+        })?;
         if abandoned {
             crate::host::cli::output::print_stderr(
                 "warning: instance continuation was lost; no named checkpoint was published",

@@ -1,4 +1,4 @@
-//! Immutable named snapshots and their external, exclusive locks, and the `snapshot` command.
+//! Named clone and consuming snapshots, exclusive locks, and the `snapshot` command.
 //!
 //! Names map to hexadecimal directory names under `snapshots/`. Each published directory
 //! contains only the strict snapshot's three entries; its lock stays under `locks/`.
@@ -9,8 +9,8 @@
 //! view.
 //!
 //! `snapshot capture` publishes a named snapshot, as [`capture`] describes. `snapshot restore`
-//! provisions a managed sandbox whose configuration records the snapshot, its store and a
-//! workload, then starts it, and each later start of the sandbox restores the snapshot again.
+//! either provisions a reusable clone or transfers an instance into one persistent sandbox.
+//! Only clone starts may restore their source again; consumed instances are spent after exit.
 //! The sandbox's NIC comes from the snapshot, which `snapshot capture --net` gives one, so a
 //! restore takes no `--net`: the network options of a restore of a snapshot with a NIC are the
 //! restore's own policy, at the NIC's address, as for `run --restore-snapshot`, and a snapshot
@@ -37,7 +37,8 @@ use crate::hex::{hex, is_lower_hex};
 use crate::host::config::NicConfig;
 use crate::host::sandbox::options::SandboxOperation;
 use crate::host::snapshot::{
-    OPENVMM_DIR, Snapshot, SnapshotArtifact, SnapshotManifest, StoredSnapshot,
+    OPENVMM_DIR, Snapshot, SnapshotArtifact, SnapshotManifest, SnapshotTier, StorageGenerationId,
+    StoredSnapshot,
 };
 use crate::host::vm::VmDir;
 use crate::host::{filesystem, paths, platform};
@@ -46,15 +47,34 @@ use crate::{Error, ErrorCode};
 /// The parser of the snapshot command.
 const SYNTAX: Syntax = Syntax {
     command: "snapshot",
-    arguments: "[-h] {capture,restore} ...",
+    arguments: "[-h] {capture,restore,release} ...",
     help: "\
 positional arguments:
-  {capture,restore}
+  {capture,restore,release}
     capture   capture a named snapshot
     restore   restore a managed sandbox from a named snapshot
+    release   reconcile a consumed-name reservation after STATE is gone
 
 options:
   -h, --help  show this help message and exit",
+};
+
+const RELEASE_SYNTAX: Syntax = Syntax {
+    command: "snapshot release",
+    arguments: "[-h] --store-dir PATH [--timeout TIMEOUT] NAME",
+    help: "\
+Release a consumed-name reservation only when its original STATE is proven
+gone or no longer carries its transaction. A live or uncertain STATE keeps
+the reservation: stop and deprovision it, never delete retained STATE.
+This never deletes a named checkpoint and has no force option.
+
+positional arguments:
+  NAME                  the reserved snapshot name
+
+options:
+  -h, --help            show this help message and exit
+  --store-dir PATH      the named snapshot store
+  --timeout TIMEOUT     bounded name-lock wait, in seconds (default: 10)",
 };
 
 /// The name by which usage errors refer to the operation of the snapshot command.
@@ -66,6 +86,9 @@ const RESTORE_SYNTAX: Syntax = Syntax {
     arguments: "[-h] --store-dir PATH --state-dir PATH [OPTIONS] NAME",
     help: "\
 Restore a named snapshot into a new persistent sandbox, under its lock.
+An instance-checkpoint transfers into that one sandbox, preserving identity
+and continuation with direct-claimed RAM/scratch. A later start is spent;
+explicitly restore its successor. Deprovision releases the consumed name.
 A workload-start snapshot resumes its captured processes after repair and
 thaw, without activation or a new workload. Settings come only from its key;
 only --timeout, --hypervisor and an optional --layer naming the same bound
@@ -144,6 +167,37 @@ pub(super) enum Command {
     Capture(capture::Options),
     /// `snapshot restore ...`.
     Restore(Box<RestoreOptions>),
+    Release(ReleaseOptions),
+}
+
+pub(super) struct ReleaseOptions {
+    name: Option<Name>,
+    store_dir: String,
+    timeout: f64,
+}
+
+impl Receiver for ReleaseOptions {
+    fn take(&mut self, name: &'static str, value: Option<&str>) -> std::result::Result<(), String> {
+        let value = value.unwrap_or_default();
+        match name {
+            "NAME" => {
+                self.name =
+                    Some(Name::try_from(value.to_owned()).map_err(|error| error.to_string())?)
+            }
+            "--store-dir" => self.store_dir = value.to_owned(),
+            "--timeout" => {
+                self.timeout = value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+                    .ok_or_else(|| {
+                        format!("expected finite seconds greater than 0, not {value:?}")
+                    })?
+            }
+            _ => unreachable!("release parser has a fixed option set"),
+        }
+        Ok(())
+    }
 }
 
 /// The options of `snapshot restore`: the snapshot's name and store, and those of the sandbox
@@ -180,18 +234,42 @@ pub(super) fn parse(arguments: &[String]) -> Result<(Command, Vec<String>)> {
     let (index, mut extras) = Parser::new(&[], &[Spec::one(OPERATION)])
         .split_command(arguments, &mut |_: &'static str, _: Option<&str>| Ok(()))
         .map_err(|stop| Exit::from_stop(stop, &SYNTAX))?;
-    let operation = choice(&arguments[index], &["capture", "restore"]).map_err(|message| {
-        Exit::usage(
-            &SYNTAX,
-            ErrorCode::ArgumentInvalid,
-            format!("argument {OPERATION}: {message}"),
-        )
-    })?;
+    let operation =
+        choice(&arguments[index], &["capture", "restore", "release"]).map_err(|message| {
+            Exit::usage(
+                &SYNTAX,
+                ErrorCode::ArgumentInvalid,
+                format!("argument {OPERATION}: {message}"),
+            )
+        })?;
     let arguments = &arguments[index + 1..];
     if operation == "capture" {
         let (options, unrecognized) = capture::parse(arguments)?;
         extras.extend(unrecognized);
         return Ok((Command::Capture(options), extras));
+    }
+    if operation == "release" {
+        let mut options = ReleaseOptions {
+            name: None,
+            store_dir: String::new(),
+            timeout: 10.0,
+        };
+        extras.extend(
+            Parser::new(
+                &[Spec::one("--store-dir"), Spec::one("--timeout")],
+                &[Spec::one("NAME")],
+            )
+            .parse(arguments, &mut options)
+            .map_err(|stop| Exit::from_stop(stop, &RELEASE_SYNTAX))?,
+        );
+        if options.store_dir.is_empty() {
+            return Err(Exit::usage(
+                &RELEASE_SYNTAX,
+                ErrorCode::ArgumentMissing,
+                "--store-dir is required".to_owned(),
+            ));
+        }
+        return Ok((Command::Release(options), extras));
     }
     let mut options = RestoreOptions {
         name: None,
@@ -237,6 +315,37 @@ pub(super) fn run(root: Option<&str>, command: Command) -> Result {
     match command {
         Command::Capture(options) => capture::run(root, options),
         Command::Restore(options) => restore(root, *options),
+        Command::Release(options) => release(options),
+    }
+}
+
+fn release(options: ReleaseOptions) -> Result {
+    if !(options.timeout > 0.0 && options.timeout.is_finite()) {
+        return Err(Exit::error(
+            ErrorCode::Unsupported,
+            "release timeout must be finite and greater than 0",
+        ));
+    }
+    let name = options.name.expect("release requires NAME");
+    let path = paths::resolve(Path::new(&options.store_dir)).map_err(Exit::from_os_error)?;
+    let store = Store::open(&path)?;
+    #[cfg(target_os = "linux")]
+    {
+        let deadline = Deadline::after(options.timeout);
+        store.reconcile_transfer_until(&name, deadline)?;
+        store.lock(&name, deadline)?.sync_unreserved()?;
+        super::output::print_stdout(&format!(
+            "consumed-name reservation {name} released or already absent"
+        ))
+        .map_err(Exit::from_os_error)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (name, store);
+        Err(Exit::error(
+            ErrorCode::Unsupported,
+            "consuming-instance reservation release requires Linux/KVM",
+        ))
     }
 }
 
@@ -257,7 +366,7 @@ fn restore(root: Option<&str>, options: RestoreOptions) -> Result {
     sandbox::check_hypervisor(options.hypervisor)?;
     let snapshot = name.expect("the parser requires a snapshot name");
     let (source, nic) = restore_source(snapshot, &store_dir, &options)?;
-    if source.is_workload() {
+    if source.is_workload() || source.is_instance() {
         for option in supplied {
             if ![
                 "--store-dir",
@@ -279,8 +388,8 @@ fn restore(root: Option<&str>, options: RestoreOptions) -> Result {
         if !options.layers.is_empty() {
             let store = Store::open(&source.store)?;
             let held = store.lock(&source.snapshot, Deadline::after(options.timeout))?;
-            let opened = held.open()?;
-            source.check_snapshot(&opened)?;
+            let opened = held.inspect()?;
+            source.check_stored(&opened)?;
             let bound = &opened
                 .key()
                 .workload()
@@ -346,14 +455,17 @@ pub(super) fn restore_source(
     #[cfg(target_os = "linux")]
     snapshots.reconcile_transfer(&snapshot)?;
     let held = snapshots.lock(&snapshot, Deadline::after(options.timeout))?;
-    let opened = held.open()?;
+    let opened = held.inspect()?;
     let nic = opened.nic();
-    let mode = if let Some(workload) = opened.key().workload() {
-        SourceMode::Workload {
-            snapshot_id: workload.artifact_id,
-        }
-    } else {
-        SourceMode::Platform { workload }
+    let mode = match opened.key().tier() {
+        SnapshotTier::InstanceCheckpoint => SourceMode::Instance {
+            artifact_id: opened.key().workload().unwrap().artifact_id,
+            transfer_id: StorageGenerationId::random()?,
+        },
+        SnapshotTier::WorkloadStart => SourceMode::Workload {
+            snapshot_id: opened.key().workload().unwrap().artifact_id,
+        },
+        SnapshotTier::Platform => SourceMode::Platform { workload },
     };
     let source = Source {
         snapshot,
@@ -587,6 +699,11 @@ impl LockedSnapshot<'_> {
     /// [`Snapshot::open`] fails, naming the snapshot's entry in the store. The lock keeps captures
     /// from publishing the snapshot meanwhile.
     pub(super) fn open(&self) -> Result<Snapshot> {
+        self.inspect()?.into_clone().map_err(Into::into)
+    }
+
+    /// Reads either family under the name lock without granting clone authority.
+    pub(in crate::host::cli) fn inspect(&self) -> Result<StoredSnapshot> {
         self.store.check()?;
         #[cfg(target_os = "linux")]
         self.require_unreserved()?;
@@ -602,7 +719,7 @@ impl LockedSnapshot<'_> {
                 ),
             ));
         }
-        Snapshot::open(&self.dir).map_err(Into::into)
+        StoredSnapshot::open(&self.dir).map_err(Into::into)
     }
 
     /// Removes the view of this snapshot that a restore created in `vm`, and on Linux the

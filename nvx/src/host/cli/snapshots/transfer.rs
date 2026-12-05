@@ -211,8 +211,7 @@ pub(in crate::host::cli) struct OwnedInstance {
 impl LockedSnapshot<'_> {
     /// The initial transaction inspects metadata without clone authority, before creating STATE.
     pub(in crate::host::cli) fn inspect_instance(&self) -> Result<StoredSnapshot> {
-        self.require_unreserved()?;
-        let snapshot = StoredSnapshot::open(&self.dir)?;
+        let snapshot = self.inspect()?;
         if snapshot.key().tier() != SnapshotTier::InstanceCheckpoint {
             return Err(invalid("consuming restore requires instance-checkpoint"));
         }
@@ -248,7 +247,8 @@ impl LockedSnapshot<'_> {
             return Err(Exit::error(
                 ErrorCode::Unavailable,
                 format!(
-                    "snapshot {} is consumed by sandbox {}",
+                    "snapshot {} is consumed by sandbox {}; stop and deprovision that sandbox \
+                     to release the name, never delete retained STATE",
                     self.name,
                     record.state.display()
                 ),
@@ -290,6 +290,34 @@ impl LockedSnapshot<'_> {
 
     /// Creates both NotArmed records before moving the whole real artifact. Never copies.
     pub(in crate::host::cli) fn transfer(&self, state: &LockedState) -> Result<OwnedInstance> {
+        self.transfer_checked(state, None)
+    }
+
+    pub(in crate::host::cli) fn transfer_from(
+        &self,
+        state: &LockedState,
+        source: &crate::host::cli::sandbox::state::Source,
+    ) -> Result<OwnedInstance> {
+        let crate::host::cli::sandbox::state::SourceMode::Instance {
+            artifact_id,
+            transfer_id,
+        } = source.mode
+        else {
+            return Err(invalid("consuming transfer requires an instance source"));
+        };
+        if source.snapshot != self.name || source.store != self.store.root.dir() {
+            return Err(invalid(
+                "consuming transfer changed its source name or store",
+            ));
+        }
+        self.transfer_checked(state, Some((artifact_id, transfer_id)))
+    }
+
+    fn transfer_checked(
+        &self,
+        state: &LockedState,
+        expected: Option<(WorkloadArtifactId, StorageGenerationId)>,
+    ) -> Result<OwnedInstance> {
         platform::durability::phase("transfer");
         self.require_unreserved()?;
         let state_directory = HeldDir::open(state.dir())?;
@@ -313,6 +341,13 @@ impl LockedSnapshot<'_> {
         if snapshot.key().tier() != SnapshotTier::InstanceCheckpoint {
             return Err(invalid("owned transfer requires instance-checkpoint"));
         }
+        if expected
+            .is_some_and(|(artifact, _)| snapshot.key().workload().unwrap().artifact_id != artifact)
+        {
+            return Err(invalid(
+                "the named instance no longer matches the restore source",
+            ));
+        }
         let raw = HeldDir::open(&wrapper.child(OPENVMM_DIR))?;
         let mut files = Vec::new();
         for name in [KEY_FILE, DESCRIPTION_FILE] {
@@ -329,7 +364,10 @@ impl LockedSnapshot<'_> {
         )?;
         let record = Transfer {
             version: 1,
-            transaction: StorageGenerationId::random()?,
+            transaction: match expected {
+                Some((_, transaction)) => transaction,
+                None => StorageGenerationId::random()?,
+            },
             artifact: snapshot
                 .key()
                 .workload()
@@ -501,7 +539,7 @@ pub(in crate::host::cli) fn reconcile(state: &LockedState) -> Result<Reconciled>
             return Ok(Reconciled::Spent);
         }
     };
-    let named = store.lock(&record.name, Deadline::after(0.0))?;
+    let named = store.lock(&record.name, Deadline::after(10.0))?;
     let own = named.compare(&record)?;
     if let Some(receipt) = &own {
         record.merge(receipt)?;
@@ -521,6 +559,7 @@ pub(in crate::host::cli) fn reconcile(state: &LockedState) -> Result<Reconciled>
         cleanup(state, &record)?;
         return Ok(Reconciled::Spent);
     }
+    platform::durability::phase("instance-return");
     let directory = record.state_directory(state)?;
     for name in [
         StateFile::Journal.name(),
@@ -547,6 +586,8 @@ pub(in crate::host::cli) fn reconcile(state: &LockedState) -> Result<Reconciled>
         directory.absent(OPENVMM_DIR)?;
         let packed = HeldDir::open(&named.dir)?;
         verify_complete(&record, &packed, None)?;
+        packed.sync()?;
+        HeldDir::open(named.store.entries.dir())?.sync()?;
         finish_state(state, &record)?;
         named.release(&record)?;
         return Ok(Reconciled::Cancelled);
@@ -587,6 +628,14 @@ pub(in crate::host::cli) fn reconcile(state: &LockedState) -> Result<Reconciled>
     finish_state(state, &record)?;
     named.release(&record)?;
     Ok(Reconciled::Returned)
+}
+
+pub(in crate::host::cli) fn retained_message(state: &LockedState, error: &Exit) -> String {
+    format!(
+        "retained for safe reconciliation: {error}; stop the sandbox if running, then \
+         deprovision STATE {} with nvx sandbox deprovision; never delete this STATE",
+        state.dir().display(),
+    )
 }
 
 impl OwnedInstance {
@@ -868,8 +917,16 @@ impl Release {
 impl Store {
     /// Runs before provisioning a new STATE, never while another lifecycle lock is held (R8).
     pub(in crate::host::cli) fn reconcile_transfer(&self, name: &Name) -> Result {
+        self.reconcile_transfer_until(name, Deadline::after(10.0))
+    }
+
+    pub(in crate::host::cli) fn reconcile_transfer_until(
+        &self,
+        name: &Name,
+        deadline: Deadline,
+    ) -> Result {
         let record = {
-            let named = self.lock(name, Deadline::after(10.0))?;
+            let named = self.lock(name, deadline)?;
             named.receipt()?
         };
         let Some(record) = record else { return Ok(()) };
@@ -881,7 +938,7 @@ impl Store {
         }
         match std::fs::symlink_metadata(&record.state) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let named = self.lock(name, Deadline::after(10.0))?;
+                let named = self.lock(name, deadline)?;
                 parent.check()?;
                 parent.absent(record.state.file_name().unwrap().to_str().unwrap())?;
                 named.release(&record)
@@ -893,7 +950,7 @@ impl Store {
                     Err(error) if error.code() == Some(ErrorCode::SandboxBusy) => return Ok(()),
                     Err(error) => return Err(error),
                 };
-                let named = self.lock(name, Deadline::after(10.0))?;
+                let named = self.lock(name, deadline)?;
                 if named.compare(&record)?.is_none() {
                     return Ok(());
                 }

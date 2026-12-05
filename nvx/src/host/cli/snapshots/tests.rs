@@ -320,6 +320,148 @@ fn checkpoint_requires_a_same_filesystem_and_uses_only_owned_staging_basenames()
 }
 
 #[test]
+fn persistent_restore_resolves_instance_family_without_clone_authority_or_new_state() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::create(&root.path().join("store")).unwrap();
+    let snapshot_name = name("A");
+    let named = store.lock(&snapshot_name, Deadline::after(1.0)).unwrap();
+    let (fixture, _) = SnapshotFixture::instance(false);
+    let staged = named.stage().unwrap();
+    for entry in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
+        fs::rename(fixture.dir.join(entry), staged.dir().join(entry)).unwrap();
+    }
+    let stored = named.publish(staged).unwrap();
+    let artifact = stored.key().workload().unwrap().artifact_id;
+    drop(named);
+    let state = root.path().join("state");
+    let options = sandbox::Options {
+        state_dir: Some(state.to_str().unwrap().to_owned()),
+        ..Default::default()
+    };
+    let (source, _) =
+        restore_source(snapshot_name, store.root.dir().to_str().unwrap(), &options).unwrap();
+    assert!(
+        matches!(source.mode, SourceMode::Instance { artifact_id, .. } if artifact_id == artifact)
+    );
+    assert!(source.require_clone().is_err());
+    assert!(!state.exists());
+}
+
+#[test]
+fn instance_restore_refuses_explicit_captured_setting_overrides_before_provisioning() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::create(&root.path().join("store")).unwrap();
+    let snapshot_name = name("A");
+    let named = store.lock(&snapshot_name, Deadline::after(1.0)).unwrap();
+    let (fixture, _) = SnapshotFixture::instance(true);
+    let staged = named.stage().unwrap();
+    for entry in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
+        fs::rename(fixture.dir.join(entry), staged.dir().join(entry)).unwrap();
+    }
+    named.publish(staged).unwrap();
+    drop(named);
+    let state = root.path().join("state");
+    for (flag, value) in [
+        ("--memory-mib", "512"),
+        ("--hostname", "override"),
+        ("--entrypoint", "/bin/true"),
+        ("--upper", "ram"),
+    ] {
+        let (parsed, extras) = command(&[
+            "restore",
+            "A",
+            "--store-dir",
+            store.root.dir().to_str().unwrap(),
+            "--state-dir",
+            state.to_str().unwrap(),
+            flag,
+            value,
+        ])
+        .unwrap();
+        assert!(extras.is_empty());
+        let error = run(None, parsed).unwrap_err();
+        assert!(error.to_string().contains(flag), "{error}");
+        assert!(!state.exists());
+        assert!(store.entries.dir().join("41/openvmm/memory.bin").exists());
+    }
+}
+
+#[test]
+fn release_parser_has_no_force_or_state_override_and_requires_a_store() {
+    let (parsed, extras) =
+        command(&["release", "A", "--store-dir", "store", "--timeout", "2"]).unwrap();
+    assert!(matches!(parsed, Command::Release(_)));
+    assert!(extras.is_empty());
+    assert!(command(&["release", "A"]).is_err());
+    assert!(command(&["release", "A", "--store-dir", "store", "--timeout", "nan"]).is_err());
+    let (_, extras) = command(&["release", "A", "--store-dir", "store", "--force"]).unwrap();
+    assert_eq!(extras, ["--force"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reservation_release_is_idempotent_and_never_deletes_a_named_checkpoint() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::create(&root.path().join("store")).unwrap();
+    let held = store.lock(&name("A"), Deadline::after(1.0)).unwrap();
+    held.publish(staged(&held)).unwrap();
+    let key = fs::read(held.dir.join(KEY_FILE)).unwrap();
+    drop(held);
+    for _ in 0..2 {
+        let (parsed, extras) = command(&[
+            "release",
+            "A",
+            "--store-dir",
+            store.root.dir().to_str().unwrap(),
+        ])
+        .unwrap();
+        assert!(extras.is_empty());
+        run(None, parsed).unwrap();
+        assert_eq!(
+            fs::read(store.entries.dir().join("41/key.bin")).unwrap(),
+            key
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn public_release_retains_a_live_transaction_and_releases_only_strict_gone_state() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::create(&root.path().join("store")).unwrap();
+    let snapshot_name = name("A");
+    let held = store.lock(&snapshot_name, Deadline::after(1.0)).unwrap();
+    let (fixture, _) = SnapshotFixture::instance(true);
+    let staging = held.stage().unwrap();
+    for entry in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
+        fs::rename(fixture.dir.join(entry), staging.dir().join(entry)).unwrap();
+    }
+    held.publish(staging).unwrap();
+    let state = StateDir::create(&root.path().join("state")).unwrap();
+    let locked = state.inspect_lock().unwrap();
+    let _owned = held.transfer(&locked).unwrap();
+    drop(held);
+    let release = || {
+        command(&[
+            "release",
+            "A",
+            "--store-dir",
+            store.root.dir().to_str().unwrap(),
+        ])
+        .unwrap()
+        .0
+    };
+    let error = run(None, release()).unwrap_err();
+    assert!(error.to_string().contains("consumed by sandbox"));
+    assert!(store.transfers.dir().join("41.json").exists());
+    let moved = root.path().join("moved-state");
+    fs::rename(state.dir(), &moved).unwrap();
+    run(None, release()).unwrap();
+    assert!(!store.transfers.dir().join("41.json").exists());
+    assert!(moved.join("openvmm/memory.bin").exists());
+}
+
+#[test]
 fn the_snapshot_parser_selects_capture_or_a_restore_with_the_options_of_a_provision() {
     let Ok((Command::Capture(_), extras)) = command(&["capture", "name", "--store-dir", "store"])
     else {

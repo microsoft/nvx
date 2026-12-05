@@ -7,7 +7,8 @@ NVX has two command-line interfaces, which run from the repository root:
   [`sandbox`](#sandbox) runs or manages workloads over an EROFS image or a GPT
   disk and a private ext4 scratch or tmpfs upper,
   [`snapshot capture`](#snapshot-capture) captures a named snapshot, from which
-  [`snapshot restore`](#snapshot-restore) starts managed sandboxes, and
+  [`snapshot restore`](#snapshot-restore) starts managed sandboxes,
+  [`snapshot release`](#snapshot-release) reconciles consumed-name reservations, and
   [`download`](#download) installs the release of the checkout, which `run`
   and `sandbox` also download into a checkout that holds no artifacts.
 - `scripts/nvx.py`, with Python 3.10 or newer, builds, tests, benchmarks, and
@@ -118,11 +119,24 @@ each code, which callers of the `nvx` library see in its place.
 | `still-running` | 1 | A stop could not confirm the VM process's exit, so the caller keeps its verified process. The message says that a process that its forced termination reached is stuck exiting. |
 | `exec-refused` | 1 | The guest agent refused the workload, as for a working directory that it cannot use. |
 | `endpoint-closed` | 1 | OpenVMM closed the control endpoint, as it does when the VM shuts down. |
+| `instance-cpu-profile-rejected` | 1 | OpenVMM rejected corrupted or foreign-build CPU-profile metadata after the consuming restore was armed. The checkpoint is forfeited, not reusable. |
 | `protocol` | 1 | The control session failed otherwise, as when the guest breaks the protocol or the session is reset. |
 | `timed-out` | 1 | Another deadline passed, such as that of a `stop` or of a control request. |
 | `io` | 1 | A host I/O operation failed, or state that NVX recorded is unreadable or malformed. |
 | `not-found` | 1 | Other state that the command names does not exist on the host. |
 | `other` | 1 | Any other failure. |
+
+#### Instance pre-arm diagnostics
+
+These are diagnostic identifiers inside the standard `error[CODE]`
+message, not additional exit statuses. They refuse before arm:
+
+| Diagnostic | Public code | Meaning |
+|---|---|---|
+| `E_IC_PAGEMAP_UNAVAILABLE` | `unavailable` | Cannot open/read the host pagemap. |
+| `E_IC_HOST_PAGE_SIZE` | `unsupported` | Base pages are not 4 KiB. |
+| `E_IC_HUGETLB` | `unsupported` | RAM uses HugeTLB backing. |
+| `E_IC_MEMORY_FILESYSTEM` | `io` | RAM `fstatfs` failed. |
 
 ### `run`
 
@@ -489,13 +503,39 @@ nvx/target/release/nvx snapshot restore baseline \
     --layer distro,/images/distro.erofs,UUID --upper ram --hypervisor kvm
 ```
 
-Instance-checkpoint artifacts are capture-only for now: every managed restore
-and clone path refuses them. Provision chooses that fixed family with
+An `instance-checkpoint` artifact transfers into exactly one persistent
+Linux/KVM sandbox. Restore inherits its family and captured settings, never
+links a clone view, and explicitly uses direct-claimed RAM and scratch.
+The installed artifact provenance supplies the runtime identity; a mismatch
+refuses before arming and returns A when the NotArmed proof is complete.
+Provision chooses that fixed family with
 `sandbox provision --workload-snapshots --tier instance-checkpoint` and the
 required hook option; checkpoint requires the same explicit `--tier`.
 Omitting it defaults to workload-start and refuses an instance sandbox before
 guest contact. Provision refuses `--tier` without `--workload-snapshots`;
 restore accepts no tier override.
+
+After consumption, the original name reports “consumed by sandbox STATE”.
+Checkpoint with `--tier instance-checkpoint` publishes a successor, retiring
+the old aliases before staging its data, but leaves the original reservation
+until `sandbox deprovision`. Start while live reports already running; start
+after stop or capture reports spent and never cold-boots or reuses A.
+One-off `run --restore-snapshot` and `sandbox run` still refuse either
+workload family. A RAM chain keeps its generation; directly claimed scratch
+keeps its inode but receives a fresh generation at each boundary.
+
+An unarmed refusal waits a bounded time for the name lock and returns only
+with complete never-launched proof. If STATE is retained, stop it if still
+running and **deprovision it; never delete retained STATE**. Once armed, a
+failed restore forfeits A. From VMM commit through durable named publication,
+failed or abandoned instance checkpoint commands are cleanup-only: later exit
+cannot publish their output. A possible final rename with failed parent sync
+is preserved and reported as durability-uncertain.
+
+With `OPENVMM_STARTUP_PROFILE=1`, public instance restore also emits a
+`NVX-INSTANCE-DURABILITY:` JSON receipt on standard error: syscall samples,
+before-`begin_launch` count and per-call fsync p50/p95. It contains no paths,
+credentials or payload data and adds no sync operations when enabled.
 
 For a `workload-start` artifact, `snapshot restore` takes the captured bound
 lower, root, hostname, hook, resources and egress policy from its key, without
@@ -581,7 +621,7 @@ host-loopback access; and it gives the proxy of a proxy-only policy, as
 guest that cannot apply them ends its VM, which fails the restore. Each start
 of the sandbox installs the policy again.
 
-Each start holds the snapshot's exclusive lock, which it waits for up to
+Each platform-clone start holds the snapshot's exclusive lock, which it waits for up to
 `--timeout` before it fails with `sandbox-busy`, from before it links the
 snapshot's files into the sandbox's view of it, `openvmm/` in the state
 directory, until the start ends or the VM has exited, and `sandbox deprovision`
@@ -606,6 +646,22 @@ its VM with the status of the failure's class, which `nvx::protocol::status`
 defines, and the command reports the guest's exit with that evidence, such as
 `OpenVMM exited during startup: guest-exit status 54; restore failed during
 Connect: UnusableRoot, attributed to the request`.
+
+### `snapshot release`
+
+```sh
+nvx/target/release/nvx snapshot release A --store-dir /private/snapshots
+```
+
+This reconciles a consumed-name reservation using the same strict
+STATE-gone proof as automatic restore/publication reconciliation. It never
+deletes a named checkpoint, has no force option, and is idempotent when no
+reservation remains. A live, busy, malformed or uncertain STATE keeps the
+reservation; stop and deprovision that sandbox instead. `--timeout` bounds
+the name-lock wait (default 10 seconds). Normal deprovision releases last;
+this command also finishes release after local deprovision while the store
+was unreachable. A released name may be reused without granting an old
+moved STATE any launch, return or publication rights.
 
 ### `download`
 

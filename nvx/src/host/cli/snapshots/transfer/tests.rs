@@ -132,79 +132,332 @@ fn not_armed_transfer_returns_the_real_inode_and_releases_last_for_both_uppers()
 }
 
 #[test]
-fn a_durable_arm_on_either_side_forfeits_even_before_spawn_or_claim() {
-    for arm_store in [false, true] {
-        let fixture = Fixture::new(false);
-        let state = fixture.state.inspect_lock().unwrap();
-        let owned = fixture.take(&state);
-        let record = owned.transfer;
-        let log = platform::create_new(&state.path(StateFile::Log)).unwrap();
-        let mut armed = record.clone();
-        armed.arm = Arm::LaunchArmed {
-            log: platform::opened_file_identity(&log).unwrap(),
-        };
-        if arm_store {
+fn forced_refusal_waits_for_a_brief_name_lock_and_completes_not_armed_cancellation() {
+    for ram in [true, false] {
+        for completed_return in [true, false] {
+            let fixture = Fixture::new(ram);
+            let state = fixture.state.inspect_lock().unwrap();
+            let record = fixture.take(&state).transfer;
+            if completed_return {
+                let named = fixture
+                    .store
+                    .lock(&fixture.name, Deadline::after(1.0))
+                    .unwrap();
+                fs::rename(
+                    state.dir().join(OPENVMM_DIR),
+                    state.dir().join(SOURCE).join(OPENVMM_DIR),
+                )
+                .unwrap();
+                fs::rename(state.dir().join(SOURCE), &named.dir).unwrap();
+                platform::sync_dir(&named.dir).unwrap();
+                platform::sync_dir(state.dir()).unwrap();
+                platform::sync_dir(named.dir.parent().unwrap()).unwrap();
+            }
+            let store = fixture.store.root.dir().to_owned();
+            let name = fixture.name.clone();
+            let (held_send, held) = std::sync::mpsc::channel();
+            let (release, release_recv) = std::sync::mpsc::channel();
+            let holder = std::thread::spawn(move || {
+                let store = Store::open(&store).unwrap();
+                let _named = store.lock(&name, Deadline::after(2.0)).unwrap();
+                held_send.send(()).unwrap();
+                release_recv.recv().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            });
+            held.recv().unwrap();
+            assert!(
+                fixture
+                    .store
+                    .lock(&fixture.name, Deadline::after(0.0))
+                    .is_err()
+            );
+            release.send(()).unwrap();
+            let outcome = reconcile(&state).unwrap();
+            holder.join().unwrap();
+            assert_eq!(
+                outcome,
+                if completed_return {
+                    Reconciled::Cancelled
+                } else {
+                    Reconciled::Returned
+                }
+            );
             let named = fixture
                 .store
-                .lock(&fixture.name, Deadline::after(0.0))
+                .lock(&fixture.name, Deadline::after(1.0))
                 .unwrap();
-            write_record(
-                &named.receipts().unwrap(),
-                &record.receipt_name(),
-                Some(&record),
-                &armed,
-            )
-            .unwrap();
-        } else {
-            write_record(
-                &HeldDir::open(state.dir()).unwrap(),
-                RECORD,
-                Some(&record),
-                &armed,
-            )
-            .unwrap();
+            assert!(named.receipt().unwrap().is_none());
+            assert_eq!(
+                StoredSnapshot::open(&named.dir)
+                    .unwrap()
+                    .key()
+                    .workload()
+                    .unwrap()
+                    .artifact_id,
+                record.artifact
+            );
+            assert!(!state.dir().join(RECORD).exists());
+            assert!(!named.dir.join(OPENVMM_DIR).join("resume.claim").exists());
         }
-        drop(log);
-        assert_eq!(reconcile(&state).unwrap(), Reconciled::Spent);
-        assert!(!state.dir().join(OPENVMM_DIR).exists());
-        assert!(!state.dir().join(SOURCE).exists());
-        assert!(
-            state.dir().join(RECORD).exists(),
-            "retirement is not terminal"
-        );
-        let named = fixture
-            .store
-            .lock(&fixture.name, Deadline::after(0.0))
-            .unwrap();
-        assert!(!named.dir.exists());
-        assert!(named.receipt().unwrap().is_some());
-        drop(named);
+    }
+}
+
+#[test]
+fn concurrent_consumers_can_transfer_the_real_artifact_only_once() {
+    for ram in [true, false] {
+        let fixture = Fixture::new(ram);
+        let second = StateDir::create(&fixture._root.path().join("second")).unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let mut workers = Vec::new();
+        for path in [fixture.state.dir().to_owned(), second.dir().to_owned()] {
+            let store = fixture.store.root.dir().to_owned();
+            let name = fixture.name.clone();
+            let start = barrier.clone();
+            workers.push(std::thread::spawn(move || {
+                let state = StateDir::open(&path).unwrap().inspect_lock().unwrap();
+                let store = Store::open(&store).unwrap();
+                start.wait();
+                let result = store
+                    .lock(&name, Deadline::after(2.0))
+                    .unwrap()
+                    .transfer(&state);
+                (path, result.is_ok())
+            }));
+        }
+        barrier.wait();
+        let results = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(results.iter().filter(|(_, won)| *won).count(), 1);
+        for (path, won) in results {
+            if won {
+                let state = StateDir::open(&path).unwrap().inspect_lock().unwrap();
+                assert_eq!(reconcile(&state).unwrap(), Reconciled::Returned);
+            } else {
+                assert!(!path.join(RECORD).exists());
+                assert!(!path.join(OPENVMM_DIR).exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn selected_instance_artifact_is_rechecked_before_creating_transfer_records() {
+    let fixture = Fixture::new(true);
+    let state = fixture.state.inspect_lock().unwrap();
+    let named = fixture
+        .store
+        .lock(&fixture.name, Deadline::after(1.0))
+        .unwrap();
+    let snapshot = named.inspect_instance().unwrap();
+    let transaction = StorageGenerationId::random().unwrap();
+    let mut source = crate::host::cli::sandbox::state::Source {
+        snapshot: fixture.name.clone(),
+        store: fixture.store.root.dir().to_owned(),
+        mode: crate::host::cli::sandbox::state::SourceMode::Instance {
+            artifact_id: WorkloadArtifactId::random().unwrap(),
+            transfer_id: transaction,
+        },
+    };
+    assert!(named.transfer_from(&state, &source).is_err());
+    assert!(named.receipt().unwrap().is_none());
+    assert!(named.dir.exists());
+    source.mode = crate::host::cli::sandbox::state::SourceMode::Instance {
+        artifact_id: snapshot.key().workload().unwrap().artifact_id,
+        transfer_id: transaction,
+    };
+    let owned = named.transfer_from(&state, &source).unwrap();
+    assert_eq!(owned.transfer.transaction, transaction);
+}
+
+#[test]
+fn public_release_finishes_when_terminal_state_records_are_already_removed() {
+    for ram in [true, false] {
+        let fixture = Fixture::new(ram);
+        let state = fixture.state.inspect_lock().unwrap();
+        let record = fixture.take(&state).transfer;
+        fixture.arm(&state, &record);
         let release = Release::after_cleanup(&state).unwrap().unwrap();
+        drop(release);
         assert!(!state.dir().join(RECORD).exists());
+        drop(state);
+        let command = super::super::Command::Release(super::super::ReleaseOptions {
+            name: Some(fixture.name.clone()),
+            store_dir: fixture.store.root.dir().to_str().unwrap().to_owned(),
+            timeout: 1.0,
+        });
+        super::super::run(None, command).unwrap();
         assert!(
             fixture
                 .store
-                .lock(&fixture.name, Deadline::after(0.0))
+                .lock(&fixture.name, Deadline::after(1.0))
                 .unwrap()
                 .receipt()
                 .unwrap()
-                .is_some()
+                .is_none()
         );
-        assert!(
-            release.release().is_err(),
-            "R1 must keep the receipt until STATE removal"
-        );
+    }
+}
+
+#[test]
+fn public_release_retries_unlink_durability_before_it_grants_reuse() {
+    for ram in [true, false] {
+        let fixture = Fixture::new(ram);
+        let state = fixture.state.inspect_lock().unwrap();
+        let record = fixture.take(&state).transfer;
+        fixture.arm(&state, &record);
+        let release = Release::after_cleanup(&state).unwrap().unwrap();
         let path = state.dir().to_owned();
         drop(state);
         fs::remove_dir_all(&path).unwrap();
         platform::sync_dir(path.parent().unwrap()).unwrap();
-        release.release().unwrap();
+        let fault = crate::host::platform::durability::tests::FailSync::at("receipt-release", 2);
+        assert!(release.release().is_err());
+        drop(fault);
+        assert!(!fixture.store.transfers.dir().join("41.json").exists());
+        let command = || {
+            super::super::Command::Release(super::super::ReleaseOptions {
+                name: Some(fixture.name.clone()),
+                store_dir: fixture.store.root.dir().to_str().unwrap().to_owned(),
+                timeout: 1.0,
+            })
+        };
+        let fault = crate::host::platform::durability::tests::FailSync::at("*", 1);
+        assert!(super::super::run(None, command()).is_err());
+        drop(fault);
+        super::super::run(None, command()).unwrap();
         fixture
             .store
-            .lock(&fixture.name, Deadline::after(0.0))
+            .lock(&fixture.name, Deadline::after(1.0))
             .unwrap()
             .require_absent()
             .unwrap();
+    }
+}
+
+#[test]
+fn each_not_armed_return_sync_failure_retains_the_original_artifact_and_can_finish() {
+    for ram in [true, false] {
+        let count = {
+            let fixture = Fixture::new(ram);
+            let state = fixture.state.inspect_lock().unwrap();
+            fixture.take(&state);
+            let trace = crate::host::platform::durability::SyncTrace::start();
+            assert_eq!(reconcile(&state).unwrap(), Reconciled::Returned);
+            trace.finish().len()
+        };
+        for ordinal in 1..=count {
+            let fixture = Fixture::new(ram);
+            let state = fixture.state.inspect_lock().unwrap();
+            let record = fixture.take(&state).transfer;
+            let fault =
+                crate::host::platform::durability::tests::FailSync::at("instance-return", ordinal);
+            assert!(
+                reconcile(&state).is_err(),
+                "return sync {ordinal} not exercised"
+            );
+            drop(fault);
+            if anchor(&state).unwrap().is_some() {
+                reconcile(&state).unwrap();
+            }
+            drop(state);
+            fixture.store.reconcile_transfer(&fixture.name).unwrap();
+            let named = fixture
+                .store
+                .lock(&fixture.name, Deadline::after(1.0))
+                .unwrap();
+            named.sync_unreserved().unwrap();
+            assert_eq!(
+                StoredSnapshot::open(&named.dir)
+                    .unwrap()
+                    .key()
+                    .workload()
+                    .unwrap()
+                    .artifact_id,
+                record.artifact
+            );
+            assert!(!named.dir.join(OPENVMM_DIR).join("resume.claim").exists());
+        }
+    }
+}
+
+#[test]
+fn a_durable_arm_on_either_side_forfeits_even_before_spawn_or_claim() {
+    for ram in [true, false] {
+        for arm_store in [false, true] {
+            let fixture = Fixture::new(ram);
+            let state = fixture.state.inspect_lock().unwrap();
+            let owned = fixture.take(&state);
+            let record = owned.transfer;
+            let log = platform::create_new(&state.path(StateFile::Log)).unwrap();
+            let mut armed = record.clone();
+            armed.arm = Arm::LaunchArmed {
+                log: platform::opened_file_identity(&log).unwrap(),
+            };
+            if arm_store {
+                let named = fixture
+                    .store
+                    .lock(&fixture.name, Deadline::after(0.0))
+                    .unwrap();
+                write_record(
+                    &named.receipts().unwrap(),
+                    &record.receipt_name(),
+                    Some(&record),
+                    &armed,
+                )
+                .unwrap();
+            } else {
+                write_record(
+                    &HeldDir::open(state.dir()).unwrap(),
+                    RECORD,
+                    Some(&record),
+                    &armed,
+                )
+                .unwrap();
+            }
+            drop(log);
+            assert_eq!(reconcile(&state).unwrap(), Reconciled::Spent);
+            assert!(!state.dir().join(OPENVMM_DIR).exists());
+            assert!(!state.dir().join(SOURCE).exists());
+            assert!(
+                state.dir().join(RECORD).exists(),
+                "retirement is not terminal"
+            );
+            let named = fixture
+                .store
+                .lock(&fixture.name, Deadline::after(0.0))
+                .unwrap();
+            assert!(!named.dir.exists());
+            assert!(named.receipt().unwrap().is_some());
+            drop(named);
+            let release = Release::after_cleanup(&state).unwrap().unwrap();
+            assert!(!state.dir().join(RECORD).exists());
+            assert!(
+                fixture
+                    .store
+                    .lock(&fixture.name, Deadline::after(0.0))
+                    .unwrap()
+                    .receipt()
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                release.release().is_err(),
+                "R1 must keep the receipt until STATE removal"
+            );
+            let path = state.dir().to_owned();
+            drop(state);
+            fs::remove_dir_all(&path).unwrap();
+            platform::sync_dir(path.parent().unwrap()).unwrap();
+            release.release().unwrap();
+            fixture
+                .store
+                .lock(&fixture.name, Deadline::after(0.0))
+                .unwrap()
+                .require_absent()
+                .unwrap();
+        }
     }
 }
 
@@ -312,43 +565,45 @@ fn returns_require_the_own_receipt_and_never_replace_an_occupied_name() {
 
 #[test]
 fn r3_requires_an_accessible_same_device_parent_and_no_live_transaction() {
-    let fixture = Fixture::new(true);
-    let state = fixture.state.inspect_lock().unwrap();
-    let record = fixture.take(&state).transfer;
-    drop(state);
-    fixture.store.reconcile_transfer(&fixture.name).unwrap();
-    assert!(
-        fixture
-            .store
-            .lock(&fixture.name, Deadline::after(0.0))
-            .unwrap()
-            .receipt()
-            .unwrap()
-            .is_some()
-    );
-    let moved = fixture._root.path().join("moved-state");
-    fs::rename(fixture.state.dir(), &moved).unwrap();
-    fixture.store.reconcile_transfer(&fixture.name).unwrap();
-    assert!(
-        fixture
-            .store
-            .lock(&fixture.name, Deadline::after(0.0))
-            .unwrap()
-            .receipt()
-            .unwrap()
-            .is_none()
-    );
-    fs::rename(&moved, fixture.state.dir()).unwrap();
-    let state = fixture.state.inspect_lock().unwrap();
-    assert_eq!(reconcile(&state).unwrap(), Reconciled::Spent);
-    assert!(
-        !fixture
-            .store
-            .entries
-            .dir()
-            .join(crate::hex::hex(record.name.to_string().as_bytes()))
-            .exists()
-    );
+    for ram in [true, false] {
+        let fixture = Fixture::new(ram);
+        let state = fixture.state.inspect_lock().unwrap();
+        let record = fixture.take(&state).transfer;
+        drop(state);
+        fixture.store.reconcile_transfer(&fixture.name).unwrap();
+        assert!(
+            fixture
+                .store
+                .lock(&fixture.name, Deadline::after(0.0))
+                .unwrap()
+                .receipt()
+                .unwrap()
+                .is_some()
+        );
+        let moved = fixture._root.path().join("moved-state");
+        fs::rename(fixture.state.dir(), &moved).unwrap();
+        fixture.store.reconcile_transfer(&fixture.name).unwrap();
+        assert!(
+            fixture
+                .store
+                .lock(&fixture.name, Deadline::after(0.0))
+                .unwrap()
+                .receipt()
+                .unwrap()
+                .is_none()
+        );
+        fs::rename(&moved, fixture.state.dir()).unwrap();
+        let state = fixture.state.inspect_lock().unwrap();
+        assert_eq!(reconcile(&state).unwrap(), Reconciled::Spent);
+        assert!(
+            !fixture
+                .store
+                .entries
+                .dir()
+                .join(crate::hex::hex(record.name.to_string().as_bytes()))
+                .exists()
+        );
+    }
 }
 
 #[test]
@@ -578,71 +833,76 @@ fn r3_busy_and_malformed_evidence_preserve_the_receipt() {
 
 #[test]
 fn each_transfer_sync_failure_reconciles_identity_without_arming_or_copying() {
-    let count = {
-        let fixture = Fixture::new(false);
-        let state = fixture.state.inspect_lock().unwrap();
-        let trace = crate::host::platform::durability::SyncTrace::start();
-        fixture.take(&state);
-        trace.finish().len()
-    };
-    for ordinal in 1..=count {
-        let fixture = Fixture::new(false);
-        let state = fixture.state.inspect_lock().unwrap();
-        let before = {
+    for ram in [true, false] {
+        let count = {
+            let fixture = Fixture::new(ram);
+            let state = fixture.state.inspect_lock().unwrap();
+            let trace = crate::host::platform::durability::SyncTrace::start();
+            fixture.take(&state);
+            trace.finish().len()
+        };
+        for ordinal in 1..=count {
+            let fixture = Fixture::new(ram);
+            let state = fixture.state.inspect_lock().unwrap();
+            let before = {
+                let named = fixture
+                    .store
+                    .lock(&fixture.name, Deadline::after(0.0))
+                    .unwrap();
+                platform::file_identity(&named.dir.join(OPENVMM_DIR).join("memory.bin")).unwrap()
+            };
+            let failed =
+                crate::host::platform::durability::tests::FailSync::at("transfer", ordinal);
+            let result = fixture
+                .store
+                .lock(&fixture.name, Deadline::after(0.0))
+                .unwrap()
+                .transfer(&state);
+            assert!(result.is_err(), "sync {ordinal} was not exercised");
+            drop(failed);
+            if anchor(&state).unwrap().is_some() {
+                reconcile(&state).unwrap();
+            }
+            drop(state);
+            fixture.store.reconcile_transfer(&fixture.name).unwrap();
             let named = fixture
                 .store
                 .lock(&fixture.name, Deadline::after(0.0))
                 .unwrap();
-            platform::file_identity(&named.dir.join(OPENVMM_DIR).join("memory.bin")).unwrap()
-        };
-        let failed = crate::host::platform::durability::tests::FailSync::at("transfer", ordinal);
-        let result = fixture
-            .store
-            .lock(&fixture.name, Deadline::after(0.0))
-            .unwrap()
-            .transfer(&state);
-        assert!(result.is_err(), "sync {ordinal} was not exercised");
-        drop(failed);
-        if anchor(&state).unwrap().is_some() {
-            reconcile(&state).unwrap();
+            assert!(named.receipt().unwrap().is_none(), "sync {ordinal}");
+            assert_eq!(
+                platform::file_identity(&named.dir.join(OPENVMM_DIR).join("memory.bin")).unwrap(),
+                before
+            );
+            assert!(!named.dir.join(OPENVMM_DIR).join("resume.claim").exists());
         }
-        drop(state);
-        fixture.store.reconcile_transfer(&fixture.name).unwrap();
-        let named = fixture
-            .store
-            .lock(&fixture.name, Deadline::after(0.0))
-            .unwrap();
-        assert!(named.receipt().unwrap().is_none(), "sync {ordinal}");
-        assert_eq!(
-            platform::file_identity(&named.dir.join(OPENVMM_DIR).join("memory.bin")).unwrap(),
-            before
-        );
-        assert!(!named.dir.join(OPENVMM_DIR).join("resume.claim").exists());
     }
 }
 
 #[test]
 fn moved_state_has_cleanup_only_rights_and_does_not_inspect_a_reused_name() {
-    let fixture = Fixture::new(false);
-    let state = fixture.state.inspect_lock().unwrap();
-    fixture.take(&state);
-    drop(state);
-    let moved = fixture._root.path().join("moved");
-    fs::rename(fixture.state.dir(), &moved).unwrap();
-    fixture.store.reconcile_transfer(&fixture.name).unwrap();
-    let named = fixture
-        .store
-        .lock(&fixture.name, Deadline::after(0.0))
-        .unwrap();
-    crate::host::vm::create_private_dir(&named.dir).unwrap();
-    platform::write_private(&named.dir.join("foreign-new-artifact"), b"keep").unwrap();
-    drop(named);
-    let state = StateDir::open(&moved).unwrap().inspect_lock().unwrap();
-    assert_eq!(reconcile(&state).unwrap(), Reconciled::Spent);
-    assert!(!moved.join(OPENVMM_DIR).exists());
-    assert_eq!(
-        fs::read(fixture.store.entries.dir().join("41/foreign-new-artifact")).unwrap(),
-        b"keep"
-    );
-    assert!(anchor(&state).unwrap().is_some());
+    for ram in [true, false] {
+        let fixture = Fixture::new(ram);
+        let state = fixture.state.inspect_lock().unwrap();
+        fixture.take(&state);
+        drop(state);
+        let moved = fixture._root.path().join("moved");
+        fs::rename(fixture.state.dir(), &moved).unwrap();
+        fixture.store.reconcile_transfer(&fixture.name).unwrap();
+        let named = fixture
+            .store
+            .lock(&fixture.name, Deadline::after(0.0))
+            .unwrap();
+        crate::host::vm::create_private_dir(&named.dir).unwrap();
+        platform::write_private(&named.dir.join("foreign-new-artifact"), b"keep").unwrap();
+        drop(named);
+        let state = StateDir::open(&moved).unwrap().inspect_lock().unwrap();
+        assert_eq!(reconcile(&state).unwrap(), Reconciled::Spent);
+        assert!(!moved.join(OPENVMM_DIR).exists());
+        assert_eq!(
+            fs::read(fixture.store.entries.dir().join("41/foreign-new-artifact")).unwrap(),
+            b"keep"
+        );
+        assert!(anchor(&state).unwrap().is_some());
+    }
 }

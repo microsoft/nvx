@@ -2101,20 +2101,25 @@ instance-checkpoint`. A mismatched family is refused before contacting the
 guest, with no conversion. Both families keep the existing workload capture
 byte 2 and paired snapshot-port request.
 
-Instance-family capture and store publication are available, but managed
-consumption is not. `snapshot restore`, `run --restore-snapshot` and the
-library's clone/view preparation all refuse instance artifacts. Inspection
-and successor metadata planning grant no launch authority. An instance resume
+`snapshot restore` consumes an instance checkpoint into one persistent
+sandbox. It transfers the real artifact instead of preparing a clone or
+view, retains its name reservation until deprovision, and cannot restore it
+twice. `run --restore-snapshot` and the library's clone/view preparation
+still refuse instance artifacts. Inspection and successor metadata planning
+grant no launch authority. An instance resume
 repairs time and the VM generation ID without reseeding, changing machine-id
 or hostname, or running the captured hook; clone repair remains unchanged.
 `instance-family-snapshot` tests that guest path through a test-only raw
-direct-claimed restore, not a public consumption option.
+direct-claimed restore.
 
 The explicit Linux/KVM scenario `owned-instance-checkpoint` exercises the
 internal consuming path: real-artifact transfer, pre-arm checks, resumed
 workload continuity, A→B→C RAM/scratch inode continuity, fresh scratch
 generations, predecessor retirement before publication and lifecycle-bound
-name receipts. It uses an ignored Rust driver, not a new CLI restore option.
+name receipts. It uses an ignored Rust driver. The public-CLI scenario
+`managed-instance-checkpoint-chain` independently covers both uppers,
+installed-runtime provenance, concurrent consumption, streaming-exec refusal,
+spent starts, name reuse and receipt release. It supports the debug kernel.
 Deprovision of a retired predecessor must succeed while its successor runs;
 reusing a released name never grants the old sandbox rights over that name.
 
@@ -2132,10 +2137,10 @@ and verified lower binding without booting a probe. At the first start,
 the guest must establish a private cgroup v2 freezer before admitting any
 workload.
 
-An opted-in cold start is capture-capable from boot, using file-backed shared
-guest RAM in the private state directory for the VM's lifetime. This consumes
-host filesystem space and can cause writeback while the VM runs, even if it
-never checkpoints. NVX renders `--memory-capacity` equal to boot memory,
+An opted-in cold start is capture-capable from boot, using private file-backed
+guest RAM in the private state directory for the VM's lifetime. This reserves
+host filesystem backing; instance recapture overlays private pages in place
+only after the source has been claimed. NVX renders `--memory-capacity` equal to boot memory,
 reserving no growth; opted-in `--memory-mib` must therefore be a multiple of
 128 MiB. A RAM upper keeps its provisioned storage generation. Every
 scratch-upper launch reserves a fresh generation for its one capture,
@@ -2181,8 +2186,10 @@ cancel capture: the command waits for the guest's report or verified VM
 exit. If observation is lost and exit cannot be proved, it reports an
 indeterminate checkpoint, never kills a VM that might be committing, and
 retains its runtime and capture plan for recovery.
-A late proven exit after an observation error still finishes and publishes a
-valid capture; a conclusive guest refusal does not.
+For `workload-start`, a late proven exit after an observation error still
+finishes and publishes a valid capture; a conclusive guest refusal does not.
+For `instance-checkpoint`, lost observation is cleanup-only even if a later
+commit and exit become visible: recovery never promotes the successor.
 
 An error after source exit explicitly says whether the snapshot was not
 published, was durably published but cleanup failed, or its publication
@@ -2193,8 +2200,9 @@ a deleted store root or staging directory as already gone.
 Successful publication clears staging ownership before releasing the name lock.
 #### Workload restore
 
-The following restore and reusable-chain operations accept `workload-start`
-only; instance-checkpoint consumption is deliberately unavailable.
+The following examples use the reusable `workload-start` family.
+[Consuming instance checkpoints](#consuming-instance-checkpoints) describes
+the single-use alternative.
 
 ```bash
 nvx/target/release/nvx snapshot restore ready-workload \
@@ -2327,6 +2335,70 @@ over; ownership is proven by the barrier-armed rollback and the raw chain.
 With `--debug-kernel`, the managed scenario uses the selected debug kernel
 and its provenance for all phases, so rollback also checks restored watchdog
 and hung-task detectors rather than only RCU suppression.
+
+#### Consuming instance checkpoints
+
+Provision the opted-in source above with `--tier instance-checkpoint`.
+Use an explicit matching tier for each checkpoint; the default remains
+`workload-start` and refuses an instance sandbox before contacting its guest.
+After starting detached work, a public A → B → C chain is:
+
+```bash
+nvx/target/release/nvx sandbox checkpoint \
+  --state-dir /var/lib/nvx/states/source --store-dir /var/lib/nvx/snapshots \
+  --tier instance-checkpoint A
+nvx/target/release/nvx snapshot restore A \
+  --store-dir /var/lib/nvx/snapshots --state-dir /var/lib/nvx/states/hop-a
+nvx/target/release/nvx sandbox checkpoint \
+  --state-dir /var/lib/nvx/states/hop-a --store-dir /var/lib/nvx/snapshots \
+  --tier instance-checkpoint B
+nvx/target/release/nvx snapshot restore B \
+  --store-dir /var/lib/nvx/snapshots --state-dir /var/lib/nvx/states/hop-b
+nvx/target/release/nvx sandbox deprovision --state-dir /var/lib/nvx/states/hop-a
+nvx/target/release/nvx sandbox checkpoint \
+  --state-dir /var/lib/nvx/states/hop-b --store-dir /var/lib/nvx/snapshots \
+  --tier instance-checkpoint C
+nvx/target/release/nvx snapshot restore C \
+  --store-dir /var/lib/nvx/snapshots --state-dir /var/lib/nvx/states/hop-c
+nvx/target/release/nvx sandbox deprovision --state-dir /var/lib/nvx/states/hop-b
+```
+
+Restore inherits captured settings and checks the installed runtime's
+provenance, without hashing the RAM, scratch, lower or CPU-profile document.
+STATE and the store must permit the ownership-preserving renames and hard
+links. The source name disappears from `snapshots/` but remains reserved by
+its lifecycle-bound receipt in `transfers/`. A second restore refuses.
+Deprovisioning hop A releases A's name while B runs; it cannot remove B or a
+new artifact later published under A's name.
+
+RAM and paired scratch retain their inodes through the chain. Each
+publication has one link, a new artifact ID and, for scratch, a fresh storage
+generation. The predecessor and automatic aliases are retired before any
+successor entry enters store staging. A stopped or checkpointed consuming
+sandbox is spent: `start` cannot restart it or fall back to a cold boot.
+Continue by explicitly restoring a successor into a fresh STATE.
+
+A durable never-armed proof can return the original checkpoint after a
+pre-arm refusal. Once armed, a restore failure forfeits it. After the VM
+commits, any failure before durable named publication loses the unpublished
+continuation; later observations and recovery only clean it up. A usable
+rollback instead leaves the same VM running and can be retried. An uncertain
+named rename preserves the possible final name.
+
+Stop then deprovision hop C when finished. Always **deprovision retained
+STATE; never delete it** to release a consumed name. If cleanup completed
+while the store was unreachable, use:
+
+```bash
+nvx/target/release/nvx snapshot release C --store-dir /var/lib/nvx/snapshots
+```
+
+Release only reconciles the reservation under the strict terminal/gone-state
+proof. It refuses live or uncertain ownership, is idempotent when absent,
+and never deletes a named checkpoint or overrides ownership.
+`OPENVMM_STARTUP_PROFILE=1` also reports
+`NVX-INSTANCE-DURABILITY:` JSON with pre-launch sync counts and per-call
+p50/p95, without adding syncs.
 
 #### Lifecycle transitions
 

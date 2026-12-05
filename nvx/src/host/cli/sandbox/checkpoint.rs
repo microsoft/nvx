@@ -62,9 +62,7 @@ pub(super) fn run(
 ) -> Result {
     #[cfg(target_os = "linux")]
     if tier == SnapshotTier::InstanceCheckpoint {
-        return super::instance::checkpoint::run(
-            state_path, store_path, name, artifacts, timeout, false,
-        );
+        return super::instance::checkpoint::run(state_path, store_path, name, artifacts, timeout);
     }
     #[cfg(target_os = "linux")]
     crate::host::cli::snapshots::outside_store(Path::new(store_path), Path::new(state_path))?;

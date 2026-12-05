@@ -309,7 +309,7 @@ fn running(state_dir: &Path, found: Found) -> Result<Running> {
     Ok(Running { saved, process })
 }
 
-fn runtime_for(
+pub(super) fn runtime_for(
     artifacts: &Artifacts<'_>,
     config: &Config,
     identity: RuntimeIdentity,

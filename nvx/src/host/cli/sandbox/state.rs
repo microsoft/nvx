@@ -397,6 +397,36 @@ impl Source {
         matches!(self.mode, SourceMode::Workload { .. })
     }
 
+    pub(in crate::host::cli) fn is_instance(&self) -> bool {
+        matches!(self.mode, SourceMode::Instance { .. })
+    }
+
+    pub(in crate::host::cli) fn check_stored(
+        &self,
+        snapshot: &crate::host::snapshot::StoredSnapshot,
+    ) -> Result {
+        let matches = match (&self.mode, snapshot.key().tier(), snapshot.key().workload()) {
+            (
+                SourceMode::Instance { artifact_id, .. },
+                SnapshotTier::InstanceCheckpoint,
+                Some(workload),
+            ) => *artifact_id == workload.artifact_id,
+            (SourceMode::Workload { snapshot_id }, SnapshotTier::WorkloadStart, Some(workload)) => {
+                *snapshot_id == workload.artifact_id
+            }
+            (SourceMode::Platform { .. }, SnapshotTier::Platform, None) => true,
+            _ => false,
+        };
+        if matches {
+            Ok(())
+        } else {
+            Err(Exit::error(
+                ErrorCode::Unsupported,
+                "the named snapshot no longer matches the restore source",
+            ))
+        }
+    }
+
     pub(in crate::host::cli) fn check_snapshot(&self, snapshot: &Snapshot) -> Result {
         self.require_clone()?;
         snapshot.require_clone().map_err(super::error_with_cause)?;

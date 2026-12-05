@@ -26,16 +26,27 @@ pub(super) mod state;
 
 /// Internal consuming driver route; deliberately absent from the public command dispatcher.
 #[cfg(target_os = "linux")]
-#[allow(
-    dead_code,
-    reason = "exercised by the ignored consuming driver before public exposure"
-)]
+#[allow(dead_code, reason = "exercised by the ignored consuming driver")]
 pub(super) fn consume_instance(
     store_path: &Path,
     name: &str,
     state: &Path,
     runtime: &crate::host::runtime::Runtime,
     timeout: f64,
+) -> Result<crate::host::vm::SavedVm> {
+    consume_owned(store_path, name, state, timeout, None, || {
+        Ok((runtime.clone(), ()))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn consume_owned<G>(
+    store_path: &Path,
+    name: &str,
+    state: &Path,
+    timeout: f64,
+    expected: Option<&Source>,
+    runtime: impl FnOnce() -> Result<(crate::host::runtime::Runtime, G)>,
 ) -> Result<crate::host::vm::SavedVm> {
     use crate::host::cli::deadline::Deadline;
     use crate::host::cli::snapshots::{Name, Store};
@@ -47,30 +58,52 @@ pub(super) fn consume_instance(
     store.reconcile_transfer(&name)?;
     {
         let named = store.lock(&name, Deadline::after(timeout))?;
-        named.inspect_instance()?;
+        let snapshot = named.inspect_instance()?;
+        if let Some(source) = expected {
+            source.check_stored(&snapshot)?;
+        }
     }
     let mut lock = lock::LifecycleLock::acquire(state, timeout, true)?;
     lock.require_startable()?;
+    crate::host::cli::snapshots::transfer::fs::HeldDir::open(lock.locked().dir())?
+        .inventory(&[crate::host::cli::store::StateFile::Lock.name()])?;
+    let (runtime, _artifacts) = runtime()?;
     crate::host::platform::durability::phase("transfer");
     let owned = {
         let named = store.lock(&name, Deadline::after(timeout))?;
-        match named.transfer(lock.locked()) {
+        let moved = match expected {
+            Some(source) => named.transfer_from(lock.locked(), source),
+            None => named.transfer(lock.locked()),
+        };
+        match moved {
             Ok(owned) => owned,
             Err(error) => {
                 drop(named);
-                let reconciliation = crate::host::cli::snapshots::transfer::anchor(lock.locked())?;
-                if reconciliation.is_some() {
-                    let _ = crate::host::cli::snapshots::transfer::reconcile(lock.locked());
-                }
+                let reconciliation = crate::host::cli::snapshots::transfer::anchor(lock.locked())
+                    .and_then(|record| match record {
+                        Some(_) => crate::host::cli::snapshots::transfer::reconcile(lock.locked())
+                            .map(|outcome| format!("{outcome:?}")),
+                        None => Ok("no STATE transaction was created".to_owned()),
+                    });
+                let message = match reconciliation {
+                    Ok(outcome) => format!("{error}; instance reconciliation: {outcome}"),
+                    Err(cleanup) => format!(
+                        "{error}; {}",
+                        crate::host::cli::snapshots::transfer::retained_message(
+                            lock.locked(),
+                            &cleanup
+                        )
+                    ),
+                };
                 drop(lock);
                 let _ = store.reconcile_transfer(&name);
-                return Err(error);
+                return Err(Exit::error(error.code().unwrap_or(ErrorCode::Io), message));
             }
         }
     };
-    instance::prepare(owned, lock.locked(), runtime)?.launch(
+    instance::prepare(owned, lock.locked(), &runtime)?.launch(
         &mut lock,
-        runtime,
+        &runtime,
         timeout,
         crate::host::vm::spawn,
     )
@@ -78,10 +111,7 @@ pub(super) fn consume_instance(
 
 /// Internal publication route used by the consuming Rust driver, never CLI-dispatched.
 #[cfg(target_os = "linux")]
-#[allow(
-    dead_code,
-    reason = "exercised by the ignored consuming driver before public exposure"
-)]
+#[allow(dead_code, reason = "exercised by the ignored consuming driver")]
 pub(super) fn checkpoint_instance(
     state: &Path,
     store: &Path,
@@ -97,7 +127,6 @@ pub(super) fn checkpoint_instance(
         &name,
         &Artifacts { root },
         timeout,
-        true,
         (checkpoint::request_and_wait, |state, staging| {
             before_staging(state.dir(), staging).map_err(Into::into)
         }),
@@ -244,6 +273,12 @@ pub(super) fn run(root: Option<&str>, options: Options) -> Result {
 /// Provisions the sandbox of `options`, whose operation is `provision`, with `source`, the named
 /// snapshot that each of its starts restores, then starts it, as `snapshot restore` does.
 pub(super) fn restore(root: Option<&str>, options: Options, source: Source) -> Result {
+    if source.is_instance() {
+        #[cfg(target_os = "linux")]
+        return restore_instance(root, options, source);
+        #[cfg(not(target_os = "linux"))]
+        source.require_clone()?;
+    }
     source.require_clone()?;
     let (state_dir, timeout) = (options.state_dir.clone(), options.timeout);
     if source.is_workload() {
@@ -265,6 +300,61 @@ pub(super) fn restore(root: Option<&str>, options: Options, source: Source) -> R
         timeout,
         false,
     )
+}
+
+#[cfg(target_os = "linux")]
+fn restore_instance(root: Option<&str>, options: Options, source: Source) -> Result {
+    let artifacts = Artifacts { root };
+    let metadata = {
+        let store = crate::host::cli::snapshots::Store::open(&source.store)?;
+        let named = store.lock(
+            &source.snapshot,
+            crate::host::cli::deadline::Deadline::after(options.timeout),
+        )?;
+        let metadata = named.inspect_instance()?;
+        source.check_stored(&metadata)?;
+        metadata
+    };
+    let selected = if options.hypervisor == "auto" {
+        metadata.key().hypervisor().as_str()
+    } else {
+        hypervisor(options.hypervisor)
+    };
+    check_hypervisor(selected)?;
+    if selected != metadata.key().hypervisor().as_str() {
+        return Err(Exit::error(
+            ErrorCode::Unsupported,
+            "instance restore must keep the captured hypervisor",
+        ));
+    }
+    if selected != "kvm" {
+        return Err(Exit::error(
+            ErrorCode::Unsupported,
+            "consuming instance restores require Linux/KVM",
+        ));
+    }
+    let config = state::Config::restored_instance(&metadata, &source, selected)?;
+    let trace = (std::env::var_os("OPENVMM_STARTUP_PROFILE").is_some_and(|value| value == "1"))
+        .then(crate::host::platform::durability::SyncTrace::start);
+    let result = consume_owned(
+        &source.store,
+        &source.snapshot.to_string(),
+        Path::new(options.state_dir.as_deref().unwrap_or_default()),
+        options.timeout,
+        Some(&source),
+        || {
+            let held = artifacts.hold()?;
+            let held = artifacts.ensure_under(held, selected)?;
+            artifacts.require()?;
+            let runtime =
+                lifecycle::runtime_for(&artifacts, &config, artifacts.launch_identity()?)?;
+            Ok((runtime, held))
+        },
+    );
+    if let Some(trace) = trace {
+        instance::report_durability(trace.finish(), result.is_ok());
+    }
+    result.map(drop)
 }
 
 /// Restores `source` once, as `run --restore-snapshot` does: provisions the sandbox of `options`

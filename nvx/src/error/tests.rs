@@ -1,7 +1,7 @@
 use super::*;
 
 /// Every code, in the order of the README's table of codes.
-const CODES: [ErrorCode; 27] = [
+const CODES: [ErrorCode; 28] = [
     ErrorCode::Unavailable,
     ErrorCode::Unsupported,
     ErrorCode::Exited,
@@ -29,6 +29,7 @@ const CODES: [ErrorCode; 27] = [
     ErrorCode::ScratchClaimed,
     ErrorCode::ExecRefused,
     ErrorCode::EndpointClosed,
+    ErrorCode::InstanceCpuProfileRejected,
 ];
 
 #[test]

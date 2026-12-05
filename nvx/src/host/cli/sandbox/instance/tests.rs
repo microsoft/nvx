@@ -289,6 +289,35 @@ fn l1c_host_and_real_publication_refusals_never_arm_spawn_or_create_a_claim() {
 }
 
 #[test]
+fn retained_restore_state_errors_require_deprovision_instead_of_deletion() {
+    let fixture = Fixture::new(true);
+    let mut lock = LifecycleLock::acquire(&fixture.state, 1.0, false).unwrap();
+    let owned = fixture.take(&mut lock);
+    fs::write(fixture.state.join("openvmm/manifest.bin"), b"broken").unwrap();
+    let error = prepare_with(
+        owned,
+        lock.locked(),
+        &fixture.runtime,
+        &FakeHost {
+            environment: None,
+            link: true,
+        },
+    )
+    .err()
+    .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("retained for safe reconciliation")
+    );
+    assert!(error.to_string().contains("nvx sandbox deprovision"));
+    assert!(error.to_string().contains("never delete this STATE"));
+    assert!(fixture.state.join("openvmm/memory.bin").exists());
+    assert!(fixture.root.path().join("store/transfers/41.json").exists());
+    assert!(lock.locked().journal().unwrap().is_none());
+}
+
+#[test]
 fn same_length_saved_state_inventory_corruption_is_rejected_before_arm() {
     let fixture = Fixture::new(false);
     let mut lock = LifecycleLock::acquire(&fixture.state, 1.0, false).unwrap();
@@ -381,46 +410,48 @@ fn forfeiture_diagnostic_keeps_only_a_bounded_final_few_log_lines() {
 
 #[test]
 fn each_arm_sync_failure_forfeits_without_spawn_even_when_no_claim_was_created() {
-    for ordinal in 1..=4 {
-        let fixture = Fixture::new(false);
-        let mut lock = LifecycleLock::acquire(&fixture.state, 1.0, false).unwrap();
-        let owned = fixture.take(&mut lock);
-        let permit = prepare_with(
-            owned,
-            lock.locked(),
-            &fixture.runtime,
-            &FakeHost {
-                environment: None,
-                link: true,
-            },
-        )
-        .unwrap();
-        let log = permit.prepared.log().try_clone().unwrap();
-        let failure = crate::host::platform::durability::tests::FailSync::at("arm", ordinal);
-        let spawns = std::cell::Cell::new(0);
-        let error = permit
-            .launch(&mut lock, &fixture.runtime, 1.0, |_| {
-                spawns.set(spawns.get() + 1);
-                Err(crate::Error::other("unexpected spawn"))
-            })
-            .unwrap_err();
-        drop(failure);
-        assert_eq!(spawns.get(), 0, "arm sync {ordinal}: {error}");
-        assert!(error.to_string().contains("retained"), "{error}");
-        assert!(!fixture.named_exists());
-        assert!(fixture.state.join(OPENVMM_DIR).exists());
-        assert!(matches!(
-            transfer::anchor(lock.locked()).unwrap().unwrap().arm,
-            transfer::Arm::LaunchArmed { .. }
-        ));
-        // No VMM spawned: release this description explicitly, including any parallel fork.
-        log.unlock().unwrap();
-        drop(log);
-        assert_eq!(
-            transfer::reconcile(lock.locked()).unwrap(),
-            transfer::Reconciled::Spent
-        );
-        assert!(!fixture.state.join(OPENVMM_DIR).exists());
+    for ram in [true, false] {
+        for ordinal in 1..=4 {
+            let fixture = Fixture::new(ram);
+            let mut lock = LifecycleLock::acquire(&fixture.state, 1.0, false).unwrap();
+            let owned = fixture.take(&mut lock);
+            let permit = prepare_with(
+                owned,
+                lock.locked(),
+                &fixture.runtime,
+                &FakeHost {
+                    environment: None,
+                    link: true,
+                },
+            )
+            .unwrap();
+            let log = permit.prepared.log().try_clone().unwrap();
+            let failure = crate::host::platform::durability::tests::FailSync::at("arm", ordinal);
+            let spawns = std::cell::Cell::new(0);
+            let error = permit
+                .launch(&mut lock, &fixture.runtime, 1.0, |_| {
+                    spawns.set(spawns.get() + 1);
+                    Err(crate::Error::other("unexpected spawn"))
+                })
+                .unwrap_err();
+            drop(failure);
+            assert_eq!(spawns.get(), 0, "arm sync {ordinal}: {error}");
+            assert!(error.to_string().contains("retained"), "{error}");
+            assert!(!fixture.named_exists());
+            assert!(fixture.state.join(OPENVMM_DIR).exists());
+            assert!(matches!(
+                transfer::anchor(lock.locked()).unwrap().unwrap().arm,
+                transfer::Arm::LaunchArmed { .. }
+            ));
+            // No VMM spawned: release this description explicitly, including any parallel fork.
+            log.unlock().unwrap();
+            drop(log);
+            assert_eq!(
+                transfer::reconcile(lock.locked()).unwrap(),
+                transfer::Reconciled::Spent
+            );
+            assert!(!fixture.state.join(OPENVMM_DIR).exists());
+        }
     }
 }
 
@@ -772,86 +803,100 @@ fn actual_deprovision_finishes_locally_when_the_source_store_is_unreachable() {
 
 #[test]
 fn deprovision_of_moved_retired_a_preserves_reused_name_c_and_its_locked_upper_inodes() {
-    let fixture = Fixture::new(false);
-    let mut lock = LifecycleLock::acquire(&fixture.state, 1.0, false).unwrap();
-    let owned = fixture.take(&mut lock);
-    let mut permit = prepare_with(
-        owned,
-        lock.locked(),
-        &fixture.runtime,
-        &FakeHost {
-            environment: None,
-            link: true,
-        },
-    )
-    .unwrap();
-    permit.arm(lock.locked()).unwrap();
-    let record = permit.owned.transfer.clone();
-    let launch = lock
-        .locked()
-        .begin_launch(&permit.prepared, &fixture.runtime.identity)
+    for ram in [true, false] {
+        let fixture = Fixture::new(ram);
+        let mut lock = LifecycleLock::acquire(&fixture.state, 1.0, false).unwrap();
+        let owned = fixture.take(&mut lock);
+        let mut permit = prepare_with(
+            owned,
+            lock.locked(),
+            &fixture.runtime,
+            &FakeHost {
+                environment: None,
+                link: true,
+            },
+        )
         .unwrap();
-    drop(launch);
-    drop(permit);
-    let b = fixture.state.join("openvmm-capture");
-    crate::host::vm::create_private_dir(&b).unwrap();
-    for name in ["manifest.bin", "state.bin", "memory.bin", "scratch.img"] {
-        let source = fixture.state.join(OPENVMM_DIR).join(name);
-        if ["memory.bin", "scratch.img"].contains(&name) {
-            fs::hard_link(source, b.join(name)).unwrap();
-        } else {
-            platform::write_private(&b.join(name), &fs::read(source).unwrap()).unwrap();
+        permit.arm(lock.locked()).unwrap();
+        let record = permit.owned.transfer.clone();
+        let launch = lock
+            .locked()
+            .begin_launch(&permit.prepared, &fixture.runtime.identity)
+            .unwrap();
+        drop(launch);
+        drop(permit);
+        let b = fixture.state.join("openvmm-capture");
+        crate::host::vm::create_private_dir(&b).unwrap();
+        for name in ["manifest.bin", "state.bin", "memory.bin", "scratch.img"] {
+            if ram && name == "scratch.img" {
+                continue;
+            }
+            let source = fixture.state.join(OPENVMM_DIR).join(name);
+            if ["memory.bin", "scratch.img"].contains(&name) {
+                fs::hard_link(source, b.join(name)).unwrap();
+            } else {
+                platform::write_private(&b.join(name), &fs::read(source).unwrap()).unwrap();
+            }
         }
-    }
-    transfer::retire_source(lock.locked(), &record, &b).unwrap();
-    let external = fixture.root.path().join("B");
-    fs::rename(&b, &external).unwrap();
-    lock.locked().remove_capture_plan().unwrap();
-    drop(lock);
-    let moved = fixture.root.path().join("moved-state");
-    fs::rename(&fixture.state, &moved).unwrap();
-    fixture.store.reconcile_transfer(&fixture.name).unwrap();
-    let named = fixture
-        .store
-        .lock(&fixture.name, Deadline::after(0.0))
+        transfer::retire_source(lock.locked(), &record, &b).unwrap();
+        let external = fixture.root.path().join("B");
+        fs::rename(&b, &external).unwrap();
+        lock.locked().remove_capture_plan().unwrap();
+        drop(lock);
+        let moved = fixture.root.path().join("moved-state");
+        fs::rename(&fixture.state, &moved).unwrap();
+        fixture.store.reconcile_transfer(&fixture.name).unwrap();
+        let named = fixture
+            .store
+            .lock(&fixture.name, Deadline::after(0.0))
+            .unwrap();
+        let staged = named.stage().unwrap();
+        let (mut c, mut context) = SnapshotFixture::instance(ram);
+        if let crate::host::config::DiskCapture::Live { artifact_id, .. } =
+            &mut context.capture.disks
+        {
+            *artifact_id = crate::host::snapshot::WorkloadArtifactId::random().unwrap();
+        }
+        let c_key = c.instance_metadata(&context);
+        assert_ne!(c_key.workload().unwrap().artifact_id, record.artifact);
+        for name in ["memory.bin", "scratch.img"] {
+            if ram && name == "scratch.img" {
+                continue;
+            }
+            fs::remove_file(c.dir.join(OPENVMM_DIR).join(name)).unwrap();
+            fs::hard_link(external.join(name), c.dir.join(OPENVMM_DIR).join(name)).unwrap();
+        }
+        for name in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
+            fs::rename(c.dir.join(name), staged.dir().join(name)).unwrap();
+        }
+        named.publish(staged).unwrap();
+        drop(named);
+        let memory = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(external.join("memory.bin"))
+            .unwrap();
+        let scratch = (!ram).then(|| {
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(external.join("scratch.img"))
+                .unwrap()
+        });
+        memory.try_lock().unwrap();
+        if let Some(scratch) = &scratch {
+            scratch.try_lock().unwrap();
+        }
+        super::super::lifecycle::deprovision(
+            moved.to_str().unwrap(),
+            &super::super::Artifacts { root: None },
+            1.0,
+        )
         .unwrap();
-    let staged = named.stage().unwrap();
-    let (mut c, mut context) = SnapshotFixture::instance(false);
-    if let crate::host::config::DiskCapture::Live { artifact_id, .. } = &mut context.capture.disks {
-        *artifact_id = crate::host::snapshot::WorkloadArtifactId::random().unwrap();
+        assert!(!moved.exists());
+        let c_path = fixture.root.path().join("store/snapshots/41");
+        assert_eq!(StoredSnapshot::open(&c_path).unwrap().key(), &c_key);
+        assert!(external.join("memory.bin").exists());
+        assert!(!fixture.root.path().join("store/transfers/41.json").exists());
     }
-    let c_key = c.instance_metadata(&context);
-    assert_ne!(c_key.workload().unwrap().artifact_id, record.artifact);
-    for name in ["memory.bin", "scratch.img"] {
-        fs::remove_file(c.dir.join(OPENVMM_DIR).join(name)).unwrap();
-        fs::hard_link(external.join(name), c.dir.join(OPENVMM_DIR).join(name)).unwrap();
-    }
-    for name in [KEY_FILE, DESCRIPTION_FILE, OPENVMM_DIR] {
-        fs::rename(c.dir.join(name), staged.dir().join(name)).unwrap();
-    }
-    named.publish(staged).unwrap();
-    drop(named);
-    let memory = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(external.join("memory.bin"))
-        .unwrap();
-    let scratch = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(external.join("scratch.img"))
-        .unwrap();
-    memory.try_lock().unwrap();
-    scratch.try_lock().unwrap();
-    super::super::lifecycle::deprovision(
-        moved.to_str().unwrap(),
-        &super::super::Artifacts { root: None },
-        1.0,
-    )
-    .unwrap();
-    assert!(!moved.exists());
-    let c_path = fixture.root.path().join("store/snapshots/41");
-    assert_eq!(StoredSnapshot::open(&c_path).unwrap().key(), &c_key);
-    assert!(external.join("memory.bin").exists());
-    assert!(!fixture.root.path().join("store/transfers/41.json").exists());
 }

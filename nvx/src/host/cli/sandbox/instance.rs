@@ -1,8 +1,4 @@
-//! Internal consuming preparation. Public restore remains fenced until the next stage.
-#![allow(
-    dead_code,
-    reason = "consuming entry points stay internal until public CLI integration"
-)]
+//! Typed preparation and irreversible launch of a public consuming instance restore.
 
 pub(super) mod checkpoint;
 use std::fs::File;
@@ -116,6 +112,32 @@ pub(in crate::host::cli) struct Preflight {
 /// Constructible only by the still-held initial preflight, never from a decoded transfer.
 pub(in crate::host::cli) struct ArmAuthority(());
 
+pub(super) fn report_durability(
+    samples: Vec<crate::host::platform::durability::SyncSample>,
+    success: bool,
+) {
+    let mut before = samples
+        .iter()
+        .filter(|sample| ["bootstrap", "transfer", "prepare", "arm"].contains(&sample.phase))
+        .map(|sample| sample.nanos)
+        .collect::<Vec<_>>();
+    before.sort_unstable();
+    let percentile = |percent: usize| {
+        before
+            .get(before.len().saturating_sub(1) * percent / 100)
+            .copied()
+            .unwrap_or(0)
+    };
+    let receipt = serde_json::json!({
+        "success": success,
+        "beforeBeginCount": before.len(),
+        "fsyncP50Ns": percentile(50),
+        "fsyncP95Ns": percentile(95),
+        "samples": samples,
+    });
+    crate::host::cli::output::print_stderr(&format!("NVX-INSTANCE-DURABILITY: {receipt}"));
+}
+
 /// A failure before arm reconciles immediately; uncertainty never fabricates a return proof.
 pub(in crate::host::cli) fn prepare(
     owned: OwnedInstance,
@@ -136,7 +158,6 @@ fn prepare_with(
         owned.require_reservation()?;
         let snapshot = owned.metadata(state)?;
         snapshot.manifest().check_instance_abi()?;
-        host.check(&snapshot, runtime)?;
         let config = Config::restored_instance(
             &snapshot,
             &owned.transfer.source(),
@@ -146,6 +167,7 @@ fn prepare_with(
             config.owned_vm_config(owned.transfer.artifact, owned.transfer.transaction)?;
         snapshot.accepts_instance(&vm_config, runtime, &HostTime::now()?)?;
         check_time(&snapshot)?;
+        host.check(&snapshot, runtime)?;
         let directory = HeldDir::open(state.dir())?;
         let wrapper = HeldDir::open(&state.dir().join(SOURCE))?;
         let raw = HeldDir::open(&state.dir().join(OPENVMM_DIR))?;
@@ -219,7 +241,7 @@ fn prepare_with(
                     "instance preparation refused before arming: {error}; reconciliation: {}",
                     match cleanup {
                         Ok(outcome) => format!("{outcome:?}"),
-                        Err(error) => format!("retained for safe reconciliation: {error}"),
+                        Err(error) => transfer::retained_message(state, &error),
                     }
                 ),
             ))
@@ -313,7 +335,7 @@ impl Preflight {
                             Ok(transfer::Reconciled::Spent) =>
                                 "source forfeited; no retry or cold fallback".to_owned(),
                             Ok(outcome) => format!("{outcome:?} before arming"),
-                            Err(error) => format!("retained: {error}"),
+                            Err(error) => transfer::retained_message(lock.locked(), &error),
                         }
                     ),
                 ))

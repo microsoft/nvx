@@ -671,8 +671,9 @@ nonzero 16-byte values. A RAM-upper chain keeps its storage generation; each
 capture-capable scratch launch reserves a fresh generation.
 `StoredSnapshot::open` inspects either family without clone or launch authority.
 `Snapshot::open`, VM creation and restore-view linking still refuse
-`instance-checkpoint`: safe managed consumption first needs store-level claim
-transfer, not independent linked views. Instance capture keys and successor
+`instance-checkpoint`: public managed consumption instead uses store-level
+ownership transfer and a non-cloneable permit, not independent linked views.
+Instance capture keys and successor
 plans require direct-claimed paired scratch; reusable clones retain private
 copy or copy-on-write scratch. Format versions remain key 1, configuration 10
 and capture plan 1, and platform key bytes are unchanged.
@@ -1461,6 +1462,7 @@ nvx [-h] [--root PATH] run [OPTIONS]
 nvx [-h] [--root PATH] sandbox [run|provision|start|exec|stop|deprovision] [OPTIONS]
 nvx [-h] [--root PATH] snapshot capture NAME [OPTIONS]
 nvx [-h] [--root PATH] snapshot restore NAME [OPTIONS]
+nvx [-h] [--root PATH] snapshot release NAME --store-dir PATH [--timeout SECONDS]
 ```
 
 ```bash
@@ -1876,6 +1878,24 @@ restores still have no capture destination and cannot be workload-checkpointed.
 Library callers opt in with `vm::CapturePlan::workload_restore` and consume
 the plan through `vm::create_with_capture`; `vm::create` keeps its ordinary
 cold-launch and restore behavior.
+
+For `instance-checkpoint`, public `snapshot restore` consumes the named
+artifact into one persistent Linux/KVM sandbox with its captured family.
+Installed artifact provenance supplies runtime identity; no identity is
+copied from the key. It uses direct-claimed RAM/scratch, not a clone view.
+Only complete never-armed proof returns the source; a retained STATE must
+be stopped if running and deprovisioned, never deleted. Later start reports
+already running or spent according to verified process state. Checkpoint
+requires explicit `--tier instance-checkpoint`, preserves continuation and
+upper inodes, and retires A before B staging. Receipt release waits for
+deprovision, so A's name stays reserved through successor publication.
+
+Instance loss from VMM commit to durable named publication is cleanup-only:
+indeterminate observation cannot later promote B or launch A again.
+`snapshot release` only reconciles a consumed-name receipt with strict
+STATE-gone proof; it never deletes a named checkpoint or overrides a live
+reservation. `OPENVMM_STARTUP_PROFILE=1` also enables the public restore's
+`NVX-INSTANCE-DURABILITY:` metadata-only syscall receipt on stderr.
 
 A RAM-upper restore copies nothing. Every paired restore and restart gets a
 fresh private scratch copy, whose allocated-data cost is on the restore
@@ -2333,6 +2353,19 @@ has.
 | `scratch-claimed` | `TimedOut` | Another sandbox claims the scratch image |
 | `exec-refused` | `Protocol` | The guest agent refused the workload, as for a working directory that it cannot use |
 | `endpoint-closed` | `Protocol` | OpenVMM closed the control endpoint, as it does when the VM shuts down |
+| `instance-cpu-profile-rejected` | `Exited` | Armed consuming restore rejected CPU-profile metadata; the source is forfeited |
+
+#### Instance pre-arm diagnostics
+
+The public error message also carries these stable OpenVMM-equivalent
+identifiers. They reject before arming, under the listed public code:
+
+| Diagnostic | Public code |
+|---|---|
+| `E_IC_PAGEMAP_UNAVAILABLE` | `unavailable` |
+| `E_IC_HOST_PAGE_SIZE` | `unsupported` |
+| `E_IC_HUGETLB` | `unsupported` |
+| `E_IC_MEMORY_FILESYSTEM` | `io` |
 
 ## Guest binaries
 

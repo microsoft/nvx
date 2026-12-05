@@ -13,7 +13,6 @@ fn checkpoint(
             root: fixture.root.path().to_str(),
         },
         2.0,
-        true,
         (request, |state, stage| {
             if let Some(record) = transfer::anchor(state)? {
                 assert!(!state.dir().join(transfer::SOURCE).exists());
@@ -85,23 +84,41 @@ fn cold_instance_alias_is_retired_before_named_publication() {
 
 #[test]
 fn instance_busy_and_usable_rollback_cancel_only_empty_reservations_and_keep_exec_usable() {
-    for behavior in ["busy", "rollback"] {
-        let fixture = Fixture::instance(true, behavior);
-        assert!(checkpoint(&fixture, request_and_wait).is_err());
-        assert!(fixture.live());
-        fixture.ping();
-        assert!(!fixture.saved.vm_dir.path().join("capture").exists());
-        assert_eq!(
-            fs::read_dir(fixture.root.path().join("store/staging"))
-                .unwrap()
-                .count(),
-            0
-        );
-        let plan: serde_json::Value = serde_json::from_slice(
-            &fs::read(fixture.saved.vm_dir.path().join("capture-plan.json")).unwrap(),
-        )
-        .unwrap();
-        assert!(plan["publication"].is_null());
+    for owned in [false, true] {
+        for ram in [true, false] {
+            for behavior in ["busy", "rollback"] {
+                let fixture = if owned {
+                    Fixture::owned(ram, behavior)
+                } else {
+                    Fixture::instance(ram, behavior)
+                };
+                assert!(checkpoint(&fixture, request_and_wait).is_err());
+                assert!(fixture.live());
+                fixture.ping();
+                assert!(!fixture.saved.vm_dir.path().join("capture").exists());
+                assert_eq!(
+                    fs::read_dir(fixture.root.path().join("store/staging"))
+                        .unwrap()
+                        .count(),
+                    0
+                );
+                let plan: serde_json::Value = serde_json::from_slice(
+                    &fs::read(fixture.saved.vm_dir.path().join("capture-plan.json")).unwrap(),
+                )
+                .unwrap();
+                assert!(plan["publication"].is_null());
+                if owned {
+                    use std::os::unix::fs::MetadataExt;
+                    assert_eq!(
+                        fs::metadata(fixture.saved.vm_dir.path().join("openvmm/memory.bin"))
+                            .unwrap()
+                            .nlink(),
+                        1
+                    );
+                    assert!(fixture.root.path().join("store/transfers/41.json").exists());
+                }
+            }
+        }
     }
 }
 
@@ -383,6 +400,171 @@ fn staging(lock: &mut LifecycleLock) -> std::path::PathBuf {
 }
 
 #[test]
+fn committed_instance_with_invalid_output_is_lost_without_promotion_or_retry() {
+    for ram in [true, false] {
+        let fixture = Fixture::owned(ram, "publish");
+        let error = checkpoint(&fixture, |endpoint, capability, process, timeout| {
+            let exited = request_and_wait(endpoint, capability, process, timeout).unwrap();
+            fs::write(
+                fixture
+                    .saved
+                    .vm_dir
+                    .path()
+                    .join("openvmm-capture/manifest.bin"),
+                b"bad",
+            )
+            .unwrap();
+            Ok(exited)
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("instance continuation was lost"));
+        cleanup_assertions(&fixture);
+        let start = crate::host::cli::sandbox::lifecycle::start(
+            fixture.saved.vm_dir.path().to_str().unwrap(),
+            &Artifacts {
+                root: fixture.root.path().to_str(),
+            },
+            2.0,
+            false,
+        )
+        .unwrap_err();
+        assert!(start.to_string().contains("spent"));
+    }
+}
+
+#[test]
+fn loss_between_owned_retirement_and_staging_never_rolls_forward() {
+    for ram in [true, false] {
+        let fixture = Fixture::owned(ram, "publish");
+        let error = run_with(
+            fixture.saved.vm_dir.path().to_str().unwrap(),
+            fixture.root.path().join("store").to_str().unwrap(),
+            &Name::try_from("B".to_owned()).unwrap(),
+            &Artifacts {
+                root: fixture.root.path().to_str(),
+            },
+            2.0,
+            (request_and_wait, |state, staged| {
+                assert!(!state.dir().join("openvmm").exists());
+                assert!(!state.dir().join(transfer::SOURCE).exists());
+                assert_eq!(fs::read_dir(staged).unwrap().count(), 0);
+                Err(Exit::error(
+                    ErrorCode::Io,
+                    "injected retire-to-publish loss",
+                ))
+            }),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("instance continuation was lost"));
+        cleanup_assertions(&fixture);
+    }
+}
+
+#[test]
+fn renamed_instance_with_failed_parent_sync_keeps_the_possible_final_name() {
+    for ram in [true, false] {
+        for ordinal in [3, 4] {
+            let fixture = Fixture::owned(ram, "publish");
+            let fault =
+                crate::host::platform::durability::tests::FailSync::at("instance-publish", ordinal);
+            let error = checkpoint(&fixture, request_and_wait).unwrap_err();
+            drop(fault);
+            assert_eq!(error.code(), Some(ErrorCode::VmmIndeterminate));
+            assert!(error.to_string().contains("durability is uncertain"));
+            let path = fixture.root.path().join("store/snapshots/42");
+            check_links(&StoredSnapshot::open(&path).unwrap()).unwrap();
+            assert!(!fixture.saved.vm_dir.path().join("openvmm").exists());
+            assert!(fixture.root.path().join("store/transfers/41.json").exists());
+            let lock = LifecycleLock::acquire(fixture.saved.vm_dir.path(), 2.0, false).unwrap();
+            lock.clear_runtime().unwrap();
+            assert!(path.exists());
+        }
+    }
+}
+
+#[test]
+fn durable_named_instance_survives_failed_final_bookkeeping() {
+    for ram in [true, false] {
+        let fixture = Fixture::owned(ram, "publish");
+        let fault =
+            crate::host::platform::durability::tests::FailSync::at("instance-bookkeeping", 1);
+        let error = checkpoint(&fixture, request_and_wait).unwrap_err();
+        drop(fault);
+        assert!(
+            error
+                .to_string()
+                .contains("named instance checkpoint was published")
+        );
+        let path = fixture.root.path().join("store/snapshots/42");
+        check_links(&StoredSnapshot::open(&path).unwrap()).unwrap();
+        assert!(fixture.root.path().join("store/transfers/41.json").exists());
+        let lock = LifecycleLock::acquire(fixture.saved.vm_dir.path(), 2.0, false).unwrap();
+        lock.clear_runtime().unwrap();
+        assert!(path.exists());
+    }
+}
+
+#[test]
+fn abandoned_instance_command_cannot_launch_again_or_publish_from_another_checkpoint() {
+    for ram in [true, false] {
+        let fixture = Fixture::owned(ram, "publish");
+        let old_process = fixture.saved.process.clone();
+        let error = checkpoint(&fixture, |_, _, _, _| {
+            Err(CaptureFailure {
+                conclusive: false,
+                error: Exit::error(ErrorCode::VmmIndeterminate, "lost command"),
+            })
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("will be discarded"));
+        let refused = checkpoint(&fixture, |_, _, _, _| {
+            panic!("abandoned capture was requested again")
+        })
+        .unwrap_err();
+        assert!(refused.to_string().contains("capture plan"));
+        let running = crate::host::cli::sandbox::lifecycle::start(
+            fixture.saved.vm_dir.path().to_str().unwrap(),
+            &Artifacts {
+                root: fixture.root.path().to_str(),
+            },
+            2.0,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(running.code(), Some(ErrorCode::SandboxRunning));
+        {
+            let mut lock = LifecycleLock::acquire(fixture.saved.vm_dir.path(), 2.0, false).unwrap();
+            assert_eq!(
+                lock.locked().runtime().unwrap().unwrap().process,
+                old_process
+            );
+        }
+        let crate::host::process::Opened::Running(process) = Process::open(&old_process).unwrap()
+        else {
+            panic!("continuation was killed")
+        };
+        request_and_wait(
+            &fixture.saved.endpoint,
+            &fixture.saved.capability,
+            &process,
+            2.0,
+        )
+        .unwrap();
+        let spent = crate::host::cli::sandbox::lifecycle::start(
+            fixture.saved.vm_dir.path().to_str().unwrap(),
+            &Artifacts {
+                root: fixture.root.path().to_str(),
+            },
+            2.0,
+            false,
+        )
+        .unwrap_err();
+        assert!(spent.to_string().contains("spent"));
+        cleanup_assertions(&fixture);
+    }
+}
+
+#[test]
 fn owned_cleanup_counts_source_output_and_empty_partial_or_full_store_staging() {
     for ram in [true, false] {
         for populated in 0..=3 {
@@ -439,6 +621,39 @@ fn owned_retirement_rechecks_reserved_staging_before_unlinking_a() {
         if invalid == 3 {
             fs::remove_file(staged.join("foreign")).unwrap();
         }
+        lock.locked().write_capture_plan(&original).unwrap();
+        transfer::cleanup(lock.locked(), &record).unwrap();
+        cleanup_assertions(&fixture);
+    }
+}
+
+#[test]
+fn owned_cleanup_rechecks_staging_identity_before_removing_any_payload() {
+    for ram in [true, false] {
+        let fixture = Fixture::owned(ram, "publish");
+        let (mut lock, record, output) = captured_owned(&fixture);
+        let original = lock.locked().capture_plan().unwrap().unwrap();
+        let mut wrong = original.clone();
+        wrong
+            .publication
+            .as_mut()
+            .unwrap()
+            .owned
+            .as_mut()
+            .unwrap()
+            .staging = crate::host::platform::file_identity(fixture.saved.vm_dir.path()).unwrap();
+        lock.locked().write_capture_plan(&wrong).unwrap();
+        assert!(transfer::cleanup(lock.locked(), &record).is_err());
+        assert!(
+            fixture
+                .saved
+                .vm_dir
+                .path()
+                .join("openvmm/memory.bin")
+                .exists()
+        );
+        assert!(output.join("openvmm/memory.bin").exists());
+        assert!(fixture.root.path().join("store/transfers/41.json").exists());
         lock.locked().write_capture_plan(&original).unwrap();
         transfer::cleanup(lock.locked(), &record).unwrap();
         cleanup_assertions(&fixture);
