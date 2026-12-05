@@ -221,7 +221,10 @@ owns the following.
 
 - The program speaks its own protocol with its guest, over the ordered byte
   stream of a `Connection`, and frames its own messages in it. NVX's own
-  control protocol is private to NVX's programs.
+  control protocol, `NVXC`, is private to NVX's programs, but for the `agent`
+  feature's `Agent`, which speaks it with the guest agent of a layered root and
+  holds the `Connection` meanwhile: that guest agent ends its session on
+  bytes that are not its protocol's.
 - A `RestoreMachine` does no I/O: the program receives the restore-ready event,
   connects, asks for Ready, and reads it. Then it sends the
   mapping table, which `VmConfig::mapping_table` returns and
