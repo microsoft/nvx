@@ -12,9 +12,11 @@ position 427 at `3eb55b25b`, NVX's pin before positions 428 and 429. Of the late
 backports the open upstream microsoft/openvmm#4267, which no pack carries; see [Open upstream pull
 requests that overlap the chain](#open-upstream-pull-requests-that-overlap-the-chain). 427, which
 releases the handle of a FUSE open whose reply cannot be sent, builds on PR31's session tests, so
-S23 carries it. 428 and 429, which NVX's pin, `3eb8727c7`, adds, fix PR13's 037 and 046, which S06
+S23 carries it. 428 and 429, `30b851193` and `3eb8727c7`, fix PR13's 037 and 046, which S06
 and S14 carry, and fold into them, apart from what 428 takes from 208 and 213; no pack has been
-checked with them yet. See [Commits after the mapped tip](chain.md#commits-after-the-mapped-tip).
+checked with them yet. 430, which NVX's pin, `3722322d0`, adds, fixes upstream's log output to a
+stderr that cannot be written and applies to upstream main alone; no pack carries it yet. See
+[Commits after the mapped tip](chain.md#commits-after-the-mapped-tip).
 
 ## Criticality
 
