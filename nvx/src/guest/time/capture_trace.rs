@@ -29,8 +29,9 @@ impl Trace {
     pub(super) fn record(&self, phase: &str, generation: u32, ops: &dyn PrivilegedOps) {
         if self.enabled {
             let pid = sys::current_process().raw();
+            let utc_ns = ops.realtime_ns();
             let record = format!(
-                "<7>NVX-CAPTURE-PHASE: v=1 component=time phase={phase} pid={pid} generation={generation}\n",
+                "<7>NVX-CAPTURE-PHASE: v=1 component=time phase={phase} pid={pid} utc_ns={utc_ns} generation={generation}\n",
             );
             ops.write_kernel_log(record.as_bytes(), None);
         }

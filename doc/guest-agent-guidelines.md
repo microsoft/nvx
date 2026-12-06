@@ -473,6 +473,12 @@ transaction, and capture preflight through `capture.port-write`, immediately
 before the snapshot port write. Early Rust runtime generation fields can
 precede loading persisted state; correlate by invocation/PID and the final
 port marker instead of treating a startup zero as a restore generation.
+Native markers also include `utc_ns` from one enabled-only clock read.
+Pair the host's realtime and monotonic clocks outside its capture timer,
+then use the already synchronized guest realtime to distinguish command
+delivery-to-guest wake from pre-port-write-to-VMM-gate delay. Include the
+time ABI's clock-pairing uncertainty; kernel timestamps alone cannot
+separate those two edges by anchoring the port marker to the gate.
 
 A diagnostic controller should emit its own `component=controller
 phase=wake` marker through the same builtin redirection immediately after

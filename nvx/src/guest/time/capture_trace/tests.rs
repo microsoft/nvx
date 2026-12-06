@@ -20,6 +20,7 @@ fn enabled_trace_is_debug_priority_and_keeps_the_console_and_ports_untouched() {
         text.starts_with("<7>NVX-CAPTURE-PHASE: v=1 component=time phase=capture.port-write pid=")
     );
     assert!(text.ends_with(" generation=7\n"));
+    assert!(text.contains(&format!(" utc_ns={}", ops.realtime_ns())));
     assert!(ops.console.lock().unwrap().is_empty());
     assert!(ops.output.lock().unwrap().is_empty());
 }
