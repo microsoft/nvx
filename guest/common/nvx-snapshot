@@ -1,14 +1,13 @@
 #!/bin/sh
 set -eu
 
-if [ "${NVX_CAPTURE_TRACE:-0}" = 1 ]; then
-    printf '<7>NVX-CAPTURE-PHASE: v=1 component=snapshot phase=entry pid=%s\n' "$$" \
-        2>/dev/null >/dev/kmsg || :
-fi
+trace=:
+[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || trace=capture_phase
 capture_phase() {
     printf '<7>NVX-CAPTURE-PHASE: v=1 component=snapshot phase=%s pid=%s %s\n' \
         "$1" "$$" "${2:-}" 2>/dev/null >/dev/kmsg || :
 }
+"$trace" entry
 
 snapshot_tier=legacy
 scratch_policy=paired
@@ -31,7 +30,7 @@ case "$#:${1:-}" in
         exit 2
         ;;
 esac
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase arguments.end
+"$trace" arguments.end
 
 runtime=/run/nvx
 container_cgroup=/sys/fs/cgroup/container
@@ -45,9 +44,9 @@ stall_detectors_suppressed=false
 preparation_owner=
 post_restore_pending=false
 restore_new_cpus=none
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase runtime.begin
+"$trace" runtime.begin
 mkdir -p "$runtime"
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase runtime.end
+"$trace" runtime.end
 
 console_status() {
     printf '%s\n' "$*" 2>/dev/null >/dev/console || true
@@ -69,34 +68,34 @@ fail_closed() {
 
 cleanup() {
     status=$?
-    [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase cleanup.begin "status=$status"
     trap - EXIT HUP INT TERM
+    "$trace" cleanup.begin "status=$status"
     if [ "$post_restore_pending" = true ]; then
         /sbin/nvx-exit 1 2>/dev/null || true
         exit 1
     fi
     if [ "$stall_detectors_suppressed" = true ]; then
-        [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase cleanup.cancel.begin
+        "$trace" cleanup.cancel.begin
         if /sbin/nvx-time cancel-capture --owner "$preparation_owner"; then
             stall_detectors_suppressed=false
         else
             fail_closed_status "$?" "failed to complete time repair before rollback"
         fi
-        [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase cleanup.cancel.end
+        "$trace" cleanup.cancel.end
     fi
     if [ "$scratch_frozen" = true ]; then
-        [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase cleanup.scratch-thaw.begin
+        "$trace" cleanup.scratch-thaw.begin
         fsfreeze -u "$scratch_mount" >/dev/null 2>&1 ||
             fail_closed "failed to thaw the scratch filesystem"
         scratch_frozen=false
-        [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase cleanup.scratch-thaw.end
+        "$trace" cleanup.scratch-thaw.end
     fi
     if [ "$container_frozen" = true ]; then
-        [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase cleanup.workload-thaw.begin
+        "$trace" cleanup.workload-thaw.begin
         echo 0 >"$container_cgroup/cgroup.freeze" 2>/dev/null ||
             fail_closed "failed to thaw the workload cgroup"
         container_frozen=false
-        [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase cleanup.workload-thaw.end
+        "$trace" cleanup.workload-thaw.end
     fi
     exit "$status"
 }
@@ -354,12 +353,12 @@ read_writeback_stats() {
 # before. They fail when three passes in a row count no fewer inodes than the
 # pass before each, or after 1024 passes.
 write_back_host_shares() {
-    [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase shares.list.begin
+    "$trace" shares.list.begin
     shares=$(list_host_shares) || {
         echo "nvx-snapshot: failed to list the host shares" >&2
         return 1
     }
-    [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase shares.list.end
+    "$trace" shares.list.end
     [ -n "$shares" ] || return 0
     set --
     stats_files=
@@ -381,14 +380,14 @@ EOF
     stalled=0
     previous=
     while :; do
-        [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase shares.stats.begin "pass=$passes"
+        "$trace" shares.stats.begin "pass=$passes"
         # The devices are MAJOR:MINOR numbers, which hold no space.
         # shellcheck disable=SC2086
         stats=$(read_writeback_stats $stats_files) || {
             echo "nvx-snapshot: cannot read the writeback lists of the host shares" >&2
             return 1
         }
-        [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase shares.stats.end "pass=$passes"
+        "$trace" shares.stats.end "pass=$passes"
         dirty=0
         fields=0
         while read -r key value _; do
@@ -409,12 +408,12 @@ EOF
             return 1
         fi
         for share_mount_point in "$@"; do
-            [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase shares.sync.begin "pass=$passes"
+            "$trace" shares.sync.begin "pass=$passes"
             if ! sync -f "$share_mount_point"; then
                 echo "nvx-snapshot: failed to write back the host share at $share_mount_point" >&2
                 return 1
             fi
-            [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase shares.sync.end "pass=$passes"
+            "$trace" shares.sync.end "pass=$passes"
         done
         [ "$dirty" -ne 0 ] || return 0
         passes=$((passes + 1))
@@ -460,8 +459,8 @@ apply_restore_network() {
     fi
 }
 
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase functions.end
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase tier.begin
+"$trace" functions.end
+"$trace" tier.begin
 configured_snapshot_tier=$(cmdline_value nvx_snapshot_tier || true)
 if [ -n "$configured_snapshot_tier" ]; then
     case "$configured_snapshot_tier:$scratch_policy" in
@@ -485,9 +484,9 @@ elif [ "$snapshot_tier" != legacy ]; then
     echo "nvx-snapshot: host did not configure a snapshot tier" >&2
     exit 1
 fi
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase tier.end "tier=$snapshot_tier"
+"$trace" tier.end "tier=$snapshot_tier"
 
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase generation.begin
+"$trace" generation.begin
 generation_id=$(/sbin/nvx-time generation-id) ||
     fail_closed "failed to read the VM generation ID"
 [ "${#generation_id}" -eq 32 ] ||
@@ -497,7 +496,7 @@ case "$generation_id" in
 esac
 export NVX_VM_GENERATION_ID="$generation_id"
 entropy=$runtime/restore-entropy
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase generation.end
+"$trace" generation.end
 
 # Guest repair steps 4 to 7 (doc/design/5.5-restore-protocol.md). nvx-time
 # capture has already read the restore packet, version 1, checked its
@@ -642,24 +641,24 @@ finish_restore() {
     post_restore_pending=false
     [ "${2:-}" = quiet ] || echo "NVX-POST-RESTORE-OK: tier=$snapshot_tier"
 }
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase repair-functions.end
+"$trace" repair-functions.end
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
 has_scratch=false
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase scratch-device.begin
+"$trace" scratch-device.begin
 case " $(cat /proc/cmdline) " in
     *" virtio_mmio.device=0x1000@0xd0006000:22 "*) has_scratch=true ;;
 esac
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase scratch-device.end "present=$has_scratch"
+"$trace" scratch-device.end "present=$has_scratch"
 scratch_mounted=false
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase scratch-mount.begin
+"$trace" scratch-mount.begin
 mountpoint -q "$scratch_mount" && scratch_mounted=true
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase scratch-mount.end "mounted=$scratch_mounted"
+"$trace" scratch-mount.end "mounted=$scratch_mounted"
 
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase contracts.begin
+"$trace" contracts.begin
 if [ "$snapshot_tier" = workload-start ] &&
     [ ! -x "$runtime/runtime-post-restore" ]; then
     echo "nvx-snapshot: workload-start capture requires a runtime hook" >&2
@@ -679,18 +678,18 @@ elif [ "$scratch_policy" = fresh ]; then
     echo "nvx-snapshot: fresh-scratch capture requires an ABI-v3 scratch device" >&2
     exit 1
 fi
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase contracts.end
+"$trace" contracts.end
 
 # Guest preparation steps 1 and 2 (doc/design/5.3-snapshot-protocol.md): the
 # save or adopt stall suppression, then run capture checks. Takeover waits for
 # neither deferred work nor an old grace period. Pending boot checks finish
 # first because they start the daemon that the capture checks require.
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase preparation.begin
+"$trace" preparation.begin
 preparation_owner=$(/sbin/nvx-time pre-capture --owner-output) || exit 1
 stall_detectors_suppressed=true
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase preparation.end
+"$trace" preparation.end
 
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase freezer-select.begin
+"$trace" freezer-select.begin
 freeze_workload=false
 case "$snapshot_tier" in
     workload-start | instance-checkpoint) freeze_workload=true ;;
@@ -698,68 +697,68 @@ esac
 if [ "$has_scratch" = true ] && [ "$scratch_policy" = paired ]; then
     freeze_workload=true
 fi
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase freezer-select.end "required=$freeze_workload"
+"$trace" freezer-select.end "required=$freeze_workload"
 
 if [ "$freeze_workload" = true ]; then
-    [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase freezer.begin
+    "$trace" freezer.begin
     if [ ! -w "$container_cgroup/cgroup.freeze" ] ||
         [ ! -r "$container_cgroup/cgroup.events" ]; then
         echo "nvx-snapshot: workload cgroup freezer is unavailable" >&2
         exit 1
     fi
     container_frozen=true
-    [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase freezer.write.begin
+    "$trace" freezer.write.begin
     if ! echo 1 >"$container_cgroup/cgroup.freeze"; then
         container_frozen=false
         echo "nvx-snapshot: failed to freeze the workload cgroup" >&2
         exit 1
     fi
-    [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase freezer.write.end
+    "$trace" freezer.write.end
     attempts=0
     while :; do
-        [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase freezer.poll.begin "poll=$((attempts + 1))"
+        "$trace" freezer.poll.begin "poll=$((attempts + 1))"
         if grep -q '^frozen 1$' "$container_cgroup/cgroup.events"; then
-            [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase freezer.poll.end "poll=$((attempts + 1)) frozen=1"
+            "$trace" freezer.poll.end "poll=$((attempts + 1)) frozen=1"
             break
         fi
-        [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase freezer.poll.end "poll=$((attempts + 1)) frozen=0"
+        "$trace" freezer.poll.end "poll=$((attempts + 1)) frozen=0"
         if [ "$attempts" -ge 500 ]; then
             echo "nvx-snapshot: timed out freezing the workload cgroup" >&2
             exit 1
         fi
         attempts=$((attempts + 1))
-        [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase freezer.sleep.begin "sleep=$attempts"
+        "$trace" freezer.sleep.begin "sleep=$attempts"
         sleep 0.01
-        [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase freezer.sleep.end "sleep=$attempts"
+        "$trace" freezer.sleep.end "sleep=$attempts"
     done
-    [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase freezer.end "polls=$((attempts + 1)) sleeps=$attempts"
+    "$trace" freezer.end "polls=$((attempts + 1)) sleeps=$attempts"
 else
-    [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase freezer.skip
+    "$trace" freezer.skip
 fi
 
 if [ "$has_scratch" = true ] && [ "$scratch_policy" = paired ] &&
     [ "$scratch_mounted" = true ]; then
-    [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase scratch-sync.begin
+    "$trace" scratch-sync.begin
     sync
-    [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase scratch-sync.end
+    "$trace" scratch-sync.end
     scratch_frozen=true
-    [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase scratch-freeze.begin
+    "$trace" scratch-freeze.begin
     if ! fsfreeze -f "$scratch_mount"; then
         scratch_frozen=false
         echo "nvx-snapshot: failed to freeze the scratch filesystem" >&2
         exit 1
     fi
-    [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase scratch-freeze.end
+    "$trace" scratch-freeze.end
 else
-    [ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase scratch-freeze.skip
+    "$trace" scratch-freeze.skip
 fi
 
 # Every capture writes back the host shares after the workload stops, when it
 # is frozen; otherwise the workload that requests the capture holds its peers
 # (doc/design/5.4-snapshot-artifact-and-attachment-model.md).
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase shares.begin
+"$trace" shares.begin
 write_back_host_shares || exit 1
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase shares.end
+"$trace" shares.end
 
 # A successful capture terminates the source before nvx-time's request
 # returns. On rollback, the trap completes any superseded time repair before
@@ -774,13 +773,13 @@ fi
 # it and reports 2: no second process starts on the restore path.
 finish_option=
 [ "$snapshot_tier" = legacy ] && finish_option=--finish
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase capture.begin
+"$trace" capture.begin
 capture_metadata=$(
     /sbin/nvx-time capture "$capture_request" "$generation_id" "$entropy" \
         --owner "$preparation_owner" \
         ${finish_option:+"$finish_option"}
 ) || fail_closed "failed to request snapshot capture"
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || capture_phase capture.return
+"$trace" capture.return
 # The metadata is a list of integers and one hexadecimal ID.
 # shellcheck disable=SC2086
 set -- $capture_metadata

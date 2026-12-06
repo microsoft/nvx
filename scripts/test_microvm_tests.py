@@ -11189,6 +11189,7 @@ class MicrovmTests(unittest.TestCase):
         thaw_failure: bool = False,
         cancel_failure: bool = False,
         cancel_status: int = 1,
+        host_share: bool = False,
         trace: bool = False,
         trace_output: list[str] | None = None,
     ) -> tuple[int, str, list[str], str | None]:
@@ -11202,6 +11203,8 @@ class MicrovmTests(unittest.TestCase):
             ("/run/nvx", "$root/runtime"),
             ("/sys/fs/cgroup/container", "$root/cgroup"),
             ("/proc/cmdline", '"$root/cmdline"'),
+            ("/proc/self/mountinfo", '"$root/mountinfo"'),
+            ("/sys/kernel/debug/bdi/", "$root/bdi/"),
             ("/etc/machine-id", '"$root/machine-id"'),
             ("/sbin/nvx-time", "nvx_time"),
             ("/sbin/nvx-reseed", "nvx_reseed"),
@@ -11211,8 +11214,12 @@ class MicrovmTests(unittest.TestCase):
         ):
             source = source.replace(original, replacement)
         source = source.replace(
+            "write_back_host_shares() {",
+            "write_back_host_shares() {\n    record shares",
+            1,
+        ).replace(
             "configured_snapshot_tier=",
-            "write_back_host_shares() { record shares; }\nconfigured_snapshot_tier=",
+            'read_writeback_stats() { command cat "$@"; }\nconfigured_snapshot_tier=',
             1,
         )
         prelude = r"""
@@ -11223,7 +11230,9 @@ record() {
     printf '%s freeze=%s\n' "$*" "$value" >>"$root/calls"
 }
 mountpoint() { [ "$NVX_FIXTURE_MOUNTED" = true ]; }
-sync() { record sync; }
+sync() {
+    if [ "${1:-}" = -f ]; then record share-sync; else record sync; fi
+}
 sleep() { :; }
 grep() {
     case "$*" in
@@ -11280,6 +11289,16 @@ nvx_time() {
             (root / "cgroup" / "cgroup.events").write_text(
                 "populated 1\nfrozen 1\n", encoding="ascii"
             )
+            mountinfo = ""
+            if host_share:
+                (root / "share").mkdir()
+                stats = root / "bdi" / "0:55" / "stats"
+                stats.parent.mkdir(parents=True)
+                stats.write_text(
+                    "b_dirty: 0\nb_io: 0\nb_more_io: 0\n", encoding="ascii"
+                )
+                mountinfo = f"55 1 0:55 / {root}/share rw - virtiofs share rw\n"
+            (root / "mountinfo").write_text(mountinfo, encoding="ascii")
             (root / "runtime" / "workload-machine-id").write_text(
                 "captured\n", encoding="ascii"
             )
@@ -11332,41 +11351,97 @@ nvx_time() {
     def test_capture_phase_trace_is_opt_in_and_does_not_change_capture_or_rollback(
         self,
     ):
-        disabled: list[str] = []
-        enabled: list[str] = []
-        off = self._run_workload_snapshot("workload-start", trace_output=disabled)
-        on = self._run_workload_snapshot(
-            "workload-start", trace=True, trace_output=enabled
-        )
-        self.assertEqual(off, on)
-        self.assertEqual(disabled, [])
-        phases = [
-            next(
-                field.removeprefix("phase=")
-                for field in line.split()
-                if field.startswith("phase=")
-            )
-            for line in enabled
-        ]
-        self.assertEqual(phases[0], "entry")
-        self.assertLess(
-            phases.index("preparation.end"), phases.index("freezer.write.begin")
-        )
-        self.assertLess(phases.index("freezer.end"), phases.index("capture.begin"))
-        self.assertLess(
-            phases.index("capture.return"), phases.index("cleanup.cancel.begin")
-        )
-        self.assertEqual(phases.count("freezer.poll.begin"), 1)
-        self.assertNotIn("freezer.sleep.begin", phases)
-        self.assertTrue(
-            any(
-                "phase=freezer.end" in line and "polls=1 sleeps=0" in line
-                for line in enabled
-            )
-        )
-        self.assertTrue(
-            all(line.startswith("<7>NVX-CAPTURE-PHASE:") for line in enabled)
-        )
+        for (
+            scratch,
+            cancel_status,
+            thaw_failure,
+            timeout,
+            restored,
+        ) in itertools.product(
+            (False, True),
+            (None, 1, 193, 195),
+            (False, True),
+            (False, True),
+            (False, True),
+        ):
+            with self.subTest(
+                scratch=scratch,
+                cancel_status=cancel_status,
+                thaw_failure=thaw_failure,
+                timeout=timeout,
+                restored=restored,
+            ):
+                disabled: list[str] = []
+                enabled: list[str] = []
+                run_snapshot = functools.partial(
+                    self._run_workload_snapshot,
+                    "workload-start",
+                    scratch=scratch,
+                    cancel_failure=cancel_status is not None,
+                    cancel_status=cancel_status or 1,
+                    thaw_failure=thaw_failure,
+                    timeout=timeout,
+                    restored=restored,
+                    host_share=True,
+                )
+                off = run_snapshot(trace_output=disabled)
+                on = run_snapshot(trace=True, trace_output=enabled)
+                self.assertEqual(off, on)
+                self.assertEqual(disabled, [])
+                phases = [
+                    next(
+                        field.removeprefix("phase=")
+                        for field in line.split()
+                        if field.startswith("phase=")
+                    )
+                    for line in enabled
+                ]
+                self.assertEqual(phases[0], "entry")
+                self.assertLess(
+                    phases.index("preparation.end"), phases.index("freezer.write.begin")
+                )
+                if not timeout:
+                    self.assertLess(
+                        phases.index("freezer.end"), phases.index("capture.begin")
+                    )
+                    self.assertLess(
+                        phases.index("shares.list.begin"),
+                        phases.index("shares.list.end"),
+                    )
+                    self.assertLess(
+                        phases.index("shares.stats.begin"),
+                        phases.index("shares.sync.begin"),
+                    )
+                    self.assertLess(
+                        phases.index("shares.sync.end"), phases.index("capture.begin")
+                    )
+                    if scratch:
+                        self.assertLess(
+                            phases.index("scratch-freeze.end"),
+                            phases.index("capture.begin"),
+                        )
+                    self.assertEqual(phases.count("freezer.poll.begin"), 1)
+                    self.assertNotIn("freezer.sleep.begin", phases)
+                if (
+                    "cleanup.scratch-thaw.end" in phases
+                    and "cleanup.workload-thaw.begin" in phases
+                ):
+                    self.assertLess(
+                        phases.index("cleanup.scratch-thaw.end"),
+                        phases.index("cleanup.workload-thaw.begin"),
+                    )
+                if "capture.return" in phases and "cleanup.cancel.begin" in phases:
+                    self.assertLess(
+                        phases.index("capture.return"),
+                        phases.index("cleanup.cancel.begin"),
+                    )
+                if cancel_status in (193, 195) and (timeout or not restored):
+                    self.assertEqual(on[0], cancel_status)
+                    self.assertNotIn("cleanup.scratch-thaw.begin", phases)
+                    self.assertNotIn("cleanup.workload-thaw.begin", phases)
+                self.assertTrue(
+                    all(line.startswith("<7>NVX-CAPTURE-PHASE:") for line in enabled)
+                )
 
     def test_ram_workload_snapshot_freezes_without_scratch(self):
         for tier in ("workload-start", "instance-checkpoint"):
@@ -11990,6 +12065,7 @@ nvx_time() {
                 [shell, "-s", "--", temporary],
                 input=(
                     "set -eu\n"
+                    "trace=:\n"
                     'root="$1"\n'
                     'echo 0 >"$root/passes"\n'
                     'echo 0 >"$root/syncs"\n'

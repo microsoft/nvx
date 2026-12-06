@@ -314,7 +314,7 @@ impl<'a> Runtime<'a> {
     pub(crate) fn new(ops: &'a dyn PrivilegedOps, report_only: bool) -> Self {
         Self {
             ops,
-            capture_trace: super::capture_trace::Trace::from_environment(),
+            capture_trace: super::capture_trace::Trace::disabled(),
             report_only,
             strict: false,
             violation: Mutex::new(None),

@@ -125,7 +125,9 @@ impl TimeAbi {
     /// Returns the runtime of a call that enforces the ABI even in strict mode: in enforcing or
     /// report-only mode, as the kernel command line selects.
     fn enforcing_runtime(self) -> Runtime<'static> {
-        Runtime::new(&RealOps, self.report_only)
+        let mut runtime = Runtime::new(&RealOps, self.report_only);
+        runtime.capture_trace = super::capture_trace::Trace::from_environment();
+        runtime
     }
 
     /// Runs the cold-boot time step synchronously: takes the initial host time sample, steps

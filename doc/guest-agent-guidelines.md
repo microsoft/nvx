@@ -455,9 +455,10 @@ before it waits on its trigger; an interactive caller can use
 `NVX_CAPTURE_TRACE=1 /sbin/nvx-snapshot`.
 
 Markers are debug-priority `<7>NVX-CAPTURE-PHASE:` writes to `/dev/kmsg`.
-The kernel supplies monotonic timestamps, so the shell uses only a variable
-test and, when enabled, builtin `printf` and redirections: no timing command
-or extra process starts. Rust samples the opt-in once per executable and
+The kernel supplies kernel-log `local_clock` timestamps, so the shell selects
+one trace command (`:` when disabled) and, when enabled, uses builtin `printf`
+and redirections: no timing command or extra process starts. Rust samples the
+production opt-in once per executable and
 uses its existing kernel-log operation only behind an enabled branch.
 Logging failure never changes capture, cancellation or repair outcomes.
 These records never go to control stdout or stderr; a console log level
@@ -474,22 +475,42 @@ before the snapshot port write. Early Rust runtime generation fields can
 precede loading persisted state; correlate by invocation/PID and the final
 port marker instead of treating a startup zero as a restore generation.
 Native markers also include `utc_ns` from one enabled-only clock read.
-Pair the host's realtime and monotonic clocks outside its capture timer,
-then use the already synchronized guest realtime to distinguish command
-delivery-to-guest wake from pre-port-write-to-VMM-gate delay. Include the
-time ABI's clock-pairing uncertainty; kernel timestamps alone cannot
-separate those two edges by anchoring the port marker to the gate.
+Require the time state to be `synchronized` in each capturing session.
+Pair the host's realtime and performance clocks outside its capture timer.
+Map the guest port marker to the host performance clock by adding its UTC
+difference from that pair, then derive wake from the same producer's
+kernel-log interval. Independently calibrate the native VMM profile origin
+from same-PID records observed before capture. Require, per sample,
+`0 <= input_gate_start - mapped_port_marker <= 1 ms`; fail alignment outside
+that bound. The phase sum is exact by construction, not an alignment check.
+Include the time ABI's clock-pairing and kernel-log clock uncertainty.
 
 A diagnostic controller should emit its own `component=controller
 phase=wake` marker through the same builtin redirection immediately after
 its trigger read, before launching the helper. Retrieve the ring after a
 successor restore, untimed, with `dmesg -s 1048576`. For a chain, retrieve it
 only in the final verification successor so collection does not change
-whether deferred repair is still pending at the next capture. Align the
-last pre-port marker approximately to the native VMM input gate; report the
-remaining guest/host alignment uncertainty and compare interleaved
-tracing-off controls. This is a diagnostic opt-in, not a protocol or
-capability negotiation.
+whether deferred repair is still pending at the next capture. Do not anchor
+the port marker to the gate by assumption; use the UTC mapping and bound
+above and compare interleaved tracing-off controls.
+
+The kernel ring budget is 256 KiB. A traced capture produces about 90
+records (roughly 11 KiB), with four more records per unsuccessful freezer
+poll/sleep iteration. Long waits or deeper chains can exhaust the ring;
+require all expected invocation/port markers rather than accepting truncation.
+
+This is not zero-perturbation tracing. Every kmsg marker makes the time
+daemon's kernel-log watcher readable on the same single vCPU. The daemon
+wakes, consumes and filters these records even though they are not violations.
+Markers also run after restore; C1a's paired ON-minus-OFF restored-latency
+medians were +0.24 ms for raw instance, +1.44 ms for raw live and +0.84 ms
+for Alpine. The measured `capture_elapsed_us` and `capture_cpu_us` include
+enabled marker work inside preparation. Tracing can move a capture across
+the first-freezer-poll threshold; its effect on tail frequency was not
+distinguishable at n=25. Use OFF counts and their uncertainty interval for
+frequency estimates, not ON counts.
+
+This is a diagnostic opt-in, not a protocol or capability negotiation.
 
 ## Keep the transport silent
 

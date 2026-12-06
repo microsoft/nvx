@@ -4,7 +4,8 @@ use crate::guest::time::system::tests::FakeOps;
 #[test]
 fn disabled_trace_performs_no_log_or_port_operation() {
     let ops = FakeOps::new([]);
-    Trace { enabled: false }.record("capture.port-write", 7, &ops);
+    let runtime = super::super::system::Runtime::new(&ops, false);
+    runtime.trace("capture.port-write");
     assert!(ops.kernel_log.lock().unwrap().is_empty());
     assert!(ops.console.lock().unwrap().is_empty());
     assert!(ops.output.lock().unwrap().is_empty());

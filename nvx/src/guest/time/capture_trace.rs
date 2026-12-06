@@ -18,6 +18,11 @@ pub(super) struct Trace {
 }
 
 impl Trace {
+    /// Creates a runtime without diagnostics, independent of its caller's environment.
+    pub(super) const fn disabled() -> Self {
+        Self { enabled: false }
+    }
+
     /// Reads the process-wide opt-in without changing any capture or repair setting.
     pub(super) fn from_environment() -> Self {
         Self {
@@ -25,7 +30,7 @@ impl Trace {
         }
     }
 
-    /// Writes one debug-priority record; the kernel supplies its monotonic timestamp.
+    /// Writes one debug-priority record; the kernel supplies its local_clock timestamp.
     pub(super) fn record(&self, phase: &str, generation: u32, ops: &dyn PrivilegedOps) {
         if self.enabled {
             let pid = sys::current_process().raw();
