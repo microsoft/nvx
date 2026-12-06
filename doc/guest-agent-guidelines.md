@@ -510,6 +510,15 @@ the first-freezer-poll threshold; its effect on tail frequency was not
 distinguishable at n=25. Use OFF counts and their uncertainty interval for
 frequency estimates, not ON counts.
 
+The follow-up single-vCPU diagnostic measured the daemon's process CPU
+clock over helper entry through capture-child launch. At G1–G5, its OFF
+runtime delta was zero; ON median deltas were 0.119 ms for raw instance,
+0.011 ms for raw live and 0.014 ms for Alpine (25 captures each).
+The guest omits `/proc/PID/schedstat`, so this used the POSIX process CPU
+clock with two identical diagnostic-only sampler launches in both arms.
+This bracket excludes the capture child's port preflight and restore, and
+is not a whole-capture attribution. The normal helper starts no sampler.
+
 This is a diagnostic opt-in, not a protocol or capability negotiation.
 
 ## Keep the transport silent
