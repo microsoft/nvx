@@ -964,17 +964,25 @@ pub(crate) fn run_capture_checks_until(
     deadline: Option<Instant>,
 ) -> Result<(), Errno> {
     sys::FileLock::check_deadline(deadline)?;
+    runtime.trace("pre-capture.rates.begin");
     if let Ok((tsc, lapic)) = rates_load() {
         checks.tsc_hz = tsc;
         checks.lapic_hz = lapic;
     }
+    runtime.trace("pre-capture.rates.end");
     // Each failure counts a violation in the state before C10 reads the count.
     sys::FileLock::check_deadline(deadline)?;
+    runtime.trace("pre-capture.clocksource.begin");
     checks.record(runtime, check_clocksource());
+    runtime.trace("pre-capture.clocksource.end");
     sys::FileLock::check_deadline(deadline)?;
+    runtime.trace("pre-capture.timers.begin");
     checks.record(runtime, check_timer_list(checks.online, Duration::ZERO));
+    runtime.trace("pre-capture.timers.end");
     sys::FileLock::check_deadline(deadline)?;
+    runtime.trace("pre-capture.daemon.begin");
     checks.record(runtime, check_daemon());
+    runtime.trace("pre-capture.daemon.end");
     sys::FileLock::check_deadline(deadline)
 }
 

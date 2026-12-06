@@ -1,0 +1,33 @@
+use super::*;
+use crate::guest::time::system::tests::FakeOps;
+
+#[test]
+fn disabled_trace_performs_no_log_or_port_operation() {
+    let ops = FakeOps::new([]);
+    Trace { enabled: false }.record("capture.port-write", 7, &ops);
+    assert!(ops.kernel_log.lock().unwrap().is_empty());
+    assert!(ops.console.lock().unwrap().is_empty());
+    assert!(ops.output.lock().unwrap().is_empty());
+}
+
+#[test]
+fn enabled_trace_is_debug_priority_and_keeps_the_console_and_ports_untouched() {
+    let ops = FakeOps::new([]);
+    Trace { enabled: true }.record("capture.port-write", 7, &ops);
+    let log = ops.kernel_log.lock().unwrap();
+    let text = std::str::from_utf8(&log).unwrap();
+    assert!(
+        text.starts_with("<7>NVX-CAPTURE-PHASE: v=1 component=time phase=capture.port-write pid=")
+    );
+    assert!(text.ends_with(" generation=7\n"));
+    assert!(ops.console.lock().unwrap().is_empty());
+    assert!(ops.output.lock().unwrap().is_empty());
+}
+
+#[test]
+fn only_the_explicit_one_value_enables_trace() {
+    assert!(requested(Some(OsStr::new("1"))));
+    for value in [None, Some(""), Some("0"), Some("true"), Some("01")] {
+        assert!(!requested(value.map(OsStr::new)));
+    }
+}

@@ -11189,6 +11189,8 @@ class MicrovmTests(unittest.TestCase):
         thaw_failure: bool = False,
         cancel_failure: bool = False,
         cancel_status: int = 1,
+        trace: bool = False,
+        trace_output: list[str] | None = None,
     ) -> tuple[int, str, list[str], str | None]:
         shell = _posix_shell()
         if shell is None:
@@ -11205,6 +11207,7 @@ class MicrovmTests(unittest.TestCase):
             ("/sbin/nvx-reseed", "nvx_reseed"),
             ("/sbin/nvx-exit", "nvx_exit"),
             (">/dev/console", '>>"$root/console"'),
+            (">/dev/kmsg", '>>"$root/trace"'),
         ):
             source = source.replace(original, replacement)
         source = source.replace(
@@ -11305,6 +11308,7 @@ nvx_time() {
                     "NVX_FIXTURE_THAW_FAILURE": str(thaw_failure).lower(),
                     "NVX_FIXTURE_CANCEL_FAILURE": str(cancel_failure).lower(),
                     "NVX_FIXTURE_CANCEL_STATUS": str(cancel_status),
+                    "NVX_CAPTURE_TRACE": "1" if trace else "0",
                     "NVX_FIXTURE_METADATA": (
                         "1 4 0 0 112233445566778899aabbccddeeff00 - 0"
                         if restored
@@ -11312,6 +11316,10 @@ nvx_time() {
                     ),
                 },
             )
+            if trace_output is not None and (root / "trace").exists():
+                trace_output.extend(
+                    (root / "trace").read_text(encoding="ascii").splitlines()
+                )
             return (
                 result.returncode,
                 result.stderr,
@@ -11320,6 +11328,45 @@ nvx_time() {
                 else [],
                 freeze.read_text(encoding="ascii").strip() if freeze.exists() else None,
             )
+
+    def test_capture_phase_trace_is_opt_in_and_does_not_change_capture_or_rollback(
+        self,
+    ):
+        disabled: list[str] = []
+        enabled: list[str] = []
+        off = self._run_workload_snapshot("workload-start", trace_output=disabled)
+        on = self._run_workload_snapshot(
+            "workload-start", trace=True, trace_output=enabled
+        )
+        self.assertEqual(off, on)
+        self.assertEqual(disabled, [])
+        phases = [
+            next(
+                field.removeprefix("phase=")
+                for field in line.split()
+                if field.startswith("phase=")
+            )
+            for line in enabled
+        ]
+        self.assertEqual(phases[0], "entry")
+        self.assertLess(
+            phases.index("preparation.end"), phases.index("freezer.write.begin")
+        )
+        self.assertLess(phases.index("freezer.end"), phases.index("capture.begin"))
+        self.assertLess(
+            phases.index("capture.return"), phases.index("cleanup.cancel.begin")
+        )
+        self.assertEqual(phases.count("freezer.poll.begin"), 1)
+        self.assertNotIn("freezer.sleep.begin", phases)
+        self.assertTrue(
+            any(
+                "phase=freezer.end" in line and "polls=1 sleeps=0" in line
+                for line in enabled
+            )
+        )
+        self.assertTrue(
+            all(line.startswith("<7>NVX-CAPTURE-PHASE:") for line in enabled)
+        )
 
     def test_ram_workload_snapshot_freezes_without_scratch(self):
         for tier in ("workload-start", "instance-checkpoint"):

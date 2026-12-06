@@ -504,6 +504,7 @@ pub(super) fn run(
     let Some((&command, rest)) = arguments.split_first() else {
         return usage(err, USAGE);
     };
+    super::capture_trace::command("runtime", command);
     let result = match (command, rest) {
         (b"boot", []) => cmd_boot(abi, &runtime, err),
         (b"check", arguments) => cmd_check(&runtime, arguments, err),
@@ -518,7 +519,10 @@ pub(super) fn run(
         _ => usage(err, USAGE),
     };
     match sys::check_released() {
-        Ok(()) => result,
+        Ok(()) => {
+            super::capture_trace::command("exit", command);
+            result
+        }
         Err(error) => Err(port_failure(err, error)),
     }
 }

@@ -284,6 +284,8 @@ pub(crate) fn msr_error<T>(result: &Result<T, Errno>) -> i32 {
 pub(crate) struct Runtime<'a> {
     /// Privileged-operation implementation.
     pub(crate) ops: &'a dyn PrivilegedOps,
+    /// Capture markers use the same operation seam but never structured violation output.
+    pub(super) capture_trace: super::capture_trace::Trace,
     /// Whether violations are reported instead of powering off the VM.
     report_only: bool,
     /// Whether a violation that powers off the VM in enforcing mode fails the call instead, which
@@ -312,6 +314,7 @@ impl<'a> Runtime<'a> {
     pub(crate) fn new(ops: &'a dyn PrivilegedOps, report_only: bool) -> Self {
         Self {
             ops,
+            capture_trace: super::capture_trace::Trace::from_environment(),
             report_only,
             strict: false,
             violation: Mutex::new(None),
@@ -332,6 +335,14 @@ impl<'a> Runtime<'a> {
     pub(crate) fn strict(mut self) -> Self {
         self.strict = !self.report_only;
         self
+    }
+
+    /// Records a capture phase only when explicitly enabled; failure never changes the ABI.
+    pub(crate) fn trace(&self, phase: &str) {
+        if self.capture_trace.enabled {
+            self.capture_trace
+                .record(phase, self.generation(), self.ops);
+        }
     }
 
     /// Fences a worker's diagnostics and check-result commits with its suppression epoch.

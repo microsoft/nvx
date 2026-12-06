@@ -446,6 +446,45 @@ replaces: the `distro` image, the scratch and the host filesystem device, and
 any overlay. `capture` refuses while one is mounted, but the decision to
 capture, and the cleanup before it, are the init's.
 
+## Diagnose raw capture phases
+
+`NVX_CAPTURE_TRACE=1` opts a raw `/sbin/nvx-snapshot` invocation and its
+`nvx-time` children into capture phase diagnostics. Other values, including
+an unset variable, leave tracing off. A controller can export the setting
+before it waits on its trigger; an interactive caller can use
+`NVX_CAPTURE_TRACE=1 /sbin/nvx-snapshot`.
+
+Markers are debug-priority `<7>NVX-CAPTURE-PHASE:` writes to `/dev/kmsg`.
+The kernel supplies monotonic timestamps, so the shell uses only a variable
+test and, when enabled, builtin `printf` and redirections: no timing command
+or extra process starts. Rust samples the opt-in once per executable and
+uses its existing kernel-log operation only behind an enabled branch.
+Logging failure never changes capture, cancellation or repair outcomes.
+These records never go to control stdout or stderr; a console log level
+above 7 can nevertheless print debug messages and perturb a measurement.
+
+Shell boundaries cover entry, argument/runtime setup, function parsing,
+tier and generation discovery, scratch checks, preparation, freezer writes
+and polls/sleeps, scratch barriers, share enumeration/writeback, capture and
+rollback. The freezer records poll and sleep ordinals plus final counts;
+timestamp differences give their durations. `nvx-time` separates command
+startup, generation-ID port/lock work, each pre-capture check and owner
+transaction, and capture preflight through `capture.port-write`, immediately
+before the snapshot port write. Early Rust runtime generation fields can
+precede loading persisted state; correlate by invocation/PID and the final
+port marker instead of treating a startup zero as a restore generation.
+
+A diagnostic controller should emit its own `component=controller
+phase=wake` marker through the same builtin redirection immediately after
+its trigger read, before launching the helper. Retrieve the ring after a
+successor restore, untimed, with `dmesg -s 1048576`. For a chain, retrieve it
+only in the final verification successor so collection does not change
+whether deferred repair is still pending at the next capture. Align the
+last pre-port marker approximately to the native VMM input gate; report the
+remaining guest/host alignment uncertainty and compare interleaved
+tracing-off controls. This is a diagnostic opt-in, not a protocol or
+capability negotiation.
+
 ## Keep the transport silent
 
 The init answers the host's capture request, then sends nothing on its

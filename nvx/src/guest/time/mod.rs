@@ -44,6 +44,7 @@
 //! decoders, formats, and process structure without the hypervisor.
 
 mod api;
+mod capture_trace;
 mod checks;
 mod commands;
 mod cpu_mask;
@@ -145,6 +146,13 @@ pub fn main() -> ExitCode {
 
 /// Dispatches one argument vector, program name first, to a command.
 fn run(args: &[CString], out: &mut dyn Write, err: &mut dyn Write) -> Result<(), CommandError> {
+    if let Some(command) = args
+        .iter()
+        .skip(1)
+        .find(|arg| arg.as_bytes() != b"--report-only")
+    {
+        capture_trace::command("entry", command.as_bytes());
+    }
     let mut arguments = Vec::with_capacity(args.len().min(MAX_ARGUMENTS));
     let mut report_only = false;
     for argument in args.iter().skip(1) {
@@ -164,6 +172,7 @@ fn run(args: &[CString], out: &mut dyn Write, err: &mut dyn Write) -> Result<(),
     if command == b"test" {
         return test_mode::run(rest, out);
     }
+    capture_trace::command("parsed", command);
     commands::run(&arguments, report_only, out, err)
 }
 

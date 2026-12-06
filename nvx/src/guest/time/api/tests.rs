@@ -83,6 +83,51 @@ fn takeover_runs_only_msr_plus_existing_capture_checks() {
 }
 
 #[test]
+fn capture_trace_brackets_preparation_without_changing_the_owner_work() {
+    use crate::guest::time::system::tests::TestDetectors;
+    let test = TestDetectors::new([Some("0"), Some("1"), Some("120")]);
+    let detectors = test.detectors();
+    let suppression = test.suppression(&detectors);
+    let prior = suppression.restored();
+    let ops = FakeOps::new([]);
+    let mut runtime = Runtime::new(&ops, false).strict();
+    runtime.capture_trace.enabled = true;
+    let mut probe = PreparationProbe {
+        calls: Vec::new(),
+        fail_capture: false,
+    };
+    let token = prepare_with(&runtime, &preparation_state(), &suppression, &mut probe).unwrap();
+    assert_eq!(token.superseded, Some(prior));
+    assert_eq!(probe.calls, ["load", "msr", "capture", "record"]);
+    let log = ops.kernel_log.lock().unwrap();
+    let phases: Vec<_> = std::str::from_utf8(&log)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            line.split_ascii_whitespace()
+                .find_map(|field| field.strip_prefix("phase="))
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            "pre-capture.suppression.begin",
+            "pre-capture.suppression.adopted",
+            "pre-capture.cpu-load.begin",
+            "pre-capture.cpu-load.end",
+            "pre-capture.takeover-msr.begin",
+            "pre-capture.takeover-msr.end",
+            "pre-capture.checks.begin",
+            "pre-capture.checks.end",
+            "pre-capture.record.begin",
+            "pre-capture.record.end",
+        ]
+    );
+    assert!(ops.console.lock().unwrap().is_empty());
+}
+
+#[test]
 fn takeover_failure_keeps_rollback_obligation() {
     use crate::guest::time::system::tests::TestDetectors;
     for msr_failure in [true, false] {

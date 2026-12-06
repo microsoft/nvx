@@ -504,18 +504,27 @@ fn cold_boot(runtime: &Runtime<'_>) -> Result<ColdBoot, TimeError> {
 
 /// The read of [`TimeAbi::generation_id`].
 fn read_generation_id(runtime: &Runtime<'_>) -> Result<GenerationId, TimeError> {
+    runtime.trace("generation-id.enter");
     sys::FileLock::check_deadline(runtime.deadline).map_err(|_| TimeError::Deadline)?;
+    runtime.trace("generation-id.ports.begin");
     let ports = runtime.open_ports()?;
+    runtime.trace("generation-id.ports.end");
     if ports.read_u8(Port::PortbStatus) & PORTB_GENERATION_ID_AVAILABLE == 0 {
         return Err(TimeError::GenerationIdUnavailable);
     }
     let mut id = [0_u8; GenerationId::LENGTH];
     {
+        runtime.trace("generation-id.lock.begin");
         let _lock = system::lock_file(system::PORTB_LOCK_PATH, runtime.deadline)
             .map_err(|error| TimeError::PortLock(error.into()))?;
+        runtime.trace("generation-id.lock.end");
+        runtime.trace("generation-id.read.begin");
         ports.write_u8(Port::PortbStatus, SELECT_GENERATION_ID);
         portb_read(&ports, Port::PortbData, &mut id);
+        runtime.trace("generation-id.read.end");
     }
+    drop(ports);
+    runtime.trace("generation-id.release.end");
     sys::FileLock::check_deadline(runtime.deadline).map_err(|_| TimeError::Deadline)?;
     Ok(GenerationId::from_bytes(id))
 }
@@ -548,9 +557,12 @@ pub(crate) type PreparationResult =
 
 /// The preparation of [`TimeAbi::pre_capture`].
 fn pre_capture(runtime: &Runtime<'_>) -> PreparationResult {
+    runtime.trace("pre-capture.enter");
     sys::FileLock::check_deadline(runtime.deadline)
         .map_err(|_| (PreCaptureError::BootChecks(TimeError::Deadline), None))?;
+    runtime.trace("pre-capture.boot-wait.begin");
     let (state, completed) = checks::wait_for_checks_until(true, runtime.deadline);
+    runtime.trace("pre-capture.boot-wait.end");
     if !completed {
         if sys::FileLock::check_deadline(runtime.deadline).is_err() {
             return Err((PreCaptureError::BootChecks(TimeError::Deadline), None));
@@ -625,6 +637,7 @@ fn prepare_with(
     let start = clock_ns(sys::Clock::Monotonic);
     let cpu_start = cpu_time_ns();
     runtime.set_generation(state.generation as u32);
+    runtime.trace("pre-capture.suppression.begin");
     let token = match suppression.save_or_adopt_until(
         state.generation,
         runtime.deadline,
@@ -649,6 +662,12 @@ fn prepare_with(
             ));
         }
     };
+    runtime.trace(if token.superseded.is_some() {
+        "pre-capture.suppression.adopted"
+    } else {
+        "pre-capture.suppression.fresh"
+    });
+    runtime.trace("pre-capture.cpu-load.begin");
     let mut checks = operations.load().map_err(|_| {
         (
             PreCaptureError::CaptureChecks(check_failed(
@@ -660,12 +679,18 @@ fn prepare_with(
             Some(token),
         )
     })?;
+    runtime.trace("pre-capture.cpu-load.end");
     checks.tsc_hz = state.tsc_hz;
     checks.lapic_hz = state.lapic_hz;
-    if token.superseded.is_some()
-        && !operations.takeover(runtime, &mut checks)
-        && !runtime.report_only()
-    {
+    let takeover_passed = if token.superseded.is_some() {
+        runtime.trace("pre-capture.takeover-msr.begin");
+        let passed = operations.takeover(runtime, &mut checks);
+        runtime.trace("pre-capture.takeover-msr.end");
+        passed
+    } else {
+        true
+    };
+    if !takeover_passed && !runtime.report_only() {
         let violation = runtime.take_violation().unwrap_or_else(|| {
             Violation::new(
                 PowerOffStatus::Conformance,
@@ -678,12 +703,14 @@ fn prepare_with(
             Some(token),
         ));
     }
+    runtime.trace("pre-capture.checks.begin");
     operations.capture(runtime, &mut checks).map_err(|_| {
         (
             PreCaptureError::CaptureChecks(TimeError::Deadline),
             Some(token),
         )
     })?;
+    runtime.trace("pre-capture.checks.end");
     if let Some(violation) = runtime.take_violation() {
         return Err((
             PreCaptureError::CaptureChecks(TimeError::Violation(violation)),
@@ -692,6 +719,7 @@ fn prepare_with(
     }
     let elapsed = clock_ns(sys::Clock::Monotonic).wrapping_sub(start);
     let cpu = cpu_time_ns().wrapping_sub(cpu_start);
+    runtime.trace("pre-capture.record.begin");
     if let Err(error) = operations.record(
         runtime,
         &checks,
@@ -705,6 +733,7 @@ fn prepare_with(
             format!("cannot record the capture check: {}", error.desc()),
         );
     }
+    runtime.trace("pre-capture.record.end");
     sys::FileLock::check_deadline(runtime.deadline)
         .map_err(|error| (PreCaptureError::Unrestored(error), Some(token)))?;
     super::test_mode::record_preparation(
@@ -1000,6 +1029,7 @@ fn capture(
     runtime: &mut Runtime<'_>,
     request: CaptureRequest,
 ) -> Result<CaptureOutcome, TimeError> {
+    runtime.trace("capture.enter");
     sys::FileLock::check_deadline(runtime.deadline).map_err(|_| TimeError::Deadline)?;
     let CaptureRequest {
         scratch,
@@ -1008,6 +1038,7 @@ fn capture(
         finish,
         preparation,
     } = request;
+    runtime.trace("capture.owner.begin");
     if let Some(token) = preparation
         && !matches!(
             SUPPRESSION.lock_if_owner(token.owner, false, runtime.deadline),
@@ -1016,6 +1047,7 @@ fn capture(
     {
         return Err(TimeError::StateUnavailable);
     }
+    runtime.trace("capture.owner.end");
     let path = match entropy {
         EntropyMode::File(entropy_path) => {
             let Ok(path) = CString::new(entropy_path.as_os_str().as_bytes()) else {
@@ -1028,14 +1060,21 @@ fn capture(
         }
         EntropyMode::InMemory => None,
     };
+    runtime.trace("capture.state-check.begin");
     if state_load().is_err() {
         return Err(TimeError::StateUnavailable);
     }
+    runtime.trace("capture.state-check.end");
+    runtime.trace("capture.generation-load.begin");
     load_generation(runtime);
+    runtime.trace("capture.generation-load.end");
     // The port transaction of the capture request and of repair steps 1 and 2 starts before
     // the entropy file opens, so that a guest without the permission fails first.
+    runtime.trace("capture.ports.begin");
     let ports = runtime.open_ports()?;
+    runtime.trace("capture.ports.end");
     let daemon_pid = if finish { checks::daemon_pid() } else { None };
+    runtime.trace("capture.entropy.begin");
     let entropy = match path {
         Some((path, entropy_path)) => match sys::open(&path, ENTROPY_FLAGS, PRIVATE_FILE_MODE) {
             Ok(file) => EntropySink::File { path, file },
@@ -1048,6 +1087,8 @@ fn capture(
         },
         None => EntropySink::Seed,
     };
+    runtime.trace("capture.entropy.end");
+    runtime.trace("capture.lock.begin");
     let _lock = match system::lock_file(system::PORTB_LOCK_PATH, runtime.deadline) {
         Ok(lock) => lock,
         Err(error) => {
@@ -1055,9 +1096,11 @@ fn capture(
             return Err(TimeError::PortLock(error.into()));
         }
     };
+    runtime.trace("capture.lock.end");
     // The request holds the clock at the declared rate, so that the restore's advance of the TSC
     // by the downtime is counted at that rate: see `hold_declared_rate`. The lock keeps the time
     // daemon's polls from changing the rate until the request returns.
+    runtime.trace("capture.rate-hold.begin");
     let hold = match system::hold_declared_rate(runtime) {
         Ok(hold) => hold,
         Err(detail) => {
@@ -1072,7 +1115,9 @@ fn capture(
             ));
         }
     };
+    runtime.trace("capture.rate-hold.end");
     runtime.deadline = None;
+    runtime.trace("capture.port-write");
     ports.write_u8(Port::Snapshot, scratch.request());
     let start = clock_ns(sys::Clock::Monotonic);
     let read = (ports.read_u8(Port::PortbStatus) & PORTB_PACKET_AVAILABLE != 0)
