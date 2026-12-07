@@ -1,6 +1,7 @@
 //! The control session of `nvx sandbox`, a port of the former
-//! `scripts/nvx_tools/control_session.py` on the requests, framing, sequencing, attachment, and
-//! transports of [`crate::host::session`], which speaks version 2 of NVXC.
+//! `scripts/nvx_tools/control_session.py` on the [`Agent`], the public client of the guest agent
+//! that speaks version 2 of NVXC, and on the attachment and transports of
+//! [`crate::host::session`].
 //!
 //! It keeps the observable behavior of the Python session:
 //!
@@ -39,23 +40,24 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::deadline::{Deadline, RETRY_INTERVAL, sleep};
 use super::output::{self, ConsoleOutput};
 use super::{Exit, Result, check_interrupt};
+use crate::host::agent::{
+    Agent, AgentError, AgentErrorKind, Environment, ExecEvent, Execution, Outcome, Workload,
+};
 use crate::host::platform::{self, Transport};
 use crate::host::process::Process;
 use crate::host::runtime::Runtime;
 use crate::host::sandbox::options::validate_exec_environment;
-use crate::host::session::{ControlSession, ExecEvent, SessionError};
+use crate::host::session::ControlSession;
 use crate::host::transport;
 use crate::host::vm::{self, SavedVm};
 use crate::protocol::exec::{MAX_ARGUMENT_BYTES, MAX_ARGUMENTS};
-use crate::protocol::v2::{self, Outcome};
-use crate::protocol::{
-    CAPABILITY_LEN, HostMap, Workload, WorkloadEnvironment, encode_exec_payload,
-};
+use crate::protocol::v2;
+use crate::protocol::{CAPABILITY_LEN, HostMap};
 use crate::{ErrorCode, ErrorKind};
 
 /// The exit categories that `exec` accepts, `MANAGED_EXIT_CATEGORIES`, but the output limit,
@@ -329,8 +331,8 @@ pub(super) struct ExecResult {
 
 /// An authenticated control session: `ControlSession` of the former `control_session.py`.
 pub(super) struct Session {
-    /// The session, until a transfer fails.
-    inner: Option<ControlSession>,
+    /// The client of the guest agent, until a transfer fails.
+    inner: Option<Agent>,
     /// What its transport observed.
     probe: Arc<Probe>,
 }
@@ -378,7 +380,7 @@ impl Session {
             }
         })?;
         Ok(Self {
-            inner: Some(connection.into()),
+            inner: Some(Agent::from_session(connection.into())),
             probe,
         })
     }
@@ -481,49 +483,55 @@ impl Session {
         probe.direction.store(SENDING, Ordering::SeqCst);
         let mut session = Self { inner: None, probe };
         let attached = ControlSession::attach(transport, capability, deadline.instant())
-            .map_err(|error| session.failure(error))?;
-        session.inner = Some(attached);
+            .map_err(|error| session.failure(&AgentError::from(error)))?;
+        session.inner = Some(Agent::from_session(attached));
         if let Some(cancellation) = &session.probe.cancellation {
             cancellation.attached();
         }
         Ok(session)
     }
 
-    /// Returns the open session, or fails as a closed `ControlSession` does.
-    fn session(&mut self) -> Result<&mut ControlSession> {
-        self.inner
-            .as_mut()
-            .ok_or_else(|| Exit::error(ErrorCode::Protocol, "managed control session is closed"))
-    }
-
-    /// Runs `operation` on the open session, and closes the session if a transfer fails.
+    /// Runs `operation` on the open client, and closes the session if a transfer fails.
     fn call<T>(
         &mut self,
-        operation: impl FnOnce(&mut ControlSession) -> std::result::Result<T, SessionError>,
+        operation: impl FnOnce(&mut Agent) -> std::result::Result<T, AgentError>,
     ) -> Result<T> {
         self.probe.direction.store(SENDING, Ordering::SeqCst);
-        let result = operation(self.session()?);
+        let result = operation(self.inner.as_mut().ok_or_else(closed)?);
         result.map_err(|error| self.fail(error))
     }
 
     /// Closes the session after a failed transfer, and returns the failure. A refusal of the guest
     /// agent, or an answer that the protocol does not allow, fails no transfer: the session stays,
     /// and its connection ends at a record that the protocol does not allow.
-    fn fail(&mut self, error: SessionError) -> Exit {
-        if !matches!(error, SessionError::Protocol(_)) {
+    fn fail(&mut self, error: AgentError) -> Exit {
+        let kept = match error.kind() {
+            AgentErrorKind::Protocol => io_cause(&error).is_none(),
+            AgentErrorKind::Ended | AgentErrorKind::InvalidRequest | AgentErrorKind::Finished => {
+                true
+            }
+            _ => false,
+        };
+        if !kept {
             self.inner = None;
         }
-        self.failure(error)
+        self.failure(&error)
     }
 
     /// Returns what Python raises for `error`.
-    fn failure(&self, error: SessionError) -> Exit {
+    fn failure(&self, error: &AgentError) -> Exit {
         if self.probe.interrupted.load(Ordering::SeqCst) {
             return Exit::Interrupted;
         }
-        let closed = self.probe.closed.load(Ordering::SeqCst);
-        match error {
-            SessionError::TimedOut => Exit::error(
+        if let Some(cause) = io_cause(error) {
+            return if self.probe.closed.load(Ordering::SeqCst) || closes(cause) {
+                Exit::EndpointClosed
+            } else {
+                Exit::error(ErrorCode::Io, cause.to_string())
+            };
+        }
+        match error.kind() {
+            AgentErrorKind::TimedOut => Exit::error(
                 ErrorCode::TimedOut,
                 if self.probe.direction.load(Ordering::SeqCst) == SENDING {
                     "managed control request timed out"
@@ -531,27 +539,19 @@ impl Session {
                     "managed control response timed out"
                 },
             ),
-            SessionError::Closed => Exit::EndpointClosed,
-            SessionError::Io(error) | SessionError::Refused(error) => {
-                if closed || closes(&error) {
-                    Exit::EndpointClosed
-                } else {
-                    Exit::from_os_error(error)
-                }
-            }
-            SessionError::Reset => {
+            AgentErrorKind::Closed | AgentErrorKind::Exited => Exit::EndpointClosed,
+            AgentErrorKind::Reset => {
                 Exit::error(ErrorCode::Protocol, "managed control session was reset")
             }
-            SessionError::AuthenticationFailed => Exit::error(
+            AgentErrorKind::Ended => Exit::error(
                 ErrorCode::Protocol,
-                "control capability authentication failed",
+                "the control session ended after an earlier failure",
             ),
-            SessionError::ProcessExited => Exit::EndpointClosed,
-            SessionError::Protocol(message) => {
-                Exit::error(ErrorCode::Protocol, protocol_message(message))
-            }
-            error @ SessionError::IncompatibleGuest => {
-                Exit::error(ErrorCode::Protocol, error.to_string())
+            AgentErrorKind::Protocol
+            | AgentErrorKind::Io
+            | AgentErrorKind::InvalidRequest
+            | AgentErrorKind::Finished => {
+                Exit::error(ErrorCode::Protocol, protocol_message(error.to_string()))
             }
         }
     }
@@ -607,22 +607,38 @@ impl Session {
         if let Some(entries) = &request.environment {
             validate_exec_environment(entries)?;
         }
-        let environment = match &request.environment {
-            None => WorkloadEnvironment::Default,
-            Some(entries) if request.inherit_default_environment => {
-                WorkloadEnvironment::Layered(entries)
-            }
-            Some(entries) => WorkloadEnvironment::Replaced(entries),
-        };
-        let workload = Workload {
-            argv: arguments.clone(),
-            timeout_ms: request.timeout_ms,
-            cwd: request.cwd.as_deref(),
-            environment,
-        };
         // The checks above leave only the size of the request for the encoder to refuse.
-        encode_exec_payload(&workload)
+        Self::workload(request)
+            .encode()
             .map_err(|_| refused("managed exec request exceeds the protocol limit"))
+    }
+
+    /// Returns the workload of `request`, which [`exec_payload`](Self::exec_payload) has checked.
+    fn workload(request: &ExecRequest) -> Workload {
+        let environment = match &request.environment {
+            None => Environment::Default,
+            Some(entries) => {
+                let variables = entries
+                    .iter()
+                    .map(|entry| {
+                        let (name, value) = entry.split_once('=').unwrap_or((entry, ""));
+                        (name.to_owned(), value.to_owned())
+                    })
+                    .collect();
+                if request.inherit_default_environment {
+                    Environment::Layered(variables)
+                } else {
+                    Environment::Replaced(variables)
+                }
+            }
+        };
+        Workload {
+            argv: request.arguments.clone(),
+            cwd: request.cwd.clone(),
+            environment,
+            timeout: (request.timeout_ms != 0)
+                .then(|| Duration::from_millis(request.timeout_ms.into())),
+        }
     }
 
     /// Runs a workload and returns how it ended, as `ControlSession.exec` does: the request and
@@ -682,75 +698,96 @@ impl Session {
                 "managed exec response timeout must be positive and finite",
             ));
         }
-        let payload = Self::exec_payload(request)?;
-        let request_id = request_id()?;
+        Self::exec_payload(request)?;
+        let workload = Self::workload(request);
         let deadline = Deadline::after(response_timeout);
-        self.call(|session| session.start_exec(request_id, &payload, deadline.instant()))?;
-        self.probe.streaming.store(true, Ordering::SeqCst);
-        let result = self.stream(request_id, deadline, &input(), &interrupted, &mut write);
-        self.probe.streaming.store(false, Ordering::SeqCst);
-        result
+        self.probe.direction.store(SENDING, Ordering::SeqCst);
+        let agent = self.inner.as_mut().ok_or_else(closed)?;
+        let result = match agent.exec(&workload, deadline.instant()) {
+            Ok(mut execution) => {
+                self.probe.streaming.store(true, Ordering::SeqCst);
+                let result = Self::stream(
+                    &self.probe,
+                    &mut execution,
+                    deadline,
+                    &input(),
+                    &interrupted,
+                    &mut write,
+                );
+                self.probe.streaming.store(false, Ordering::SeqCst);
+                // Dropping an execution that has not ended asks the guest agent, within one wait
+                // slice, to end it, as it would otherwise run until the session closes. The
+                // direction stays that of the failure, which the cancellation's own write, or its
+                // timeout, would otherwise replace in the message.
+                let direction = self.probe.direction.load(Ordering::SeqCst);
+                drop(execution);
+                self.probe.direction.store(direction, Ordering::SeqCst);
+                result
+            }
+            Err(error) => Err(Failure::Agent(error)),
+        };
+        result.map_err(|failure| match failure {
+            Failure::Agent(error) => self.fail(error),
+            Failure::Exit(exit) => exit,
+        })
     }
 
-    /// Streams the execution of `request_id` until it ends or `deadline` passes, as
-    /// [`exec_with`](Self::exec_with) does, with no more than the window of its standard input
-    /// unacknowledged, which [`ControlSession::send_stdin`] keeps. Unless the guest agent reported
-    /// the end of the execution, it cancels the execution before it returns.
+    /// Streams `execution` until it ends or `deadline` passes, as [`exec_with`](Self::exec_with)
+    /// does, with no more than the window of its standard input unacknowledged, which
+    /// [`Execution::send_stdin`] keeps.
     fn stream(
-        &mut self,
-        request_id: u64,
+        probe: &Probe,
+        execution: &mut Execution<'_>,
         deadline: Deadline,
         input: &mpsc::Receiver<io::Result<Vec<u8>>>,
         interrupted: &impl Fn() -> bool,
         write: &mut impl FnMut(bool, &[u8]) -> io::Result<()>,
-    ) -> Result<ExecResult> {
+    ) -> std::result::Result<ExecResult, Failure> {
         let (mut pending, mut open, mut stderr_end) = (Vec::new(), true, None);
         loop {
             if interrupted() {
-                self.cancel(request_id);
-                return Err(Exit::Interrupted);
+                return Err(Exit::Interrupted.into());
             }
+            probe.direction.store(SENDING, Ordering::SeqCst);
             if open && pending.is_empty() {
                 match input.try_recv() {
                     Ok(Ok(chunk)) => pending = chunk,
                     // An end of the input would hand the workload what it read as all of it.
                     Ok(Err(error)) => {
-                        self.cancel(request_id);
                         return Err(Exit::error(
                             ErrorCode::Io,
                             format!("cannot read standard input: {error}"),
-                        ));
+                        )
+                        .into());
                     }
                     Err(mpsc::TryRecvError::Empty) => {}
                     Err(mpsc::TryRecvError::Disconnected) => {
                         open = false;
-                        self.call_streaming(request_id, |session| {
-                            session.close_stdin(request_id, deadline.instant())
-                        })?;
+                        execution.close_stdin(deadline.instant())?;
                     }
                 }
             }
             if !pending.is_empty() {
-                let sent = self.call_streaming(request_id, |session| {
-                    session.send_stdin(request_id, &pending, deadline.instant())
-                })?;
+                let sent = execution.send_stdin(&pending, deadline.instant())?;
                 pending.drain(..sent);
             }
-            self.probe.direction.store(RECEIVING, Ordering::SeqCst);
+            probe.direction.store(RECEIVING, Ordering::SeqCst);
             let slice = deadline.slice_end(RETRY_INTERVAL);
-            let written = match self.session()?.next_exec_event(request_id, Some(slice)) {
-                Err(SessionError::TimedOut) if !deadline.passed() => Ok(()),
-                Err(error) => return Err(self.abandon(request_id, error)),
+            let written = match execution.next_event(Some(slice)) {
+                Err(error) if error.kind() == AgentErrorKind::TimedOut && !deadline.passed() => {
+                    Ok(())
+                }
+                Err(error) => return Err(error.into()),
                 Ok(ExecEvent::Stdout(data)) => write(false, &data),
                 Ok(ExecEvent::Stderr(data)) => {
                     stderr_end = data.last().copied();
                     write(true, &data)
                 }
-                Ok(ExecEvent::Acknowledged(_)) => Ok(()),
-                Ok(ExecEvent::Exit { category, status }) => {
+                Ok(ExecEvent::StdinAcknowledged(_)) => Ok(()),
+                Ok(ExecEvent::Exit { outcome, status }) => {
                     return Ok(ExecResult {
                         returncode: status,
-                        category: exit_category(category)?,
+                        category: exit_category(outcome)?,
                         stderr_end,
                     });
                 }
@@ -760,63 +797,64 @@ impl Session {
                         format!(
                             "managed guest rejected exec (status={status}, category={category})"
                         ),
-                    ));
+                    )
+                    .into());
                 }
             };
             // Ctrl-C ends a write, after which the next turn cancels the workload.
             if let Err(error) = written
                 && !interrupted()
             {
-                self.cancel(request_id);
-                return Err(Exit::from_os_error(error));
+                return Err(Exit::from_os_error(error).into());
             }
         }
-    }
-
-    /// Asks the guest agent, within one wait slice, to end the execution of `request_id`, which
-    /// would otherwise run until the session closes.
-    ///
-    /// The direction of the last transfer stays that of the failure, which a timeout's message
-    /// names, whatever the cancellation's own write does.
-    fn cancel(&mut self, request_id: u64) {
-        let direction = self.probe.direction.load(Ordering::SeqCst);
-        if let Some(session) = &mut self.inner {
-            let _ = session.cancel_exec(request_id, Instant::now() + POLL_SLICE);
-        }
-        self.probe.direction.store(direction, Ordering::SeqCst);
-    }
-
-    /// Cancels the execution of `request_id`, whose streaming `error` ended, and then fails as
-    /// [`fail`](Self::fail) does.
-    fn abandon(&mut self, request_id: u64, error: SessionError) -> Exit {
-        self.cancel(request_id);
-        self.fail(error)
-    }
-
-    /// Runs `operation` on the open session as [`call`](Self::call) does, while the execution of
-    /// `request_id` streams: a failure abandons the execution.
-    fn call_streaming<T>(
-        &mut self,
-        request_id: u64,
-        operation: impl FnOnce(&mut ControlSession) -> std::result::Result<T, SessionError>,
-    ) -> Result<T> {
-        self.probe.direction.store(SENDING, Ordering::SeqCst);
-        let result = operation(self.session()?);
-        result.map_err(|error| self.abandon(request_id, error))
     }
 
     /// Asks the guest agent to shut the VM down, as `ControlSession.stop` does.
     pub(super) fn stop(&mut self, timeout: f64) -> Result {
         let deadline = Deadline::after(timeout).instant();
-        self.call(|session| session.stop(deadline))
+        self.call(|agent| agent.stop(deadline))
     }
+}
+
+/// How the streaming of an execution failed.
+enum Failure {
+    /// A call of the client failed, which closes the session.
+    Agent(AgentError),
+    /// The command failed to run the workload, or the workload ended otherwise than as asked.
+    Exit(Exit),
+}
+
+impl From<AgentError> for Failure {
+    fn from(error: AgentError) -> Self {
+        Self::Agent(error)
+    }
+}
+
+impl From<Exit> for Failure {
+    fn from(exit: Exit) -> Self {
+        Self::Exit(exit)
+    }
+}
+
+/// Returns the failure of a request on a session that a failed transfer closed.
+fn closed() -> Exit {
+    Exit::error(ErrorCode::Protocol, "managed control session is closed")
+}
+
+/// Returns the I/O error that caused `error`, if one did.
+fn io_cause(error: &AgentError) -> Option<&io::Error> {
+    std::error::Error::source(error).and_then(|source| source.downcast_ref::<io::Error>())
 }
 
 /// Returns the category of [`EXIT_CATEGORIES`] of a workload that ended with `outcome`, the
 /// outcome's name, or fails for a cancellation, whose end no execution of this session reports.
 fn exit_category(outcome: Outcome) -> Result<&'static str> {
     match outcome {
-        Outcome::Exit | Outcome::Timeout | Outcome::Signal | Outcome::Failed => Ok(outcome.name()),
+        Outcome::Exit => Ok("exit"),
+        Outcome::Timeout => Ok("timeout"),
+        Outcome::Signal => Ok("signal"),
+        Outcome::Failed => Ok("failed"),
         Outcome::Cancelled => Err(Exit::error(
             ErrorCode::Protocol,
             "managed guest returned an unsupported exit category",
@@ -868,6 +906,10 @@ fn protocol_message(message: String) -> String {
         // Python checks the length of the frame with the record that carries it.
         "control endpoint returned a truncated application frame" => {
             "control endpoint returned an invalid data record".to_owned()
+        }
+        // The client reports the rejection of the capability, which Python names otherwise.
+        "the control endpoint rejected the sandbox capability" => {
+            "control capability authentication failed".to_owned()
         }
         _ => match message.strip_prefix("the guest agent ") {
             Some(rest) => format!("managed guest {rest}"),
@@ -921,18 +963,6 @@ fn raised_at_once(code: i32) -> bool {
         // EILSEQ.
         | ERROR_NO_UNICODE_TRANSLATION
     )
-}
-
-/// Returns a request ID: `secrets.randbits(64) or 1`.
-fn request_id() -> Result<u64> {
-    let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes).map_err(|error| {
-        Exit::error(
-            ErrorCode::Io,
-            format!("cannot generate a request ID: {error}"),
-        )
-    })?;
-    Ok(u64::from_le_bytes(bytes).max(1))
 }
 
 #[cfg(test)]
