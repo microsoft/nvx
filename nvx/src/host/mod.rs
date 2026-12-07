@@ -24,8 +24,8 @@
 //!   over the VM's authenticated control endpoint, and a [`Console`](vm::Console) those of its
 //!   boot console.
 //! - `agent`, with feature `agent`, is the client of the guest agent that a layered root runs. An
-//!   `Agent` takes a [`Connection`](vm::Connection), asks the guest agent to map host paths and to
-//!   stop the VM, and fails with an `AgentError`.
+//!   `Agent` takes a [`Connection`](vm::Connection), asks the guest agent to map host paths, to
+//!   run a workload, and to stop the VM, and fails with an `AgentError`.
 //! - [`snapshot`] holds the strict snapshot directory, [`Snapshot`](snapshot::Snapshot), the
 //!   finish of a capture, [`finish_capture`](snapshot::finish_capture), the compatibility key,
 //!   [`SnapshotKey`](snapshot::SnapshotKey), derived from a capture's context and
