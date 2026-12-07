@@ -146,11 +146,10 @@ runner pools, so:
 ## Quality gates
 
 CI runs these checks on GitHub-hosted runners. Run the ones that cover your
-change before you push; [Setup](setup.md#development) lists the commands for
-the Python, shell, and link checks, and
-`python3 scripts/local_gates.py --base origin/dev` lists the gates that a
-change selects, with the commands of the actions below, and runs them with
-`--run`.
+change before you push. `python3 scripts/local_gates.py --base origin/dev`
+lists the gates that a change selects, with the commands of the actions
+below; add `--run` to run them. For individual Python, shell, and
+documentation commands, see [Local quality checks](#local-quality-checks).
 
 | Code | Checks | Definition |
 | --- | --- | --- |
@@ -185,6 +184,71 @@ The script builds rustdoc's JSON with the Rust release that
 fails unless the API's hidden items are one `main` per binary, the entry point
 that the binary's source calls, and the modules that hold it; see
 [Rust crates](ci.md#rust-crates).
+
+### Local quality checks
+
+From the checkout root, install the pinned Python development tools:
+
+```bash
+python3 -m pip install --requirement requirements-dev.txt
+```
+
+With Python 3.11 or later this also installs coverage.py for
+[scripts coverage](ci.md#scripts-coverage). Install ShellCheck 0.11.0 and
+shfmt 3.12.0 using your platform's package manager to match CI. On Windows,
+the install commands in PowerShell are:
+
+```powershell
+python -m pip install --requirement requirements-dev.txt
+winget install --id koalaman.shellcheck --exact --version 0.11.0
+winget install --id mvdan.shfmt --exact --version 3.12.0
+```
+
+Run the lint and formatting checks from Bash (on Windows, use `python` in
+place of `python3` if that is your launcher):
+
+```bash
+python3 -m ruff check scripts .github/specula
+shellcheck --shell=sh \
+  guest/common/init \
+  guest/common/nvx-hostmount guest/common/nvx-identity-probe \
+  guest/common/nvx-sandbox-smoke guest/common/nvx-snapshot \
+  guest/common/nvx-virtio-restore-probe scripts/setup/setup-linux.sh
+shellcheck --shell=bash \
+  .github/actions/run-benchmark/forward-signals.sh \
+  .github/specula/setup-runner.sh guest/ubuntu/nvx-bashrc
+python3 -m pyright --pythonplatform Linux
+python3 -m pyright --pythonplatform Windows
+python3 -m ruff format --check scripts .github/specula
+shfmt -d -ln posix -i 4 -ci \
+  guest/common/init \
+  guest/common/nvx-hostmount guest/common/nvx-identity-probe \
+  guest/common/nvx-sandbox-smoke guest/common/nvx-snapshot \
+  guest/common/nvx-virtio-restore-probe scripts/setup/setup-linux.sh
+shfmt -d -ln bash -i 4 -ci \
+  .github/actions/run-benchmark/forward-signals.sh \
+  .github/specula/setup-runner.sh guest/ubuntu/nvx-bashrc
+python3 scripts/check_markdown_links.py
+python3 scripts/check_test_layout.py
+```
+
+Pyright checks both Linux and Windows APIs in strict mode. The link and test
+layout checks read files that Git tracks, so stage new files before running
+them.
+
+To apply formatting rather than check it, run:
+
+```bash
+python3 -m ruff format scripts .github/specula
+shfmt -w -ln posix -i 4 -ci \
+  guest/common/init \
+  guest/common/nvx-hostmount guest/common/nvx-identity-probe \
+  guest/common/nvx-sandbox-smoke guest/common/nvx-snapshot \
+  guest/common/nvx-virtio-restore-probe scripts/setup/setup-linux.sh
+shfmt -w -ln bash -i 4 -ci \
+  .github/actions/run-benchmark/forward-signals.sh \
+  .github/specula/setup-runner.sh guest/ubuntu/nvx-bashrc
+```
 
 ## Test ownership
 

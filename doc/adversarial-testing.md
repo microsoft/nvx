@@ -14,7 +14,9 @@ request gate and must not run untrusted fork code.
 The controller invokes an already installed and authenticated `copilot`
 executable. It never installs Copilot CLI and never starts `copilot login`.
 Preflight fails if `copilot --version` or a non-interactive authenticated smoke
-prompt fails.
+prompt fails. The [Copilot cloud setup](../.github/workflows/copilot-setup-steps.yml)
+does not install or authenticate Copilot CLI, so a prepared cloud session
+alone does not satisfy this prerequisite.
 
 Every strategist invocation uses:
 
