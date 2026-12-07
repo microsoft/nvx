@@ -34,15 +34,15 @@ say when it changes.
   their PRs, and the v9.1 mapping assigned positions 127-424, which followed the earlier mapped tip,
   `283627522f67dc6c09493f8a313827aac23d43ae`, position 126, to PRs; see [How positions 127-424 were
   assigned](prs/README.md#how-positions-127-424-were-assigned).
-- NVX's pinned OpenVMM revision: `3eb8727c7a92726bafcd2730081ca71bc8d57e19`, position 429.
-  microsoft/openvmm#5414 proposes it on `3eb55b25b`, the head of `feature/microvm/dev`, which
-  microsoft/openvmm#5391, microsoft/openvmm#5403, and microsoft/openvmm#5407 fast-forwarded from
-  `916843541`, the head of `feature/microvm/release/v9.1`. Positions 001-406 rebase the v9.0 line
-  through its last NVX pin, `7ce90ae350c1b0a60e5e941d73e48f170a5821ee`, without the three commits
-  that upstream landed, and positions 407-424 are the rebase's fixups. The pin is 5 commits past the
-  mapped tip: position 425 folds into PR21's position 096, positions 426 and 427 are unassigned, and
-  positions 428 and 429 fold into PR13's positions 037 and 046; see [Commits after the mapped
-  tip](chain.md#commits-after-the-mapped-tip).
+- NVX's pinned OpenVMM revision: `3722322d038aed9cedbbbeb8cab7698445458798`, position 430.
+  microsoft/openvmm#5424 proposes it on `3eb8727c7`, the head of `feature/microvm/dev`, which
+  microsoft/openvmm#5391, microsoft/openvmm#5403, microsoft/openvmm#5407, and microsoft/openvmm#5414
+  fast-forwarded from `916843541`, the head of `feature/microvm/release/v9.1`. Positions 001-406
+  rebase the v9.0 line through its last NVX pin, `7ce90ae350c1b0a60e5e941d73e48f170a5821ee`, without
+  the three commits that upstream landed, and positions 407-424 are the rebase's fixups. The pin is
+  6 commits past the mapped tip: position 425 folds into PR21's position 096, positions 426, 427,
+  and 430 are unassigned, and positions 428 and 429 fold into PR13's positions 037 and 046; see
+  [Commits after the mapped tip](chain.md#commits-after-the-mapped-tip).
 - Upstream main: `1d97ebff6edfe53730b9bb19619c64babf00231e` (2026-12-04), 18 commits past the fork
   base; see [Upstream main past the fork base](upstream.md#upstream-main-past-the-fork-base).
 

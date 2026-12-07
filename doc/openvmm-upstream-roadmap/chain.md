@@ -55,7 +55,8 @@ adf166954
   -> packed virtqueue completion notification [426]
   -> FUSE open reply release [427]
   -> PR13 fixup [428-429]
-  -> 3eb8727c7 (NVX pin)
+  -> log output that stderr cannot take [430]
+  -> 3722322d0 (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -90,9 +91,10 @@ position 096, and the restore fixes at positions 428 and 429 into PR13's positio
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past the mapped tip, position 424, without merges, by 5 commits:
+The NVX pin extends the chain past the mapped tip, position 424, without merges, by 6 commits:
 position 425 fixes PR21's position 096, position 426 backports microsoft/openvmm#4267, position 427
-fixes upstream's FUSE open replies, and positions 428 and 429 fix PR13's positions 037 and 046. A
+fixes upstream's FUSE open replies, positions 428 and 429 fix PR13's positions 037 and 046, and
+position 430 fixes upstream's log output to a stderr that cannot be written. A
 later pin's commits go in the table below, unassigned to PRs unless they fix a commit that a PR
 maps, and this paragraph counts them. Positions
 127-424 were here until the v9.1 mapping assigned them to PRs: the [exact
@@ -107,6 +109,7 @@ what each needs.
 | 427 | `3eb55b25b` | fuse: release handles when open replies cannot be delivered (microsoft/openvmm#5407) |
 | 428 | `30b851193` | virtio: restore the queue settings that the running transport accepts (microsoft/openvmm#5414); fold into 037 |
 | 429 | `3eb8727c7` | virtio_net: restore the queue sizes that the transport accepts (microsoft/openvmm#5414); fold into 046 |
+| 430 | `3722322d0` | openvmm_entry: drop log output that stderr cannot take (microsoft/openvmm#5424) |
 
 Position 425 corrects the ARP request check that PR21's position 096 introduced. PR21's positions
 163, 169, and 192 also changed `egress.rs`. The regression uses position 163's port-rule fixture;
@@ -149,3 +152,10 @@ accepts from a guest and that position 428 checks in the transport. It rewrites 
 virtio-net's `saved_state.rs` that position 046 adds, and position 306 also changes that file;
 positions 046 and 238 change the virtio-net saved-state tests, which it extends. It conflicts in
 both files on upstream main at `1d97ebff6`, which lacks them, and cannot go upstream alone.
+
+Position 430 fixes upstream's tracing setup, not a change introduced by the microVM chain: since
+OpenVMM's initial commit, its log layer reported a failed write to stderr by `eprintln!` to the
+same stderr, which panics, so OpenVMM aborted at its next log event once stderr could not be
+written. No earlier chain commit touches `tracing_init.rs`. It applies cleanly to upstream main at
+`1d97ebff6`, where `openvmm_entry` type-checks and the new tests pass on Linux, so it can go
+upstream on its own.
