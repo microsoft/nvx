@@ -140,11 +140,7 @@ impl LifecycleLock {
         else {
             return Ok(false);
         };
-        if retired.forced {
-            crate::host::cli::output::print_stderr(
-                "warning: the durable capture's producer was forcibly retired",
-            );
-        }
+        retired.warn_if_forced();
         self.clear_runtime()?;
         Ok(true)
     }

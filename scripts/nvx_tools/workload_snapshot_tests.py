@@ -338,7 +338,7 @@ class WorkloadSnapshotAcceptance(LifecycleAcceptance):
         elif force:
             os.kill(recorded_pid(runtime), signal.SIGSTOP)
             try:
-                result = self.invoke("stop", "--timeout", "0.1", state=self.state)
+                result = self.invoke("stop", "--timeout", "2", state=self.state)
                 if b"forcibly terminated" not in result.stderr:
                     raise RuntimeError("the paused clone was not forcibly stopped")
             finally:

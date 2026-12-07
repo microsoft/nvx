@@ -2238,10 +2238,13 @@ waits through the retirement fence, then performs cleanup-only; an exhausted bud
 retains state and reports indeterminate ownership. Named durability survives later
 bookkeeping failure.
 
-Dependent lifecycle operations use one retirement fence: wait until one second
-after the absolute `CLOCK_MONOTONIC` acknowledgement, then force only the held
-producer within the caller's remaining budget and the shared ten-second forced
-exit bound. Exit requires both the pidfd event and release of the original log
+Dependent lifecycle operations use one retirement fence: the grace is
+`max(1 s, 0.25 s × configured guest GiB)`, measured from the absolute
+`CLOCK_MONOTONIC` acknowledgement. RAM comes from the capture plan, not touched
+pages or the caller's resources. After grace, force only the held producer and
+wait until the caller's original deadline, with no separate ten-second cap or
+restarted budget. Ordinary managed stop shares the RAM-scaled grace and forced
+wait helper. Exit requires both the pidfd event and release of the original log
 lock. Unproved exit retains state; `exec` refuses rather than waiting or killing.
 A successor's description hint is checked before target STATE is locked, and
 its producer is inspected without recovery or cleanup. After waiting, the
@@ -2276,6 +2279,10 @@ retained: the latter includes outside retirement, while immediate raw admission
 starts its restore timer before the original pidfd wait. NVX exposes no finite
 operational RAM maximum, so the pilot labels its checked host/output-budget
 capacity rather than claiming a global maximum.
+The managed D16 pilot also starts the successor restore immediately: healthy
+retirement must remain unforced; a deliberately stopped producer is killed
+only after its RAM-scaled grace. Both waits and post-kill verification remain
+bounded by the dependent command's deadline.
 
 #### Workload restore
 

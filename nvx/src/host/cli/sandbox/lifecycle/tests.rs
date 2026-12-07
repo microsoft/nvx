@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 
-use super::stop::{StopOutcome, terminate_within};
+use super::stop::{StopOutcome, retirement_grace, terminate_within, with_exit_grace};
 use super::*;
 use crate::host::cli::deadline::Deadline;
 use crate::host::cli::snapshots::Name;
@@ -20,6 +20,69 @@ struct Scripted {
     recorded: Cell<bool>,
     /// The bounds of its terminations, in order.
     bounds: RefCell<Vec<Duration>>,
+}
+
+#[test]
+fn exit_grace_scales_with_configured_ram_without_rounding_down_or_overflow() {
+    for (memory_mib, expected) in [
+        (0, Duration::from_secs(1)),
+        (128, Duration::from_secs(1)),
+        (4096, Duration::from_secs(1)),
+        (4097, Duration::from_nanos(1_000_244_141)),
+        (30 * 1024, Duration::from_millis(7500)),
+        (32 * 1024, Duration::from_secs(8)),
+        (160 * 1024, Duration::from_secs(40)),
+        (1024 * 1024, Duration::from_secs(256)),
+    ] {
+        assert_eq!(retirement_grace(memory_mib), expected, "{memory_mib}");
+    }
+    assert!(retirement_grace(u64::MAX) > retirement_grace(u64::MAX / 2));
+}
+
+#[test]
+fn post_kill_verification_keeps_the_callers_full_deadline_not_a_ten_second_cap() {
+    let deadline = Deadline::after(60.0);
+    let killed = with_exit_grace(
+        Duration::ZERO,
+        deadline,
+        |grace| {
+            assert!(grace.instant() < deadline.instant());
+            Ok(false)
+        },
+        |until| {
+            assert_eq!(until, deadline);
+            assert!(until.remaining().unwrap() > Duration::from_secs(50));
+            Ok(true)
+        },
+    )
+    .unwrap();
+    assert!(killed);
+}
+
+#[test]
+fn exit_grace_and_forced_wait_never_get_a_restarted_caller_budget() {
+    let deadline = Deadline::after(0.0);
+    let error = with_exit_grace(
+        Duration::from_secs(40),
+        deadline,
+        |grace| {
+            assert_eq!(grace, deadline);
+            Ok(false)
+        },
+        |_| -> Result<()> { panic!("no budget remains for a forced retirement") },
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::VmmIndeterminate));
+    with_exit_grace(
+        Duration::from_secs(40),
+        deadline,
+        |_| Ok(true),
+        |until| {
+            assert_eq!(until, deadline);
+            Ok(())
+        },
+    )
+    .unwrap();
 }
 
 impl Scripted {

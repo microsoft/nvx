@@ -81,13 +81,27 @@ fn no_retiring_record_means_no_wait_or_signal_even_with_an_exhausted_budget() {
 
 #[test]
 fn acknowledgement_age_does_not_restart_the_grace_or_accept_a_future_clock() {
-    assert_eq!(remaining_grace(100, 100).unwrap(), RETIREMENT_GRACE);
     assert_eq!(
-        remaining_grace(100, 500_000_100).unwrap(),
+        remaining_grace(128, 100, 100).unwrap(),
+        Duration::from_secs(1)
+    );
+    assert_eq!(
+        remaining_grace(128, 100, 500_000_100).unwrap(),
         Duration::from_millis(500)
     );
-    assert_eq!(remaining_grace(100, 2_000_000_100).unwrap(), Duration::ZERO);
-    assert!(remaining_grace(101, 100).is_err());
+    assert_eq!(
+        remaining_grace(128, 100, 2_000_000_100).unwrap(),
+        Duration::ZERO
+    );
+    assert_eq!(
+        remaining_grace(30 * 1024, 100, 2_200_000_100).unwrap(),
+        Duration::from_millis(5300)
+    );
+    assert_eq!(
+        remaining_grace(30 * 1024, 100, 8_000_000_100).unwrap(),
+        Duration::ZERO
+    );
+    assert!(remaining_grace(128, 101, 100).is_err());
 }
 
 #[test]

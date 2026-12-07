@@ -2,13 +2,13 @@
 
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use super::super::state::Source;
 #[cfg(target_os = "linux")]
-use super::stop::{StopOutcome, force_exit, wait_for_exit};
+use super::stop::{StopOutcome, exit_after_grace, retirement_grace};
 use crate::ErrorCode;
 #[cfg(target_os = "linux")]
 use crate::host::cli::check_interrupt;
@@ -21,14 +21,11 @@ use crate::host::cli::store::StateDir;
 use crate::host::cli::store::{LockedState, RetiringProducer};
 use crate::host::cli::{Exit, Result};
 #[cfg(target_os = "linux")]
-use crate::host::process::{KILL_TIMEOUT, WaitMethod};
+use crate::host::process::WaitMethod;
 use crate::host::process::{Opened, Process, ProcessRef};
 use crate::host::snapshot::{DESCRIPTION_FILE, StoredSnapshot, WorkloadArtifactId};
 #[cfg(target_os = "linux")]
 use crate::host::vm::VmDir;
-
-#[cfg(target_os = "linux")]
-const RETIREMENT_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +43,16 @@ pub(in crate::host::cli) struct RestoreGate {
 #[derive(Debug)]
 pub(in crate::host::cli::sandbox) struct Retired {
     pub(in crate::host::cli::sandbox) forced: bool,
+}
+
+impl Retired {
+    pub(in crate::host::cli::sandbox) fn warn_if_forced(&self) {
+        if self.forced {
+            crate::host::cli::output::print_stderr(
+                "warning: the durable capture's producer was forcibly retired",
+            );
+        }
+    }
 }
 
 fn indeterminate(error: impl std::fmt::Display) -> Exit {
@@ -142,24 +149,17 @@ fn wait(state: &LockedState, producer: &RetiringProducer, deadline: Deadline) ->
                 .ok_or_else(|| indeterminate("the live producer has no runtime record"))?;
             plan.check_held_producer(state, &saved, &process)
                 .map_err(indeterminate)?;
-            let now = Instant::now();
             let grace = remaining_grace(
+                plan.context.capture.memory.boot,
                 producer.a_raw_mono_ns,
                 crate::host::cli::store::capture_monotonic_ns().map_err(indeterminate)?,
             )?;
-            let grace = Deadline::at((now + grace).min(deadline.instant()));
-            if !wait_for_exit(&process, grace).map_err(wait_error)? {
-                check_interrupt()?;
-                if deadline.passed() {
-                    return Err(indeterminate("the caller's retirement deadline passed"));
-                }
-                let outputs = VmDir::open(state.dir())
-                    .and_then(|dir| dir.outputs(false))
-                    .map_err(indeterminate)?;
-                let until = Deadline::at(deadline.instant().min(Instant::now() + KILL_TIMEOUT));
-                let (outcome, _) = force_exit(&process, &outputs, until).map_err(wait_error)?;
-                forced = outcome == StopOutcome::Forced;
-            }
+            let outputs = VmDir::open(state.dir())
+                .and_then(|dir| dir.outputs(false))
+                .map_err(indeterminate)?;
+            let (outcome, _) =
+                exit_after_grace(&process, &outputs, grace, deadline).map_err(wait_error)?;
+            forced = outcome == StopOutcome::Forced;
         }
         loop {
             check_interrupt()?;
@@ -177,14 +177,14 @@ fn wait(state: &LockedState, producer: &RetiringProducer, deadline: Deadline) ->
 }
 
 #[cfg(target_os = "linux")]
-fn remaining_grace(a_raw_mono_ns: u64, now_mono_ns: u64) -> Result<Duration> {
+fn remaining_grace(memory_mib: u64, a_raw_mono_ns: u64, now_mono_ns: u64) -> Result<Duration> {
     if a_raw_mono_ns > now_mono_ns {
         return Err(indeterminate(
             "the acknowledgement is ahead of CLOCK_MONOTONIC",
         ));
     }
     let elapsed = Duration::from_nanos(now_mono_ns - a_raw_mono_ns);
-    Ok(RETIREMENT_GRACE.saturating_sub(elapsed))
+    Ok(retirement_grace(memory_mib).saturating_sub(elapsed))
 }
 
 /// Loads the hint under the name lock, but releases it before touching producer STATE.
@@ -234,7 +234,7 @@ pub(in crate::host::cli::sandbox) fn gate_snapshot(
                         Err(error) if !exited(&gate.hint.process)? => return Err(error),
                         Err(_) => return Ok(Some(gate)),
                     };
-                    wait(&locked, &producer, deadline)?;
+                    wait(&locked, &producer, deadline)?.warn_if_forced();
                     return Ok(Some(gate));
                 }
                 Err(error) => {

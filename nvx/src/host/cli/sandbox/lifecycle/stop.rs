@@ -48,12 +48,28 @@ pub(crate) fn stop(state_path: &str, artifacts: &Artifacts<'_>, timeout: f64) ->
     }
     let Running { saved, process } = match found_vm(&mut lock, artifacts)? {
         Found::Mismatched(saved, process, differences) => {
-            return terminate_mismatched(&mut lock, &saved, &process, &differences, timeout);
+            return terminate_mismatched(&mut lock, &saved, &process, &differences, deadline);
         }
         found => running(&state_dir, found)?,
     };
-    let grace = Deadline::after(timeout);
-    let requested = connect(&saved, artifacts, timeout).and_then(|mut session| {
+    let memory_mib = lock
+        .locked()
+        .capture_plan()
+        .map_err(error_with_cause)?
+        .map(|plan| plan.context.capture.memory.boot)
+        .or_else(|| {
+            read_config(&state_dir.join(CONFIG_NAME))
+                .ok()
+                .and_then(|config| config.get("memory_mib").and_then(serde_json::Value::as_u64))
+        })
+        .unwrap_or(0);
+    let grace = Deadline::at(deadline.slice_end(retirement_grace(memory_mib)));
+    let requested = connect(
+        &saved,
+        artifacts,
+        grace.remaining().unwrap_or_default().as_secs_f64(),
+    )
+    .and_then(|mut session| {
         // A grace that never passes leaves the guest's own stop unbounded too.
         session.stop(
             grace
@@ -64,8 +80,13 @@ pub(crate) fn stop(state_path: &str, artifacts: &Artifacts<'_>, timeout: f64) ->
     if matches!(requested, Err(Exit::Interrupted)) {
         return requested;
     }
-    wait_for_exit(&process, grace)?;
-    let (outcome, stopped) = stop_verified(&saved, &process, timeout)?;
+    let outputs = saved_outputs(&saved);
+    let (outcome, stopped) = exit_after_grace(
+        &process,
+        &outputs,
+        grace.remaining().unwrap_or_default(),
+        deadline,
+    )?;
     lock.clear_runtime()?;
     if let Err(error) = requested {
         output::print_stderr(&format!("warning: managed guest shutdown failed: {error}"));
@@ -84,15 +105,57 @@ pub(crate) fn stop(state_path: &str, artifacts: &Artifacts<'_>, timeout: f64) ->
 fn stop_verified(
     saved: &SavedVm,
     process: &Process,
-    timeout: f64,
+    deadline: Deadline,
 ) -> Result<(StopOutcome, vm::Stopped)> {
-    let outputs = VmOutputs {
+    force_exit(process, &saved_outputs(saved), deadline)
+}
+
+fn saved_outputs(saved: &SavedVm) -> VmOutputs {
+    VmOutputs {
         log: saved.vm_dir.path().join(StateFile::Log.name()),
         outcome: saved.vm_dir.path().join(StateFile::Outcome.name()),
         endpoint: saved.endpoint.clone(),
         console: None,
-    };
-    force_exit(process, &outputs, Deadline::after(timeout))
+    }
+}
+
+pub(super) fn retirement_grace(memory_mib: u64) -> Duration {
+    let nanos = (u128::from(memory_mib) * 250_000_000).div_ceil(1024);
+    Duration::new(
+        (nanos / 1_000_000_000) as u64,
+        (nanos % 1_000_000_000) as u32,
+    )
+    .max(Duration::from_secs(1))
+}
+
+pub(super) fn exit_after_grace(
+    process: &Process,
+    outputs: &VmOutputs,
+    grace: Duration,
+    deadline: Deadline,
+) -> Result<(StopOutcome, vm::Stopped)> {
+    with_exit_grace(
+        grace,
+        deadline,
+        |until| wait_for_exit(process, until),
+        |until| force_exit(process, outputs, until),
+    )
+}
+
+pub(super) fn with_exit_grace<T>(
+    grace: Duration,
+    deadline: Deadline,
+    wait: impl FnOnce(Deadline) -> Result<bool>,
+    terminate: impl FnOnce(Deadline) -> Result<T>,
+) -> Result<T> {
+    let grace = Deadline::at(deadline.slice_end(grace));
+    if !wait(grace)? && deadline.passed() {
+        return Err(Exit::error(
+            ErrorCode::VmmIndeterminate,
+            "the caller's exit deadline passed; the producer and its files are retained",
+        ));
+    }
+    terminate(deadline)
 }
 
 /// Ends the OpenVMM of `outputs` through its verified process without a guest shutdown, as
@@ -145,9 +208,9 @@ fn terminate_mismatched(
     saved: &SavedVm,
     process: &Process,
     differences: &[IdentityPart],
-    timeout: f64,
+    deadline: Deadline,
 ) -> Result {
-    let (outcome, stopped) = stop_verified(saved, process, timeout)?;
+    let (outcome, stopped) = stop_verified(saved, process, deadline)?;
     lock.clear_runtime()?;
     if let Err(error) = stopped.report {
         output::print_stderr(&format!(
