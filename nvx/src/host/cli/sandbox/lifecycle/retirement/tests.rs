@@ -69,6 +69,35 @@ fn malformed_pending_report_never_overrides_a_replaced_runtime() {
 }
 
 #[test]
+fn permission_denied_producer_is_wait_only_for_unprivileged_callers() {
+    if nix::unistd::Uid::effective().is_root() {
+        eprintln!("skipping unprivileged-only PermissionDenied regression under root");
+        return;
+    }
+    let mut fixture = Fixture::non_dumpable();
+    fixture.pending(Duration::from_secs(2));
+    let locked = fixture.state.inspect_lock().unwrap();
+    let process = fixture.process();
+    let plan = locked.capture_plan().unwrap().unwrap();
+    assert!(
+        !plan
+            .check_held_producer(&locked, &fixture.saved, &process)
+            .unwrap()
+    );
+    let error = wait_pending(&locked, Deadline::after(0.03)).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::VmmIndeterminate));
+    assert!(!process.has_exited().unwrap());
+    assert!(fixture.state.path(StateFile::Runtime).exists());
+    fixture.exit();
+    assert!(
+        !wait_pending(&locked, Deadline::after(1.0))
+            .unwrap()
+            .unwrap()
+            .forced
+    );
+}
+
+#[test]
 fn an_existing_different_stdout_fails_closed_without_signalling() {
     let fixture = Fixture::wrong_stdout();
     fixture.pending(Duration::from_secs(2));
