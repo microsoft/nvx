@@ -568,10 +568,34 @@ class RawProducerCompletionTests(unittest.TestCase):
     def test_retirement_scenarios_are_explicit_and_parse_as_cli_test_scenarios(self):
         parser = argparse.ArgumentParser()
         microvm_tests.configure_parser(parser)
-        for name in ("async-producer-retirement", "managed-producer-retirement"):
+        for name in (
+            "async-producer-retirement",
+            "managed-producer-retirement",
+            "managed-producer-retirement-pilot",
+        ):
             parsed = parser.parse_args(["--backend", "kvm", "--scenario", name])
             self.assertIn(name, parsed.scenario)
             self.assertNotIn(name, microvm_tests.default_suite())
+
+    def test_resident_pilot_refuses_the_default_small_vm_before_allocating_a_fixture(
+        self,
+    ):
+        with (
+            patch.object(microvm_tests.sys, "platform", "linux"),
+            patch.object(microvm_tests, "run_workload_rooted_snapshot") as run,
+            self.assertRaisesRegex(common.ScriptError, "--memory-mib 32768"),
+        ):
+            microvm_tests.run_managed_producer_retirement(
+                Path("openvmm"),
+                Path("kernel"),
+                Path("initrd"),
+                "kvm",
+                memory_mib=128,
+                timeout=60,
+                output_dir=Path("output"),
+                retirement_pilot=True,
+            )
+        run.assert_not_called()
 
 
 class ManagedCaptureProducerTests(unittest.TestCase):

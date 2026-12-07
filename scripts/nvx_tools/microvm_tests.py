@@ -257,6 +257,7 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "managed-instance-checkpoint-chain",
         "async-producer-retirement",
         "managed-producer-retirement",
+        "managed-producer-retirement-pilot",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -291,6 +292,7 @@ PUBLIC_SANDBOX_SCENARIOS = frozenset(
         "managed-instance-checkpoint-chain",
         "async-producer-retirement",
         "managed-producer-retirement",
+        "managed-producer-retirement-pilot",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -318,6 +320,7 @@ MICROVM_EXPLICIT_SCENARIOS = (
     "smp-lapic",
     "async-producer-retirement",
     "managed-producer-retirement",
+    "managed-producer-retirement-pilot",
 )
 SMP_LAPIC_COUNTING_MARKER = b"NVX-SMP-LAPIC-COUNTING-OK"
 MICROVM_PROCESSOR_COUNTS = (1, 2, 4, 8)
@@ -1928,6 +1931,7 @@ INSTANCE_FAMILY_SNAPSHOT_TEST = (
 OWNED_INSTANCE_CHECKPOINT_TEST = "host::session::tests::workload_rooted_snapshot::instance::owned::owned_instance_checkpoint"
 MANAGED_INSTANCE_CHECKPOINT_TEST = "host::session::tests::workload_rooted_snapshot::instance::managed::managed_instance_checkpoint_chain"
 MANAGED_PRODUCER_RETIREMENT_TEST = "host::session::tests::workload_rooted_snapshot::instance::retirement::managed_producer_retirement"
+MANAGED_PRODUCER_RETIREMENT_PILOT = "host::session::tests::workload_rooted_snapshot::instance::retirement::pilot::managed_producer_retirement_pilot"
 
 
 @contextmanager
@@ -1955,9 +1959,14 @@ def run_managed_producer_retirement(
     timeout: float,
     output_dir: Path,
     cpu_profile: str | None = None,
+    retirement_pilot: bool = False,
 ) -> None:
     if sys.platform != "linux" or backend != "kvm":
         raise ScriptError("managed-producer-retirement requires Linux/KVM and pidfds")
+    if retirement_pilot and memory_mib != 32 * 1024:
+        raise ScriptError(
+            "managed-producer-retirement-pilot requires --memory-mib 32768"
+        )
     run_workload_rooted_snapshot(
         executable,
         kernel,
@@ -1968,6 +1977,7 @@ def run_managed_producer_retirement(
         output_dir=output_dir,
         cpu_profile=cpu_profile,
         producer_retirement=True,
+        retirement_pilot=retirement_pilot,
     )
 
 
@@ -2075,10 +2085,13 @@ def run_workload_rooted_snapshot(
     owned_instance: bool = False,
     managed_instance: bool = False,
     producer_retirement: bool = False,
+    retirement_pilot: bool = False,
 ) -> None:
     """Prove rooted workload capture, rollback and per-clone repair through Rust."""
     scenario = (
-        "managed-producer-retirement"
+        "managed-producer-retirement-pilot"
+        if retirement_pilot
+        else "managed-producer-retirement"
         if producer_retirement
         else "managed-instance-checkpoint-chain"
         if managed_instance
@@ -2089,7 +2102,9 @@ def run_workload_rooted_snapshot(
         else "workload-rooted-snapshot"
     )
     prefix = (
-        "producer-retirement"
+        "producer-retirement-pilot"
+        if retirement_pilot
+        else "producer-retirement"
         if producer_retirement
         else "managed-instance"
         if managed_instance
@@ -2167,7 +2182,9 @@ def run_workload_rooted_snapshot(
             "--ignored",
             "--nocapture",
             "--exact",
-            MANAGED_PRODUCER_RETIREMENT_TEST
+            MANAGED_PRODUCER_RETIREMENT_PILOT
+            if retirement_pilot
+            else MANAGED_PRODUCER_RETIREMENT_TEST
             if producer_retirement
             else MANAGED_INSTANCE_CHECKPOINT_TEST
             if managed_instance
@@ -14140,7 +14157,11 @@ def run(args: argparse.Namespace) -> int:
         unsupported_scenarios.add("owned-instance-checkpoint")
         unsupported_scenarios.add("managed-instance-checkpoint-chain")
         unsupported_scenarios.update(
-            ("async-producer-retirement", "managed-producer-retirement")
+            (
+                "async-producer-retirement",
+                "managed-producer-retirement",
+                "managed-producer-retirement-pilot",
+            )
         )
     managed_chain_error = workload_chain_support_error(args.backend)
     if managed_chain_error is not None:
@@ -14623,7 +14644,7 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
-            **launch_options,
+            cpu_profile=profile,
         )
     if "async-producer-retirement" in scenarios:
         report.start(
@@ -14639,6 +14660,22 @@ def _run_scenarios(
             timeout=args.timeout,
             output_dir=output_dir,
             **launch_options,
+        )
+    if "managed-producer-retirement-pilot" in scenarios:
+        report.start(
+            "managed-producer-retirement-pilot",
+            f"Running resident managed D16 retirement on OpenVMM/{args.backend}",
+        )
+        run_managed_producer_retirement(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+            retirement_pilot=True,
+            cpu_profile=profile,
         )
     for name in ("workload-snapshot-lifecycle", "workload-snapshot-egress"):
         if name in scenarios:

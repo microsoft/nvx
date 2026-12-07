@@ -2,6 +2,8 @@ use super::*;
 use crate::host::process::{Opened, Process, ProcessRef};
 use std::os::fd::AsFd;
 
+mod pilot;
+
 fn monotonic_ns() -> u64 {
     let now = nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).unwrap();
     now.tv_sec() as u64 * 1_000_000_000 + now.tv_nsec() as u64
@@ -61,6 +63,15 @@ fn restore(cli: &mut Cli<'_>, store: &Path, name: &str, state: &Path) -> f64 {
     (monotonic_ns() - started) as f64 / 1e6
 }
 
+fn pause_after_ack(state: &Path, pidfd: &crate::host::process::ExitHandle) -> std::process::Child {
+    Command::new("python3").args([
+        "-c",
+        "import json,signal,sys,time\np=sys.argv[1]\nend=time.monotonic()+60\nwhile time.monotonic()<end:\n try:\n  r=json.load(open(p))\n  if r.get('retirement')=='pending':\n   signal.pidfd_send_signal(0,signal.SIGSTOP)\n   break\n except FileNotFoundError: pass\n time.sleep(.0005)\nelse: raise RuntimeError('sealed report was not observed')",
+        state.join("outcome.json").to_str().unwrap(),
+    ]).stdin(Stdio::from(pidfd.as_fd().try_clone_to_owned().unwrap()))
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+}
+
 fn capture(
     cli: &mut Cli<'_>,
     state: &Path,
@@ -87,16 +98,7 @@ fn capture(
         );
         monotonic_ns()
     });
-    let stopper = if force {
-        Some(Command::new("python3").args([
-            "-c",
-            "import json,signal,sys,time\np=sys.argv[1]\nend=time.monotonic()+60\nwhile time.monotonic()<end:\n try:\n  r=json.load(open(p))\n  if r.get('retirement')=='pending':\n   signal.pidfd_send_signal(0,signal.SIGSTOP)\n   break\n except FileNotFoundError: pass\n time.sleep(.0005)\nelse: raise RuntimeError('sealed report was not observed')",
-            state.join("outcome.json").to_str().unwrap(),
-        ]).stdin(Stdio::from(pidfd.as_fd().try_clone_to_owned().unwrap()))
-            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
-    } else {
-        None
-    };
+    let stopper = force.then(|| pause_after_ack(state, &pidfd));
     let started = monotonic_ns();
     let output = cli.sandbox(
         "checkpoint",

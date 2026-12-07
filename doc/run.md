@@ -2246,6 +2246,8 @@ wait until the caller's original deadline, with no separate ten-second cap or
 restarted budget. Ordinary managed stop shares the RAM-scaled grace and forced
 wait helper. Exit requires both the pidfd event and release of the original log
 lock. Unproved exit retains state; `exec` refuses rather than waiting or killing.
+If procfs hides the live producer's descriptors during thread teardown, D16
+waits without signalling, still requiring pidfd exit and original-log release.
 A successor's description hint is checked before target STATE is locked, and
 its producer is inspected without recovery or cleanup. After waiting, the
 successor is revalidated under its name lock. No new status or wait command is
@@ -2283,6 +2285,34 @@ The managed D16 pilot also starts the successor restore immediately: healthy
 retirement must remain unforced; a deliberately stopped producer is killed
 only after its RAM-scaled grace. Both waits and post-kill verification remain
 bounded by the dependent command's deadline.
+
+Run the resident managed D16 pilot explicitly, with enough free output space
+for one 30-GiB artifact and its touched guest working set:
+
+```bash
+python3 scripts/nvx.py test-microvm --backend kvm --cpu-profile host \
+  --processors 1 --memory-mib 32768 --timeout 600 \
+  --scenario managed-producer-retirement-pilot \
+  --output-dir build/test-results/managed-retirement-pilot
+```
+
+The pilot uses a separate 60-second deadline for each immediate successor
+restore. It records pidfd exit and original-log release, the NVX forced flag,
+RSS and upper identities without inventing a non-child exit code.
+
+The 32-GiB/30-GiB-resident managed pilot measured an 8-second grace with a
+60-second dependent-command deadline:
+
+| Producer | Dependent producer wait | ACK to verified exit | Immediate restore | Forced |
+|---|---:|---:|---:|---|
+| Healthy | 2.148 s | 2.163 s | 2.246 s | no |
+| Deliberately `SIGSTOP`ped | 10.101 s | 10.120 s | 10.196 s | yes, after grace |
+
+Both released the original log claim, preserved B and the immutable report,
+and kept producer STATE cleanup out of restore. The paused case includes
+about 2.12 seconds of post-kill exit work, still bounded by the original
+60-second deadline. Evidence is under
+`build/test-results/c3-r2-managed-pilot-20261207-r2`.
 
 #### Workload restore
 
