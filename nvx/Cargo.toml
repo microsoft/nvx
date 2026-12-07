@@ -73,6 +73,7 @@ windows-sys = { version = "0.61", optional = true, features = [
 nix = { version = "0.31.3", default-features = false, optional = true, features = [
     "fs",
     "ioctl",
+    "inotify",
     "mman",
     "mount",
     "net",

@@ -14,7 +14,14 @@ use crate::host::snapshot::StorageGenerationId;
 use crate::host::vm::SavedVm;
 use crate::{Error, Result};
 
+#[cfg(target_os = "linux")]
+mod observe;
 mod retirement;
+
+#[cfg(target_os = "linux")]
+pub(in crate::host::cli) use observe::CaptureObservation;
+#[cfg(target_os = "linux")]
+pub(in crate::host) use observe::SealedCapture;
 
 pub(in crate::host::cli) use retirement::RetiringProducer;
 #[cfg(target_os = "linux")]

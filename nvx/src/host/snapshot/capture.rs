@@ -180,7 +180,7 @@ pub fn finish_capture(
     check_exit(&dir.path().join(OUTCOME))?;
     let manifest = check_openvmm(&dir.path().join(OPENVMM_DIR))?;
     let key = SnapshotKey::from_capture(context, &manifest)?;
-    write_metadata(dir.path(), context, manifest, key)
+    write_metadata(dir.path(), context, manifest, key, None)
 }
 
 /// Writes metadata only after the outcome, manifest, artifacts and context have been checked.
@@ -189,9 +189,10 @@ fn write_metadata(
     context: &CaptureContext,
     manifest: SnapshotManifest,
     key: SnapshotKey,
+    retiring: Option<serde_json::Value>,
 ) -> Result<CapturedSnapshot> {
     let time = manifest.time();
-    let description = json!({
+    let mut description = json!({
         "key": key.identity().to_string(),
         "runtime": key.runtime(),
         "hypervisor": key.hypervisor(),
@@ -217,6 +218,9 @@ fn write_metadata(
             "cutToAnchorNs": time.cut_to_anchor_ns,
         },
     });
+    if let Some(retiring) = retiring {
+        description["retiring_producer"] = retiring;
+    }
     let description = serde_json::to_vec_pretty(&description).map_err(|error| {
         Error::other("cannot encode the snapshot description").with_source(error)
     })?;
@@ -249,7 +253,7 @@ pub fn finish_workload_capture(
     context: &CaptureContext,
     _exited: &Exited,
 ) -> Result<CapturedSnapshot> {
-    finish_live_capture(dir, context, _exited, None)
+    finish_live_capture(dir, context, None, None)
 }
 
 /// Only the observing command holds this reservation; recovery has no finishing entry point.
@@ -257,18 +261,46 @@ pub fn finish_workload_capture(
 pub(in crate::host) fn finish_instance_capture(
     dir: &VmDir,
     context: &CaptureContext,
-    exited: &Exited,
+    _exited: &Exited,
     reservation: InstanceOutput,
 ) -> Result<CapturedSnapshot> {
-    finish_live_capture(dir, context, exited, Some(reservation.0))
+    finish_live_capture(dir, context, Some(reservation.0), None)
+}
+
+/// Only an accepted observing request may finish reusable output before producer exit.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+pub(in crate::host) fn finish_sealed_workload_capture(
+    dir: &VmDir,
+    context: &CaptureContext,
+    sealed: &crate::host::cli::SealedCapture,
+) -> Result<CapturedSnapshot> {
+    sealed.check(dir, context)?;
+    finish_live_capture(dir, context, None, Some(sealed.producer_hint()))
+}
+
+/// The observing command keeps its instance reservation and sealed proof separate from exit.
+#[cfg(all(feature = "cli", target_os = "linux"))]
+pub(in crate::host) fn finish_sealed_instance_capture(
+    dir: &VmDir,
+    context: &CaptureContext,
+    sealed: &crate::host::cli::SealedCapture,
+    reservation: InstanceOutput,
+) -> Result<CapturedSnapshot> {
+    sealed.check(dir, context)?;
+    finish_live_capture(
+        dir,
+        context,
+        Some(reservation.0),
+        Some(sealed.producer_hint()),
+    )
 }
 
 /// Finishes ordinary live output or the observing instance command's exact reservation.
 fn finish_live_capture(
     dir: &VmDir,
     context: &CaptureContext,
-    _exited: &Exited,
     reservation: Option<InstanceOutputIdentity>,
+    retiring: Option<serde_json::Value>,
 ) -> Result<CapturedSnapshot> {
     let DiskCapture::Live { workload, .. } = &context.capture.disks else {
         return Err(Error::unsupported(
@@ -326,7 +358,7 @@ fn finish_live_capture(
         sync_dir(dir.path())?;
     }
     check_owned_output(&output)?;
-    write_metadata(&output, context, manifest, key)
+    write_metadata(&output, context, manifest, key, retiring)
 }
 
 /// Checks only fixed owned output names, never treating a mutable manifest as path authority.

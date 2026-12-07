@@ -67,6 +67,10 @@ pub use self::capture::{
 };
 #[cfg(all(feature = "cli", target_os = "linux"))]
 pub(in crate::host) use self::capture::{InstanceOutput, finish_instance_capture};
+#[cfg(all(feature = "cli", target_os = "linux"))]
+pub(in crate::host) use self::capture::{
+    finish_sealed_instance_capture, finish_sealed_workload_capture,
+};
 pub use self::eligibility::{Downtime, DowntimeSource, Eligibility, HostTime, MAX_DOWNTIME_NS};
 pub use self::key::{Invariants, KeyIdentity, SnapshotKey};
 pub use self::manifest::{

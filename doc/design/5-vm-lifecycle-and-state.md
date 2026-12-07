@@ -7,6 +7,12 @@ ownership and commit boundaries. Cold boot creates a new machine generation.
 Snapshot terminates a generation after publishing immutable state. Restore
 creates a new process generation from that state and reconstructs process-local
 resources.
+Durable capture completion and producer exit are separate: a qualified managed
+checkpoint may return while its original producer finishes teardown. Its immutable
+pending report proves publication, not health or exit. Dependent commands verify
+retirement before launch/use; only their own STATE cleanup follows that proof.
+The restore gate inspects and waits without cleaning the producer. This uses
+ordering and close-only descriptors, not another controller/worker state machine.
 
 This chapter defines state transitions from creation through execution,
 capture, restoration, and termination.

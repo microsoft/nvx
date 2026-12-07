@@ -207,7 +207,7 @@ fn check_artifacts(
             publication
                 .store
                 .join("snapshots")
-                .join(publication.name.to_string())
+                .join(crate::hex::hex(publication.name.to_string().as_bytes()))
                 .join(OPENVMM_DIR),
         );
     }

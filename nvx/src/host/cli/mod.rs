@@ -59,6 +59,8 @@ mod session;
 mod shell;
 mod snapshots;
 mod store;
+#[cfg(target_os = "linux")]
+pub(in crate::host) use store::SealedCapture;
 
 use std::borrow::Cow;
 use std::ffi::OsString;

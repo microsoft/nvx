@@ -112,7 +112,7 @@ changes only when the module's purpose does.
 | [`nvx::Error`](#nvxerror) | `Error`, `ErrorKind`, and `Result`: the crate's error, which only `nvx` makes, and whose kinds callers act on |
 | [`nvx::host::runtime`](#nvxhostruntime) | `Runtime`: what every launch shares, the runtime's files and their identity, the hypervisor and its probe, and the launch options |
 | [`nvx::host::vm`](#nvxhostvm) | A private VM directory, cold, capture and restore preparation, owned launch commands, verified detached launch, confirmed stop, and control and console connections |
-| [`nvx::host::snapshot`](#nvxhostsnapshot) | Strict private snapshots, post-exit capture finishing, verified metadata, VM compatibility, captured NIC addresses, and time eligibility |
+| [`nvx::host::snapshot`](#nvxhostsnapshot) | Strict private snapshots, proof-bound capture finishing, verified metadata, VM compatibility, captured NIC addresses, and time eligibility |
 | [`nvx::host::config`](#nvxhostconfig) | `VmConfig` and `CaptureConfig`: pure configuration, cold-boot kernel/OpenVMM arguments, portable length checks, and capture identity |
 | [`nvx::host::restore`](#nvxhostrestore) | A caller-driven restore to Ready without I/O or a clock, and its peer-verified restore-ready listener |
 | [`nvx::host::network`](#nvxhostnetwork) | The one lowering of a network posture into OpenVMM options, for the CLI and external orchestrators |
@@ -710,6 +710,11 @@ It leaves the restore view, sockets, logs and original outcome alone.
 locations. Neither finalizer publishes to a store or infers success from a
 disconnect or exit status alone. Managed guest capture and CLI orchestration
 are separate from this host-library mechanism.
+The managed CLI additionally finishes qualified live output on an ephemeral
+sealed-publication proof from its own accepted request, never by converting that
+proof into `Exited`. It adds B's producer hint during metadata writing; source
+retirement and cleanup still require exit except the observing instance command's
+two transfer-matched upper names.
 
 ### `nvx::host::config`
 
@@ -1861,7 +1866,13 @@ scratch upper, publishes the fixed family's artifact and ends the
 source. It refuses host-streaming executions, shares and inbound connectivity.
 The state and store staging must share a rename domain; after acknowledgement
 checkpoint waits for a guest report or exit rather than cancel a possible
-commit. Recovery cleans owned unpublished outputs, never rolls them forward.
+commit, or finishes qualified Linux/KVM output on its own fresh sealed report.
+Cold memfd copy-out, M2 export and claimed private overlay require single-process
+production and pidfds. Checkpoint returns after named durability and records the
+original retiring producer without clearing live runtime. Inotify, guest-session
+and pidfd observation share the request's absolute `CLOCK_MONOTONIC` binding.
+Recovery cleans owned unpublished outputs, never rolls them forward or adopts an
+already-present report. Pending null teardown is not an exit or health proof.
 
 For reusable workload-start artifacts, `snapshot restore` takes settings only from the
 key, including identity, root shape, captured hostname and hook, and resolved
@@ -1889,7 +1900,11 @@ Only complete never-armed proof returns the source; a retained STATE must
 be stopped if running and deprovisioned, never deleted. Later start reports
 already running or spent according to verified process state. Checkpoint
 requires explicit `--tier instance-checkpoint`, preserves continuation and
-upper inodes, and retires A before B staging. Receipt release waits for
+upper inodes, and removes only the observing seal's matched RAM/scratch aliases
+before B staging, syncing the pinned source directory. Every other A entry stays
+exit-only; unqualified captures keep full predecessor retirement before staging.
+Dependent commands verify retirement, and restore inspects the producer hint
+before target STATE without recovery or cleanup of the producer. Receipt release waits for
 deprovision, so A's name stays reserved through successor publication.
 
 Instance loss from VMM commit to durable named publication is cleanup-only:

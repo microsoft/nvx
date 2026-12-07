@@ -2204,7 +2204,8 @@ description, and OpenVMM artifacts; a RAM upper has no scratch artifact.
 Checkpoint does not restart the source or change its configured restore
 source. After acknowledgement, Ctrl-C and the operation deadline do not
 cancel capture: the command waits for the guest's report or verified VM
-exit. If observation is lost and exit cannot be proved, it reports an
+exit or, for qualified captures, its own validated sealed report. If observation is lost
+and neither publication nor exit can be proved, it reports an
 indeterminate checkpoint, never kills a VM that might be committing, and
 retains its runtime and capture plan for recovery.
 For `workload-start`, a late proven exit after an observation error still
@@ -2220,12 +2221,22 @@ it never rolls forward or deletes a published named snapshot. Recovery treats
 a deleted store root or staging directory as already gone.
 Successful publication clears staging ownership before releasing the name lock.
 
-The asynchronous-retirement foundation is present, but this revision still
-completes checkpoint after producer exit: the early-report producer and early
-checkpoint return are not enabled yet. It extends `capture-plan.json` in place
-with `retiring`, normally `null`. A future sealed pending report or a retiring
-plan identifies the original producer by PID, start time, boot and log identity;
-it is not permission to publish an abandoned command's capture.
+Qualified single-process Linux/KVM capture with pidfds completes by default
+after durable named publication while the original producer tears down. The RAM
+mode must be cold memfd copy-out, restored M2 export, or claimed private overlay;
+explicit file-backed/shared RAM and unqualified producers retain exit completion.
+The checkpoint watches STATE with inotify (short polling fallback), the guest
+session and the held pidfd. It adopts only an accepted request's validated report
+whose absolute `CLOCK_MONOTONIC` timestamp is not older than its send time.
+An already-present report means retirement and cleanup-only, never a new capture.
+
+The pending schema-1 report has null teardown and is never rewritten. The existing
+post-publication capture-plan write records `retiring`, and B's description records
+the producer STATE and ProcessRef. Runtime, remaining source files and receipt stay
+owned until verified exit. A failure after sealing but before named durability
+waits through the retirement fence, then performs cleanup-only; an exhausted budget
+retains state and reports indeterminate ownership. Named durability survives later
+bookkeeping failure.
 
 Dependent lifecycle operations use one retirement fence: wait until one second
 after the absolute `CLOCK_MONOTONIC` acknowledgement, then force only the held
@@ -2412,8 +2423,13 @@ new artifact later published under A's name.
 
 RAM and paired scratch retain their inodes through the chain. Each
 publication has one link, a new artifact ID and, for scratch, a fresh storage
-generation. The predecessor and automatic aliases are retired before any
-successor entry enters store staging. A stopped or checkpointed consuming
+generation. Before staging, OpenVMM removes/syncs its own temporaries. Under the
+validated seal bound to this STATE, launch and transaction, only the observing
+instance command may unlink the exact transfer-matched RAM and scratch upper names
+in the pinned source view, then sync that directory. Every other A entry, including
+manifest, state, claim, wrapper, log and receipt, stays exit-only; recovery never uses
+this exception. Without a seal, full predecessor retirement remains before staging.
+A stopped or checkpointed consuming
 sandbox is spent: `start` cannot restart it or fall back to a cold boot.
 Continue by explicitly restoring a successor into a fresh STATE.
 

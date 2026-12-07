@@ -220,8 +220,19 @@ impl ControlSession {
         mode: protocol::CaptureMode,
         deadline: Instant,
     ) -> Result<CaptureResponse, SessionError> {
+        self.capture_response_on_send(mode, deadline, || Ok(()))
+    }
+
+    /// Runs the observer's same-boot clock hook immediately before sending its capture request.
+    pub(crate) fn capture_response_on_send(
+        &mut self,
+        mode: protocol::CaptureMode,
+        deadline: Instant,
+        on_send: impl FnOnce() -> Result<(), SessionError>,
+    ) -> Result<CaptureResponse, SessionError> {
         let payload = protocol::encode_capture_payload(mode);
         let request_id = request_id()?;
+        on_send()?;
         self.send(request_id, Frame::Capture(&payload), Some(deadline))?;
         let reply = self.receive(Some(deadline))?;
         match Frame::decode(&reply)? {
@@ -270,11 +281,23 @@ impl ControlSession {
         request_id: u64,
         deadline: Instant,
     ) -> Result<Option<(i32, String)>, SessionError> {
-        let report = match self.reply(request_id, Some(deadline)) {
+        // Unlike a blocking reply, polling must consume a complete buffered frame even
+        // at an already-passed deadline. HostConnection preserves partial frames.
+        let report = match self
+            .connection
+            .receive(Some(deadline))
+            .map_err(|error| connection_failure(error, Stage::Data))
+        {
             Err(SessionError::TimedOut) => return Ok(None),
             report => report?,
         };
-        match Frame::decode(&report)?.1 {
+        let (id, frame) = Frame::decode(&report)?;
+        if id != request_id {
+            return Err(SessionError::Protocol(
+                "the guest agent returned a mismatched request ID".to_owned(),
+            ));
+        }
+        match frame {
             Frame::Error { status, category } => Ok(Some((status, error_category(category)))),
             _ => Err(SessionError::Protocol(
                 "the guest agent returned an invalid capture report".to_owned(),

@@ -56,7 +56,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+pub(in crate::host::cli) use self::capture::CaptureObservation;
 pub(in crate::host::cli) use self::capture::RetiringProducer;
+#[cfg(target_os = "linux")]
+pub(in crate::host) use self::capture::SealedCapture;
 #[cfg(target_os = "linux")]
 pub(in crate::host::cli) use self::capture::capture_monotonic_ns;
 pub(in crate::host::cli) use self::capture::{CaptureOwnership, CapturePlan, CapturePublication};

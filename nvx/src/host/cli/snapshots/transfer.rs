@@ -22,7 +22,7 @@ use crate::host::snapshot::{
     StoredSnapshot, WorkloadArtifactId,
 };
 
-pub(in crate::host::cli) use retire::{cleanup, retire_source};
+pub(in crate::host::cli) use retire::{cleanup, retire_source, retire_upper_aliases};
 
 /// STATE's transaction anchor survives source retirement until terminal release.
 pub(in crate::host::cli) const RECORD: &str = "restore-transfer.json";

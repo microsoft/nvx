@@ -35,6 +35,44 @@ const HELPER: &str = "host::cli::sandbox::checkpoint::tests::checkpoint_helper";
 const COMMAND_HELPER: &str = "host::cli::sandbox::checkpoint::tests::checkpoint_command_helper";
 
 #[test]
+fn reusable_sealed_capture_returns_with_runtime_and_immutable_report_pending() {
+    let fixture = Fixture::new(true, "sealed");
+    fixture.checkpoint("B", 2.0).unwrap();
+    assert!(fixture.live());
+    let state = StateDir::open(fixture.saved.vm_dir.path()).unwrap();
+    let locked = state.inspect_lock().unwrap();
+    let plan = locked.capture_plan().unwrap().unwrap();
+    assert!(plan.publication.is_none() && plan.retiring.is_some());
+    assert!(locked.runtime().unwrap().is_some());
+    let before = fs::read(state.path(StateFile::Outcome)).unwrap();
+    assert_eq!(
+        crate::host::report::read(&state.path(StateFile::Outcome))
+            .unwrap()
+            .unwrap()
+            .teardown_complete,
+        None
+    );
+    let snapshot = fixture
+        .root
+        .path()
+        .join("store")
+        .join("snapshots")
+        .join("42");
+    let description: Value =
+        serde_json::from_slice(&fs::read(snapshot.join(DESCRIPTION_FILE)).unwrap()).unwrap();
+    assert_eq!(
+        description["retiring_producer"]["process"]["pid"],
+        fixture.saved.process.pid
+    );
+    drop(locked);
+    let lock = LifecycleLock::acquire(fixture.saved.vm_dir.path(), 2.0, false).unwrap();
+    assert!(lock.finish_retirement(Deadline::after(2.0)).unwrap());
+    assert!(!fixture.live());
+    assert_eq!(fs::read(state.path(StateFile::Outcome)).unwrap(), before);
+    assert!(snapshot.exists());
+}
+
+#[test]
 fn reusable_abandoned_capture_retirement_never_publishes_for_a_retry() {
     let fixture = Fixture::new(true, "publish");
     let raw = fixture.saved.vm_dir.path().join("openvmm-capture");
@@ -96,13 +134,16 @@ fn reusable_abandoned_capture_retirement_never_publishes_for_a_retry() {
     assert!(fixture.requests().is_empty());
     assert!(!fixture.live());
     assert!(
-        !fixture
-            .root
-            .path()
-            .join("store")
-            .join("snapshots")
-            .join("retry")
-            .exists()
+        Store::open(&fixture.root.path().join("store"))
+            .and_then(|store| {
+                store
+                    .lock(
+                        &Name::try_from("retry".to_owned()).unwrap(),
+                        Deadline::after(1.0),
+                    )?
+                    .inspect()
+            })
+            .is_err()
     );
     assert!(!raw.exists());
 }
@@ -503,7 +544,7 @@ fn a_rename_probe_refusal_keeps_the_source_running_without_guest_contact() {
             assert_eq!(target.parent().unwrap(), publication.store.join("staging"));
             Err(io::Error::from_raw_os_error(18))
         },
-        |_, _, _, _| panic!("the rename proof must precede any guest request"),
+        |_, _, _, _, _| panic!("the rename proof must precede any guest request"),
     )
     .unwrap_err();
     assert!(
@@ -818,8 +859,8 @@ fn proven_late_exit_publishes_unless_the_guest_conclusively_reported_failure() {
             },
             2.0,
             |source, target| fs::rename(source, target),
-            |endpoint, capability, process, timeout| {
-                request_and_wait(endpoint, capability, process, timeout).unwrap();
+            |state, endpoint, capability, process, deadline| {
+                request_and_wait(state, endpoint, capability, process, deadline).unwrap();
                 Err(CaptureFailure {
                     error: if conclusive {
                         Exit::error(ErrorCode::Protocol, "the guest reported capture-failed")
@@ -827,6 +868,7 @@ fn proven_late_exit_publishes_unless_the_guest_conclusively_reported_failure() {
                         indeterminate("the final exit observation raced with an error".to_owned())
                     },
                     conclusive,
+                    accepted: true,
                 })
             },
         );
@@ -865,10 +907,14 @@ fn successful_publication_clears_store_ownership_before_releasing_the_name_lock(
         panic!("source runs")
     };
     let exited = request_and_wait(
+        &StateDir::open(fixture.saved.vm_dir.path())
+            .unwrap()
+            .inspect_lock()
+            .unwrap(),
         &fixture.saved.endpoint,
         &fixture.saved.capability,
         &process,
-        2.0,
+        Deadline::after(2.0),
     )
     .unwrap();
     let mut lock = LifecycleLock::acquire(fixture.saved.vm_dir.path(), 2.0, false).unwrap();
@@ -1189,14 +1235,44 @@ fn checkpoint_helper() {
         } else {
             "capture"
         };
-        platform::write_private(
-            &state.join("outcome.json"),
-            &serde_json::to_vec(&json!({
+        let report = if behavior == "sealed" {
+            let plan: CapturePlan =
+                serde_json::from_slice(&fs::read(state.join("capture-plan.json")).unwrap())
+                    .unwrap();
+            let raw = state.join("openvmm-capture");
+            let (device, inode) = platform::file_identity(&raw).unwrap();
+            let mut uppers = serde_json::Map::new();
+            for name in ["memory.bin", "scratch.img"] {
+                let path = raw.join(name);
+                if !path.exists() {
+                    continue;
+                }
+                let (device, inode) = platform::file_identity(&path).unwrap();
+                uppers.insert(name.to_owned(), json!({
+                    "device": device, "inode": inode, "length": fs::metadata(path).unwrap().len(),
+                }));
+            }
+            json!({
+                "schema_version": 1, "instance_id": "ba".repeat(16), "backend": "kvm",
+                "outcome": {"operation": "capture", "category": "success", "status_code": 0},
+                "network_policy": {
+                    "status": "not-requested", "status_code": 0, "mode": "none",
+                    "allow_rule_count": 0, "deny_rule_count": 0, "host_loopback": "none"
+                },
+                "teardown": crate::host::report::TEARDOWN_FIELDS.into_iter()
+                    .map(|name| (name.to_owned(), Value::Null)).collect::<serde_json::Map<String, Value>>(),
+                "retirement": "pending", "producer": plan.process.unwrap(),
+                "a_raw_mono_ns": crate::host::cli::store::capture_monotonic_ns().unwrap(),
+                "raw_directory": {"device": device, "inode": inode}, "uppers": uppers,
+            })
+        } else {
+            json!({
                 "outcome":{"operation":operation,"category":"success","status_code":0},
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+            })
+        };
+        let temporary = state.join(".fake-outcome.tmp");
+        platform::write_private(&temporary, &serde_json::to_vec(&report).unwrap()).unwrap();
+        platform::rename_no_replace(&temporary, &state.join("outcome.json")).unwrap();
         if behavior == "stage-failure" {
             fs::set_permissions(
                 state.parent().unwrap().join("store/staging"),
@@ -1204,7 +1280,7 @@ fn checkpoint_helper() {
             )
             .unwrap();
         }
-        if behavior == "disconnect" {
+        if behavior == "disconnect" || behavior == "sealed" {
             drop(stream);
             loop {
                 thread::sleep(Duration::from_secs(1));

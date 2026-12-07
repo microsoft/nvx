@@ -337,6 +337,66 @@ fn inventory(
 }
 
 /// Retires A while preserving the verified successor, before any named staging is populated.
+/// Q1 is only this accepted observing request's two identity-matched upper names.
+pub(in crate::host::cli) fn retire_upper_aliases(
+    state: &LockedState,
+    record: &Transfer,
+    sealed: &crate::host::cli::SealedCapture,
+) -> Result {
+    record.state_directory(state)?;
+    if super::anchor(state)?.as_ref() != Some(record) {
+        return Err(invalid("the observing capture's transaction changed"));
+    }
+    let Arm::LaunchArmed { log } = record.arm else {
+        return Err(invalid(
+            "only the original armed launch can retire upper aliases",
+        ));
+    };
+    let plan = state
+        .capture_plan()?
+        .ok_or_else(|| invalid("the observing capture lost its plan"))?;
+    if plan
+        .publication
+        .as_ref()
+        .and_then(|publication| publication.owned.as_ref())
+        .is_none_or(|owned| owned.abandoned)
+    {
+        return Err(invalid(
+            "an abandoned capture cannot retire source upper aliases",
+        ));
+    }
+    plan.check_instance(record.transaction, log)?;
+    sealed.check_state(state)?;
+    let source = HeldDir::open(&state.dir().join(OPENVMM_DIR))?;
+    source.require(record.raw_id)?;
+    if record.upper("scratch.img").is_some() != sealed.upper("scratch.img").is_some() {
+        return Err(invalid(
+            "the sealed scratch differs from the transfer record",
+        ));
+    }
+    let mut held = Vec::new();
+    for name in ["memory.bin", "scratch.img"] {
+        let expected = match record.upper(name) {
+            Some(expected) => expected,
+            None if name == "scratch.img" => continue,
+            None => return Err(invalid("the transfer record lost its RAM upper")),
+        };
+        let published = sealed
+            .upper(name)
+            .ok_or_else(|| invalid("the sealed capture lost an upper"))?;
+        if published.pair() != expected.identity || published.length != expected.length {
+            return Err(invalid("the sealed upper differs from the transfer record"));
+        }
+        held.push((expected, expected.verify(&source, 2)?));
+    }
+    for (expected, file) in &held {
+        expected.verify_file(file, 2)?;
+        expected.verify(&source, 2)?;
+        source.remove(&expected.name)?;
+    }
+    source.sync()
+}
+
 pub(in crate::host::cli) fn retire_source(
     state: &LockedState,
     record: &Transfer,

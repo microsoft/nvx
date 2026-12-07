@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use super::super::Artifacts;
-use super::super::checkpoint::{CaptureResult, request_and_wait};
+use super::super::checkpoint::{CaptureProof, CaptureResult, request_and_wait};
 use super::super::lifecycle::{Running, prepare_state_directory, running_vm};
 use super::super::lock::LifecycleLock;
 use super::super::state::{Config, read_config};
@@ -15,12 +15,15 @@ use crate::host::cli::exec_lock::ExecLock;
 use crate::host::cli::snapshots::transfer;
 use crate::host::cli::snapshots::transfer::fs::HeldDir;
 use crate::host::cli::snapshots::{Name, Store};
-use crate::host::cli::store::{CaptureOwnership, CapturePlan, CapturePublication, StateFile};
+use crate::host::cli::store::{
+    CaptureOwnership, CapturePlan, CapturePublication, LockedState, StateFile,
+};
 use crate::host::cli::{Exit, Result};
 use crate::host::paths;
 use crate::host::process::Process;
 use crate::host::snapshot::{
     InstanceOutput, SnapshotTier, StoredSnapshot, WORKLOAD_OUTPUT_DIR, finish_instance_capture,
+    finish_sealed_instance_capture,
 };
 
 pub(in crate::host::cli) fn run(
@@ -47,7 +50,13 @@ pub(in crate::host::cli) fn run_with(
     artifacts: &Artifacts<'_>,
     timeout: f64,
     hooks: (
-        impl FnOnce(&str, &[u8; crate::protocol::CAPABILITY_LEN], &Process, f64) -> CaptureResult,
+        impl FnOnce(
+            &LockedState,
+            &str,
+            &[u8; crate::protocol::CAPABILITY_LEN],
+            &Process,
+            Deadline,
+        ) -> CaptureResult,
         impl FnOnce(&crate::host::cli::store::LockedState, &Path) -> Result,
     ),
 ) -> Result {
@@ -63,8 +72,22 @@ pub(in crate::host::cli) fn run_with(
         Err(error) if error.code() == Some(ErrorCode::NotFound) => {}
         Err(error) => return Err(error),
     }
-    let mut lock = LifecycleLock::acquire(&state, timeout, false)?;
-    lock.finish_retirement(deadline)?;
+    if deadline.passed() {
+        return Err(Exit::error(
+            ErrorCode::TimedOut,
+            "instance checkpoint deadline passed",
+        ));
+    }
+    let remaining = deadline
+        .remaining()
+        .map_or(timeout, |left| left.as_secs_f64());
+    let mut lock = LifecycleLock::acquire(&state, remaining, false)?;
+    if lock.finish_retirement(deadline)? {
+        return Err(Exit::error(
+            ErrorCode::SandboxExited,
+            "the previous instance capture was retired cleanup-only; explicitly restore a successor",
+        ));
+    }
     let config = Config::new(read_config(&state.join(StateFile::Config.name()))?)?;
     let workload = config.workload().ok_or_else(|| {
         Exit::error(
@@ -134,7 +157,7 @@ pub(in crate::host::cli) fn run_with(
             "checkpoint requires a different destination name from its source",
         ));
     }
-    let named = store.lock(name, Deadline::after(timeout))?;
+    let named = store.lock(name, deadline)?;
     named.require_absent()?;
     let state_pin = HeldDir::open(&state)?;
     state_pin.absent("openvmm-capture")?;
@@ -187,8 +210,14 @@ pub(in crate::host::cli) fn run_with(
             return Err(with_cleanup(error, cleanup));
         }
     };
-    let exited = match request(&saved.endpoint, &saved.capability, &process, timeout) {
-        Ok(exited) => exited,
+    let captured = match request(
+        lock.locked(),
+        &saved.endpoint,
+        &saved.capability,
+        &process,
+        deadline,
+    ) {
+        Ok(captured) => captured,
         Err(failure) => {
             let exited = process
                 .wait(Instant::now())
@@ -213,6 +242,30 @@ pub(in crate::host::cli) fn run_with(
                 .abandoned = true;
             lock.locked().write_capture_plan(&plan)?;
             drop(named);
+            if lock.locked().retiring_producer()?.is_some() {
+                let cleanup = lock.finish_retirement(deadline).and_then(|retired| {
+                    if retired {
+                        Ok(())
+                    } else {
+                        Err(Exit::error(
+                            ErrorCode::VmmIndeterminate,
+                            "retirement proof disappeared",
+                        ))
+                    }
+                });
+                if let Err(wait) = &cleanup
+                    && wait.code() == Some(ErrorCode::VmmIndeterminate)
+                {
+                    return Err(Exit::error(
+                        ErrorCode::VmmIndeterminate,
+                        format!(
+                            "instance capture failed; cleanup remains pending: {wait}; {}",
+                            failure.error
+                        ),
+                    ));
+                }
+                return Err(with_cleanup(lost(failure.error), cleanup));
+            }
             if exited {
                 let cleanup = lock.clear_runtime();
                 return Err(with_cleanup(lost(failure.error), cleanup));
@@ -229,11 +282,20 @@ pub(in crate::host::cli) fn run_with(
     let mut renamed = false;
     let mut durable = false;
     let publication: Result = (|| {
-        plan.prove_exit(lock.locked())?;
+        if let CaptureProof::Exited(_) = &captured {
+            plan.prove_exit(lock.locked())?;
+        }
         state_pin.check()?;
         staged.check()?;
         staged.inventory(&[])?;
-        finish_instance_capture(&saved.vm_dir, &plan.context, &exited, output)?;
+        match &captured {
+            CaptureProof::Exited(exited) => {
+                finish_instance_capture(&saved.vm_dir, &plan.context, exited, output)?;
+            }
+            CaptureProof::Sealed(sealed) => {
+                finish_sealed_instance_capture(&saved.vm_dir, &plan.context, sealed, output)?;
+            }
+        }
         let finished = state.join(WORKLOAD_OUTPUT_DIR);
         let snapshot = StoredSnapshot::open(&finished)?;
         if snapshot.key().tier() != SnapshotTier::InstanceCheckpoint {
@@ -242,10 +304,19 @@ pub(in crate::host::cli) fn run_with(
                 "successor changed instance family",
             ));
         }
-        if let Some(record) = &record {
-            transfer::retire_source(lock.locked(), record, &finished)?;
-        } else {
-            super::super::capture::retire_cold_instance(lock.locked(), &finished)?;
+        match &captured {
+            CaptureProof::Exited(_) => {
+                if let Some(record) = &record {
+                    transfer::retire_source(lock.locked(), record, &finished)?;
+                } else {
+                    super::super::capture::retire_cold_instance(lock.locked(), &finished)?;
+                }
+            }
+            CaptureProof::Sealed(sealed) => {
+                if let Some(record) = &record {
+                    transfer::retire_upper_aliases(lock.locked(), record, sealed)?;
+                }
+            }
         }
         crate::host::platform::durability::phase("instance-staging");
         // A and all automatic aliases are gone before B's first entry enters store staging.
@@ -294,10 +365,57 @@ pub(in crate::host::cli) fn run_with(
         }
         crate::host::platform::durability::phase("instance-bookkeeping");
         plan.publication = None;
+        if let CaptureProof::Sealed(sealed) = &captured {
+            plan.retiring = Some(sealed.retiring());
+        }
         lock.locked().write_capture_plan(&plan)?;
         Ok(())
     })();
     drop(named);
+    if captured.sealed() {
+        return match publication {
+            Ok(()) => Ok(()),
+            Err(error) if durable => Err(Exit::error(
+                error.code().unwrap_or(ErrorCode::Io),
+                format!(
+                    "named instance checkpoint was published; producer retirement bookkeeping is pending: {error}"
+                ),
+            )),
+            Err(error) => {
+                let cleanup = lock.finish_retirement(deadline).and_then(|retired| {
+                    if retired {
+                        Ok(())
+                    } else {
+                        Err(Exit::error(
+                            ErrorCode::VmmIndeterminate,
+                            "retirement proof disappeared",
+                        ))
+                    }
+                });
+                if let Err(wait) = &cleanup
+                    && wait.code() == Some(ErrorCode::VmmIndeterminate)
+                {
+                    return Err(Exit::error(
+                        ErrorCode::VmmIndeterminate,
+                        format!(
+                            "instance publication failed ({error}); cleanup remains pending: {wait}"
+                        ),
+                    ));
+                }
+                let error = if renamed {
+                    Exit::error(
+                        ErrorCode::VmmIndeterminate,
+                        format!(
+                            "named instance checkpoint was renamed; durability is uncertain; final name preserved: {error}"
+                        ),
+                    )
+                } else {
+                    lost(error)
+                };
+                Err(with_cleanup(error, cleanup))
+            }
+        };
+    }
     drop(process);
     crate::host::platform::durability::phase("instance-cleanup");
     let cleanup = lock.clear_runtime();

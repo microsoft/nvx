@@ -517,7 +517,7 @@ restore accepts no tier override.
 
 After consumption, the original name reports “consumed by sandbox STATE”.
 Checkpoint with `--tier instance-checkpoint` publishes a successor, retiring
-the old aliases before staging its data, but leaves the original reservation
+the matched upper aliases before staging its data, but leaves the original reservation
 until `sandbox deprovision`. Start while live reports already running; start
 after stop or capture reports spent and never cold-boots or reuses A.
 One-off `run --restore-snapshot` and `sandbox run` still refuse either
@@ -531,6 +531,19 @@ failed restore forfeits A. From VMM commit through durable named publication,
 failed or abandoned instance checkpoint commands are cleanup-only: later exit
 cannot publish their output. A possible final rename with failed parent sync
 is preserved and reported as durability-uncertain.
+
+Qualified single-process Linux/KVM checkpoints with pidfds return after named
+durability, not producer teardown: cold memfd copy-out, M2 export and claimed private
+overlay are eligible. The sealed report must belong to this command's accepted
+request and not predate its absolute `CLOCK_MONOTONIC` send time. Other captures,
+including store-level `snapshot capture`, keep exit completion.
+Only the observing instance command may unlink the transfer-matched source RAM and
+scratch names and sync their pinned directory before staging. All remaining A
+entries and receipts stay exit-only. The immutable pending report cannot authorize
+recovery publication. Dependent start/restore/stop/deprovision operations use the
+one-second retirement grace and bounded verified-handle forced path; exec refuses.
+Restore checks B's producer hint before target STATE, inspects without recovery or
+producer cleanup, and revalidates B after exit. Unproved exit retains state.
 
 With `OPENVMM_STARTUP_PROFILE=1`, public instance restore also emits a
 `NVX-INSTANCE-DURABILITY:` JSON receipt on standard error: syscall samples,

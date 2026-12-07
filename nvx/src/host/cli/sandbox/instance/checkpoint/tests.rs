@@ -1,9 +1,252 @@
 use super::*;
 use crate::host::cli::sandbox::checkpoint::{CaptureFailure, tests::Fixture};
 
+#[test]
+fn sealed_owned_capture_unlinks_only_matched_uppers_before_staging_and_retires_rest_after_exit() {
+    for ram in [true, false] {
+        let fixture = Fixture::owned(ram, "sealed");
+        run_with(
+            fixture.saved.vm_dir.path().to_str().unwrap(),
+            fixture.root.path().join("store").to_str().unwrap(),
+            &Name::try_from("B".to_owned()).unwrap(),
+            &Artifacts {
+                root: fixture.root.path().to_str(),
+            },
+            2.0,
+            (request_and_wait, |state, stage| {
+                let source = state.dir().join("openvmm");
+                assert!(!source.join("memory.bin").exists());
+                assert!(!source.join("scratch.img").exists());
+                for name in ["manifest.bin", "state.bin", "resume.claim"] {
+                    assert!(source.join(name).exists(), "{name} stays exit-only");
+                }
+                assert!(
+                    state
+                        .dir()
+                        .join(transfer::SOURCE)
+                        .join(crate::host::snapshot::KEY_FILE)
+                        .exists()
+                );
+                assert!(state.dir().join(transfer::RECORD).exists());
+                assert_eq!(fs::read_dir(stage).unwrap().count(), 0);
+                check_links(&StoredSnapshot::open(&state.dir().join("capture"))?)?;
+                Ok(())
+            }),
+        )
+        .unwrap();
+        assert!(fixture.live());
+        let before = fs::read(fixture.saved.vm_dir.path().join("outcome.json")).unwrap();
+        let lock = LifecycleLock::acquire(fixture.saved.vm_dir.path(), 2.0, false).unwrap();
+        assert!(lock.finish_retirement(Deadline::after(2.0)).unwrap());
+        assert!(!fixture.live());
+        assert!(!fixture.saved.vm_dir.path().join("openvmm").exists());
+        assert!(!fixture.saved.vm_dir.path().join(transfer::SOURCE).exists());
+        assert!(fixture.saved.vm_dir.path().join(transfer::RECORD).exists());
+        let successor = StoredSnapshot::open(
+            &fixture
+                .root
+                .path()
+                .join("store")
+                .join("snapshots")
+                .join("42"),
+        )
+        .unwrap();
+        check_links(&successor).unwrap();
+        assert_eq!(
+            fs::read(fixture.saved.vm_dir.path().join("outcome.json")).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn sealed_publication_failure_waits_for_exit_then_runs_cleanup_only() {
+    let fixture = Fixture::owned(false, "sealed");
+    let error = run_with(
+        fixture.saved.vm_dir.path().to_str().unwrap(),
+        fixture.root.path().join("store").to_str().unwrap(),
+        &Name::try_from("B".to_owned()).unwrap(),
+        &Artifacts {
+            root: fixture.root.path().to_str(),
+        },
+        2.0,
+        (request_and_wait, |_, _| {
+            Err(Exit::error(
+                ErrorCode::Io,
+                "injected post-ack staging failure",
+            ))
+        }),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("continuation was lost"));
+    assert!(!fixture.live());
+    assert!(
+        !fixture
+            .root
+            .path()
+            .join("store")
+            .join("snapshots")
+            .join("42")
+            .exists()
+    );
+    assert!(!fixture.saved.vm_dir.path().join("openvmm").exists());
+    assert!(fixture.saved.vm_dir.path().join(transfer::RECORD).exists());
+}
+
+#[test]
+fn exhausted_post_ack_budget_retains_runtime_claim_and_unpublished_output() {
+    let fixture = Fixture::owned(false, "sealed");
+    let reached = std::cell::Cell::new(false);
+    let error = run_with(
+        fixture.saved.vm_dir.path().to_str().unwrap(),
+        fixture.root.path().join("store").to_str().unwrap(),
+        &Name::try_from("B".to_owned()).unwrap(),
+        &Artifacts {
+            root: fixture.root.path().to_str(),
+        },
+        1.0,
+        (request_and_wait, |_, _| {
+            reached.set(true);
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+            Err(Exit::error(
+                ErrorCode::Io,
+                "injected post-ack failure past budget",
+            ))
+        }),
+    )
+    .unwrap_err();
+    assert!(
+        reached.get(),
+        "the failure must be after acknowledgement and upper unlinking"
+    );
+    assert_eq!(error.code(), Some(ErrorCode::VmmIndeterminate));
+    assert!(fixture.live());
+    assert!(
+        fixture
+            .saved
+            .vm_dir
+            .path()
+            .join("openvmm")
+            .join("resume.claim")
+            .exists()
+    );
+    assert!(
+        fixture
+            .saved
+            .vm_dir
+            .path()
+            .join(StateFile::Runtime.name())
+            .exists()
+    );
+    assert!(fixture.saved.vm_dir.path().join("capture").exists());
+    assert!(fixture.saved.vm_dir.path().join(transfer::RECORD).exists());
+    assert!(
+        !fixture
+            .root
+            .path()
+            .join("store")
+            .join("snapshots")
+            .join("42")
+            .exists()
+    );
+}
+
+#[test]
+fn source_identity_substitution_cannot_use_the_observing_unlink_exception() {
+    let fixture = Fixture::owned(false, "sealed");
+    let source = fixture.saved.vm_dir.path().join("openvmm");
+    let error = run_with(
+        fixture.saved.vm_dir.path().to_str().unwrap(),
+        fixture.root.path().join("store").to_str().unwrap(),
+        &Name::try_from("B".to_owned()).unwrap(),
+        &Artifacts {
+            root: fixture.root.path().to_str(),
+        },
+        2.0,
+        (
+            |state, endpoint, capability, process, deadline| {
+                let proof = request_and_wait(state, endpoint, capability, process, deadline)?;
+                fs::rename(
+                    source.join("memory.bin"),
+                    source.join("original-memory.bin"),
+                )
+                .unwrap();
+                crate::host::platform::write_private(&source.join("memory.bin"), b"foreign upper")
+                    .unwrap();
+                Ok(proof)
+            },
+            |_, _| panic!("a substituted source must not reach staging"),
+        ),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("lost"));
+    assert_eq!(
+        fs::read(source.join("memory.bin")).unwrap(),
+        b"foreign upper"
+    );
+    assert!(
+        !fixture
+            .root
+            .path()
+            .join("store")
+            .join("snapshots")
+            .join("42")
+            .exists()
+    );
+    assert!(fixture.saved.vm_dir.path().join(transfer::RECORD).exists());
+}
+
+#[test]
+fn named_durability_survives_failed_retiring_bookkeeping_and_report_finds_encoded_name() {
+    let fixture = Fixture::owned(false, "sealed");
+    let plan_path = fixture
+        .saved
+        .vm_dir
+        .path()
+        .join(StateFile::CapturePlan.name());
+    let saved_plan = fixture.saved.vm_dir.path().join("saved-capture-plan");
+    let error = run_with(
+        fixture.saved.vm_dir.path().to_str().unwrap(),
+        fixture.root.path().join("store").to_str().unwrap(),
+        &Name::try_from("B".to_owned()).unwrap(),
+        &Artifacts {
+            root: fixture.root.path().to_str(),
+        },
+        2.0,
+        (request_and_wait, |_, _| {
+            fs::rename(&plan_path, &saved_plan).unwrap();
+            fs::create_dir(&plan_path).unwrap();
+            Ok(())
+        }),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("was published"));
+    assert!(fixture.live());
+    let snapshot = fixture
+        .root
+        .path()
+        .join("store")
+        .join("snapshots")
+        .join("42");
+    check_links(&StoredSnapshot::open(&snapshot).unwrap()).unwrap();
+    fs::remove_dir(&plan_path).unwrap();
+    fs::rename(&saved_plan, &plan_path).unwrap();
+    let lock = LifecycleLock::acquire(fixture.saved.vm_dir.path(), 2.0, false).unwrap();
+    assert!(lock.finish_retirement(Deadline::after(2.0)).unwrap());
+    assert!(!fixture.live());
+    check_links(&StoredSnapshot::open(&snapshot).unwrap()).unwrap();
+    assert!(fixture.saved.vm_dir.path().join(transfer::RECORD).exists());
+}
+
 fn checkpoint(
     fixture: &Fixture,
-    request: impl FnOnce(&str, &[u8; crate::protocol::CAPABILITY_LEN], &Process, f64) -> CaptureResult,
+    request: impl FnOnce(
+        &LockedState,
+        &str,
+        &[u8; crate::protocol::CAPABILITY_LEN],
+        &Process,
+        Deadline,
+    ) -> CaptureResult,
 ) -> Result {
     run_with(
         fixture.saved.vm_dir.path().to_str().unwrap(),
@@ -31,21 +274,24 @@ fn checkpoint(
 fn instance_checkpoint_reserves_empty_output_and_store_staging_before_guest_contact() {
     for ram in [true, false] {
         let fixture = Fixture::instance(ram, "publish");
-        checkpoint(&fixture, |endpoint, capability, process, timeout| {
-            let plan: serde_json::Value = serde_json::from_slice(
-                &fs::read(fixture.saved.vm_dir.path().join("capture-plan.json")).unwrap(),
-            )
-            .unwrap();
-            let staging = plan["publication"]["staging"].as_str().unwrap();
-            let staged = fixture.root.path().join("store/staging").join(staging);
-            assert!(staged.is_dir());
-            assert_eq!(fs::read_dir(staged).unwrap().count(), 0);
-            assert!(plan["publication"]["owned"].is_object());
-            let output = fixture.saved.vm_dir.path().join("capture");
-            assert_eq!(fs::read(output.join("key.bin")).unwrap().len(), 0);
-            assert_eq!(fs::read(output.join("snapshot.json")).unwrap().len(), 0);
-            request_and_wait(endpoint, capability, process, timeout)
-        })
+        checkpoint(
+            &fixture,
+            |state, endpoint, capability, process, deadline| {
+                let plan: serde_json::Value = serde_json::from_slice(
+                    &fs::read(fixture.saved.vm_dir.path().join("capture-plan.json")).unwrap(),
+                )
+                .unwrap();
+                let staging = plan["publication"]["staging"].as_str().unwrap();
+                let staged = fixture.root.path().join("store/staging").join(staging);
+                assert!(staged.is_dir());
+                assert_eq!(fs::read_dir(staged).unwrap().count(), 0);
+                assert!(plan["publication"]["owned"].is_object());
+                let output = fixture.saved.vm_dir.path().join("capture");
+                assert_eq!(fs::read(output.join("key.bin")).unwrap().len(), 0);
+                assert_eq!(fs::read(output.join("snapshot.json")).unwrap().len(), 0);
+                request_and_wait(state, endpoint, capability, process, deadline)
+            },
+        )
         .unwrap();
         assert!(!fixture.live());
         let artifact = fixture.root.path().join("store/snapshots/42");
@@ -125,16 +371,20 @@ fn instance_busy_and_usable_rollback_cancel_only_empty_reservations_and_keep_exe
 #[test]
 fn instance_lost_observation_never_takes_the_workload_start_late_exit_publication_fallback() {
     let fixture = Fixture::instance(false, "publish");
-    let error = checkpoint(&fixture, |endpoint, capability, process, timeout| {
-        request_and_wait(endpoint, capability, process, timeout).unwrap();
-        Err(CaptureFailure {
-            conclusive: false,
-            error: Exit::error(
-                ErrorCode::VmmIndeterminate,
-                "observation abandoned before the late exit was checked",
-            ),
-        })
-    })
+    let error = checkpoint(
+        &fixture,
+        |state, endpoint, capability, process, deadline| {
+            request_and_wait(state, endpoint, capability, process, deadline).unwrap();
+            Err(CaptureFailure {
+                conclusive: false,
+                accepted: true,
+                error: Exit::error(
+                    ErrorCode::VmmIndeterminate,
+                    "observation abandoned before the late exit was checked",
+                ),
+            })
+        },
+    )
     .unwrap_err();
     assert!(error.to_string().contains("instance continuation was lost"));
     assert!(!fixture.root.path().join("store/snapshots/42").exists());
@@ -146,21 +396,24 @@ fn instance_lost_observation_never_takes_the_workload_start_late_exit_publicatio
 fn a_substituted_reserved_staging_directory_is_retained_and_never_receives_checkpoint_data() {
     let fixture = Fixture::instance(true, "publish");
     let foreign = fixture.root.path().join("foreign");
-    let error = checkpoint(&fixture, |endpoint, capability, process, timeout| {
-        let plan: serde_json::Value = serde_json::from_slice(
-            &fs::read(fixture.saved.vm_dir.path().join("capture-plan.json")).unwrap(),
-        )
-        .unwrap();
-        let staged = fixture
-            .root
-            .path()
-            .join("store/staging")
-            .join(plan["publication"]["staging"].as_str().unwrap());
-        fs::rename(&staged, &foreign).unwrap();
-        crate::host::vm::create_private_dir(&staged).unwrap();
-        fs::write(staged.join("foreign"), b"keep").unwrap();
-        request_and_wait(endpoint, capability, process, timeout)
-    })
+    let error = checkpoint(
+        &fixture,
+        |state, endpoint, capability, process, deadline| {
+            let plan: serde_json::Value = serde_json::from_slice(
+                &fs::read(fixture.saved.vm_dir.path().join("capture-plan.json")).unwrap(),
+            )
+            .unwrap();
+            let staged = fixture
+                .root
+                .path()
+                .join("store/staging")
+                .join(plan["publication"]["staging"].as_str().unwrap());
+            fs::rename(&staged, &foreign).unwrap();
+            crate::host::vm::create_private_dir(&staged).unwrap();
+            fs::write(staged.join("foreign"), b"keep").unwrap();
+            request_and_wait(state, endpoint, capability, process, deadline)
+        },
+    )
     .unwrap_err();
     assert!(error.to_string().contains("lost"));
     assert!(!fixture.root.path().join("store/snapshots/42").exists());
@@ -226,7 +479,7 @@ fn owned_checkpoint_requires_its_receipt_and_original_plan_before_guest_contact(
             lock.locked().write_capture_plan(&plan).unwrap();
         }
         assert!(
-            checkpoint(&fixture, |_, _, _, _| panic!(
+            checkpoint(&fixture, |_, _, _, _, _| panic!(
                 "unowned capture contacted guest"
             ))
             .is_err()
@@ -280,13 +533,17 @@ fn cleanup_assertions(fixture: &Fixture) {
 fn owned_lost_observation_after_exit_discards_a_b_and_the_store_reservation() {
     for ram in [true, false] {
         let fixture = Fixture::owned(ram, "publish");
-        let error = checkpoint(&fixture, |endpoint, capability, process, timeout| {
-            request_and_wait(endpoint, capability, process, timeout).unwrap();
-            Err(CaptureFailure {
-                conclusive: false,
-                error: Exit::error(ErrorCode::VmmIndeterminate, "lost owned observation"),
-            })
-        })
+        let error = checkpoint(
+            &fixture,
+            |state, endpoint, capability, process, deadline| {
+                request_and_wait(state, endpoint, capability, process, deadline).unwrap();
+                Err(CaptureFailure {
+                    conclusive: false,
+                    accepted: true,
+                    error: Exit::error(ErrorCode::VmmIndeterminate, "lost owned observation"),
+                })
+            },
+        )
         .unwrap_err();
         assert!(error.to_string().contains("instance continuation was lost"));
         cleanup_assertions(&fixture);
@@ -297,9 +554,10 @@ fn owned_lost_observation_after_exit_discards_a_b_and_the_store_reservation() {
 fn owned_indeterminate_capture_discards_a_later_commit_during_lifecycle_cleanup() {
     for ram in [true, false] {
         let fixture = Fixture::owned(ram, "publish");
-        let error = checkpoint(&fixture, |_, _, _, _| {
+        let error = checkpoint(&fixture, |_, _, _, _, _| {
             Err(CaptureFailure {
                 conclusive: false,
+                accepted: false,
                 error: Exit::error(ErrorCode::VmmIndeterminate, "unobserved owned capture"),
             })
         })
@@ -329,10 +587,14 @@ fn owned_indeterminate_capture_discards_a_later_commit_during_lifecycle_cleanup(
             panic!("fake exited before late capture");
         };
         request_and_wait(
+            &crate::host::cli::store::StateDir::open(fixture.saved.vm_dir.path())
+                .unwrap()
+                .inspect_lock()
+                .unwrap(),
             &fixture.saved.endpoint,
             &fixture.saved.capability,
             &process,
-            2.0,
+            Deadline::after(2.0),
         )
         .unwrap();
         let lock = LifecycleLock::acquire(fixture.saved.vm_dir.path(), 2.0, false).unwrap();
@@ -374,12 +636,16 @@ fn captured_owned(fixture: &Fixture) -> (LifecycleLock, transfer::Transfer, std:
         panic!("fake exited before capture");
     };
     let exited = request_and_wait(
+        lock.locked(),
         &fixture.saved.endpoint,
         &fixture.saved.capability,
         &process,
-        2.0,
+        Deadline::after(2.0),
     )
     .unwrap();
+    let CaptureProof::Exited(exited) = exited else {
+        panic!("the exit-only fake unexpectedly sealed");
+    };
     finish_instance_capture(&fixture.saved.vm_dir, &plan.context, &exited, output).unwrap();
     drop(named);
     (lock, record, fixture.saved.vm_dir.path().join("capture"))
@@ -403,19 +669,23 @@ fn staging(lock: &mut LifecycleLock) -> std::path::PathBuf {
 fn committed_instance_with_invalid_output_is_lost_without_promotion_or_retry() {
     for ram in [true, false] {
         let fixture = Fixture::owned(ram, "publish");
-        let error = checkpoint(&fixture, |endpoint, capability, process, timeout| {
-            let exited = request_and_wait(endpoint, capability, process, timeout).unwrap();
-            fs::write(
-                fixture
-                    .saved
-                    .vm_dir
-                    .path()
-                    .join("openvmm-capture/manifest.bin"),
-                b"bad",
-            )
-            .unwrap();
-            Ok(exited)
-        })
+        let error = checkpoint(
+            &fixture,
+            |state, endpoint, capability, process, deadline| {
+                let exited =
+                    request_and_wait(state, endpoint, capability, process, deadline).unwrap();
+                fs::write(
+                    fixture
+                        .saved
+                        .vm_dir
+                        .path()
+                        .join("openvmm-capture/manifest.bin"),
+                    b"bad",
+                )
+                .unwrap();
+                Ok(exited)
+            },
+        )
         .unwrap_err();
         assert!(error.to_string().contains("instance continuation was lost"));
         cleanup_assertions(&fixture);
@@ -538,15 +808,16 @@ fn abandoned_instance_command_cannot_launch_again_or_publish_from_another_checkp
     for ram in [true, false] {
         let fixture = Fixture::owned(ram, "publish");
         let old_process = fixture.saved.process.clone();
-        let error = checkpoint(&fixture, |_, _, _, _| {
+        let error = checkpoint(&fixture, |_, _, _, _, _| {
             Err(CaptureFailure {
                 conclusive: false,
+                accepted: false,
                 error: Exit::error(ErrorCode::VmmIndeterminate, "lost command"),
             })
         })
         .unwrap_err();
         assert!(error.to_string().contains("will be discarded"));
-        let refused = checkpoint(&fixture, |_, _, _, _| {
+        let refused = checkpoint(&fixture, |_, _, _, _, _| {
             panic!("abandoned capture was requested again")
         })
         .unwrap_err();
@@ -573,10 +844,14 @@ fn abandoned_instance_command_cannot_launch_again_or_publish_from_another_checkp
             panic!("continuation was killed")
         };
         request_and_wait(
+            &crate::host::cli::store::StateDir::open(fixture.saved.vm_dir.path())
+                .unwrap()
+                .inspect_lock()
+                .unwrap(),
             &fixture.saved.endpoint,
             &fixture.saved.capability,
             &process,
-            2.0,
+            Deadline::after(2.0),
         )
         .unwrap();
         let spent = crate::host::cli::sandbox::lifecycle::start(

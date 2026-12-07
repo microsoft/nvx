@@ -13,19 +13,24 @@ use crate::ErrorCode;
 use crate::host::cli::deadline::{Deadline, RETRY_INTERVAL};
 use crate::host::cli::exec_lock::ExecLock;
 use crate::host::cli::snapshots::{LockedSnapshot, Name, Store};
-use crate::host::cli::store::{CapturePlan, CapturePublication, StateFile};
+#[cfg(target_os = "linux")]
+use crate::host::cli::store::CaptureObservation;
+use crate::host::cli::store::{CapturePlan, CapturePublication, LockedState, StateFile};
 use crate::host::cli::{Exit, Result, check_interrupt, io_error};
 use crate::host::config::DiskCapture;
 use crate::host::paths;
 use crate::host::platform;
 use crate::host::process::{Exited, KILL_TIMEOUT, Process};
 use crate::host::session::{CaptureResponse, ControlSession, SessionError};
+#[cfg(target_os = "linux")]
+use crate::host::snapshot::finish_sealed_workload_capture;
 use crate::host::snapshot::{
     DESCRIPTION_FILE, KEY_FILE, OPENVMM_DIR, SnapshotTier, WORKLOAD_OUTPUT_DIR,
     finish_workload_capture,
 };
 use crate::host::transport;
 use crate::host::vm::VmDir;
+#[cfg(not(target_os = "linux"))]
 use crate::protocol::CaptureMode;
 
 #[derive(Clone, Copy)]
@@ -39,6 +44,7 @@ enum PublicationBoundary {
 pub(super) struct CaptureFailure {
     pub(super) error: Exit,
     pub(super) conclusive: bool,
+    pub(super) accepted: bool,
 }
 
 impl From<Exit> for CaptureFailure {
@@ -46,11 +52,30 @@ impl From<Exit> for CaptureFailure {
         Self {
             error,
             conclusive: false,
+            accepted: false,
         }
     }
 }
 
-pub(super) type CaptureResult = std::result::Result<Exited, CaptureFailure>;
+#[derive(Debug)]
+pub(super) enum CaptureProof {
+    Exited(Exited),
+    #[cfg(target_os = "linux")]
+    Sealed(Box<crate::host::cli::SealedCapture>),
+}
+
+impl CaptureProof {
+    pub(super) fn sealed(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            matches!(self, Self::Sealed(_))
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+}
+
+pub(super) type CaptureResult = std::result::Result<CaptureProof, CaptureFailure>;
 
 pub(super) fn run(
     state_path: &str,
@@ -82,7 +107,13 @@ fn run_with(
     artifacts: &Artifacts<'_>,
     timeout: f64,
     rename_probe: impl FnOnce(&Path, &Path) -> io::Result<()>,
-    request: impl FnOnce(&str, &[u8; crate::protocol::CAPABILITY_LEN], &Process, f64) -> CaptureResult,
+    request: impl FnOnce(
+        &LockedState,
+        &str,
+        &[u8; crate::protocol::CAPABILITY_LEN],
+        &Process,
+        Deadline,
+    ) -> CaptureResult,
 ) -> Result {
     check_interrupt()?;
     let deadline = Deadline::after(timeout);
@@ -96,8 +127,22 @@ fn run_with(
         Err(error) if error.code() == Some(ErrorCode::NotFound) => {}
         Err(error) => return Err(error),
     }
-    let mut lock = LifecycleLock::acquire(&state, timeout, false)?;
-    lock.finish_retirement(deadline)?;
+    if deadline.passed() {
+        return Err(Exit::error(
+            ErrorCode::TimedOut,
+            "checkpoint deadline passed",
+        ));
+    }
+    let remaining = deadline
+        .remaining()
+        .map_or(timeout, |left| left.as_secs_f64());
+    let mut lock = LifecycleLock::acquire(&state, remaining, false)?;
+    if lock.finish_retirement(deadline)? {
+        return Err(Exit::error(
+            ErrorCode::SandboxExited,
+            "the previous capture was retired cleanup-only; start or restore explicitly before checkpointing",
+        ));
+    }
     require_config(&state)?;
     let config = Config::new(read_config(&state.join(StateFile::Config.name()))?)?;
     let workload = config.workload().ok_or_else(|| {
@@ -172,7 +217,7 @@ fn run_with(
     }
     let store = Store::create(&store_path)?;
     store.check_checkpoint_state(&state)?;
-    let named = store.lock(name, Deadline::after(timeout))?;
+    let named = store.lock(name, deadline)?;
     named.require_absent()?;
     probe_rename(
         &mut lock,
@@ -182,19 +227,44 @@ fn run_with(
         name,
         rename_probe,
     )?;
-    let exited = match request(&saved.endpoint, &saved.capability, &process, timeout) {
-        Ok(exited) => exited,
+    let captured = match request(
+        lock.locked(),
+        &saved.endpoint,
+        &saved.capability,
+        &process,
+        deadline,
+    ) {
+        Ok(captured) => captured,
         Err(failure) => {
+            if lock.locked().retiring_producer()?.is_some() {
+                drop(named);
+                let cleanup = lock.finish_retirement(deadline).and_then(|retired| {
+                    if retired {
+                        Ok(())
+                    } else {
+                        Err(indeterminate("retirement proof disappeared".to_owned()))
+                    }
+                });
+                if let Err(wait) = &cleanup
+                    && wait.code() == Some(ErrorCode::VmmIndeterminate)
+                {
+                    return Err(indeterminate(format!(
+                        "capture failed; cleanup remains pending: {wait}; {}",
+                        failure.error
+                    )));
+                }
+                return Err(ended_without_publication(name, failure.error, cleanup));
+            }
             if let Some(exited) = process.wait(Instant::now()).map_err(|error| {
                 indeterminate(format!("cannot prove the source's exit: {error}"))
             })? {
-                if failure.conclusive {
+                if failure.conclusive || !failure.accepted {
                     drop(named);
                     drop(process);
                     let cleanup = lock.clear_runtime();
                     return Err(ended_without_publication(name, failure.error, cleanup));
                 }
-                exited
+                CaptureProof::Exited(exited)
             } else {
                 return Err(failure.error);
             }
@@ -207,10 +277,41 @@ fn run_with(
         &mut plan,
         &named,
         store_path,
-        &exited,
+        &captured,
         &mut boundary,
     );
     drop(named);
+    if captured.sealed() {
+        return match publication {
+            Ok(()) => Ok(()),
+            Err(error) if matches!(boundary, PublicationBoundary::Durable) => Err(Exit::error(
+                error.code().unwrap_or(ErrorCode::Io),
+                format!(
+                    "snapshot {name} was published; producer retirement bookkeeping is pending: {error}"
+                ),
+            )),
+            Err(error) => {
+                let cleanup = lock.finish_retirement(deadline).and_then(|retired| {
+                    if retired {
+                        Ok(())
+                    } else {
+                        Err(indeterminate("retirement proof disappeared".to_owned()))
+                    }
+                });
+                if let Err(wait) = &cleanup
+                    && wait.code() == Some(ErrorCode::VmmIndeterminate)
+                {
+                    return Err(indeterminate(format!(
+                        "publication failed ({error}); cleanup remains pending: {wait}"
+                    )));
+                }
+                Err(with_cleanup(
+                    publication_failure(name, boundary, error),
+                    cleanup,
+                ))
+            }
+        };
+    }
     drop(process);
     let cleanup = lock.clear_runtime();
     match (publication, cleanup) {
@@ -303,10 +404,19 @@ fn publish_capture(
     plan: &mut CapturePlan,
     named: &LockedSnapshot<'_>,
     store: std::path::PathBuf,
-    exited: &Exited,
+    captured: &CaptureProof,
     boundary: &mut PublicationBoundary,
 ) -> Result {
-    finish_workload_capture(dir, &plan.context, exited).map_err(error_with_cause)?;
+    match captured {
+        CaptureProof::Exited(exited) => {
+            plan.prove_exit(lock.locked()).map_err(error_with_cause)?;
+            finish_workload_capture(dir, &plan.context, exited).map_err(error_with_cause)?;
+        }
+        #[cfg(target_os = "linux")]
+        CaptureProof::Sealed(sealed) => {
+            finish_sealed_workload_capture(dir, &plan.context, sealed).map_err(error_with_cause)?;
+        }
+    }
     let staging = named.reserve_staging()?;
     plan.publication = Some(CapturePublication {
         store,
@@ -327,6 +437,10 @@ fn publish_capture(
         Ok(_) => {
             *boundary = PublicationBoundary::Durable;
             plan.publication = None;
+            #[cfg(target_os = "linux")]
+            if let CaptureProof::Sealed(sealed) = captured {
+                plan.retiring = Some(sealed.retiring());
+            }
             lock.locked()
                 .write_capture_plan(plan)
                 .map_err(error_with_cause)
@@ -376,12 +490,17 @@ fn with_cleanup(error: Exit, cleanup: Result) -> Exit {
 }
 
 pub(super) fn request_and_wait(
+    state: &LockedState,
     endpoint: &str,
     capability: &[u8; crate::protocol::CAPABILITY_LEN],
     process: &Process,
-    timeout: f64,
+    deadline: Deadline,
 ) -> CaptureResult {
-    let until = Deadline::after(timeout).instant();
+    let until = deadline.instant();
+    #[cfg(target_os = "linux")]
+    let mut observation = CaptureObservation::new(state, process).map_err(error_with_cause)?;
+    #[cfg(not(target_os = "linux"))]
+    let _ = state;
     check_interrupt()?;
     let transport = transport::connect_verified(endpoint, process.reference(), until)
         .map_err(error_with_cause)?;
@@ -389,6 +508,11 @@ pub(super) fn request_and_wait(
     let mut session =
         ControlSession::attach(transport, capability, until).map_err(control_error)?;
     check_interrupt()?;
+    #[cfg(target_os = "linux")]
+    let response = observation.request(&mut session, until).map_err(|error| {
+        indeterminate(format!("capture acknowledgement was not observed: {error}"))
+    })?;
+    #[cfg(not(target_os = "linux"))]
     let response = session
         .capture_response(CaptureMode::Workload, until)
         .map_err(|error| {
@@ -400,21 +524,32 @@ pub(super) fn request_and_wait(
             return Err(CaptureFailure {
                 error: control_error(error),
                 conclusive: true,
+                accepted: false,
             });
         }
     };
-    wait_after_ack(process, session, request_id)
+    wait_after_ack(
+        process,
+        session,
+        request_id,
+        #[cfg(target_os = "linux")]
+        &mut observation,
+    )
 }
 
 /// After acknowledgement only the guest's report or verified exit resolves capture. Loss of
 /// observation keeps the runtime and plan intact, and never authorizes terminating the source.
-fn wait_after_ack(process: &Process, session: ControlSession, request_id: u64) -> CaptureResult {
+fn wait_after_ack(
+    process: &Process,
+    session: ControlSession,
+    request_id: u64,
+    #[cfg(target_os = "linux")] observation: &mut CaptureObservation<'_>,
+) -> CaptureResult {
     let mut session = Some(session);
     let mut disconnected = None;
     loop {
-        let step = Instant::now() + RETRY_INTERVAL;
         if let Some(connected) = &mut session {
-            match connected.poll_capture_report(request_id, step) {
+            match connected.poll_capture_report(request_id, Instant::now()) {
                 Ok(None) => {}
                 Ok(Some((status, category))) => {
                     return Err(CaptureFailure {
@@ -425,6 +560,7 @@ fn wait_after_ack(process: &Process, session: ControlSession, request_id: u64) -
                             ),
                         ),
                         conclusive: true,
+                        accepted: true,
                     });
                 }
                 Err(error) => {
@@ -433,28 +569,56 @@ fn wait_after_ack(process: &Process, session: ControlSession, request_id: u64) -
                 }
             }
         }
-        match process.wait(if session.is_some() {
-            Instant::now()
-        } else {
-            step
-        }) {
-            Ok(Some(exited)) => return Ok(exited),
+        #[cfg(target_os = "linux")]
+        match observation.pending() {
+            Ok(Some(sealed)) => return Ok(CaptureProof::Sealed(Box::new(sealed))),
+            Ok(None) => {}
+            Err(error) => {
+                return Err(CaptureFailure {
+                    conclusive: error.kind() == crate::ErrorKind::Exited,
+                    accepted: true,
+                    error: error_with_cause(error),
+                });
+            }
+        }
+        match process.wait(Instant::now()) {
+            Ok(Some(exited)) => return Ok(CaptureProof::Exited(exited)),
             Ok(None) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => {
-                return Err(
-                    indeterminate(format!("cannot prove the source's exit: {error}")).into(),
-                );
+                return Err(CaptureFailure {
+                    error: indeterminate(format!("cannot prove the source's exit: {error}")),
+                    conclusive: false,
+                    accepted: true,
+                });
             }
         }
         if let Some((until, error)) = &disconnected
             && Instant::now() >= *until
         {
-            return Err(indeterminate(format!(
-                "capture observation was lost ({error}) and the source's exit is unproved"
-            ))
-            .into());
+            return Err(CaptureFailure {
+                error: indeterminate(format!(
+                    "capture observation was lost ({error}) and the source's exit is unproved"
+                )),
+                conclusive: false,
+                accepted: true,
+            });
         }
+        #[cfg(target_os = "linux")]
+        observation
+            .wait_activity(
+                session.as_ref(),
+                disconnected
+                    .as_ref()
+                    .map_or(Instant::now() + RETRY_INTERVAL, |(until, _)| *until),
+            )
+            .map_err(|error| CaptureFailure {
+                error: error_with_cause(error),
+                conclusive: false,
+                accepted: true,
+            })?;
+        #[cfg(not(target_os = "linux"))]
+        std::thread::sleep(RETRY_INTERVAL);
     }
 }
 
