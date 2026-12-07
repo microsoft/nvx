@@ -21,6 +21,7 @@
 
 mod directory;
 mod outcome;
+pub(super) mod retirement;
 mod start;
 mod stop;
 

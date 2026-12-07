@@ -104,6 +104,7 @@ fn state() -> (tempfile::TempDir, StateDir) {
         "context": context,
         "publication": null,
         "transaction": null,
+        "retiring": null,
     });
     platform::write_private(
         &state.path(StateFile::CapturePlan),

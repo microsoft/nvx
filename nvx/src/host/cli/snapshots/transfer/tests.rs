@@ -726,6 +726,7 @@ fn retirement_counts_source_and_successor_aliases_then_ignores_a_running_success
             "log_identity": match armed.arm { Arm::LaunchArmed { log } => log, _ => unreachable!() },
             "process": null, "context": context, "publication": null,
             "transaction": record.transaction,
+            "retiring": null,
         });
         platform::write_private(
             &state.path(StateFile::CapturePlan),

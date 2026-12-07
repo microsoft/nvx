@@ -21,6 +21,11 @@ const UNBOUNDED_SPAN: Duration = Duration::from_secs(100 * 365 * 24 * 3600);
 pub(super) struct Deadline(Option<Instant>);
 
 impl Deadline {
+    #[cfg(target_os = "linux")]
+    pub(super) fn at(instant: Instant) -> Self {
+        Self(Some(instant))
+    }
+
     /// Returns the deadline `seconds` from now: `time.monotonic() + seconds`.
     pub(super) fn after(seconds: f64) -> Self {
         Self(

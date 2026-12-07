@@ -112,9 +112,11 @@ impl StateDir {
                     state: self.clone(),
                     lock: file,
                 };
-                locked
-                    .recover(deadline.instant())
-                    .map_err(crate::host::cli::sandbox::error_with_cause)?;
+                if locked.retiring_producer()?.is_none() {
+                    locked
+                        .recover(deadline.instant())
+                        .map_err(crate::host::cli::sandbox::error_with_cause)?;
+                }
                 return Ok(locked);
             }
             if retried_at_once && !deadline.pause(RETRY_INTERVAL)? {

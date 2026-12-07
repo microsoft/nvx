@@ -34,6 +34,76 @@ use crate::protocol::{
 const HELPER: &str = "host::cli::sandbox::checkpoint::tests::checkpoint_helper";
 const COMMAND_HELPER: &str = "host::cli::sandbox::checkpoint::tests::checkpoint_command_helper";
 
+#[test]
+fn reusable_abandoned_capture_retirement_never_publishes_for_a_retry() {
+    let fixture = Fixture::new(true, "publish");
+    let raw = fixture.saved.vm_dir.path().join("openvmm-capture");
+    vm::create_private_dir(&raw).unwrap();
+    let manifest = fs::read(fixture.root.path().join("manifest.bin")).unwrap();
+    let parsed = crate::host::snapshot::SnapshotManifest::parse(&manifest).unwrap();
+    platform::write_private(&raw.join(MANIFEST_NAME), &manifest).unwrap();
+    for (name, length) in [
+        ("memory.bin", parsed.memory_len()),
+        ("state.bin", parsed.state_len()),
+    ] {
+        let file = platform::create_new(&raw.join(name)).unwrap();
+        platform::make_sparse(&file).unwrap();
+        file.set_len(length).unwrap();
+    }
+    let (device, inode) = platform::file_identity(&raw).unwrap();
+    let (memory_device, memory_inode) = platform::file_identity(&raw.join("memory.bin")).unwrap();
+    let report = json!({
+        "schema_version": 1, "instance_id": "de".repeat(16), "backend": "kvm",
+        "outcome": {"operation": "capture", "category": "success", "status_code": 0},
+        "network_policy": {},
+        "teardown": {
+            "guest_workload_stopped": null, "vm_stopped": null,
+            "openvmm_process_terminated": null, "virtiofs_released": null,
+            "network_released": null, "temporary_storage_removed": null,
+            "control_channels_closed": null
+        },
+        "retirement": "pending", "producer": fixture.saved.process,
+        "a_raw_mono_ns": crate::host::cli::store::capture_monotonic_ns().unwrap()
+            .saturating_sub(2_000_000_000),
+        "raw_directory": {"device": device, "inode": inode},
+        "uppers": {
+            "memory.bin": {
+                "device": memory_device, "inode": memory_inode, "length": parsed.memory_len()
+            }
+        }
+    });
+    platform::write_private(
+        &fixture.saved.vm_dir.path().join(StateFile::Outcome.name()),
+        &serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    let plan: CapturePlan = serde_json::from_slice(
+        &fs::read(
+            fixture
+                .saved
+                .vm_dir
+                .path()
+                .join(StateFile::CapturePlan.name()),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(plan.publication.is_none() && plan.retiring.is_none());
+    assert!(fixture.checkpoint("retry", 2.0).is_err());
+    assert!(fixture.requests().is_empty());
+    assert!(!fixture.live());
+    assert!(
+        !fixture
+            .root
+            .path()
+            .join("store")
+            .join("snapshots")
+            .join("retry")
+            .exists()
+    );
+    assert!(!raw.exists());
+}
+
 pub(in crate::host::cli::sandbox) struct Fixture {
     pub(in crate::host::cli::sandbox) root: tempfile::TempDir,
     _snapshot: SnapshotFixture,

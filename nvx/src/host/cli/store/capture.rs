@@ -14,6 +14,12 @@ use crate::host::snapshot::StorageGenerationId;
 use crate::host::vm::SavedVm;
 use crate::{Error, Result};
 
+mod retirement;
+
+pub(in crate::host::cli) use retirement::RetiringProducer;
+#[cfg(target_os = "linux")]
+pub(in crate::host::cli) use retirement::capture_monotonic_ns;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::host::cli) struct CapturePlan {
@@ -28,6 +34,8 @@ pub(in crate::host::cli) struct CapturePlan {
     /// The original consuming launch, absent for cold/clone captures.
     #[serde(deserialize_with = "Option::deserialize")]
     pub(in crate::host::cli) transaction: Option<StorageGenerationId>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub(in crate::host::cli) retiring: Option<RetiringProducer>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -64,6 +72,7 @@ impl CapturePlan {
             context,
             publication: None,
             transaction,
+            retiring: None,
         };
         plan.check(state)?;
         Ok(plan)
@@ -91,6 +100,14 @@ impl CapturePlan {
         {
             return Err(Error::io(
                 "the capture publication must name an absolute store",
+            ));
+        }
+        if let Some(retiring) = &self.retiring
+            && (self.process.as_ref() != Some(&retiring.process)
+                || self.artifact_id() != retiring.artifact_id)
+        {
+            return Err(Error::io(
+                "the retiring producer differs from the capture launch",
             ));
         }
         self.context.capture.check()
@@ -139,8 +156,16 @@ impl CapturePlan {
     }
 
     pub(in crate::host::cli) fn check_live(&self, saved: &SavedVm) -> Result<()> {
-        if self.publication.is_some()
-            || self.process.as_ref() != Some(&saved.process)
+        if self.publication.is_some() || self.retiring.is_some() {
+            return Err(Error::io(
+                "the capture plan does not belong to a live capture-capable sandbox",
+            ));
+        }
+        self.check_producer(saved)
+    }
+
+    fn check_producer(&self, saved: &SavedVm) -> Result<()> {
+        if self.process.as_ref() != Some(&saved.process)
             || self.context.runtime != saved.runtime
             || self.vm_dir != saved.vm_dir.path()
             || platform::file_identity(&saved.vm_dir.path().join(StateFile::Log.name()))
@@ -152,6 +177,41 @@ impl CapturePlan {
             ));
         }
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(in crate::host::cli) fn check_held_producer(
+        &self,
+        state: &LockedState,
+        saved: &SavedVm,
+        process: &crate::host::process::Process,
+    ) -> Result<()> {
+        self.check_producer(saved)?;
+        if process.reference() != &saved.process
+            || !platform::serves_launch(
+                saved.process.pid,
+                saved.process.start_time,
+                self.log_identity,
+            )
+            .map_err(|error| {
+                Error::io("cannot verify the retiring producer's log").with_source(error)
+            })?
+            || !platform::log_claim_held(&state.path(StateFile::Log), self.log_identity).map_err(
+                |error| Error::io("cannot verify the retiring log claim").with_source(error),
+            )?
+        {
+            return Err(Error::io(
+                "the live producer does not hold the original launch log",
+            ));
+        }
+        Ok(())
+    }
+
+    fn artifact_id(&self) -> crate::host::snapshot::WorkloadArtifactId {
+        let DiskCapture::Live { artifact_id, .. } = self.context.capture.disks else {
+            unreachable!("the capture plan's disks are live");
+        };
+        artifact_id
     }
 }
 

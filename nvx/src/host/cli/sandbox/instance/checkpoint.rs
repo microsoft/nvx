@@ -52,16 +52,19 @@ pub(in crate::host::cli) fn run_with(
     ),
 ) -> Result {
     let (request, before_staging) = hooks;
+    let deadline = Deadline::after(timeout);
+    let state = prepare_state_directory(state_path)?;
+    super::super::lifecycle::retirement::before_reconcile(&state, deadline)?;
     // R8: destination reconciliation must not run beneath this sandbox's lifecycle lock.
     let store_path = paths::resolve(Path::new(store_path)).map_err(Exit::from_os_error)?;
     crate::host::cli::snapshots::outside_store(&store_path, Path::new(state_path))?;
     match Store::open(&store_path) {
-        Ok(store) => store.reconcile_transfer_until(name, Deadline::after(timeout))?,
+        Ok(store) => store.reconcile_transfer_until(name, deadline)?,
         Err(error) if error.code() == Some(ErrorCode::NotFound) => {}
         Err(error) => return Err(error),
     }
-    let state = prepare_state_directory(state_path)?;
     let mut lock = LifecycleLock::acquire(&state, timeout, false)?;
+    lock.finish_retirement(deadline)?;
     let config = Config::new(read_config(&state.join(StateFile::Config.name()))?)?;
     let workload = config.workload().ok_or_else(|| {
         Exit::error(

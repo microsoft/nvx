@@ -69,8 +69,21 @@ pub(crate) fn start(
     timeout: f64,
     forward_status: bool,
 ) -> Result {
+    let deadline = Deadline::after(timeout);
     let state_dir = prepare_state_directory(state_path)?;
+    super::retirement::before_reconcile(&state_dir, deadline)?;
+    let gate = match read_config(&state_dir.join(CONFIG_NAME)) {
+        Ok(record) => match Config::new(record)?.source()? {
+            Some(source) if !source.is_instance() => {
+                super::retirement::gate_source(&source, deadline)?
+            }
+            _ => None,
+        },
+        Err(_) => None,
+    };
     let mut lock = LifecycleLock::acquire(&state_dir, timeout, false)?;
+    lock.finish_retirement(deadline)?;
+    lock.set_restore_gate(gate);
     start_locked(&state_dir, &mut lock, artifacts, timeout, forward_status)
 }
 
@@ -235,6 +248,7 @@ fn launch_locked(
     };
     let mut snapshot = None;
     if let Some(held) = &held {
+        super::retirement::revalidate(&held.inspect()?, lock.restore_gate())?;
         held.remove_view(&dir)?;
         let opened = held.open()?;
         restore
@@ -743,6 +757,7 @@ pub(crate) fn exec_workload(
     let mut retry = false;
     let (_exec, running) = loop {
         let mut lock = LifecycleLock::acquire(&state_dir, response_timeout, false)?;
+        super::retirement::refuse(lock.locked())?;
         require_config(&state_dir)?;
         if retry && deadline.passed() {
             return Err(busy());

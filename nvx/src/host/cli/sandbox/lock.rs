@@ -24,6 +24,7 @@ pub(super) struct LifecycleLock {
     locked: LockedState,
     /// Recovery cannot be mistaken for the initial consuming preparation.
     recovered_instance: bool,
+    restore_gate: Option<super::lifecycle::retirement::RestoreGate>,
 }
 
 impl LifecycleLock {
@@ -58,6 +59,7 @@ impl LifecycleLock {
                         state_dir: state_dir.to_path_buf(),
                         locked,
                         recovered_instance,
+                        restore_gate: None,
                     };
                     #[cfg(not(target_os = "linux"))]
                     if let Ok(config) = super::state::read_config(&state_dir.join(CONFIG_NAME))
@@ -80,7 +82,8 @@ impl LifecycleLock {
                             )
                         })?;
                     }
-                    if lock.locked.runtime().map_err(error_with_cause)?.is_none()
+                    if lock.locked.retiring_producer()?.is_none()
+                        && lock.locked.runtime().map_err(error_with_cause)?.is_none()
                         && (recovered_instance
                             || lock.locked.journal().map_err(error_with_cause)?.is_none())
                     {
@@ -130,6 +133,31 @@ impl LifecycleLock {
     /// Returns the sandbox's locked store.
     pub(super) fn locked(&mut self) -> &mut LockedState {
         &mut self.locked
+    }
+
+    pub(super) fn finish_retirement(&self, deadline: Deadline) -> Result<bool> {
+        let Some(retired) = super::lifecycle::retirement::wait_pending(&self.locked, deadline)?
+        else {
+            return Ok(false);
+        };
+        if retired.forced {
+            crate::host::cli::output::print_stderr(
+                "warning: the durable capture's producer was forcibly retired",
+            );
+        }
+        self.clear_runtime()?;
+        Ok(true)
+    }
+
+    pub(super) fn set_restore_gate(
+        &mut self,
+        gate: Option<super::lifecycle::retirement::RestoreGate>,
+    ) {
+        self.restore_gate = gate;
+    }
+
+    pub(super) fn restore_gate(&self) -> Option<&super::lifecycle::retirement::RestoreGate> {
+        self.restore_gate.as_ref()
     }
 
     pub(super) fn require_startable(&self) -> Result {

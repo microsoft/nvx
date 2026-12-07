@@ -2219,6 +2219,24 @@ unpublished output and the recorded staging entry under its name lock;
 it never rolls forward or deletes a published named snapshot. Recovery treats
 a deleted store root or staging directory as already gone.
 Successful publication clears staging ownership before releasing the name lock.
+
+The asynchronous-retirement foundation is present, but this revision still
+completes checkpoint after producer exit: the early-report producer and early
+checkpoint return are not enabled yet. It extends `capture-plan.json` in place
+with `retiring`, normally `null`. A future sealed pending report or a retiring
+plan identifies the original producer by PID, start time, boot and log identity;
+it is not permission to publish an abandoned command's capture.
+
+Dependent lifecycle operations use one retirement fence: wait until one second
+after the absolute `CLOCK_MONOTONIC` acknowledgement, then force only the held
+producer within the caller's remaining budget and the shared ten-second forced
+exit bound. Exit requires both the pidfd event and release of the original log
+lock. Unproved exit retains state; `exec` refuses rather than waiting or killing.
+A successor's description hint is checked before target STATE is locked, and
+its producer is inspected without recovery or cleanup. After waiting, the
+successor is revalidated under its name lock. No new status or wait command is
+introduced, and store-level `snapshot capture` retains exit completion.
+
 #### Workload restore
 
 The following examples use the reusable `workload-start` family.

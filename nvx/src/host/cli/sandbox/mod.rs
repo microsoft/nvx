@@ -57,14 +57,17 @@ fn consume_owned<G>(
     crate::host::cli::snapshots::outside_store(store_path, state)?;
     let deadline = Deadline::after(timeout);
     store.reconcile_transfer_until(&name, deadline)?;
-    {
+    let gate = {
         let named = store.lock(&name, deadline)?;
         let snapshot = named.inspect_instance()?;
         if let Some(source) = expected {
             source.check_stored(&snapshot)?;
         }
-    }
+        snapshot
+    };
+    let gate = lifecycle::retirement::gate_snapshot(&gate, deadline)?;
     let mut lock = lock::LifecycleLock::acquire(state, timeout, true)?;
+    lock.finish_retirement(deadline)?;
     lock.require_startable()?;
     crate::host::cli::snapshots::transfer::fs::HeldDir::open(lock.locked().dir())?
         .inventory(&[crate::host::cli::store::StateFile::Lock.name()])?;
@@ -72,10 +75,13 @@ fn consume_owned<G>(
     crate::host::platform::durability::phase("transfer");
     let owned = {
         let named = store.lock(&name, Deadline::after(timeout))?;
-        let moved = match expected {
-            Some(source) => named.transfer_from(lock.locked(), source),
-            None => named.transfer(lock.locked()),
-        };
+        let moved = (|| {
+            lifecycle::retirement::revalidate(&named.inspect_instance()?, gate.as_ref())?;
+            match expected {
+                Some(source) => named.transfer_from(lock.locked(), source),
+                None => named.transfer(lock.locked()),
+            }
+        })();
         match moved {
             Ok(owned) => owned,
             Err(error) => {
@@ -282,6 +288,10 @@ pub(super) fn restore(root: Option<&str>, options: Options, source: Source) -> R
     }
     source.require_clone()?;
     let (state_dir, timeout) = (options.state_dir.clone(), options.timeout);
+    lifecycle::retirement::gate_source(
+        &source,
+        crate::host::cli::deadline::Deadline::after(timeout),
+    )?;
     if source.is_workload() {
         lifecycle::provision_workload(
             state_dir.as_deref().unwrap_or_default(),
@@ -373,6 +383,10 @@ pub(super) fn restore_once(root: Option<&str>, options: Options, source: Source)
         options.state_dir.clone().unwrap_or_default(),
         options.timeout,
     );
+    lifecycle::retirement::gate_source(
+        &source,
+        crate::host::cli::deadline::Deadline::after(timeout),
+    )?;
     run_from(root, options, Some(&source))?;
     let artifacts = Artifacts { root };
     let restored = lifecycle::start(&state_dir, &artifacts, timeout, true)

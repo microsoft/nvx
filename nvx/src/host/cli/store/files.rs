@@ -3,15 +3,15 @@
 use std::fs;
 use std::io;
 
-use super::StateFile;
 use super::locked::LockedState;
+use super::{StateDir, StateFile};
 use crate::host::platform;
 use crate::{Error, Result};
 
 /// Bounds a fixed record's paths and identities without reading an unbounded corrupt file.
 const MAX_RECORD_BYTES: u64 = 1024 * 1024;
 
-pub(super) fn read(state: &LockedState, name: StateFile) -> Result<Option<Vec<u8>>> {
+pub(super) fn read(state: &StateDir, name: StateFile) -> Result<Option<Vec<u8>>> {
     let path = state.path(name);
     let failed = |error| Error::io(format!("cannot read {}", path.display())).with_source(error);
     let file = match platform::open_regular(&path) {

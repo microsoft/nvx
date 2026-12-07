@@ -10,6 +10,8 @@ use crate::host::cli::deadline::Deadline;
 mod launch;
 mod liveness;
 mod recovery;
+#[cfg(target_os = "linux")]
+pub(in crate::host::cli) mod retirement;
 
 /// How long a test waits for a lock that it released to be free.
 ///

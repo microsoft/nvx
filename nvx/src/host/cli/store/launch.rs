@@ -23,6 +23,13 @@ pub(in crate::host::cli) struct Launch<'a> {
 impl LockedState {
     /// Resolves only an uncommitted journal, before the next command can mutate state.
     pub(in crate::host::cli) fn recover(&mut self, deadline: Instant) -> Result<()> {
+        if self
+            .retiring_producer()
+            .map_err(|error| Error::io(error.to_string()))?
+            .is_some()
+        {
+            return Ok(());
+        }
         #[cfg(target_os = "linux")]
         let instance = crate::host::cli::snapshots::transfer::is_instance(self)
             .map_err(|error| Error::io(error.to_string()))?;

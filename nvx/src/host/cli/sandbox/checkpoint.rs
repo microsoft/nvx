@@ -64,14 +64,6 @@ pub(super) fn run(
     if tier == SnapshotTier::InstanceCheckpoint {
         return super::instance::checkpoint::run(state_path, store_path, name, artifacts, timeout);
     }
-    #[cfg(target_os = "linux")]
-    crate::host::cli::snapshots::outside_store(Path::new(store_path), Path::new(state_path))?;
-    #[cfg(target_os = "linux")]
-    match Store::open(Path::new(store_path)) {
-        Ok(store) => store.reconcile_transfer_until(name, Deadline::after(timeout))?,
-        Err(error) if error.code() == Some(ErrorCode::NotFound) => {}
-        Err(error) => return Err(error),
-    }
     run_with(
         state_path,
         store_path,
@@ -93,8 +85,19 @@ fn run_with(
     request: impl FnOnce(&str, &[u8; crate::protocol::CAPABILITY_LEN], &Process, f64) -> CaptureResult,
 ) -> Result {
     check_interrupt()?;
+    let deadline = Deadline::after(timeout);
     let state = prepare_state_directory(state_path)?;
+    super::lifecycle::retirement::before_reconcile(&state, deadline)?;
+    #[cfg(target_os = "linux")]
+    crate::host::cli::snapshots::outside_store(Path::new(store_path), &state)?;
+    #[cfg(target_os = "linux")]
+    match Store::open(Path::new(store_path)) {
+        Ok(store) => store.reconcile_transfer_until(name, deadline)?,
+        Err(error) if error.code() == Some(ErrorCode::NotFound) => {}
+        Err(error) => return Err(error),
+    }
     let mut lock = LifecycleLock::acquire(&state, timeout, false)?;
+    lock.finish_retirement(deadline)?;
     require_config(&state)?;
     let config = Config::new(read_config(&state.join(StateFile::Config.name()))?)?;
     let workload = config.workload().ok_or_else(|| {
