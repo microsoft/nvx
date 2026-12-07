@@ -128,11 +128,23 @@ fn consume_owned(
 }
 
 fn before_staging(state: &Path, staged: &Path) -> crate::Result<()> {
-    assert!(!state.join("openvmm").exists(), "A still has its raw name");
-    assert!(
-        !state.join("instance-source").exists(),
-        "A still has its wrapper name"
-    );
+    let report: Value =
+        serde_json::from_slice(&fs::read(state.join("outcome.json")).unwrap()).unwrap();
+    if report["retirement"] == "pending" {
+        let source = state.join("openvmm");
+        assert!(!source.join("memory.bin").exists());
+        assert!(!source.join("scratch.img").exists());
+        for name in ["manifest.bin", "state.bin", "resume.claim"] {
+            assert!(source.join(name).exists(), "{name} stays exit-only");
+        }
+        assert!(state.join("instance-source").exists());
+    } else {
+        assert!(!state.join("openvmm").exists(), "A still has its raw name");
+        assert!(
+            !state.join("instance-source").exists(),
+            "A still has its wrapper name"
+        );
+    }
     assert_eq!(fs::read_dir(staged).unwrap().count(), 0);
     for name in ["memory.bin", "scratch.img"] {
         let path = state.join("capture/openvmm").join(name);
@@ -269,6 +281,7 @@ fn chain(cli: &mut Cli<'_>, ram: bool) -> Value {
         before_staging,
     )
     .unwrap();
+    retire_producer(cli, &s1);
     clean_log(&s1);
     assert!(matches!(
         Process::open(&vm1.0.process).unwrap(),
@@ -312,6 +325,7 @@ fn chain(cli: &mut Cli<'_>, ram: bool) -> Value {
         before_staging,
     )
     .unwrap();
+    retire_producer(cli, &s2);
     clean_log(&s2);
     let c = checkpoint_evidence(&a_path);
     assert_eq!(c["ram"]["inode"], a["ram"]["inode"]);

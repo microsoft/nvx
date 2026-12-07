@@ -90,6 +90,7 @@ class OpenvmmProcess:
         environment: Mapping[str, str] | None = None,
         output_read_delay: float = 0.0,
         time_abi_status: bool = True,
+        inherited_fds: Sequence[int] = (),
     ) -> None:
         """Start OpenVMM and scan its console output for the time ABI.
 
@@ -114,7 +115,13 @@ class OpenvmmProcess:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         self._log = log_path.open("wb")
         try:
-            self._interaction = InteractiveProcess(command, process_environment)
+            self._interaction = (
+                InteractiveProcess(
+                    command, process_environment, inherited_fds=inherited_fds
+                )
+                if inherited_fds
+                else InteractiveProcess(command, process_environment)
+            )
         except BaseException:
             self._log.close()
             raise

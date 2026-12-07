@@ -341,19 +341,22 @@ class WorkloadChainAcceptance(WorkloadSnapshotAcceptance):
         return generation
 
     def capture(self, name: str, *, upper: str, ready: int | None = None) -> None:
-        started = time.monotonic_ns()
-        self.checkpoint(name)
-        ended = time.monotonic_ns()
-        self.captures.append(
-            {
-                "upper": upper,
-                "name": name,
-                "capture_ms": (ended - started) / 1e6,
-                "ready_return_to_checkpoint_ms": None
-                if ready is None
-                else (started - ready) / 1e6,
-            }
-        )
+        with self.capture_producer() as pidfd:
+            started = time.monotonic_ns()
+            self.checkpoint(name)
+            ended = time.monotonic_ns()
+            self.captures.append(
+                {
+                    "upper": upper,
+                    "name": name,
+                    "capture_ms": (ended - started) / 1e6,
+                    "ready_return_to_checkpoint_ms": None
+                    if ready is None
+                    else (started - ready) / 1e6,
+                }
+            )
+            exited = self.retire_capture(pidfd)
+            self.captures[-1]["retirement_ms"] = (exited - ended) / 1e6
         self.require_processes((), "managed capture terminates its source")
         if (self.state / RUNTIME).exists() or (
             self.state / "capture-plan.json"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -15,7 +16,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ from .sandbox_lifecycle_tests import (
     kill_openvmm,
     managed_report,
     openvmm_running,
+    openvmm_threads_remain,
     read_runtime,
     recorded_pid,
     run_acceptance,
@@ -187,6 +189,38 @@ class WorkloadSnapshotAcceptance(LifecycleAcceptance):
             state=self.state,
             **kwargs,
         )
+
+    @contextlib.contextmanager
+    def capture_producer(self) -> Generator[int | None, None, None]:
+        if not sys.platform.startswith("linux"):
+            yield None
+            return
+        runtime = read_runtime(self.state)
+        pidfd = os.pidfd_open(recorded_pid(runtime))
+        try:
+            boot = (
+                Path("/proc/sys/kernel/random/boot_id")
+                .read_text()
+                .strip()
+                .replace("-", "")
+            )
+            if (
+                boot != runtime["process"]["boot"]
+                or not openvmm_threads_remain(runtime)
+                or not openvmm_running(runtime, self.root.name)
+            ):
+                raise RuntimeError("capture producer changed while binding its pidfd")
+            yield pidfd
+        finally:
+            os.close(pidfd)
+
+    def retire_capture(self, pidfd: int | None) -> int:
+        if pidfd is not None and not select.select([pidfd], [], [], self.timeout)[0]:
+            raise TimeoutError("captured producer exit remains unproved")
+        exited = time.monotonic_ns()
+        if (self.state / RUNTIME).exists():
+            self.invoke("stop", state=self.state)
+        return exited
 
     def wait_guest(self, path: str) -> bytes:
         return self.shell(
@@ -379,7 +413,9 @@ class WorkloadSnapshotAcceptance(LifecycleAcceptance):
             before_capture = self.progressing()
             self.controlled_failure(f"{upper}-failed")
             name = f"{upper}-ready"
-            self.checkpoint(name)
+            with self.capture_producer() as pidfd:
+                self.checkpoint(name)
+                self.retire_capture(pidfd)
             self.require_processes((), "successful capture ends its source")
             if (source / RUNTIME).exists():
                 raise RuntimeError("successful capture left a live runtime")
@@ -623,7 +659,9 @@ class WorkloadEgressAcceptance(WorkloadSnapshotAcceptance):
             )
             self.shell(script)
             self.wait_guest("/dev/shm/nvx-egress/open")
-            self.checkpoint("egress")
+            with self.capture_producer() as pidfd:
+                self.checkpoint("egress")
+                self.retire_capture(pidfd)
             source_policy = managed_report(self.state)["network_policy"]
             captured = json.loads((self.state / CONFIG).read_text(encoding="utf-8"))[
                 "workload"

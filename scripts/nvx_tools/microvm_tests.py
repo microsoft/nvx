@@ -24,15 +24,15 @@ import threading
 import time
 import uuid
 import zlib
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from stat import S_ISUID
 from typing import Any, NamedTuple, cast
 
-from . import nvx_cli
+from . import nvx_cli, producer_retirement_tests
 from .adversarial_oracles import terminate_process_tree
 from .benchmark import (
     CAPTURE_LOG_FILTER,
@@ -255,6 +255,8 @@ SANDBOX_CONTROL_SCENARIOS = frozenset(
         "instance-family-snapshot",
         "owned-instance-checkpoint",
         "managed-instance-checkpoint-chain",
+        "async-producer-retirement",
+        "managed-producer-retirement",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -287,6 +289,8 @@ PUBLIC_SANDBOX_SCENARIOS = frozenset(
         "instance-family-snapshot",
         "owned-instance-checkpoint",
         "managed-instance-checkpoint-chain",
+        "async-producer-retirement",
+        "managed-producer-retirement",
         "snapshot-core",
         "snapshot-tiers",
         "untiered-network-policy",
@@ -310,7 +314,11 @@ DEBUG_KERNEL_SCENARIOS = (
 # hides TSC-deadline on every backend, so `smp` already runs on the one-shot
 # counting LAPIC; `smp-lapic` repeats it and asserts the counting-LAPIC facts,
 # for explicit local use (#286).
-MICROVM_EXPLICIT_SCENARIOS = ("smp-lapic",)
+MICROVM_EXPLICIT_SCENARIOS = (
+    "smp-lapic",
+    "async-producer-retirement",
+    "managed-producer-retirement",
+)
 SMP_LAPIC_COUNTING_MARKER = b"NVX-SMP-LAPIC-COUNTING-OK"
 MICROVM_PROCESSOR_COUNTS = (1, 2, 4, 8)
 MICROVM_TEST_SCRIPTS_DIR = Path(__file__).with_name("microvm_test_scripts")
@@ -1920,6 +1928,48 @@ INSTANCE_FAMILY_SNAPSHOT_TEST = (
 )
 OWNED_INSTANCE_CHECKPOINT_TEST = "host::session::tests::workload_rooted_snapshot::instance::owned::owned_instance_checkpoint"
 MANAGED_INSTANCE_CHECKPOINT_TEST = "host::session::tests::workload_rooted_snapshot::instance::managed::managed_instance_checkpoint_chain"
+MANAGED_PRODUCER_RETIREMENT_TEST = "host::session::tests::workload_rooted_snapshot::instance::retirement::managed_producer_retirement"
+
+
+@contextmanager
+def _retirement_fixture() -> Generator[str, None, None]:
+    directory = tempfile.mkdtemp(prefix="nvx-r-")
+    try:
+        yield directory
+    except BaseException:
+        print(
+            f"Retained producer-retirement fixture after failure: {directory}",
+            flush=True,
+        )
+        raise
+    else:
+        shutil.rmtree(directory)
+
+
+def run_managed_producer_retirement(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
+) -> None:
+    if sys.platform != "linux" or backend != "kvm":
+        raise ScriptError("managed-producer-retirement requires Linux/KVM and pidfds")
+    run_workload_rooted_snapshot(
+        executable,
+        kernel,
+        initrd,
+        backend,
+        memory_mib=memory_mib,
+        timeout=timeout,
+        output_dir=output_dir,
+        cpu_profile=cpu_profile,
+        producer_retirement=True,
+    )
 
 
 def run_managed_instance_checkpoint_chain(
@@ -2025,10 +2075,13 @@ def run_workload_rooted_snapshot(
     instance_family: bool = False,
     owned_instance: bool = False,
     managed_instance: bool = False,
+    producer_retirement: bool = False,
 ) -> None:
     """Prove rooted workload capture, rollback and per-clone repair through Rust."""
     scenario = (
-        "managed-instance-checkpoint-chain"
+        "managed-producer-retirement"
+        if producer_retirement
+        else "managed-instance-checkpoint-chain"
         if managed_instance
         else "owned-instance-checkpoint"
         if owned_instance
@@ -2037,7 +2090,9 @@ def run_workload_rooted_snapshot(
         else "workload-rooted-snapshot"
     )
     prefix = (
-        "managed-instance"
+        "producer-retirement"
+        if producer_retirement
+        else "managed-instance"
         if managed_instance
         else "owned-instance"
         if owned_instance
@@ -2051,7 +2106,12 @@ def run_workload_rooted_snapshot(
     artifacts = load_workload_artifacts()
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="nvx-wr-") as temporary:
+    fixture = (
+        _retirement_fixture()
+        if producer_retirement
+        else tempfile.TemporaryDirectory(prefix="nvx-wr-")
+    )
+    with fixture as temporary:
         root = Path(temporary).resolve()
         vm_dir = root / "vm"
         inputs: dict[str, Any] = {
@@ -2067,7 +2127,7 @@ def run_workload_rooted_snapshot(
             "memory_mib": memory_mib,
             "timeout_seconds": timeout,
         }
-        if managed_instance:
+        if managed_instance or producer_retirement:
             cli_root = root / "runtime"
             build = cli_root / BuildConstants.BUILD_DIRECTORY_NAME
             build.mkdir(parents=True)
@@ -2108,7 +2168,9 @@ def run_workload_rooted_snapshot(
             "--ignored",
             "--nocapture",
             "--exact",
-            MANAGED_INSTANCE_CHECKPOINT_TEST
+            MANAGED_PRODUCER_RETIREMENT_TEST
+            if producer_retirement
+            else MANAGED_INSTANCE_CHECKPOINT_TEST
             if managed_instance
             else OWNED_INSTANCE_CHECKPOINT_TEST
             if owned_instance
@@ -2123,7 +2185,7 @@ def run_workload_rooted_snapshot(
                 environment = dict(
                     os.environ, NVX_WORKLOAD_ROOTED_SNAPSHOT=json.dumps(inputs)
                 )
-                if managed_instance:
+                if managed_instance or producer_retirement:
                     environment["OPENVMM_STARTUP_PROFILE"] = "1"
                     environment.pop("NVX_OPENVMM", None)
                 process = subprocess.Popen(
@@ -13654,6 +13716,30 @@ def run_snapshot_chain(
     )
 
 
+def run_async_producer_retirement(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+    cpu_profile: str | None = None,
+) -> None:
+    producer_retirement_tests.run(
+        executable,
+        kernel,
+        initrd,
+        backend,
+        memory_mib=memory_mib,
+        timeout=timeout,
+        output_dir=output_dir.resolve(),
+        cpu_profile=cpu_profile,
+        script_factory=_snapshot_chain_script,
+    )
+
+
 def run_instance_checkpoint_chain(
     executable: Path,
     kernel: Path,
@@ -14054,6 +14140,9 @@ def run(args: argparse.Namespace) -> int:
         unsupported_scenarios.add("instance-family-snapshot")
         unsupported_scenarios.add("owned-instance-checkpoint")
         unsupported_scenarios.add("managed-instance-checkpoint-chain")
+        unsupported_scenarios.update(
+            ("async-producer-retirement", "managed-producer-retirement")
+        )
     managed_chain_error = workload_chain_support_error(args.backend)
     if managed_chain_error is not None:
         unsupported_scenarios.add("workload-snapshot-chain")
@@ -14143,6 +14232,7 @@ def run(args: argparse.Namespace) -> int:
         "snapshot-chain",
         "instance-checkpoint-chain",
         "snapshot-private-runtime",
+        "async-producer-retirement",
     } & set(scenarios):
         validate_snapshot_chain_requirements(
             args.backend, memory_mib=args.memory_mib, timeout=args.timeout
@@ -14512,6 +14602,36 @@ def _run_scenarios(
             f"Running public consuming instance chains on OpenVMM/{args.backend}",
         )
         run_managed_instance_checkpoint_chain(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+            **launch_options,
+        )
+    if "managed-producer-retirement" in scenarios:
+        report.start(
+            "managed-producer-retirement",
+            f"Running managed sealed producer retirement on OpenVMM/{args.backend}",
+        )
+        run_managed_producer_retirement(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+            **launch_options,
+        )
+    if "async-producer-retirement" in scenarios:
+        report.start(
+            "async-producer-retirement",
+            f"Running raw sealed producer retirement on OpenVMM/{args.backend}",
+        )
+        run_async_producer_retirement(
             executable,
             kernel,
             initrd,

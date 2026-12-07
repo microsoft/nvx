@@ -45,6 +45,7 @@ from nvx_tools import (  # noqa: E402
     microvm_tests,
     nvx_cli,
     openvmm_process,
+    producer_retirement_tests,
     sandbox_lifecycle_tests,
     sandbox_proxy_tests,
     sandbox_ram_upper_tests,
@@ -419,6 +420,201 @@ class HostLoopbackHttpFixtureTests(unittest.TestCase):
         )
         self.assertTrue(response.startswith(b"HTTP/1.1 200 OK"), response)
         self.assertEqual(errors, [])
+
+
+class RawProducerCompletionTests(unittest.TestCase):
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"), "raw completion is Linux/KVM-only"
+    )
+    def test_raw_completion_is_request_bound_and_exactly_framed(self):
+        identity = snapshot_chain_tests.pid_identity(os.getpid())
+        self.assertIsNotNone(identity)
+        assert identity is not None
+        boot = (
+            Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
+        )
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            (directory / "memory.bin").write_bytes(b"RAM")
+            (directory / "scratch.img").write_bytes(b"scratch")
+            metadata = directory.stat()
+            report = {
+                "event": "capture-sealed",
+                "a_raw_mono_ns": 1000,
+                "producer": {
+                    "pid": os.getpid(),
+                    "startTime": identity.start_ticks,
+                    "boot": boot,
+                },
+                "raw_directory": {"device": metadata.st_dev, "inode": metadata.st_ino},
+                "uppers": producer_retirement_tests.upper_facts(directory),
+            }
+            data = json.dumps(report, separators=(",", ":")).encode() + b"\n"
+            for sent in (999, 1000):
+                self.assertEqual(
+                    producer_retirement_tests.check_record(
+                        data, directory, os.getpid(), identity.start_ticks, sent
+                    ),
+                    report,
+                )
+            for bad in (data[:-1], data + b"\n"):
+                with self.assertRaises(RuntimeError):
+                    producer_retirement_tests.check_record(
+                        bad, directory, os.getpid(), identity.start_ticks, 0
+                    )
+            with self.assertRaises(RuntimeError):
+                producer_retirement_tests.check_record(
+                    data, directory, os.getpid(), identity.start_ticks, 1001
+                )
+            (directory / "memory.bin").write_bytes(b"resized RAM")
+            with self.assertRaises(RuntimeError):
+                producer_retirement_tests.check_record(
+                    data, directory, os.getpid(), identity.start_ticks, 0
+                )
+
+    def test_indeterminate_fixture_is_deleted_only_after_owned_pidfd_exit(self):
+        for exited in (False, True):
+            with self.subTest(exited=exited), tempfile.TemporaryDirectory() as root:
+                gate = object.__new__(producer_retirement_tests.RawRetirementRun)
+                gate.root = Path(root) / "fixture"
+                gate.root.mkdir()
+                (gate.root / "memory.bin").write_bytes(b"owned unpublished RAM")
+                gate.output = Path(root) / "evidence"
+                gate.output.mkdir()
+                gate.cells = []
+                gate.summary = {"status": "failed", "indeterminate_capture": {}}
+                gate.producers = [MagicMock(exit_verified=exited, children=[])]
+                gate.finish_fixture(TimeoutError("no acknowledgement"))
+                self.assertEqual(gate.root.exists(), not exited)
+                self.assertEqual(gate.summary["fixture_removed"], exited)
+                self.assertEqual(gate.summary["status"], "failed")
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"), "raw completion is Linux/KVM-only"
+    )
+    def test_deferred_retirement_does_not_reap_at_ack_and_rejects_changed_output(self):
+        identity = snapshot_chain_tests.pid_identity(os.getpid())
+        assert identity is not None
+        with tempfile.TemporaryDirectory() as root:
+            gate = object.__new__(producer_retirement_tests.RawRetirementRun)
+            gate.root = Path(root)
+            gate.output = gate.root / "evidence"
+            gate.output.mkdir()
+            gate.cells = []
+            gate.summary = {"cells": gate.cells}
+            gate.timeout = 1
+            artifact = snapshot_chain_tests.ChainArtifact(
+                gate.root / "B", snapshot_chain_tests.new_generation(), 0, 1
+            )
+            artifact.path.mkdir()
+            (artifact.path / "memory.bin").write_bytes(b"RAM")
+            raw = artifact.path.stat()
+            report = {
+                "event": "capture-sealed",
+                "a_raw_mono_ns": 1000,
+                "producer": {
+                    "pid": os.getpid(),
+                    "startTime": identity.start_ticks,
+                    "boot": Path("/proc/sys/kernel/random/boot_id")
+                    .read_text()
+                    .strip()
+                    .replace("-", ""),
+                },
+                "raw_directory": {"device": raw.st_dev, "inode": raw.st_ino},
+                "uppers": producer_retirement_tests.upper_facts(artifact.path),
+            }
+            reader, writer = os.pipe()
+            try:
+                os.write(writer, json.dumps(report).encode() + b"\n")
+                process = MagicMock(reader=reader, pidfd=99999, identity=identity)
+                process.vm.process.pid = os.getpid()
+                process.vm.wait.return_value = openvmm_process.OpenvmmProcessResult(
+                    0, b""
+                )
+                with (
+                    patch.object(
+                        producer_retirement_tests, "monotonic_ns", return_value=1000
+                    ),
+                    patch.object(
+                        producer_retirement_tests.select,
+                        "select",
+                        return_value=([reader], [], []),
+                    ),
+                ):
+                    row = gate.capture(
+                        process,
+                        artifact,
+                        snapshot_chain_tests.ChainCase("ram", "workload-start"),
+                        "ColdMemfd",
+                        retire=False,
+                    )
+                process.vm.wait.assert_not_called()
+                self.assertIsNone(row["raw_exit_status"])
+                (artifact.path / "memory.bin").write_bytes(b"post-ack mutation")
+                with (
+                    patch.object(
+                        producer_retirement_tests.select,
+                        "select",
+                        return_value=([process.pidfd], [], []),
+                    ),
+                    self.assertRaisesRegex(RuntimeError, "teardown changed"),
+                ):
+                    gate.retire_producer(process, artifact, row)
+                self.assertIsNone(row["producer_exit_observed_mono_ns"])
+            finally:
+                os.close(reader)
+                os.close(writer)
+
+    def test_retirement_scenarios_are_explicit_and_parse_as_cli_test_scenarios(self):
+        parser = argparse.ArgumentParser()
+        microvm_tests.configure_parser(parser)
+        for name in ("async-producer-retirement", "managed-producer-retirement"):
+            parsed = parser.parse_args(["--backend", "kvm", "--scenario", name])
+            self.assertIn(name, parsed.scenario)
+            self.assertNotIn(name, microvm_tests.default_suite())
+
+
+class ManagedCaptureProducerTests(unittest.TestCase):
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"), "pidfd binding requires Linux"
+    )
+    def test_capture_pidfd_rejects_wrong_boot_or_reused_process_and_closes(self):
+        boot = (
+            Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
+        )
+        for same_boot, same_start in ((False, True), (True, False)):
+            acceptance = object.__new__(
+                workload_snapshot_tests.WorkloadSnapshotAcceptance
+            )
+            acceptance.state = Path("fixture/state")
+            acceptance.root = Path("fixture")
+            runtime = {
+                "process": {
+                    "pid": 123,
+                    "startTime": 456,
+                    "boot": boot if same_boot else "0" * 32,
+                }
+            }
+            with (
+                self.subTest(same_boot=same_boot, same_start=same_start),
+                patch.object(
+                    workload_snapshot_tests, "read_runtime", return_value=runtime
+                ),
+                patch.object(workload_snapshot_tests.os, "pidfd_open", return_value=7),
+                patch.object(workload_snapshot_tests.os, "close") as close,
+                patch.object(
+                    workload_snapshot_tests, "openvmm_running", return_value=True
+                ),
+                patch.object(
+                    workload_snapshot_tests,
+                    "openvmm_threads_remain",
+                    return_value=same_start,
+                ),
+                self.assertRaisesRegex(RuntimeError, "producer changed"),
+                acceptance.capture_producer(),
+            ):
+                self.fail("adopted a replacement producer")
+            close.assert_called_once_with(7)
 
 
 class PendingCaptureReportTests(unittest.TestCase):
@@ -14047,7 +14243,8 @@ nvx_time() {
 
     def test_smp_lapic_remains_an_explicit_scenario(self):
         # #286 keeps `test-microvm --scenario smp-lapic` for local use.
-        self.assertEqual(microvm_tests.MICROVM_EXPLICIT_SCENARIOS, ("smp-lapic",))
+        self.assertIn("smp-lapic", microvm_tests.MICROVM_EXPLICIT_SCENARIOS)
+        self.assertNotIn("smp-lapic", microvm_tests.default_suite())
         args = nvx.parse_args(
             ["test-microvm", "--backend", "kvm", "--scenario", "smp-lapic"]
         )
@@ -24365,7 +24562,10 @@ class MicrovmShardTests(unittest.TestCase):
             patch.object(microvm_tests.sys, "platform", "linux"),
         ):
             selected = self._run_shard(Path(temporary), "--backend", "kvm")
-        explicit = {"snapshot-cold-memory", "snapshot-cold-memory-characterization"}
+        explicit = set(microvm_tests.MICROVM_EXPLICIT_SCENARIOS) | {
+            "snapshot-cold-memory",
+            "snapshot-cold-memory-characterization",
+        }
         self.assertEqual(
             selected,
             [

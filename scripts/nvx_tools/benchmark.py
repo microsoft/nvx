@@ -1768,6 +1768,10 @@ class _OutputReader:
                 return False
 
 
+class InheritedDescriptorOptions(TypedDict, total=False):
+    pass_fds: tuple[int, ...]
+
+
 class InteractiveProcess:
     """Runs OpenVMM with its console on stdin and stdout.
 
@@ -1788,7 +1792,10 @@ class InteractiveProcess:
         *,
         contain_process_tree: bool = False,
         separate_stderr: bool = False,
+        inherited_fds: Sequence[int] = (),
     ) -> None:
+        if inherited_fds and not sys.platform.startswith("linux"):
+            raise ValueError("inherited completion descriptors require Linux")
         self.terminal_fd: int | None = None
         self.containment = ProcessTreeContainment() if contain_process_tree else None
         creationflags = (
@@ -1813,6 +1820,9 @@ class InteractiveProcess:
                 raise RuntimeError("pseudo-terminal support is unavailable")
             terminal_fd, child_fd = openpty()
             try:
+                inherited_options: InheritedDescriptorOptions = (
+                    {"pass_fds": tuple(inherited_fds)} if inherited_fds else {}
+                )
                 self.process = subprocess.Popen(
                     process_command,
                     stdin=child_fd,
@@ -1820,6 +1830,7 @@ class InteractiveProcess:
                     stderr=subprocess.PIPE if separate_stderr else child_fd,
                     env=process_environment,
                     creationflags=creationflags,
+                    **inherited_options,
                 )
             except Exception:
                 os.close(terminal_fd)

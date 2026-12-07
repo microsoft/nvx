@@ -9,6 +9,8 @@ use std::process::{Command, Output, Stdio};
 mod managed;
 #[cfg(target_os = "linux")]
 mod owned;
+#[cfg(target_os = "linux")]
+mod retirement;
 
 struct Cli<'a> {
     inputs: &'a Inputs,
@@ -110,8 +112,36 @@ impl Cli<'_> {
         if let Some(tier) = tier {
             args.extend(["--tier".into(), tier.into()]);
         }
-        self.sandbox("checkpoint", state, args, success)
+        let output = self.sandbox("checkpoint", state, args, success);
+        #[cfg(target_os = "linux")]
+        if success {
+            retire_producer(self, state);
+        }
+        output
     }
+}
+
+/// Existing chain checks are exit-dependent; keep their wait outside the capture call.
+#[cfg(target_os = "linux")]
+fn retire_producer(cli: &mut Cli<'_>, state: &Path) {
+    let path = state.join("runtime.json");
+    if !path.exists() {
+        return;
+    }
+    let value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let reference = serde_json::from_value(value["process"].clone()).unwrap();
+    if let crate::host::process::Opened::Running(process) =
+        crate::host::process::Process::open(&reference).unwrap()
+    {
+        assert!(
+            process
+                .wait(Instant::now() + Duration::from_secs_f64(cli.inputs.timeout_seconds))
+                .unwrap()
+                .is_some(),
+            "producer retirement remains unproved"
+        );
+    }
+    cli.sandbox("stop", state, vec![], true);
 }
 
 pub(super) fn retire_cold_aliases(source: &Path, artifact: &Path) {

@@ -2248,6 +2248,32 @@ its producer is inspected without recovery or cleanup. After waiting, the
 successor is revalidated under its name lock. No new status or wait command is
 introduced, and store-level `snapshot capture` retains exit completion.
 
+The explicit Linux/KVM gates separate capture from producer retirement:
+
+```bash
+python3 scripts/nvx.py test-microvm --backend kvm --cpu-profile host \
+  --processors 1 --memory-mib 128 \
+  --scenario async-producer-retirement --scenario managed-producer-retirement
+```
+
+The raw gate covers ColdMemfd, verified M2 export and D10 with paired uppers and
+the inherited completion pipe. Each normal producer acknowledges and exits 0;
+B keeps its length/inode and no `.openvmm-*` temporary survives. Its original
+pidfd is awaited outside capture timing before raw predecessor retirement or
+the next restore. The managed ignored Rust driver checks named completion,
+immutable null teardown, natural and forced retirement, both upper identities,
+and capture plus next-restore measurements. These are correctness diagnostics,
+not a new status/wait/JSON command or a benchmark campaign.
+
+The resident retirement pilot records exact old/new revisions and interleaves
+`old,new,new,old` separately for outside-wait and immediate-restore cohorts.
+It checks the nonzero guest working set against producer RSS before timing.
+Capture-plus-restore sums and capture-start-to-next-Ready wall spans are both
+retained: the latter includes outside retirement, while immediate raw admission
+starts its restore timer before the original pidfd wait. NVX exposes no finite
+operational RAM maximum, so the pilot labels its checked host/output-budget
+capacity rather than claiming a global maximum.
+
 #### Workload restore
 
 The following examples use the reusable `workload-start` family.
