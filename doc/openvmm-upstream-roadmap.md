@@ -6,9 +6,9 @@
   The v9.0 reorganization moved the chain from `2df58398b634dc67ec0106cc35776953d69592d3`, the fork base of v8.1.
 - Mapped fork tip: `2fe7c87e1f25f41448dfb6859b1bc609455fc759`, position 126. The graph, PR summary, and exact mapping
   cover positions 001-126.
-- NVX's pinned OpenVMM revision: `9321ab804673374011d4dd9e40e0d0a73f9a933e`, position 430,
-  on the workload-snapshots prototype branch. The pin is 304 commits past the mapped tip.
-  Positions 127-430 remain unassigned.
+- NVX's pinned OpenVMM revision: `a6341df8a3e856d62cd6f0861e9dcfab35b4f598`, position 434,
+  on the workload-snapshots prototype branch. The pin is 308 commits past the mapped tip.
+  Positions 127-434 remain unassigned.
 - The v9.0 release pin before the workload-snapshots prototype: `78536a30a9252d24343fb8419017d20a6d5f8b6a`, position 394, the head
   of `feature/microvm/release/v9.0`. Positions 001-394 reorganize the v8.1 line through its last NVX
   pin, `8a41259cf5222fa61a0b3cf36b925e702b683bf3`, with its nine fixups folded into the commits that
@@ -18,8 +18,8 @@
 
 ### Workload-snapshots prototype pin
 
-The prototype pin is `9321ab804673374011d4dd9e40e0d0a73f9a933e`,
-after L1c `6c9130136be49f80284514120d86daf55f284b5c`. These L1d commits
+The prototype pin is `a6341df8a3e856d62cd6f0861e9dcfab35b4f598`,
+after L1c `6c9130136be49f80284514120d86daf55f284b5c`. These L1d and C3 producer commits
 are not assigned upstream PRs and do not renumber the release map:
 
 | Commit | Scope |
@@ -29,9 +29,15 @@ are not assigned upstream PRs and do not renumber the release map:
 | `9077c6f` | Linux/KVM automatic cold selection; removal of ColdPrivateFile/fresh_sparse; scoped pause validation |
 | `e292086` | Independent final restored-only exact SEEK_DATA hole skip; M2/cold copy unchanged |
 | `9321ab8` | Forced cold publication copy-fallback tests and automatic-output Guide wording |
+| `47a0cd2` | Qualified single-process Linux/KVM close-only capture foundation and pre-acknowledgement namespace cleanup |
+| `125b191` | Optional atomic completion pipe and immutable eleven-key pending report with same-boot monotonic identities |
+| `c48c7f3` | Explicit private-scratch/export retirement, batched parent sync, transport qualification and platform-safe validation |
+| `a6341df` | Export ownership retained through finishing, scratch/export duplicate locks and Windows capture fixture checks |
 
-The pin-only commit is separate from the NVX scenario/telemetry documentation.
+The earlier L1d pin-only commit is separate from the NVX scenario/telemetry documentation.
 MSHV/WHP and explicit shared RAM keep their existing paths.
+The C3 pin is coordinated with all NVX pending-report readers; early named
+checkpoint completion follows in a separate commit on the retirement fences.
 
 ## Upstream status
 
