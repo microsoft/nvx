@@ -92,7 +92,10 @@ nvx/
 |   |-- openvmm-upstream-roadmap.md Former single-page roadmap, mapping its sections to pages
 |   |-- project-structure.md     This guide
 |   |-- run.md                   Guest launch and host mapping
-|   |-- setup.md                 Initialization and development prerequisites
+|   |-- setup.md                 Shared prerequisites and platform selection
+|   |-- setup-linux.md           Linux host setup for KVM and MSHV
+|   |-- setup-remote.md          Optional SSH host inventory and selection
+|   |-- setup-windows.md         Windows host setup for WHP
 |   `-- usage.md                 Complete nvx and nvx.py command and option reference
 |-- kernel/                      Linux configuration and NVX patch set
 |   |-- patches/                 Ordered patches applied to Linux
@@ -406,14 +409,14 @@ hooks that `test-layout-allowlist.json` allows them, and
 
 The `setup/` scripts bootstrap development hosts and GitHub Actions runners
 using the [tool manifest](../scripts/setup/tool-versions.conf);
-see [Automated environment bootstrap](setup.md#automated-environment-bootstrap).
+see [Environment bootstrap](../scripts/setup/README.md).
 On Azure, `setup/azure/nvx_azure` is the standard-library Python package with
 which the instances of NVX's CI scale sets provision themselves as runners,
 through those scripts, and `setup/azure/build_package.py` packages it into a
 scale set's custom data; see
 [Azure CI runner provisioning](../scripts/setup/azure/README.md).
 `nvx-hosts.example.json` is the template for the
-[remote agent host](setup.md#remote-agent-hosts) inventory, and CI runs
+[remote agent host](setup-remote.md) inventory, and CI runs
 `publish_development_release.py` to publish development releases,
 `publish_nvx_crate.py` to publish the `nvx` crate to crates.io (see
 [crates.io releases](ci.md#cratesio-releases)), `nvx_coverage.py` to

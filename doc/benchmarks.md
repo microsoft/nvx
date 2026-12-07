@@ -949,7 +949,8 @@ which the diagnostics artifact also keeps as `<platform>-host.json`. The memory 
 absorbs kernel reservations, which differ between VMs of one size: the KVM and MSHV runners,
 both `Standard_D8s_v5`, report 31.3 and 30.9 GiB. The kernel flavor is required because the
 `azure-mshv-scus` runners of #415, on `6.6.137.mshv2-2.azl3` rather than `6.6.148-200.azl3`,
-measured guest-exit teardown several times slower. The hypervisor build is required because
+measured snapshot-restore guest-exit teardown about four times slower and 8-vCPU,
+512 MiB shell restore 1.7 times slower. The hypervisor build is required because
 the hypervisor comes from the `mshv` package and the kernel from `kernel-mshv`, so an update
 can replace one without the other, and the kernel release doesn't show a new hypervisor
 (#980). The provenance reads it from CPUID without privileges, as `major.minor.build.service`,
@@ -958,6 +959,14 @@ the version that OpenVMM's CPU fingerprint records, and the service number count
 records an unknown build, which matches none, not even another unknown one. KVM and Windows
 hosts don't record it: a KVM VM's hypervisor is its cloud host's, and a Windows build and UBR
 identify Windows' own hypervisor.
+
+For a comparison with CI's Linux/MSHV series, use the same Azure Linux 3
+software: [runner provisioning](../scripts/setup/azure/nvx_azure/linux_mshv.py)
+pins the `mshv` package `26100.9444.2609032029.1-1.azl3` (hypervisor build
+`10.0.26100.9444`) and kernel `6.18.34.mshv3-1.azl3`. Run
+`rpm -q mshv kernel-mshv` to check the installed releases; benchmark results
+record the running hypervisor's build.
+
 An advisory difference, such as a microcode or Windows cumulative update, a kernel patch
 release, or a VM replaced by an identical one, only warns. To acknowledge it, replace the file
 with the runner's host; that needs no history reset. Host files and results that predate the

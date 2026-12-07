@@ -16,7 +16,7 @@ from the NVX checkout. They use `python3`; use `python` on Windows.
 Work locally when the user asks for it or the local host provides the backend
 natively. Use the profile that the user or the calling skill named; otherwise
 let the inventory, the ignored `.nvx-hosts.json` that
-[Setup](../../../doc/setup.md#remote-agent-hosts) describes, which the tool
+[Remote agent hosts](../../../doc/setup-remote.md) describes, which the tool
 reads from the main worktree when you work in a linked one, choose one for each
 backend that the task needs:
 

@@ -38,7 +38,7 @@ COPILOT_SETUP = REPO_ROOT / ".github" / "workflows" / "copilot-setup-steps.yml"
 COVERAGE = REPO_ROOT / ".github" / "workflows" / "nvx-coverage.yml"
 GUIDES = (
     SETUP / "README.md",
-    REPO_ROOT / "doc" / "setup.md",
+    *(REPO_ROOT / "doc").glob("setup*.md"),
     REPO_ROOT / "doc" / "ci.md",
     REPO_ROOT / ".github" / "copilot-instructions.md",
 )

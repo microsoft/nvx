@@ -42,7 +42,7 @@ submodule, which the clone below omits.
 
 ### Linux / KVM
 
-Requires [KVM configured with read/write access to `/dev/kvm`](doc/setup.md#linux--kvm).
+Requires [KVM configured with read/write access to `/dev/kvm`](doc/setup-linux.md#kvm).
 
 ```bash
 git clone https://github.com/microsoft/nvx.git && cd nvx
@@ -53,7 +53,7 @@ nvx/target/release/nvx run
 
 ### Linux / MSHV
 
-Requires [MSHV configured with read/write access to `/dev/mshv`](doc/setup.md#linux--mshv).
+Requires [MSHV configured with read/write access to `/dev/mshv`](doc/setup-linux.md#mshv).
 
 ```bash
 git clone https://github.com/microsoft/nvx.git && cd nvx
@@ -64,7 +64,7 @@ nvx/target/release/nvx run --hypervisor mshv
 
 ### Windows / WHP
 
-Requires [Windows Hypervisor Platform enabled](doc/setup.md#windows--whp).
+Requires [Windows Hypervisor Platform enabled](doc/setup-windows.md#whp).
 
 ```powershell
 git clone https://github.com/microsoft/nvx.git; Set-Location nvx

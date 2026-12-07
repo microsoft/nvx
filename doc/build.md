@@ -21,7 +21,7 @@ python3 scripts/nvx.py build-guest --guest all
 
 On a Linux host, `--native` builds the kernel and the selected Alpine or Ubuntu
 initramfs without Docker, using the host packages that
-[Setup](setup.md#prerequisites) lists. Azure Linux builds only in Docker, so a
+[Linux setup](setup-linux.md#native-build-prerequisites) lists. Azure Linux builds only in Docker, so a
 native build rejects `--guest azurelinux` and `--guest all`. Because only
 `--guest all` builds the Ubuntu EROFS distro layer, build it after a native
 build with `build-distro-layer`, described below.
