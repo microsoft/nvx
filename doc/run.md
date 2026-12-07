@@ -2243,15 +2243,26 @@ Dependent lifecycle operations use one retirement fence: the grace is
 `CLOCK_MONOTONIC` acknowledgement. RAM comes from the capture plan, not touched
 pages or the caller's resources. After grace, force only the held producer and
 wait until the caller's original deadline, with no separate ten-second cap or
-restarted budget. Ordinary managed stop shares the RAM-scaled grace and forced
-wait helper. Exit requires both the pidfd event and release of the original log
+restarted budget. For a newly acknowledged producer, the timeout must exceed
+that grace to reach a forced termination: a 64-GiB VM has a 16-second grace,
+so an immediate dependent command with `--timeout 10` never forces it. Late
+callers use only the remaining A_raw-aged grace. Within its budget, healthy
+exit takes about 0.07 seconds/GiB on the pilot host.
+Exit requires both the pidfd event and release of the original log
 lock. Unproved exit retains state; `exec` refuses rather than waiting or killing.
-If procfs hides the live producer's descriptors during thread teardown, D16
-waits without signalling, still requiring pidfd exit and original-log release.
+If procfs denies the live producer's descriptors or fd 1/file table is missing
+during thread teardown, D16 waits without signalling, still requiring pidfd
+exit and original-log release. An existing fd 1 naming a different file fails closed.
 A successor's description hint is checked before target STATE is locked, and
 its producer is inspected without recovery or cleanup. After waiting, the
 successor is revalidated under its name lock. No new status or wait command is
 introduced, and store-level `snapshot capture` retains exit completion.
+
+RAM scaling applies only to retiring producers, including a `stop` or
+`deprovision` that first runs D16. Ordinary `sandbox stop` still gives reattach,
+STOP and natural exit the full `--timeout` graceful window so the guest can
+flush its data. It then forces a hung VM with a fresh `--timeout` for exit
+verification.
 
 The explicit Linux/KVM gates separate capture from producer retirement:
 
@@ -2272,6 +2283,9 @@ not a new status/wait/JSON command or a benchmark campaign.
 The managed gate also captures a live deny-all network policy, restores and
 deprovisions it, and exercises the exit-completed `snapshot capture --net`
 template path. Network-policy fields are informational, not retirement authority.
+It also pauses an ordinary guest for longer than the small-VM D16 grace,
+then verifies a four-second ordinary stop remains unforced and retains scratch
+data across a restart.
 
 The resident retirement pilot records exact old/new revisions and interleaves
 `old,new,new,old` separately for outside-wait and immediate-restore cohorts.

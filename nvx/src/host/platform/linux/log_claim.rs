@@ -55,18 +55,34 @@ pub(crate) fn log_claim_held(path: &Path, identity: (u64, u64)) -> io::Result<bo
 /// launch creates afresh, tells its VMM apart. The start time is read again after the
 /// descriptor, so the answer cannot describe another process that reused the ID meanwhile.
 pub(crate) fn serves_launch(pid: u32, start_time: u64, log: (u64, u64)) -> io::Result<bool> {
-    if process_start_time(pid)? != Some(start_time) {
-        return Ok(false);
+    inspect_launch_log(pid, start_time, log).map(|held| held == Some(true))
+}
+
+/// Returns `None` when the process or its fd table cannot be observed during teardown.
+/// Only `Some(true)` proves the original launch log; `Some(false)` is a mismatch.
+pub(crate) fn inspect_launch_log(
+    pid: u32,
+    start_time: u64,
+    log: (u64, u64),
+) -> io::Result<Option<bool>> {
+    match process_start_time(pid)? {
+        Some(found) if found != start_time => return Ok(Some(false)),
+        None => return Ok(None),
+        Some(_) => {}
     }
     let held = match fs::metadata(format!("/proc/{pid}/fd/1")) {
-        Ok(metadata) => (metadata.dev(), metadata.ino()) == log,
+        Ok(metadata) => Some((metadata.dev(), metadata.ino()) == log),
         Err(error)
             if error.kind() == io::ErrorKind::NotFound
                 || error.raw_os_error() == Some(Errno::ESRCH as i32) =>
         {
-            false
+            None
         }
         Err(error) => return Err(error),
     };
-    Ok(held && process_start_time(pid)? == Some(start_time))
+    match process_start_time(pid)? {
+        Some(found) if found == start_time => Ok(held),
+        Some(_) => Ok(Some(false)),
+        None => Ok(None),
+    }
 }

@@ -29,28 +29,34 @@ impl Fixture {
     }
 
     pub(in crate::host::cli) fn uninspectable() -> Self {
+        Self::altered_stdout("os.close(1)", None)
+    }
+
+    pub(in crate::host::cli) fn wrong_stdout() -> Self {
+        Self::altered_stdout("os.dup2(os.open(os.devnull,os.O_WRONLY),1)", Some(false))
+    }
+
+    fn altered_stdout(change: &str, expected: Option<bool>) -> Self {
         let mut command = Command::new("python3");
         command.args([
             "-c",
-            "import ctypes,time\nassert ctypes.CDLL(None).prctl(4,0,0,0,0)==0\ntime.sleep(60)",
+            &format!("import os,time\nheld=os.dup(1)\n{change}\ntime.sleep(60)"),
         ]);
         let fixture = Self::with_command(true, false, command);
         let identity = platform::file_identity(&fixture.state.path(StateFile::Log)).unwrap();
         let until = Instant::now() + Duration::from_secs(3);
         loop {
-            match platform::serves_launch(
+            match platform::inspect_launch_log(
                 fixture.saved.process.pid,
                 fixture.saved.process.start_time,
                 identity,
             ) {
-                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                    return fixture;
-                }
+                Ok(found) if found == expected => return fixture,
                 Err(error) => panic!("cannot prepare uninspectable producer: {error}"),
                 Ok(_) if Instant::now() < until => {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                Ok(_) => panic!("the fixture producer's log remained inspectable"),
+                Ok(_) => panic!("the fixture producer's stdout did not change"),
             }
         }
     }

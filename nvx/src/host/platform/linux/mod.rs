@@ -32,7 +32,7 @@ pub(crate) use self::identity::{
     Directory, file_id, is_deleted, opened_file_id, opened_file_identity,
 };
 #[cfg(feature = "cli")]
-pub(crate) use self::log_claim::{claim_log, log_claim_held, serves_launch};
+pub(crate) use self::log_claim::{claim_log, inspect_launch_log, log_claim_held, serves_launch};
 pub(crate) use self::private::{
     check_snapshot_dir, check_store_dir, create_store_dir, make_sparse, private_file_problem,
 };

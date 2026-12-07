@@ -187,7 +187,7 @@ impl CapturePlan {
     }
 
     #[cfg(target_os = "linux")]
-    /// False grants only pidfd waiting: procfs may hide descriptors during thread teardown.
+    /// False grants only pidfd waiting: a missing or denied fd table is not a log mismatch.
     pub(in crate::host::cli) fn check_held_producer(
         &self,
         state: &LockedState,
@@ -198,12 +198,13 @@ impl CapturePlan {
         if process.reference() != &saved.process {
             return Err(Error::io("the held producer belongs to another launch"));
         }
-        let serves = match platform::serves_launch(
+        let serves = match platform::inspect_launch_log(
             saved.process.pid,
             saved.process.start_time,
             self.log_identity,
         ) {
-            Ok(serves) => serves,
+            Ok(Some(serves)) => serves,
+            Ok(None) => return Ok(false),
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Ok(false),
             Err(error) => {
                 return Err(

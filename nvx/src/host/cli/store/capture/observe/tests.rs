@@ -3,6 +3,19 @@ use crate::host::cli::store::tests::retirement::Fixture;
 use std::fs;
 
 #[test]
+fn a_live_producer_with_an_existing_different_stdout_cannot_create_a_seal() {
+    let fixture = Fixture::wrong_stdout();
+    let locked = fixture.state.inspect_lock().unwrap();
+    let process = fixture.process();
+    let mut observation = CaptureObservation::new(&locked, &process).unwrap();
+    observation.accepted = true;
+    observation.send_time = Some(0);
+    fixture.pending(std::time::Duration::ZERO);
+    assert!(observation.pending().is_err());
+    assert!(!process.has_exited().unwrap());
+}
+
+#[test]
 fn an_uninspectable_live_producer_can_only_complete_after_its_verified_exit() {
     let mut fixture = Fixture::uninspectable();
     let locked = fixture.state.inspect_lock().unwrap();

@@ -69,6 +69,23 @@ fn malformed_pending_report_never_overrides_a_replaced_runtime() {
 }
 
 #[test]
+fn an_existing_different_stdout_fails_closed_without_signalling() {
+    let fixture = Fixture::wrong_stdout();
+    fixture.pending(Duration::from_secs(2));
+    let locked = fixture.state.inspect_lock().unwrap();
+    let error = wait_pending(&locked, Deadline::after(0.03)).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::VmmIndeterminate));
+    assert!(
+        error
+            .message()
+            .unwrap()
+            .contains("does not hold the original launch log")
+    );
+    assert!(!fixture.process().has_exited().unwrap());
+    assert!(fixture.state.path(StateFile::Runtime).exists());
+}
+
+#[test]
 fn an_uninspectable_retiring_producer_is_waited_but_never_signalled() {
     let mut fixture = Fixture::uninspectable();
     fixture.pending(Duration::from_secs(2));
