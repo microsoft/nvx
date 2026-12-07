@@ -1309,11 +1309,10 @@ def _check_pending_outcome(raw: dict[str, object]) -> None:
             raise RuntimeError("pending capture upper identity is invalid")
     policy = cast(dict[str, object], raw["network_policy"])
     if (
-        policy["status"] not in ("applied", "not-requested")
+        not isinstance(policy["status"], str)
         or not _report_uint(policy["status_code"])
-        or policy["status_code"] != 0
-        or policy["mode"] not in ("none", "allow-all", "rules")
-        or policy["host_loopback"] not in ("none", "allow", "deny")
+        or not isinstance(policy["mode"], str)
+        or not isinstance(policy["host_loopback"], str)
         or not _report_uint(policy["allow_rule_count"])
         or not _report_uint(policy["deny_rule_count"])
     ):

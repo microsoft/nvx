@@ -190,6 +190,92 @@ fn capture(
     })
 }
 
+fn network_gates(cli: &mut Cli<'_>, root: &Path) -> Vec<Value> {
+    let state = root.join("n0");
+    let clone = root.join("n1");
+    let store = root.join("n-store");
+    let scratch = root.join("n.ext4");
+    fs::copy(&cli.inputs.scratch_template, &scratch).unwrap();
+    cli.sandbox(
+        "provision",
+        &state,
+        vec![
+            "--hypervisor=kvm".into(),
+            "--cpu-profile=host".into(),
+            format!(
+                "--layer=distro,{},{}",
+                cli.inputs.image.display(),
+                cli.inputs.image_uuid
+            ),
+            format!("--memory-mib={}", cli.inputs.memory_mib),
+            format!("--scratch={}", scratch.display()),
+            "--workload-snapshots".into(),
+            "--workload-snapshot-hook=true".into(),
+            "--net=192.0.2.2/24".into(),
+            "--network-profile=portable".into(),
+            "--network-egress=deny".into(),
+            "--network-ingress=deny".into(),
+            "--host-loopback=deny".into(),
+        ],
+        true,
+    );
+    cli.sandbox("start", &state, vec![], true);
+    cli.shell(&state, "printf deny-all-continuation >/tmp/c3-network");
+    let mut managed = capture(
+        cli,
+        &state,
+        &store,
+        "deny-all",
+        "workload-start",
+        "ColdMemfd",
+        false,
+    );
+    assert_eq!(managed["report"]["network_policy"]["mode"], "deny-all");
+    managed["networkGate"] = json!("managed-deny-all-checkpoint");
+    restore(cli, &store, "deny-all", &clone);
+    cli.shell(
+        &clone,
+        "test \"$(cat /tmp/c3-network)\" = deny-all-continuation",
+    );
+    cli.sandbox("stop", &clone, vec![], true);
+    for path in [&clone, &state] {
+        cli.sandbox("deprovision", path, vec![], true);
+    }
+
+    let template = cli.call(
+        vec![
+            "snapshot".into(),
+            "capture".into(),
+            "networked-template".into(),
+            "--store-dir".into(),
+            store.display().to_string(),
+            "--hypervisor=kvm".into(),
+            "--cpu-profile=host".into(),
+            "--net=192.0.2.2/24".into(),
+            format!("--memory-mib={}", cli.inputs.memory_mib),
+            format!("--timeout={}", cli.inputs.timeout_seconds as u64),
+        ],
+        true,
+    );
+    let snapshot = StoredSnapshot::open(
+        &store
+            .join("snapshots")
+            .join(crate::hex::hex(b"networked-template")),
+    )
+    .unwrap();
+    assert!(snapshot.nic().is_some());
+    no_temporaries(&store);
+    vec![
+        managed,
+        json!({
+            "networkGate": "store-template-capture-with-net",
+            "captureCliExitStatus": template.status.code(),
+            "nicCaptured": true,
+            "completion": "exit",
+        }),
+    ]
+}
+
 #[test]
 #[ignore = "boots VMs; run scripts/nvx.py test-microvm --scenario managed-producer-retirement"]
 fn managed_producer_retirement() {
@@ -268,4 +354,10 @@ fn managed_producer_retirement() {
         )
         .unwrap();
     }
+    rows.extend(network_gates(&mut cli, root));
+    fs::write(
+        inputs.vm_dir.join("evidence.json"),
+        serde_json::to_vec_pretty(&rows).unwrap(),
+    )
+    .unwrap();
 }

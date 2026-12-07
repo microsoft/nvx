@@ -2264,6 +2264,9 @@ the next restore. The managed ignored Rust driver checks named completion,
 immutable null teardown, natural and forced retirement, both upper identities,
 and capture plus next-restore measurements. These are correctness diagnostics,
 not a new status/wait/JSON command or a benchmark campaign.
+The managed gate also captures a live deny-all network policy, restores and
+deprovisions it, and exercises the exit-completed `snapshot capture --net`
+template path. Network-policy fields are informational, not retirement authority.
 
 The resident retirement pilot records exact old/new revisions and interleaves
 `old,new,new,old` separately for outside-wait and immediate-restore cohorts.

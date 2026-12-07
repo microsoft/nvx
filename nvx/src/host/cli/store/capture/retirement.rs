@@ -68,15 +68,24 @@ impl LockedState {
         let Some(bytes) = super::super::files::read(self, StateFile::Outcome)? else {
             return Ok(None);
         };
-        // Ordinary reports remain the responsibility of their existing readers.
-        let Ok(report) = serde_json::from_slice::<Value>(&bytes) else {
-            return Ok(None);
+        let report = match serde_json::from_slice::<Value>(&bytes) {
+            Ok(report) => report,
+            Err(error) => {
+                return self.invalid_report_after_exit(
+                    plan,
+                    Error::io("the capture outcome is malformed").with_source(error),
+                );
+            }
         };
+        // Ordinary reports remain the responsibility of their existing readers.
         if report.get("retirement").is_none() {
             return Ok(None);
         }
-        let pending = crate::host::report::pending_capture(&report)?
-            .ok_or_else(|| Error::io("the sealed capture report is missing"))?;
+        let pending = match crate::host::report::pending_capture(&report) {
+            Ok(Some(pending)) => pending,
+            Ok(None) => return Ok(None),
+            Err(error) => return self.invalid_report_after_exit(plan, error),
+        };
         let failed = || Error::io("the sealed capture report is malformed");
         if bytes.len() > 4096
             || report.get("schema_version").and_then(Value::as_u64) != Some(1)
@@ -159,6 +168,25 @@ impl LockedState {
             artifact_id: plan.artifact_id(),
             a_raw_mono_ns,
         }))
+    }
+
+    fn invalid_report_after_exit(
+        &self,
+        plan: &CapturePlan,
+        error: Error,
+    ) -> Result<Option<RetiringProducer>> {
+        if let Some(saved) = self.runtime()? {
+            plan.check_producer(&saved)?;
+        }
+        if plan.process.is_some() {
+            match plan.prove_exit(self) {
+                // After exit and original-log release the report grants no authority.
+                Ok(()) => return Ok(None),
+                Err(proof) if proof.kind() == crate::ErrorKind::StillRunning => {}
+                Err(proof) => return Err(proof),
+            }
+        }
+        Err(error)
     }
 }
 

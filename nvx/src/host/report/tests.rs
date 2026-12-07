@@ -43,6 +43,27 @@ fn pending_capture_success_has_unknown_teardown_and_validated_upper_identities()
 }
 
 #[test]
+fn pending_retirement_does_not_depend_on_network_policy_values() {
+    for mode in [
+        "rules",
+        "allow-list",
+        "block-list",
+        "endpoint",
+        "deny-all",
+        "allow-all",
+        "none",
+        "unrelated-policy-mode",
+    ] {
+        let mut report = pending_report();
+        report["network_policy"]["mode"] = Value::String(mode.to_owned());
+        report["network_policy"]["status"] = serde_json::json!("informational");
+        report["network_policy"]["status_code"] = serde_json::json!(42);
+        report["network_policy"]["host_loopback"] = serde_json::json!("informational");
+        assert!(pending_capture(&report).unwrap().is_some(), "{mode}");
+    }
+}
+
+#[test]
 fn malformed_pending_reports_cannot_masquerade_as_final_or_sealed_outcomes() {
     for problem in [
         "mixed-teardown",

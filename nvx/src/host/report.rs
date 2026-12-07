@@ -157,16 +157,10 @@ pub(in crate::host) fn pending_capture(report: &Value) -> Result<Option<PendingC
     ];
     if policy.len() != POLICY.len()
         || POLICY.iter().any(|field| !policy.contains_key(*field))
-        || !matches!(policy["status"].as_str(), Some("applied" | "not-requested"))
-        || policy["status_code"].as_u64() != Some(0)
-        || !matches!(
-            policy["mode"].as_str(),
-            Some("none" | "allow-all" | "rules")
-        )
-        || !matches!(
-            policy["host_loopback"].as_str(),
-            Some("none" | "allow" | "deny")
-        )
+        || policy["status"].as_str().is_none()
+        || policy["status_code"].as_u64().is_none()
+        || policy["mode"].as_str().is_none()
+        || policy["host_loopback"].as_str().is_none()
         || policy["allow_rule_count"].as_u64().is_none()
         || policy["deny_rule_count"].as_u64().is_none()
     {

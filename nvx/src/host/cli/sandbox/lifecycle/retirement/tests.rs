@@ -6,6 +6,68 @@ use crate::host::snapshot::{KEY_FILE, OPENVMM_DIR};
 use std::fs;
 
 #[test]
+fn malformed_pending_report_cannot_block_a_proven_exited_launch() {
+    use crate::host::cli::sandbox::lock::LifecycleLock;
+
+    for problem in ["policy", "teardown", "json"] {
+        let mut fixture = Fixture::new(true);
+        let mut report = fixture.report();
+        match problem {
+            "policy" => report["network_policy"]["mode"] = serde_json::json!(false),
+            "teardown" => report["teardown"]["vm_stopped"] = serde_json::json!(true),
+            "json" => {}
+            _ => unreachable!(),
+        }
+        fixture.write_report(&report);
+        if problem == "json" {
+            fs::write(fixture.state.path(StateFile::Outcome), b"{ truncated").unwrap();
+        }
+        let before = fs::read(fixture.state.path(StateFile::Outcome)).unwrap();
+        let acquire = || LifecycleLock::acquire(fixture.state.dir(), 0.1, false);
+        assert_eq!(
+            acquire().err().unwrap().code(),
+            Some(ErrorCode::VmmIndeterminate)
+        );
+        fixture.exit();
+        assert_eq!(
+            LifecycleLock::acquire(fixture.state.dir(), 0.1, false)
+                .err()
+                .unwrap()
+                .code(),
+            Some(ErrorCode::VmmIndeterminate),
+            "an inherited log claim must still fence cleanup"
+        );
+        fixture.release_log();
+        let lock = LifecycleLock::acquire(fixture.state.dir(), 0.1, false).unwrap();
+        assert!(!lock.finish_retirement(Deadline::after(0.1)).unwrap());
+        assert_eq!(
+            fs::read(fixture.state.path(StateFile::Outcome)).unwrap(),
+            before,
+            "ignoring a report after exit does not rewrite it"
+        );
+        assert!(fixture.state.path(StateFile::CapturePlan).exists());
+        lock.clear_runtime().unwrap();
+        assert!(!fixture.state.path(StateFile::Runtime).exists());
+        assert!(!fixture.state.path(StateFile::CapturePlan).exists());
+    }
+}
+
+#[test]
+fn malformed_pending_report_never_overrides_a_replaced_runtime() {
+    let mut fixture = Fixture::new(false);
+    let mut report = fixture.report();
+    report["teardown"]["vm_stopped"] = serde_json::json!(true);
+    fixture.write_report(&report);
+    fixture.exit();
+    let mut saved = fixture.saved.clone();
+    saved.process.start_time = u64::MAX;
+    fixture.change_runtime(&saved);
+    let locked = fixture.state.inspect_lock().unwrap();
+    assert!(locked.retiring_producer().is_err());
+    assert!(fixture.state.path(StateFile::CapturePlan).exists());
+}
+
+#[test]
 fn no_retiring_record_means_no_wait_or_signal_even_with_an_exhausted_budget() {
     let fixture = Fixture::new(false);
     let locked = fixture.state.inspect_lock().unwrap();

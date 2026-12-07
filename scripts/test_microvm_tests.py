@@ -678,6 +678,30 @@ class PendingCaptureReportTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     sandbox_lifecycle_tests.check_managed_report(report, "kvm")
 
+    def test_retirement_proof_is_independent_of_network_policy_values(self):
+        for mode in (
+            "rules",
+            "allow-list",
+            "block-list",
+            "endpoint",
+            "deny-all",
+            "allow-all",
+            "none",
+            "unrelated-policy-mode",
+        ):
+            with self.subTest(mode=mode):
+                report = self.report()
+                report["network_policy"].update(
+                    mode=mode,
+                    status="informational",
+                    status_code=42,
+                    host_loopback="informational",
+                )
+                self.assertTrue(microvm_tests.check_outcome_report(report))
+                sandbox_lifecycle_tests.check_managed_report(
+                    report, "kvm", report["network_policy"]
+                )
+
 
 class MicrovmTestParserTests(unittest.TestCase):
     def test_parser_defaults_to_all_correctness_scenarios(self):
