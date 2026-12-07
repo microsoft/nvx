@@ -225,6 +225,24 @@ fn pending_report_recognizes_a_launch_before_any_retiring_plan_write() {
 }
 
 #[test]
+fn pending_report_uses_one_backend_validator_and_the_resolved_launch_binding() {
+    let fixture = Fixture::new(false);
+    for backend in ["kvm", "auto"] {
+        let mut report = fixture.report();
+        report["backend"] = json!(backend);
+        fixture.write_report(&report);
+        let locked = fixture.state.inspect_lock().unwrap();
+        assert!(locked.retiring_producer().unwrap().is_some(), "{backend}");
+    }
+    let locked = fixture.state.inspect_lock().unwrap();
+    let mut plan = locked.capture_plan().unwrap().unwrap();
+    plan.context.hypervisor = crate::host::runtime::Hypervisor::Mshv;
+    locked.write_capture_plan(&plan).unwrap();
+    assert!(locked.retiring_producer().is_err());
+    assert!(!fixture.process().has_exited().unwrap());
+}
+
+#[test]
 fn ordinary_final_reports_do_not_classify_a_running_vm_as_retiring() {
     let fixture = Fixture::new(false);
     let mut report = fixture.report();

@@ -238,22 +238,12 @@ fn run_with(
         Err(failure) => {
             if lock.locked().retiring_producer()?.is_some() {
                 drop(named);
-                let cleanup = lock.finish_retirement(deadline).and_then(|retired| {
-                    if retired {
-                        Ok(())
-                    } else {
-                        Err(indeterminate("retirement proof disappeared".to_owned()))
-                    }
-                });
-                if let Err(wait) = &cleanup
-                    && wait.code() == Some(ErrorCode::VmmIndeterminate)
-                {
-                    return Err(indeterminate(format!(
-                        "capture failed; cleanup remains pending: {wait}; {}",
-                        failure.error
-                    )));
-                }
-                return Err(ended_without_publication(name, failure.error, cleanup));
+                return Err(retire_failed_capture(
+                    &lock,
+                    deadline,
+                    failure.error,
+                    |error, cleanup| ended_without_publication(name, error, cleanup),
+                ));
             }
             if let Some(exited) = process.wait(Instant::now()).map_err(|error| {
                 indeterminate(format!("cannot prove the source's exit: {error}"))
@@ -290,26 +280,12 @@ fn run_with(
                     "snapshot {name} was published; producer retirement bookkeeping is pending: {error}"
                 ),
             )),
-            Err(error) => {
-                let cleanup = lock.finish_retirement(deadline).and_then(|retired| {
-                    if retired {
-                        Ok(())
-                    } else {
-                        Err(indeterminate("retirement proof disappeared".to_owned()))
-                    }
-                });
-                if let Err(wait) = &cleanup
-                    && wait.code() == Some(ErrorCode::VmmIndeterminate)
-                {
-                    return Err(indeterminate(format!(
-                        "publication failed ({error}); cleanup remains pending: {wait}"
-                    )));
-                }
-                Err(with_cleanup(
-                    publication_failure(name, boundary, error),
-                    cleanup,
-                ))
-            }
+            Err(error) => Err(retire_failed_capture(
+                &lock,
+                deadline,
+                error,
+                |error, cleanup| with_cleanup(publication_failure(name, boundary, error), cleanup),
+            )),
         };
     }
     drop(process);
@@ -327,6 +303,28 @@ fn run_with(
             cleanup,
         )),
     }
+}
+
+pub(super) fn retire_failed_capture(
+    lock: &LifecycleLock,
+    deadline: Deadline,
+    error: Exit,
+    after_exit: impl FnOnce(Exit, Result) -> Exit,
+) -> Exit {
+    let cleanup = lock.finish_retirement(deadline).and_then(|retired| {
+        retired
+            .then_some(())
+            .ok_or_else(|| Exit::error(ErrorCode::VmmIndeterminate, "retirement proof disappeared"))
+    });
+    if let Err(wait) = &cleanup
+        && wait.code() == Some(ErrorCode::VmmIndeterminate)
+    {
+        return Exit::error(
+            ErrorCode::VmmIndeterminate,
+            format!("capture/publication failed ({error}); cleanup remains pending: {wait}"),
+        );
+    }
+    after_exit(error, cleanup)
 }
 
 fn probe_rename(

@@ -5,7 +5,9 @@ use std::path::Path;
 use std::time::Instant;
 
 use super::super::Artifacts;
-use super::super::checkpoint::{CaptureProof, CaptureResult, request_and_wait};
+use super::super::checkpoint::{
+    CaptureProof, CaptureResult, request_and_wait, retire_failed_capture,
+};
 use super::super::lifecycle::{Running, prepare_state_directory, running_vm};
 use super::super::lock::LifecycleLock;
 use super::super::state::{Config, read_config};
@@ -243,28 +245,12 @@ pub(in crate::host::cli) fn run_with(
             lock.locked().write_capture_plan(&plan)?;
             drop(named);
             if lock.locked().retiring_producer()?.is_some() {
-                let cleanup = lock.finish_retirement(deadline).and_then(|retired| {
-                    if retired {
-                        Ok(())
-                    } else {
-                        Err(Exit::error(
-                            ErrorCode::VmmIndeterminate,
-                            "retirement proof disappeared",
-                        ))
-                    }
-                });
-                if let Err(wait) = &cleanup
-                    && wait.code() == Some(ErrorCode::VmmIndeterminate)
-                {
-                    return Err(Exit::error(
-                        ErrorCode::VmmIndeterminate,
-                        format!(
-                            "instance capture failed; cleanup remains pending: {wait}; {}",
-                            failure.error
-                        ),
-                    ));
-                }
-                return Err(with_cleanup(lost(failure.error), cleanup));
+                return Err(retire_failed_capture(
+                    &lock,
+                    deadline,
+                    failure.error,
+                    |error, cleanup| with_cleanup(lost(error), cleanup),
+                ));
             }
             if exited {
                 let cleanup = lock.clear_runtime();
@@ -381,39 +367,24 @@ pub(in crate::host::cli) fn run_with(
                     "named instance checkpoint was published; producer retirement bookkeeping is pending: {error}"
                 ),
             )),
-            Err(error) => {
-                let cleanup = lock.finish_retirement(deadline).and_then(|retired| {
-                    if retired {
-                        Ok(())
-                    } else {
-                        Err(Exit::error(
+            Err(error) => Err(retire_failed_capture(
+                &lock,
+                deadline,
+                error,
+                |error, cleanup| {
+                    let error = if renamed {
+                        Exit::error(
                             ErrorCode::VmmIndeterminate,
-                            "retirement proof disappeared",
-                        ))
-                    }
-                });
-                if let Err(wait) = &cleanup
-                    && wait.code() == Some(ErrorCode::VmmIndeterminate)
-                {
-                    return Err(Exit::error(
-                        ErrorCode::VmmIndeterminate,
-                        format!(
-                            "instance publication failed ({error}); cleanup remains pending: {wait}"
-                        ),
-                    ));
-                }
-                let error = if renamed {
-                    Exit::error(
-                        ErrorCode::VmmIndeterminate,
-                        format!(
-                            "named instance checkpoint was renamed; durability is uncertain; final name preserved: {error}"
-                        ),
-                    )
-                } else {
-                    lost(error)
-                };
-                Err(with_cleanup(error, cleanup))
-            }
+                            format!(
+                                "named instance checkpoint was renamed; durability is uncertain; final name preserved: {error}"
+                            ),
+                        )
+                    } else {
+                        lost(error)
+                    };
+                    with_cleanup(error, cleanup)
+                },
+            )),
         };
     }
     drop(process);

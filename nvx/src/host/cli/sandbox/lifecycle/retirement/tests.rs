@@ -9,13 +9,14 @@ use std::fs;
 fn malformed_pending_report_cannot_block_a_proven_exited_launch() {
     use crate::host::cli::sandbox::lock::LifecycleLock;
 
-    for problem in ["policy", "teardown", "json"] {
+    for problem in ["policy", "teardown", "json", "oversize"] {
         let mut fixture = Fixture::new(true);
         let mut report = fixture.report();
         match problem {
             "policy" => report["network_policy"]["mode"] = serde_json::json!(false),
             "teardown" => report["teardown"]["vm_stopped"] = serde_json::json!(true),
             "json" => {}
+            "oversize" => report["network_policy"]["mode"] = serde_json::json!("r".repeat(4096)),
             _ => unreachable!(),
         }
         fixture.write_report(&report);

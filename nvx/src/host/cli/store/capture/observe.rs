@@ -165,20 +165,19 @@ impl<'a> CaptureObservation<'a> {
         let Some(report) = pending_capture(&value)? else {
             return Ok(None);
         };
-        if report.a_raw_mono_ns
-            < self
-                .send_time
-                .expect("only an accepted sent request adopts a report")
-        {
-            return Err(Error::exited(
-                "an older capture report cannot finish this request",
-            ));
-        }
         let retiring = self
             .state
             .retiring_producer()
             .map_err(cli_error)?
             .ok_or_else(|| Error::io("the sealed producer cannot be validated"))?;
+        if !retiring.follows_request(
+            self.send_time
+                .expect("only an accepted sent request adopts a report"),
+        ) {
+            return Err(Error::exited(
+                "an older capture report cannot finish this request",
+            ));
+        }
         if retiring.process != *self.process.reference()
             || report.producer != retiring.process
             || retiring.a_raw_mono_ns != report.a_raw_mono_ns

@@ -19,11 +19,8 @@ pub(in crate::host::cli) struct RetiringProducer {
     pub(in crate::host::cli) a_raw_mono_ns: u64,
 }
 
+#[cfg(target_os = "linux")]
 impl RetiringProducer {
-    #[allow(
-        dead_code,
-        reason = "request adoption is enabled after the producer pin"
-    )]
     pub(in crate::host::cli) fn follows_request(&self, send_time: u64) -> bool {
         self.a_raw_mono_ns >= send_time
     }
@@ -86,45 +83,14 @@ impl LockedState {
             Ok(None) => return Ok(None),
             Err(error) => return self.invalid_report_after_exit(plan, error),
         };
-        let failed = || Error::io("the sealed capture report is malformed");
-        if bytes.len() > 4096
-            || report.get("schema_version").and_then(Value::as_u64) != Some(1)
-            || report.get("backend").and_then(Value::as_str) != Some("kvm")
-            || !report
-                .get("instance_id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| crate::hex::is_lower_hex(id, 32))
-            || report.get("retirement").and_then(Value::as_str) != Some("pending")
-            || report.pointer("/outcome/operation").and_then(Value::as_str) != Some("capture")
-            || report.pointer("/outcome/category").and_then(Value::as_str) != Some("success")
-            || report
-                .pointer("/outcome/status_code")
-                .and_then(Value::as_i64)
-                != Some(0)
-            || !report.get("network_policy").is_some_and(Value::is_object)
-            || plan.context.hypervisor != Hypervisor::Kvm
-        {
-            return Err(failed());
+        if bytes.len() > 4096 {
+            return self.invalid_report_after_exit(
+                plan,
+                Error::io("the sealed capture report exceeds its bound"),
+            );
         }
-        const TEARDOWN: [&str; 7] = [
-            "guest_workload_stopped",
-            "vm_stopped",
-            "openvmm_process_terminated",
-            "virtiofs_released",
-            "network_released",
-            "temporary_storage_removed",
-            "control_channels_closed",
-        ];
-        let teardown = report
-            .get("teardown")
-            .and_then(Value::as_object)
-            .ok_or_else(failed)?;
-        if teardown.len() != TEARDOWN.len()
-            || TEARDOWN
-                .iter()
-                .any(|name| !teardown.get(*name).is_some_and(Value::is_null))
-        {
-            return Err(failed());
+        if plan.context.hypervisor != Hypervisor::Kvm {
+            return Err(Error::io("retirement requires a resolved KVM launch"));
         }
         let process = pending.producer;
         let saved = self
@@ -149,11 +115,8 @@ impl LockedState {
             crate::host::config::DiskCapture::Live { scratch, .. } => scratch.is_some(),
             _ => unreachable!("the capture plan's disks are live"),
         };
-        if uppers.len() != 1 + usize::from(scratch)
-            || !uppers.contains_key("memory.bin")
-            || scratch != uppers.contains_key("scratch.img")
-        {
-            return Err(failed());
+        if scratch != uppers.contains_key("scratch.img") {
+            return Err(Error::io("the sealed uppers differ from the capture plan"));
         }
         check_binding(plan, self)?;
         if matches!(
