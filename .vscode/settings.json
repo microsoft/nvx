@@ -1,5 +1,6 @@
 {
     "github.copilot.enable": {
         "markdown": true
-    }
+    },
+    "sarif-viewer.connectToGithubCodeScanning": "on"
 }
