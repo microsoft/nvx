@@ -922,6 +922,8 @@ calls with the I/O errors of the operating system.
 category and status code and of whether its teardown completed, without the
 report's free-form fields. A missing report is `Ok(None)`, and an unreadable or
 malformed one an `Io` error, which retains the underlying error.
+An immutable successful capture may report retirement pending with null teardown
+steps; its `teardown_complete` is `None`, not a failed teardown or an exit proof.
 
 ### `nvx::guest`
 

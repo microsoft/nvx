@@ -91,7 +91,10 @@ impl Fixture {
             "instance_id": "ac".repeat(16),
             "backend": "kvm",
             "outcome": {"operation": "capture", "category": "success", "status_code": 0},
-            "network_policy": {},
+            "network_policy": {
+                "status": "not-requested", "status_code": 0, "mode": "none",
+                "allow_rule_count": 0, "deny_rule_count": 0, "host_loopback": "none"
+            },
             "teardown": {
                 "guest_workload_stopped": null, "vm_stopped": null,
                 "openvmm_process_terminated": null, "virtiofs_released": null,

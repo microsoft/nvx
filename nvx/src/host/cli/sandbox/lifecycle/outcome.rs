@@ -173,6 +173,8 @@ pub(super) fn read_openvmm_outcome(path: &Path) -> Result<Object> {
         "schema_version",
         &[OUTCOME_SCHEMA_VERSION],
     )?;
+    crate::host::report::pending_capture(&Value::Object(report.clone()))
+        .map_err(super::super::error_with_cause)?;
     for name in OUTCOME_SECTIONS {
         if !report.get(name).is_some_and(Value::is_object) {
             return Err(Exit::error(

@@ -421,6 +421,68 @@ class HostLoopbackHttpFixtureTests(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
+class PendingCaptureReportTests(unittest.TestCase):
+    @staticmethod
+    def report(scratch: bool = True) -> dict[str, Any]:
+        uppers = {"memory.bin": {"device": 1, "inode": 3, "length": 4096}}
+        if scratch:
+            uppers["scratch.img"] = {"device": 1, "inode": 4, "length": 8192}
+        return {
+            "schema_version": 1,
+            "instance_id": "ac" * 16,
+            "backend": "kvm",
+            "outcome": {
+                "operation": "capture",
+                "category": "success",
+                "status_code": 0,
+            },
+            "network_policy": {
+                "status": "not-requested",
+                "status_code": 0,
+                "mode": "none",
+                "allow_rule_count": 0,
+                "deny_rule_count": 0,
+                "host_loopback": "none",
+            },
+            "teardown": dict.fromkeys(microvm_tests.OUTCOME_TEARDOWN_FIELDS),
+            "retirement": "pending",
+            "producer": {"pid": 42, "startTime": 123, "boot": "ac" * 16},
+            "a_raw_mono_ns": 1000,
+            "raw_directory": {"device": 1, "inode": 2},
+            "uppers": uppers,
+        }
+
+    def test_both_readers_accept_immutable_pending_success_with_both_upper_shapes(self):
+        for scratch in (False, True):
+            with self.subTest(scratch=scratch), tempfile.TemporaryDirectory() as root:
+                report = self.report(scratch)
+                path = Path(root) / "outcome.json"
+                path.write_text(json.dumps(report), encoding="utf-8")
+                self.assertEqual(microvm_tests._read_outcome_report(path), report)
+                sandbox_lifecycle_tests.check_managed_report(report, "kvm")
+
+    def test_malformed_pending_records_fail_in_both_readers(self):
+        for problem in ("teardown", "producer", "clock", "upper", "status", "field"):
+            with self.subTest(problem=problem):
+                report = self.report()
+                if problem == "teardown":
+                    report["teardown"]["vm_stopped"] = True
+                elif problem == "producer":
+                    del report["producer"]["startTime"]
+                elif problem == "clock":
+                    report["a_raw_mono_ns"] = False
+                elif problem == "upper":
+                    report["uppers"]["foreign.img"] = report["uppers"]["memory.bin"]
+                elif problem == "status":
+                    report["outcome"]["status_code"] = False
+                else:
+                    report["log"] = "untrusted"
+                with self.assertRaises(RuntimeError):
+                    microvm_tests.check_outcome_report(report)
+                with self.assertRaises(RuntimeError):
+                    sandbox_lifecycle_tests.check_managed_report(report, "kvm")
+
+
 class MicrovmTestParserTests(unittest.TestCase):
     def test_parser_defaults_to_all_correctness_scenarios(self):
         args = nvx.parse_args(["test-microvm", "--backend", "mshv"])

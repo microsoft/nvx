@@ -311,16 +311,27 @@ def check_managed_report(
     backend: str,
     network_policy: dict[str, object] | None = None,
 ) -> None:
-    """Checks the report of a managed sandbox that stopped cleanly.
+    """Checks a final managed outcome or immutable capture with retirement pending.
 
     These are the report checks of the direct-mode managed lifecycle
     (nvx/src/host/session/tests/managed_lifecycle.rs) that hold for the
     layered root too: the report names the backend, reports `network_policy`,
     or that no network policy was requested when that is None, and every
-    teardown step completed.
+    teardown step completed. Pending capture health requires a separate exit proof.
     """
+    # microvm_tests, which runs this scenario, imports this module.
+    from .microvm_tests import OUTCOME_TEARDOWN_FIELDS, check_outcome_report
+
+    pending = "retirement" in report
+    if pending:
+        check_outcome_report(report)
     outcome = report.get("outcome")
-    if outcome != MANAGED_SUCCESS:
+    expected = (
+        {"operation": "capture", "category": "success", "status_code": 0}
+        if pending
+        else MANAGED_SUCCESS
+    )
+    if outcome != expected:
         raise RuntimeError(f"the managed outcome is {outcome!r}")
     if report.get("backend") != backend:
         raise RuntimeError(
@@ -340,15 +351,13 @@ def check_managed_report(
             raise RuntimeError(
                 f"the managed report has network policy status {status!r}"
             )
-    # microvm_tests, which runs this scenario, imports this module.
-    from .microvm_tests import OUTCOME_TEARDOWN_FIELDS
-
     teardown = report.get("teardown")
     if (
         not isinstance(teardown, dict)
         or set(cast(dict[str, object], teardown)) != set(OUTCOME_TEARDOWN_FIELDS)
         or not all(
-            value is True for value in cast(dict[str, object], teardown).values()
+            value is (None if pending else True)
+            for value in cast(dict[str, object], teardown).values()
         )
     ):
         raise RuntimeError(f"the managed report has incomplete teardown: {teardown!r}")

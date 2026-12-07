@@ -900,6 +900,13 @@ OUTCOME_TEARDOWN_FIELDS = frozenset(
         "control_channels_closed",
     }
 )
+PENDING_OUTCOME_FIELDS = OUTCOME_TOP_LEVEL_FIELDS | {
+    "retirement",
+    "producer",
+    "a_raw_mono_ns",
+    "raw_directory",
+    "uppers",
+}
 
 
 def default_suite() -> tuple[str, ...]:
@@ -1175,7 +1182,13 @@ def _read_outcome_report(path: Path) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise RuntimeError("structured outcome report is not an object")
     raw = cast(dict[str, object], value)
-    if set(raw) != set(OUTCOME_TOP_LEVEL_FIELDS):
+    check_outcome_report(raw)
+    return cast(dict[str, Any], raw)
+
+
+def check_outcome_report(raw: dict[str, object]) -> bool:
+    pending = "retirement" in raw
+    if set(raw) != set(PENDING_OUTCOME_FIELDS if pending else OUTCOME_TOP_LEVEL_FIELDS):
         raise RuntimeError("structured outcome report has unexpected top-level fields")
     schema_version = raw["schema_version"]
     if (
@@ -1222,9 +1235,81 @@ def _read_outcome_report(path: Path) -> dict[str, Any]:
     teardown = cast(dict[str, object], teardown_value)
     if set(teardown) != set(OUTCOME_TEARDOWN_FIELDS):
         raise RuntimeError("structured outcome report has an invalid teardown outcome")
-    if not all(isinstance(value, bool) for value in teardown.values()):
+    if pending:
+        if not all(value is None for value in teardown.values()):
+            raise RuntimeError("pending capture teardown outcomes must be null")
+        _check_pending_outcome(raw)
+    elif not all(isinstance(value, bool) for value in teardown.values()):
         raise RuntimeError("structured teardown outcomes must be booleans")
-    return cast(dict[str, Any], raw)
+    return pending
+
+
+def _report_uint(value: object, limit: int = (1 << 64) - 1) -> bool:
+    return (
+        isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= limit
+    )
+
+
+def _check_pending_outcome(raw: dict[str, object]) -> None:
+    if (
+        raw["retirement"] != "pending"
+        or raw["backend"] not in ("auto", "kvm")
+        or raw["outcome"]
+        != {"operation": "capture", "category": "success", "status_code": 0}
+        or not _report_uint(cast(dict[str, object], raw["outcome"])["status_code"])
+        or not _report_uint(raw["a_raw_mono_ns"])
+    ):
+        raise RuntimeError("structured pending capture outcome is invalid")
+    producer_value = raw["producer"]
+    if not isinstance(producer_value, dict):
+        raise RuntimeError("pending capture producer is invalid")
+    producer = cast(dict[str, object], producer_value)
+    boot = producer.get("boot")
+    if (
+        set(producer) != {"pid", "startTime", "boot"}
+        or not _report_uint(producer.get("pid"), (1 << 32) - 1)
+        or producer.get("pid") == 0
+        or not _report_uint(producer.get("startTime"))
+        or not isinstance(boot, str)
+        or len(boot) != 32
+        or any(character not in "0123456789abcdef" for character in boot)
+    ):
+        raise RuntimeError("pending capture producer is invalid")
+    directory_value = raw["raw_directory"]
+    if not isinstance(directory_value, dict):
+        raise RuntimeError("pending capture directory identity is invalid")
+    directory = cast(dict[str, object], directory_value)
+    if set(directory) != {"device", "inode"} or not all(
+        _report_uint(value) for value in directory.values()
+    ):
+        raise RuntimeError("pending capture directory identity is invalid")
+    uppers_value = raw["uppers"]
+    if not isinstance(uppers_value, dict):
+        raise RuntimeError("pending capture upper identities are invalid")
+    uppers = cast(dict[str, object], uppers_value)
+    if set(uppers) not in ({"memory.bin"}, {"memory.bin", "scratch.img"}):
+        raise RuntimeError("pending capture upper identities are invalid")
+    for upper_value in uppers.values():
+        if not isinstance(upper_value, dict):
+            raise RuntimeError("pending capture upper identity is invalid")
+        upper = cast(dict[str, object], upper_value)
+        if (
+            set(upper) != {"device", "inode", "length"}
+            or not all(_report_uint(value) for value in upper.values())
+            or upper.get("length") == 0
+        ):
+            raise RuntimeError("pending capture upper identity is invalid")
+    policy = cast(dict[str, object], raw["network_policy"])
+    if (
+        policy["status"] not in ("applied", "not-requested")
+        or not _report_uint(policy["status_code"])
+        or policy["status_code"] != 0
+        or policy["mode"] not in ("none", "allow-all", "rules")
+        or policy["host_loopback"] not in ("none", "allow", "deny")
+        or not _report_uint(policy["allow_rule_count"])
+        or not _report_uint(policy["deny_rule_count"])
+    ):
+        raise RuntimeError("pending capture network policy is invalid")
 
 
 def _preserve_outcome_report(path: Path, report: dict[str, Any]) -> None:

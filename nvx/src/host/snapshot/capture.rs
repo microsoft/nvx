@@ -391,7 +391,10 @@ fn check_exit(path: &Path) -> Result<()> {
     };
     let bytes = read_at_most(file, MAX_REPORT_LEN, "an outcome report")
         .map_err(|error| Error::io(format!("cannot read {description}")).with_source(error))?;
-    let report: OutcomeReport = serde_json::from_slice(&bytes)
+    let report: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|error| Error::io(format!("{description} is malformed")).with_source(error))?;
+    crate::host::report::pending_capture(&report)?;
+    let report: OutcomeReport = serde_json::from_value(report)
         .map_err(|error| Error::io(format!("{description} is malformed")).with_source(error))?;
     let Outcome {
         operation,

@@ -55,7 +55,10 @@ fn reusable_abandoned_capture_retirement_never_publishes_for_a_retry() {
     let report = json!({
         "schema_version": 1, "instance_id": "de".repeat(16), "backend": "kvm",
         "outcome": {"operation": "capture", "category": "success", "status_code": 0},
-        "network_policy": {},
+        "network_policy": {
+            "status": "not-requested", "status_code": 0, "mode": "none",
+            "allow_rule_count": 0, "deny_rule_count": 0, "host_loopback": "none"
+        },
         "teardown": {
             "guest_workload_stopped": null, "vm_stopped": null,
             "openvmm_process_terminated": null, "virtiofs_released": null,

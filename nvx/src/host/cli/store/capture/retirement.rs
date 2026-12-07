@@ -75,6 +75,8 @@ impl LockedState {
         if report.get("retirement").is_none() {
             return Ok(None);
         }
+        let pending = crate::host::report::pending_capture(&report)?
+            .ok_or_else(|| Error::io("the sealed capture report is missing"))?;
         let failed = || Error::io("the sealed capture report is malformed");
         if bytes.len() > 4096
             || report.get("schema_version").and_then(Value::as_u64) != Some(1)
@@ -115,9 +117,7 @@ impl LockedState {
         {
             return Err(failed());
         }
-        let process: ProcessRef =
-            serde_json::from_value(report.get("producer").cloned().ok_or_else(failed)?)
-                .map_err(|error| failed().with_source(error))?;
+        let process = pending.producer;
         let saved = self
             .runtime()?
             .ok_or_else(|| Error::io("the sealed capture lost its runtime record"))?;
@@ -134,16 +134,8 @@ impl LockedState {
         {
             return Ok(None);
         }
-        let a_raw_mono_ns = report
-            .get("a_raw_mono_ns")
-            .and_then(Value::as_u64)
-            .ok_or_else(failed)?;
-        let raw = report.get("raw_directory").ok_or_else(failed)?;
-        identity(raw)?;
-        let uppers = report
-            .get("uppers")
-            .and_then(Value::as_object)
-            .ok_or_else(failed)?;
+        let a_raw_mono_ns = pending.a_raw_mono_ns;
+        let uppers = &pending.uppers;
         let scratch = match &plan.context.capture.disks {
             crate::host::config::DiskCapture::Live { scratch, .. } => scratch.is_some(),
             _ => unreachable!("the capture plan's disks are live"),
@@ -154,23 +146,13 @@ impl LockedState {
         {
             return Err(failed());
         }
-        for upper in uppers.values() {
-            identity(upper)?;
-            if !upper
-                .get("length")
-                .and_then(Value::as_u64)
-                .is_some_and(|length| length > 0)
-            {
-                return Err(failed());
-            }
-        }
         check_binding(plan, self)?;
         if matches!(
             Process::open(&process)
                 .map_err(|error| Error::io("cannot check the sealed producer").with_source(error))?,
             Opened::Running(_)
         ) {
-            check_artifacts(plan, self, identity(raw)?, uppers)?;
+            check_artifacts(plan, self, pending.raw_directory.pair(), uppers)?;
         }
         Ok(Some(RetiringProducer {
             process,
@@ -205,7 +187,7 @@ fn check_artifacts(
     plan: &CapturePlan,
     state: &LockedState,
     raw_identity: (u64, u64),
-    uppers: &serde_json::Map<String, Value>,
+    uppers: &std::collections::BTreeMap<String, crate::host::report::UpperIdentity>,
 ) -> Result<()> {
     use crate::host::snapshot::{OPENVMM_DIR, WORKLOAD_CAPTURE_DIR, WORKLOAD_OUTPUT_DIR};
 
@@ -247,8 +229,8 @@ fn check_artifacts(
         }
         for (name, expected) in uppers {
             let file = platform::open_regular(&directory.join(name)).map_err(failed)?;
-            if platform::opened_file_identity(&file).map_err(failed)? != identity(expected)?
-                || file.metadata().map_err(failed)?.len() != expected["length"].as_u64().unwrap()
+            if platform::opened_file_identity(&file).map_err(failed)? != expected.pair()
+                || file.metadata().map_err(failed)?.len() != expected.length
             {
                 return Err(Error::io(
                     "the sealed capture upper was replaced or resized",
@@ -260,14 +242,6 @@ fn check_artifacts(
     Err(Error::io(
         "the live sealed capture has no owned artifact directory",
     ))
-}
-
-fn identity(value: &Value) -> Result<(u64, u64)> {
-    value
-        .get("device")
-        .and_then(Value::as_u64)
-        .zip(value.get("inode").and_then(Value::as_u64))
-        .ok_or_else(|| Error::io("the sealed capture has invalid artifact identities"))
 }
 
 fn check_binding(plan: &CapturePlan, state: &LockedState) -> Result<()> {
