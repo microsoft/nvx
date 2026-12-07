@@ -177,6 +177,25 @@ fn cmd_pre_capture(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), CommandError> {
+    cmd_pre_capture_with(
+        abi,
+        arguments,
+        out,
+        err,
+        || abi.generation_id(),
+        || abi.pre_capture(),
+    )
+}
+
+/// Keeps generation publication observable before an injected preparation outcome.
+fn cmd_pre_capture_with(
+    abi: TimeAbi,
+    arguments: &[&[u8]],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    generation: impl FnOnce() -> Result<GenerationId, TimeError>,
+    prepare: impl FnOnce() -> api::PreparationResult,
+) -> Result<(), CommandError> {
     let Some(output) = preparation_output(arguments) else {
         return usage(
             err,
@@ -184,14 +203,12 @@ fn cmd_pre_capture(
         );
     };
     if output == PreparationOutput::OwnerAndGeneration {
-        let id = abi
-            .generation_id()
-            .map_err(|error| time_failure(err, error))?;
+        let id = generation().map_err(|error| time_failure(err, error))?;
         if writeln!(out, "generation={id}").is_err() {
             return Err(CommandError::Operation);
         }
     }
-    match abi.pre_capture() {
+    match prepare() {
         Ok(token) => {
             let written = match output {
                 PreparationOutput::Silent => Ok(()),
@@ -240,7 +257,9 @@ fn cmd_wait_frozen(
             );
             CommandError::Operation
         })?;
-    api::load_generation(runtime);
+    if runtime.capture_trace.enabled {
+        api::load_generation(runtime);
+    }
     super::freezer::wait(&descriptor, |phase| runtime.trace(phase)).map_err(|error| {
         if error == sys::Errno::ETIMEDOUT {
             report(

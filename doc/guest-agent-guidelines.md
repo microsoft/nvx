@@ -531,6 +531,11 @@ the existing checks. The combined output is `generation=HEX` and
 Generation failures remain fail closed, and preparation failure still
 completes its own cancellation before returning. The owner token, takeover
 MSR check and explicit `cancel-capture` path are unchanged.
+Contract checks now precede the generation read: a contract refusal exits
+1 while keeping the VM running, even if a later generation read would
+fail. A valid generation followed by nonfatal failed preparation also
+exits 1 without a second cancellation or a freeze write; `nvx-time` has
+already completed any required owner cleanup.
 
 The shell opens cgroup.events on FD 9 before writing cgroup.freeze=1 and
 retains its frozen flag while `nvx-time wait-frozen --events-fd 9` runs.

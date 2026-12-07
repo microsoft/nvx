@@ -1,6 +1,49 @@
 use super::*;
 use crate::guest::sys::Errno;
 
+struct ObservedOutput(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+impl Write for ObservedOutput {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn folded_command_publishes_generation_before_preparation_can_fail() {
+    let bytes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut output = ObservedOutput(bytes.clone());
+    let id = GenerationId::from_bytes([0x12; 16]);
+    let expected = format!("generation={id}\n");
+    let called = std::cell::Cell::new(false);
+    let mut error = Vec::new();
+    let result = cmd_pre_capture_with(
+        TimeAbi::report_only(),
+        &[b"--owner-output", b"--generation-output"],
+        &mut output,
+        &mut error,
+        || Ok(id),
+        || {
+            assert_eq!(bytes.borrow().as_slice(), expected.as_bytes());
+            called.set(true);
+            Err((PreCaptureError::Pending, None))
+        },
+    );
+    assert!(called.get());
+    assert_eq!(result, Err(CommandError::Operation));
+    assert_eq!(bytes.borrow().as_slice(), expected.as_bytes());
+    assert!(
+        String::from_utf8(error)
+            .unwrap()
+            .contains("a capture is already pending")
+    );
+}
+
 #[test]
 fn folded_preparation_is_explicit_and_keeps_legacy_owner_output() {
     assert_eq!(preparation_output(&[]), Some(PreparationOutput::Silent));

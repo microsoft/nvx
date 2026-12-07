@@ -11191,6 +11191,7 @@ class MicrovmTests(unittest.TestCase):
         cancel_status: int = 1,
         host_share: bool = False,
         generation_failure: bool = False,
+        preparation_failure: bool = False,
         memory_timing: bool = False,
         trace: bool = False,
         trace_output: list[str] | None = None,
@@ -11263,6 +11264,7 @@ nvx_time() {
             [ "$NVX_FIXTURE_GENERATION_FAILURE" = false ] || return 1
             printf 'generation=00112233445566778899aabbccddeeff\n'
             record pre-capture
+            [ "$NVX_FIXTURE_PREPARATION_FAILURE" = false ] || return 1
             printf 'owner=0:1:capture;-\n'
             ;;
         wait-frozen)
@@ -11347,6 +11349,7 @@ nvx_time() {
                     "NVX_CAPTURE_TRACE": "1" if trace else "0",
                     "NVX_CAPTURE_TIMING": "1" if memory_timing else "0",
                     "NVX_FIXTURE_GENERATION_FAILURE": str(generation_failure).lower(),
+                    "NVX_FIXTURE_PREPARATION_FAILURE": str(preparation_failure).lower(),
                     "NVX_FIXTURE_METADATA": (
                         "1 4 0 0 112233445566778899aabbccddeeff00 - 0"
                         if restored
@@ -11465,6 +11468,22 @@ nvx_time() {
                 self.assertTrue(
                     all(line.startswith("<7>NVX-CAPTURE-PHASE:") for line in enabled)
                 )
+
+    def test_folded_preparation_failure_does_not_repeat_cancellation_or_freeze(self):
+        for trace in (False, True):
+            with self.subTest(trace=trace):
+                phases: list[str] = []
+                status, _, calls, freeze = self._run_workload_snapshot(
+                    "workload-start",
+                    preparation_failure=True,
+                    trace=trace,
+                    trace_output=phases,
+                )
+                self.assertEqual((status, freeze), (1, "0"))
+                self.assertEqual(calls, ["pre-capture freeze=0"])
+                self.assertFalse(any(call.startswith("terminate") for call in calls))
+                self.assertFalse(any(call.startswith("cancel") for call in calls))
+                self.assertFalse(any("phase=freezer.write" in line for line in phases))
 
     def test_folded_generation_failure_keeps_fail_closed_behavior(self):
         status, error, calls, freeze = self._run_workload_snapshot(
