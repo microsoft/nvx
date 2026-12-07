@@ -1,6 +1,8 @@
 use std::cell::{Cell, RefCell};
 
-use super::stop::{StopOutcome, retirement_grace, terminate_within, with_exit_grace};
+use super::stop::{StopOutcome, terminate_within};
+#[cfg(target_os = "linux")]
+use super::stop::{retirement_grace, with_exit_grace};
 use super::*;
 use crate::host::cli::deadline::Deadline;
 use crate::host::cli::snapshots::Name;
@@ -23,6 +25,7 @@ struct Scripted {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn exit_grace_scales_with_configured_ram_without_rounding_down_or_overflow() {
     for (memory_mib, expected) in [
         (0, Duration::from_secs(1)),
@@ -40,6 +43,7 @@ fn exit_grace_scales_with_configured_ram_without_rounding_down_or_overflow() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn post_kill_verification_keeps_the_callers_full_deadline_not_a_ten_second_cap() {
     let deadline = Deadline::after(60.0);
     let killed = with_exit_grace(
@@ -60,6 +64,7 @@ fn post_kill_verification_keeps_the_callers_full_deadline_not_a_ten_second_cap()
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn exit_grace_and_forced_wait_never_get_a_restarted_caller_budget() {
     let deadline = Deadline::after(0.0);
     let error = with_exit_grace(

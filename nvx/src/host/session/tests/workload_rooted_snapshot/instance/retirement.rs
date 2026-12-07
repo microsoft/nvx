@@ -2,6 +2,7 @@ use super::*;
 use crate::host::process::{Opened, Process, ProcessRef};
 use std::os::fd::AsFd;
 
+mod ordinary_stop;
 mod pilot;
 
 fn monotonic_ns() -> u64 {
@@ -357,6 +358,7 @@ fn managed_producer_retirement() {
         .unwrap();
     }
     rows.extend(network_gates(&mut cli, root));
+    rows.push(ordinary_stop::check(&mut cli, root));
     fs::write(
         inputs.vm_dir.join("evidence.json"),
         serde_json::to_vec_pretty(&rows).unwrap(),
