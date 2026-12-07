@@ -69,6 +69,24 @@ fn malformed_pending_report_never_overrides_a_replaced_runtime() {
 }
 
 #[test]
+fn an_uninspectable_retiring_producer_is_waited_but_never_signalled() {
+    let mut fixture = Fixture::uninspectable();
+    fixture.pending(Duration::from_secs(2));
+    let locked = fixture.state.inspect_lock().unwrap();
+    let error = wait_pending(&locked, Deadline::after(0.03)).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::VmmIndeterminate));
+    assert!(!fixture.process().has_exited().unwrap());
+    assert!(fixture.state.path(StateFile::Runtime).exists());
+    fixture.exit();
+    assert!(
+        !wait_pending(&locked, Deadline::after(1.0))
+            .unwrap()
+            .unwrap()
+            .forced
+    );
+}
+
+#[test]
 fn no_retiring_record_means_no_wait_or_signal_even_with_an_exhausted_budget() {
     let fixture = Fixture::new(false);
     let locked = fixture.state.inspect_lock().unwrap();

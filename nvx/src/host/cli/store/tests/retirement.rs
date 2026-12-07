@@ -23,6 +23,39 @@ impl Fixture {
     }
 
     pub(in crate::host::cli) fn new_with_upper(ram: bool, hold_log: bool) -> Self {
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        Self::with_command(ram, hold_log, command)
+    }
+
+    pub(in crate::host::cli) fn uninspectable() -> Self {
+        let mut command = Command::new("python3");
+        command.args([
+            "-c",
+            "import ctypes,time\nassert ctypes.CDLL(None).prctl(4,0,0,0,0)==0\ntime.sleep(60)",
+        ]);
+        let fixture = Self::with_command(true, false, command);
+        let identity = platform::file_identity(&fixture.state.path(StateFile::Log)).unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        loop {
+            match platform::serves_launch(
+                fixture.saved.process.pid,
+                fixture.saved.process.start_time,
+                identity,
+            ) {
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return fixture;
+                }
+                Err(error) => panic!("cannot prepare uninspectable producer: {error}"),
+                Ok(_) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(_) => panic!("the fixture producer's log remained inspectable"),
+            }
+        }
+    }
+
+    fn with_command(ram: bool, hold_log: bool, mut command: Command) -> Self {
         let root = tempfile::tempdir().unwrap();
         let state = StateDir::create(&root.path().join("state")).unwrap();
         platform::write_private(&state.path(StateFile::Config), b"{}").unwrap();
@@ -34,8 +67,7 @@ impl Fixture {
         .unwrap();
         let log = platform::create_new(&state.path(StateFile::Log)).unwrap();
         platform::claim_log(&log).unwrap();
-        let child = Command::new("sleep")
-            .arg("60")
+        let child = command
             .stdout(Stdio::from(log.try_clone().unwrap()))
             .stderr(Stdio::null())
             .spawn()

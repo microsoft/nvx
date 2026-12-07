@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::state::Source;
 #[cfg(target_os = "linux")]
-use super::stop::{StopOutcome, exit_after_grace, retirement_grace};
+use super::stop::{StopOutcome, exit_after_grace, retirement_grace, wait_for_exit};
 use crate::ErrorCode;
 #[cfg(target_os = "linux")]
 use crate::host::cli::check_interrupt;
@@ -147,19 +147,26 @@ fn wait(state: &LockedState, producer: &RetiringProducer, deadline: Deadline) ->
                 .runtime()
                 .map_err(indeterminate)?
                 .ok_or_else(|| indeterminate("the live producer has no runtime record"))?;
-            plan.check_held_producer(state, &saved, &process)
-                .map_err(indeterminate)?;
-            let grace = remaining_grace(
-                plan.context.capture.memory.boot,
-                producer.a_raw_mono_ns,
-                crate::host::cli::store::capture_monotonic_ns().map_err(indeterminate)?,
-            )?;
-            let outputs = VmDir::open(state.dir())
-                .and_then(|dir| dir.outputs(false))
-                .map_err(indeterminate)?;
-            let (outcome, _) =
-                exit_after_grace(&process, &outputs, grace, deadline).map_err(wait_error)?;
-            forced = outcome == StopOutcome::Forced;
+            if plan
+                .check_held_producer(state, &saved, &process)
+                .map_err(indeterminate)?
+            {
+                let grace = remaining_grace(
+                    plan.context.capture.memory.boot,
+                    producer.a_raw_mono_ns,
+                    crate::host::cli::store::capture_monotonic_ns().map_err(indeterminate)?,
+                )?;
+                let outputs = VmDir::open(state.dir())
+                    .and_then(|dir| dir.outputs(false))
+                    .map_err(indeterminate)?;
+                let (outcome, _) =
+                    exit_after_grace(&process, &outputs, grace, deadline).map_err(wait_error)?;
+                forced = outcome == StopOutcome::Forced;
+            } else if !wait_for_exit(&process, deadline).map_err(wait_error)? {
+                return Err(indeterminate(
+                    "the live producer's log is uninspectable; no signal was sent",
+                ));
+            }
         }
         loop {
             check_interrupt()?;

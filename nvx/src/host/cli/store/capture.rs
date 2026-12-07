@@ -187,22 +187,31 @@ impl CapturePlan {
     }
 
     #[cfg(target_os = "linux")]
+    /// False grants only pidfd waiting: procfs may hide descriptors during thread teardown.
     pub(in crate::host::cli) fn check_held_producer(
         &self,
         state: &LockedState,
         saved: &SavedVm,
         process: &crate::host::process::Process,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         self.check_producer(saved)?;
-        if process.reference() != &saved.process
-            || !platform::serves_launch(
-                saved.process.pid,
-                saved.process.start_time,
-                self.log_identity,
-            )
-            .map_err(|error| {
-                Error::io("cannot verify the retiring producer's log").with_source(error)
-            })?
+        if process.reference() != &saved.process {
+            return Err(Error::io("the held producer belongs to another launch"));
+        }
+        let serves = match platform::serves_launch(
+            saved.process.pid,
+            saved.process.start_time,
+            self.log_identity,
+        ) {
+            Ok(serves) => serves,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Ok(false),
+            Err(error) => {
+                return Err(
+                    Error::io("cannot verify the retiring producer's log").with_source(error)
+                );
+            }
+        };
+        if !serves
             || !platform::log_claim_held(&state.path(StateFile::Log), self.log_identity).map_err(
                 |error| Error::io("cannot verify the retiring log claim").with_source(error),
             )?
@@ -211,7 +220,7 @@ impl CapturePlan {
                 "the live producer does not hold the original launch log",
             ));
         }
-        Ok(())
+        Ok(true)
     }
 
     fn artifact_id(&self) -> crate::host::snapshot::WorkloadArtifactId {

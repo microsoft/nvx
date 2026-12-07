@@ -206,10 +206,13 @@ impl<'a> CaptureObservation<'a> {
                 .state
                 .runtime()?
                 .ok_or_else(|| Error::io("capture runtime is missing"))?;
-            if let Err(error) = current.check_held_producer(self.state, &saved, self.process)
-                && !self.process.has_exited().map_err(owned_error)?
-            {
-                return Err(error);
+            match current.check_held_producer(self.state, &saved, self.process) {
+                Ok(true) => {}
+                Ok(false) if !self.process.has_exited().map_err(owned_error)? => return Ok(None),
+                Err(error) if !self.process.has_exited().map_err(owned_error)? => {
+                    return Err(error);
+                }
+                _ => {}
             }
         }
         let raw = self.state.dir().join(WORKLOAD_CAPTURE_DIR);

@@ -3,6 +3,21 @@ use crate::host::cli::store::tests::retirement::Fixture;
 use std::fs;
 
 #[test]
+fn an_uninspectable_live_producer_can_only_complete_after_its_verified_exit() {
+    let mut fixture = Fixture::uninspectable();
+    let locked = fixture.state.inspect_lock().unwrap();
+    let process = fixture.process();
+    let mut observation = CaptureObservation::new(&locked, &process).unwrap();
+    observation.accepted = true;
+    observation.send_time = Some(0);
+    fixture.pending(std::time::Duration::ZERO);
+    assert!(observation.pending().unwrap().is_none());
+    assert!(!process.has_exited().unwrap());
+    fixture.exit();
+    assert!(observation.pending().unwrap().is_some());
+}
+
+#[test]
 fn preexisting_report_is_retirement_not_a_new_observing_request() {
     let fixture = Fixture::new(false);
     fixture.pending(std::time::Duration::ZERO);
