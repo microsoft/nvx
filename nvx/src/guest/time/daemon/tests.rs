@@ -1,6 +1,7 @@
 use super::*;
 use crate::guest::sys::{ClockAdjustment, FrequencyHold};
-use crate::guest::time::system::tests::FakeOps;
+use crate::guest::time::system::tests::{FakeOps, sample_input, sample_tsc};
+use std::io::Write;
 
 #[test]
 fn daemon_timing_constants_match_the_abi() {
@@ -115,6 +116,216 @@ fn a_correction_slews_or_steps_while_holding_the_host_frequency() {
             },
             ClockAdjustment::Frequency(hold),
         ]
+    );
+}
+
+/// Runs polling assertions alone, with real locks and state on a private `/run`.
+fn isolated_poll(test: &str, check: fn()) {
+    if std::env::var_os("NVX_TIME_POLL_TEST_CHILD").is_some() {
+        let _run = sys::TmpfsMount::mount(c"nvx-test", c"/run", c"mode=0755").unwrap();
+        system::make_runtime_directories();
+        check();
+        writeln!(std::io::stderr(), "NVX_TIME_POLL_ASSERTIONS_EXERCISED").unwrap();
+        return;
+    }
+    let mut diagnostics = String::new();
+    for privileged in [false, true] {
+        let route = if privileged { "sudo" } else { "userns" };
+        let mut command = std::process::Command::new(if privileged { "sudo" } else { "unshare" });
+        if privileged {
+            // sudo resets the environment; keep the child marker and coverage output path.
+            command.args([
+                "-n",
+                "--preserve-env=NVX_TIME_POLL_TEST_CHILD,TMPDIR,TEMP,TMP,LLVM_PROFILE_FILE",
+                "/usr/bin/unshare",
+            ]);
+        } else {
+            command.args(["--user", "--map-root-user"]);
+        }
+        let output = command
+            .args(["--mount", "--propagation", "private"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env("NVX_TIME_POLL_TEST_CHILD", "1")
+            .env("LC_ALL", "C")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap_or_else(|error| panic!("{diagnostics}\n{route} helper: {error}"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        diagnostics.push_str(&format!("{route}: {}\n{stdout}\n{stderr}\n", output.status));
+        if output.status.success() {
+            assert!(
+                stdout.contains("test result: ok. 1 passed")
+                    && stderr.contains("NVX_TIME_POLL_ASSERTIONS_EXERCISED"),
+                "{diagnostics}"
+            );
+            std::io::stderr().write_all(diagnostics.as_bytes()).unwrap();
+            return;
+        }
+        assert!(
+            !privileged
+                && output.status.code() == Some(1)
+                && stderr.contains("unshare:")
+                && (stderr.contains("Operation not permitted")
+                    || stderr.contains("Permission denied")),
+            "{diagnostics}"
+        );
+    }
+    unreachable!("both namespace setup failures must fail the test");
+}
+
+/// A daemon with valid, unused descriptors; polling does not start its event loop.
+fn polling_daemon(polls: i32) -> Daemon {
+    Daemon {
+        kmsg: sys::open(kernel::NULL_DEVICE, OpenFlags::O_RDONLY, Mode::empty()).unwrap(),
+        signals: SignalDescriptor::new(&[]).unwrap(),
+        timer: Timer::new().unwrap(),
+        polls,
+        last_accepted_ns: None,
+        restore: None,
+        worker: None,
+    }
+}
+
+/// One accepted sample, 1,050 ns ahead of the guest clock, with a host disruption counter.
+fn polling_ops(disruption: u32) -> FakeOps {
+    FakeOps::new(
+        std::iter::once(u32::from(system::PORTB_TIME_WINDOW)).chain(sample_input(
+            0,
+            FakeOps::REALTIME_NS as u64 + 1_000,
+            sample_tsc(0),
+            400,
+            decoders::HostClock {
+                disruption,
+                correction: 6_553_600,
+                ..decoders::HostClock::default()
+            },
+        )),
+    )
+}
+
+#[test]
+fn discipline_polls_accept_samples_with_the_initial_and_steady_correction_modes() {
+    isolated_poll(
+        "guest::time::daemon::tests::discipline_polls_accept_samples_with_the_initial_and_steady_correction_modes",
+        || {
+            for (polls, time_constant) in [(0, 4), (3, 4), (4, 6)] {
+                system::state_store(&TimeState::default()).unwrap();
+                let ops = polling_ops(5);
+                let mut daemon = polling_daemon(polls);
+                let before = clock_ns(sys::Clock::Monotonic);
+                discipline_poll(&Runtime::new(&ops, true), &mut daemon);
+                let after = clock_ns(sys::Clock::Monotonic);
+                assert_eq!(daemon.polls, polls + 1);
+                let accepted = daemon.last_accepted_ns.unwrap();
+                assert!((before..=after).contains(&accepted));
+                let state = state_load().unwrap();
+                assert_eq!(
+                    (state.samples, state.rejected_samples, state.synchronized),
+                    (1, 0, true)
+                );
+                assert_eq!((state.host_disruption, state.offset_ns), (5, 1_050));
+                let corrections = ops
+                    .adjustments
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .copied()
+                    .filter(|adjustment| *adjustment != ClockAdjustment::Query)
+                    .collect::<Vec<_>>();
+                assert!(matches!(
+                    corrections.as_slice(),
+                    [ClockAdjustment::Slew { time_constant: actual, .. }]
+                        if *actual == time_constant
+                ));
+                assert!(ops.input.lock().unwrap().is_empty());
+            }
+        },
+    );
+}
+
+#[test]
+fn discipline_polls_record_rejections_without_refreshing_the_last_accepted_time() {
+    isolated_poll(
+        "guest::time::daemon::tests::discipline_polls_record_rejections_without_refreshing_the_last_accepted_time",
+        || {
+            system::state_store(&TimeState::default()).unwrap();
+            let ops = FakeOps::new([0]);
+            let mut daemon = polling_daemon(4);
+            let accepted = clock_ns(sys::Clock::Monotonic);
+            daemon.last_accepted_ns = Some(accepted);
+            discipline_poll(&Runtime::new(&ops, true), &mut daemon);
+            assert_eq!((daemon.polls, daemon.last_accepted_ns), (5, Some(accepted)));
+            let state = state_load().unwrap();
+            assert_eq!(
+                (
+                    state.samples,
+                    state.rejected_samples,
+                    state.last_sample_error
+                ),
+                (0, 1, SampleRejection::Invalid)
+            );
+            assert!(state.synchronized);
+            assert!(
+                ops.adjustments
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|adjustment| *adjustment == ClockAdjustment::Query)
+            );
+            assert!(ops.input.lock().unwrap().is_empty());
+        },
+    );
+}
+
+#[test]
+fn discipline_polls_restart_fast_sampling_after_an_established_disruption() {
+    isolated_poll(
+        "guest::time::daemon::tests::discipline_polls_restart_fast_sampling_after_an_established_disruption",
+        || {
+            let mut state = TimeState::default();
+            state.samples = 1;
+            state.host_disruption = 4;
+            system::state_store(&state).unwrap();
+            let ops = polling_ops(5);
+            let mut daemon = polling_daemon(4);
+            discipline_poll(&Runtime::new(&ops, true), &mut daemon);
+            assert_eq!(daemon.polls, 0);
+            assert!(daemon.last_accepted_ns.is_some());
+            let state = state_load().unwrap();
+            assert_eq!((state.samples, state.host_disruption), (2, 5));
+            assert!(state.synchronized);
+        },
+    );
+}
+
+#[test]
+fn discipline_polls_report_only_nonzero_stall_counts() {
+    isolated_poll(
+        "guest::time::daemon::tests::discipline_polls_report_only_nonzero_stall_counts",
+        || {
+            let _kernel =
+                sys::TmpfsMount::mount(c"nvx-test", c"/sys/kernel", c"mode=0755").unwrap();
+            for stalls in [0, 1] {
+                std::fs::write("/sys/kernel/rcu_stall_count", format!("{stalls}\n")).unwrap();
+                system::state_store(&TimeState::default()).unwrap();
+                let ops = FakeOps::new([0]);
+                let mut daemon = polling_daemon(0);
+                discipline_poll(&Runtime::new(&ops, true), &mut daemon);
+                let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+                if stalls == 0 {
+                    assert!(console.is_empty(), "{console}");
+                } else {
+                    assert!(console.contains("G_RCU_STALL"), "{console}");
+                    assert!(console.contains("source=watcher"), "{console}");
+                    assert!(console.contains("phase=runtime"), "{console}");
+                    assert!(console.contains("rcu_stall_count is 1"), "{console}");
+                }
+                assert_eq!(ops.power.load(std::sync::atomic::Ordering::Relaxed), 0);
+                assert_eq!(state_load().unwrap().rejected_samples, 1);
+            }
+        },
     );
 }
 
