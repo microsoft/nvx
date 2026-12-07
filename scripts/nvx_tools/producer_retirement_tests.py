@@ -7,6 +7,7 @@ import os
 import select
 import shutil
 import statistics
+import sys
 import time
 from pathlib import Path
 from types import TracebackType
@@ -17,6 +18,8 @@ from .openvmm_process import OpenvmmProcess, OpenvmmProcessResult
 
 
 def monotonic_ns() -> int:
+    if sys.platform != "linux":
+        raise RuntimeError("raw producer retirement requires Linux")
     return time.clock_gettime_ns(time.CLOCK_MONOTONIC)
 
 
@@ -165,6 +168,8 @@ class RawRetirementRun(chains.SnapshotChainRun):
     def launch(
         self, command: list[str], label: str, *, trace_copy: bool = False
     ) -> RetiringVm:
+        if sys.platform != "linux":
+            raise RuntimeError("raw producer retirement requires Linux")
         if trace_copy:
             raise RuntimeError(
                 "the sealed gate never adds a replacement tracing producer"
@@ -400,6 +405,8 @@ class RawRetirementRun(chains.SnapshotChainRun):
         label: str,
         previous: dict[str, Any],
     ) -> tuple[chains.ChainArtifact, dict[str, Any]]:
+        if sys.platform != "linux":
+            raise RuntimeError("raw producer retirement requires Linux")
         destination = self.successor(source, source.path.parent / "B", case)
         with self.launch(
             self.restore_command(source, case, destination), label

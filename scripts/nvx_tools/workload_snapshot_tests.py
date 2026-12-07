@@ -192,7 +192,7 @@ class WorkloadSnapshotAcceptance(LifecycleAcceptance):
 
     @contextlib.contextmanager
     def capture_producer(self) -> Generator[int | None, None, None]:
-        if not sys.platform.startswith("linux"):
+        if sys.platform != "linux":
             yield None
             return
         runtime = read_runtime(self.state)
