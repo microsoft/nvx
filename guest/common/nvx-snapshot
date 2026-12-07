@@ -2,7 +2,9 @@
 set -eu
 
 trace=:
-[ "${NVX_CAPTURE_TRACE:-0}" != 1 ] || trace=capture_phase
+if [ "${NVX_CAPTURE_TIMING:-0}" != 1 ] && [ "${NVX_CAPTURE_TRACE:-0}" = 1 ]; then
+    trace=capture_phase
+fi
 capture_phase() {
     printf '<7>NVX-CAPTURE-PHASE: v=1 component=snapshot phase=%s pid=%s %s\n' \
         "$1" "$$" "${2:-}" 2>/dev/null >/dev/kmsg || :
@@ -486,17 +488,7 @@ elif [ "$snapshot_tier" != legacy ]; then
 fi
 "$trace" tier.end "tier=$snapshot_tier"
 
-"$trace" generation.begin
-generation_id=$(/sbin/nvx-time generation-id) ||
-    fail_closed "failed to read the VM generation ID"
-[ "${#generation_id}" -eq 32 ] ||
-    fail_closed "VM generation ID is not 16 bytes"
-case "$generation_id" in
-    *[!0-9a-f]*) fail_closed "VM generation ID is not hexadecimal" ;;
-esac
-export NVX_VM_GENERATION_ID="$generation_id"
 entropy=$runtime/restore-entropy
-"$trace" generation.end
 
 # Guest repair steps 4 to 7 (doc/design/5.5-restore-protocol.md). nvx-time
 # capture has already read the restore packet, version 1, checked its
@@ -685,7 +677,31 @@ fi
 # neither deferred work nor an old grace period. Pending boot checks finish
 # first because they start the daemon that the capture checks require.
 "$trace" preparation.begin
-preparation_owner=$(/sbin/nvx-time pre-capture --owner-output) || exit 1
+"$trace" generation.begin
+if preparation=$(/sbin/nvx-time pre-capture --owner-output --generation-output); then
+    preparation_status=0
+else
+    preparation_status=$?
+fi
+generation_id=
+while IFS='=' read -r preparation_key preparation_value; do
+    case "$preparation_key" in
+        generation) generation_id=$preparation_value ;;
+        owner) preparation_owner=$preparation_value ;;
+    esac
+done <<EOF
+$preparation
+EOF
+[ -n "$generation_id" ] || fail_closed "failed to read the VM generation ID"
+[ "${#generation_id}" -eq 32 ] ||
+    fail_closed "VM generation ID is not 16 bytes"
+case "$generation_id" in
+    *[!0-9a-f]*) fail_closed "VM generation ID is not hexadecimal" ;;
+esac
+export NVX_VM_GENERATION_ID="$generation_id"
+"$trace" generation.end
+[ "$preparation_status" -eq 0 ] || exit 1
+[ -n "$preparation_owner" ] || fail_closed "capture preparation returned no owner"
 stall_detectors_suppressed=true
 "$trace" preparation.end
 
@@ -706,32 +722,28 @@ if [ "$freeze_workload" = true ]; then
         echo "nvx-snapshot: workload cgroup freezer is unavailable" >&2
         exit 1
     fi
+    "$trace" freezer.events-open.begin
+    exec 9<"$container_cgroup/cgroup.events"
+    "$trace" freezer.events-open.end
     container_frozen=true
     "$trace" freezer.write.begin
     if ! echo 1 >"$container_cgroup/cgroup.freeze"; then
         container_frozen=false
+        exec 9<&-
         echo "nvx-snapshot: failed to freeze the workload cgroup" >&2
         exit 1
     fi
     "$trace" freezer.write.end
-    attempts=0
-    while :; do
-        "$trace" freezer.poll.begin "poll=$((attempts + 1))"
-        if grep -q '^frozen 1$' "$container_cgroup/cgroup.events"; then
-            "$trace" freezer.poll.end "poll=$((attempts + 1)) frozen=1"
-            break
-        fi
-        "$trace" freezer.poll.end "poll=$((attempts + 1)) frozen=0"
-        if [ "$attempts" -ge 500 ]; then
-            echo "nvx-snapshot: timed out freezing the workload cgroup" >&2
-            exit 1
-        fi
-        attempts=$((attempts + 1))
-        "$trace" freezer.sleep.begin "sleep=$attempts"
-        sleep 0.01
-        "$trace" freezer.sleep.end "sleep=$attempts"
-    done
-    "$trace" freezer.end "polls=$((attempts + 1)) sleeps=$attempts"
+    "$trace" freezer.wait.begin
+    if /sbin/nvx-time wait-frozen --events-fd 9; then
+        exec 9<&-
+    else
+        freezer_status=$?
+        exec 9<&-
+        exit "$freezer_status"
+    fi
+    "$trace" freezer.wait.end
+    "$trace" freezer.end
 else
     "$trace" freezer.skip
 fi

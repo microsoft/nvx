@@ -47,6 +47,25 @@ pub(crate) fn ready(
         .collect())
 }
 
+/// Waits for a sysfs notification, not its ordinary always-readable readiness.
+pub(crate) fn priority_or_error(
+    descriptor: &FileDescriptor,
+    timeout: Duration,
+) -> Result<bool, Errno> {
+    let milliseconds = timeout.as_nanos().div_ceil(1_000_000);
+    let timeout = PollTimeout::try_from(milliseconds).unwrap_or(PollTimeout::MAX);
+    let mut descriptors = [PollFd::new(
+        descriptor.borrowed(),
+        PollFlags::POLLPRI | PollFlags::POLLERR,
+    )];
+    nix::poll::poll(&mut descriptors, timeout)?;
+    let returned = descriptors[0].revents().unwrap_or(PollFlags::empty());
+    if returned.intersects(PollFlags::POLLHUP | PollFlags::POLLNVAL) {
+        return Err(Errno::ENODEV);
+    }
+    Ok(returned.intersects(PollFlags::POLLPRI | PollFlags::POLLERR))
+}
+
 /// A descriptor owner and the readiness that [`poll`] waits for.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Pollable<'a> {

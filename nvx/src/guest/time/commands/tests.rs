@@ -2,6 +2,26 @@ use super::*;
 use crate::guest::sys::Errno;
 
 #[test]
+fn folded_preparation_is_explicit_and_keeps_legacy_owner_output() {
+    assert_eq!(preparation_output(&[]), Some(PreparationOutput::Silent));
+    assert_eq!(
+        preparation_output(&[b"--owner-output"]),
+        Some(PreparationOutput::Owner)
+    );
+    assert_eq!(
+        preparation_output(&[b"--owner-output", b"--generation-output"]),
+        Some(PreparationOutput::OwnerAndGeneration),
+    );
+    for arguments in [
+        vec![b"--generation-output".as_slice()],
+        vec![b"--owner-output", b"--owner-output"],
+        vec![b"--owner-output", b"--generation-output", b"extra"],
+    ] {
+        assert_eq!(preparation_output(&arguments), None);
+    }
+}
+
+#[test]
 fn a_failed_preparation_reports_why_the_detectors_stay_unsuppressed() {
     let cases = [
         (

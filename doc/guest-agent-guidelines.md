@@ -521,6 +521,46 @@ is not a whole-capture attribution. The normal helper starts no sampler.
 
 This is a diagnostic opt-in, not a protocol or capability negotiation.
 
+## Targeted raw capture prelude
+
+The shell entry point and its post-restore repair remain `/sbin/nvx-snapshot`.
+It requests `nvx-time pre-capture --owner-output --generation-output`, which
+reads the generation ID before acquiring preparation ownership and running
+the existing checks. The combined output is `generation=HEX` and
+`owner=TOKEN`; plain `--owner-output` still prints only the unchanged token.
+Generation failures remain fail closed, and preparation failure still
+completes its own cancellation before returning. The owner token, takeover
+MSR check and explicit `cancel-capture` path are unchanged.
+
+The shell opens cgroup.events on FD 9 before writing cgroup.freeze=1 and
+retains its frozen flag while `nvx-time wait-frozen --events-fd 9` runs.
+The native waiter re-reads that same opened file after every notification,
+polling only POLLPRI/POLLERR, with a fresh absolute monotonic five-second
+deadline (the former 500 × 10-ms sleep budget). Only `frozen 1` is success;
+interrupted calls, coalesced notifications, malformed contents and a
+vanished cgroup cannot bypass the state check. The shell closes FD 9 before
+scratch sync/FIFREEZE and host-share writeback. Only its trap thaws:
+cancel owned preparation, thaw scratch, then thaw the workload, preserving
+the existing statuses and fail-closed behavior.
+
+This folds one of the original three time-tool launches; the one native
+wait launch replaces all freezer grep/sleep launches. Without a freezer,
+three time launches become two. A fast frozen workload path reduces four
+external launches to three; the missed-first-poll path removes additional
+grep/sleep processes. Mountpoint checks, command-line discovery and share
+writeback semantics are deliberately unchanged.
+
+For native-only diagnostics, `NVX_CAPTURE_TIMING=1` records phase stamps
+in a bounded in-memory buffer and prints `NVX-CAPTURE-TIMING:` records to
+stderr only after the command outcome and port release are settled.
+It overrides kernel capture tracing, including shell markers: the measured
+path writes no capture markers to kmsg and wakes no kmsg watcher for them.
+A successful capture terminates before printing; its captured native
+buffer prints when a successor resumes the command. Redirect diagnostic
+stderr to initramfs RAM, not a frozen scratch or workload upper.
+These stamps use monotonic nanoseconds plus UTC; apply the same synchronized
+state requirement and per-port 0–1-ms host-gate alignment bound.
+
 ## Keep the transport silent
 
 The init answers the host's capture request, then sends nothing on its

@@ -11190,6 +11190,8 @@ class MicrovmTests(unittest.TestCase):
         cancel_failure: bool = False,
         cancel_status: int = 1,
         host_share: bool = False,
+        generation_failure: bool = False,
+        memory_timing: bool = False,
         trace: bool = False,
         trace_output: list[str] | None = None,
     ) -> tuple[int, str, list[str], str | None]:
@@ -11257,9 +11259,24 @@ nvx_time() {
     case "$1" in
         generation-id) printf '00112233445566778899aabbccddeeff\n' ;;
         pre-capture)
-            [ "$2" = --owner-output ] || return 1
+            [ "$2:$3" = --owner-output:--generation-output ] || return 1
+            [ "$NVX_FIXTURE_GENERATION_FAILURE" = false ] || return 1
+            printf 'generation=00112233445566778899aabbccddeeff\n'
             record pre-capture
-            printf '0:1:capture;-\n'
+            printf 'owner=0:1:capture;-\n'
+            ;;
+        wait-frozen)
+            [ "$2:$3" = --events-fd:9 ] || return 1
+            record frozen
+            if [ "$NVX_FIXTURE_TIMEOUT" = true ]; then
+                echo 'nvx-time: timed out freezing the workload cgroup' >&2
+                return 1
+            fi
+            frozen=false
+            while IFS= read -r event; do
+                [ "$event" != 'frozen 1' ] || frozen=true
+            done <&9
+            [ "$frozen" = true ]
             ;;
         cancel-capture)
             [ "$2:$3" = '--owner:0:1:capture;-' ] || return 1
@@ -11328,6 +11345,8 @@ nvx_time() {
                     "NVX_FIXTURE_CANCEL_FAILURE": str(cancel_failure).lower(),
                     "NVX_FIXTURE_CANCEL_STATUS": str(cancel_status),
                     "NVX_CAPTURE_TRACE": "1" if trace else "0",
+                    "NVX_CAPTURE_TIMING": "1" if memory_timing else "0",
+                    "NVX_FIXTURE_GENERATION_FAILURE": str(generation_failure).lower(),
                     "NVX_FIXTURE_METADATA": (
                         "1 4 0 0 112233445566778899aabbccddeeff00 - 0"
                         if restored
@@ -11400,6 +11419,10 @@ nvx_time() {
                 self.assertLess(
                     phases.index("preparation.end"), phases.index("freezer.write.begin")
                 )
+                self.assertLess(
+                    phases.index("freezer.events-open.end"),
+                    phases.index("freezer.write.begin"),
+                )
                 if not timeout:
                     self.assertLess(
                         phases.index("freezer.end"), phases.index("capture.begin")
@@ -11420,7 +11443,7 @@ nvx_time() {
                             phases.index("scratch-freeze.end"),
                             phases.index("capture.begin"),
                         )
-                    self.assertEqual(phases.count("freezer.poll.begin"), 1)
+                    self.assertEqual(phases.count("freezer.wait.begin"), 1)
                     self.assertNotIn("freezer.sleep.begin", phases)
                 if (
                     "cleanup.scratch-thaw.end" in phases
@@ -11442,6 +11465,28 @@ nvx_time() {
                 self.assertTrue(
                     all(line.startswith("<7>NVX-CAPTURE-PHASE:") for line in enabled)
                 )
+
+    def test_folded_generation_failure_keeps_fail_closed_behavior(self):
+        status, error, calls, freeze = self._run_workload_snapshot(
+            "workload-start", generation_failure=True
+        )
+        self.assertEqual((status, freeze), (1, "0"))
+        self.assertIn("failed to read the VM generation ID", error)
+        self.assertTrue(calls)
+        self.assertTrue(all(call == "terminate freeze=0" for call in calls))
+
+    def test_memory_timing_does_not_enable_shell_kmsg_markers(self):
+        output: list[str] = []
+        off = self._run_workload_snapshot("workload-start", scratch=True)
+        memory = self._run_workload_snapshot(
+            "workload-start",
+            scratch=True,
+            trace=True,
+            memory_timing=True,
+            trace_output=output,
+        )
+        self.assertEqual(off, memory)
+        self.assertEqual(output, [])
 
     def test_ram_workload_snapshot_freezes_without_scratch(self):
         for tier in ("workload-start", "instance-checkpoint"):
@@ -11580,7 +11625,7 @@ nvx_time() {
         ).read_text(encoding="utf-8")
 
         self.assertIn(
-            "generation_id=$(/sbin/nvx-time generation-id)",
+            "preparation=$(/sbin/nvx-time pre-capture --owner-output --generation-output)",
             snapshot,
         )
         self.assertIn(
@@ -11631,12 +11676,18 @@ nvx_time() {
         # Guest preparation steps 1 and 2 (doc/design/5.3-snapshot-protocol.md)
         # precede the barriers and the request.
         pre_capture = snapshot.index(
-            "preparation_owner=$(/sbin/nvx-time pre-capture --owner-output) || exit 1"
+            "preparation=$(/sbin/nvx-time pre-capture --owner-output --generation-output)"
         )
         freeze = snapshot.index('echo 1 >"$container_cgroup/cgroup.freeze"')
         capture = snapshot.index("/sbin/nvx-time capture")
         self.assertLess(pre_capture, freeze)
         self.assertLess(freeze, capture)
+        events_open = snapshot.index('exec 9<"$container_cgroup/cgroup.events"')
+        wait_frozen = snapshot.index("/sbin/nvx-time wait-frozen --events-fd 9")
+        self.assertLess(events_open, freeze)
+        self.assertLess(freeze, wait_frozen)
+        self.assertLess(wait_frozen, capture)
+        self.assertNotIn("sleep 0.01", snapshot)
         # A takeover rollback completes time repair before it thaws either barrier.
         cleanup_start = snapshot.index("cleanup() {")
         cleanup = snapshot[cleanup_start : snapshot.index("\n}\n", cleanup_start)]

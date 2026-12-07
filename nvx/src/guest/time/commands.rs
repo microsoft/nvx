@@ -143,24 +143,62 @@ fn cmd_check(
     }
 }
 
-/// Preparation steps 1 to 4: waits for the boot checks, which start the daemon that C10
-/// requires, saves/adopts stall suppression and runs capture checks before the snapshot.
-/// A nonfatal preparation failure completes its owned cancellation before returning; a certain
-/// fatal exit preserves its status and does not wait for rollback.
+/// Keeps the silent/owner interfaces and makes folded generation output explicit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreparationOutput {
+    /// Caller always proceeds to capture and needs no printed ownership token.
+    Silent,
+    /// Prints the original opaque token.
+    Owner,
+    /// Prints the generation first, then the owned preparation for the shell helper.
+    OwnerAndGeneration,
+}
+
+/// Rejects generation-only output so a folded caller still receives its rollback owner.
+fn preparation_output(arguments: &[&[u8]]) -> Option<PreparationOutput> {
+    match arguments {
+        [] => Some(PreparationOutput::Silent),
+        [b"--owner-output"] => Some(PreparationOutput::Owner),
+        [b"--owner-output", b"--generation-output"]
+        | [b"--generation-output", b"--owner-output"] => {
+            Some(PreparationOutput::OwnerAndGeneration)
+        }
+        _ => None,
+    }
+}
+
+/// Reads optional generation output before saving/adopting suppression and running checks.
+///
+/// Nonfatal failed preparation cancels its owner before returning; a certain fatal status
+/// precedes rollback, as on the original owner-output command.
 fn cmd_pre_capture(
     abi: TimeAbi,
     arguments: &[&[u8]],
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), CommandError> {
-    let owner_output = match arguments {
-        [] => false,
-        [b"--owner-output"] => true,
-        _ => return usage(err, b"usage: nvx-time pre-capture [--owner-output]\n"),
+    let Some(output) = preparation_output(arguments) else {
+        return usage(
+            err,
+            b"usage: nvx-time pre-capture [--owner-output [--generation-output]]\n",
+        );
     };
+    if output == PreparationOutput::OwnerAndGeneration {
+        let id = abi
+            .generation_id()
+            .map_err(|error| time_failure(err, error))?;
+        if writeln!(out, "generation={id}").is_err() {
+            return Err(CommandError::Operation);
+        }
+    }
     match abi.pre_capture() {
         Ok(token) => {
-            if owner_output && writeln!(out, "{token}").is_err() {
+            let written = match output {
+                PreparationOutput::Silent => Ok(()),
+                PreparationOutput::Owner => writeln!(out, "{token}"),
+                PreparationOutput::OwnerAndGeneration => writeln!(out, "owner={token}"),
+            };
+            if written.is_err() {
                 cancel_preparation(abi, token, err)?;
                 return Err(CommandError::Operation);
             }
@@ -176,6 +214,51 @@ fn cmd_pre_capture(
             Err(pre_capture_failure(err, error))
         }
     }
+}
+
+/// Completes the shell's freeze by waiting on its already-open events descriptor.
+fn cmd_wait_frozen(
+    runtime: &Runtime<'_>,
+    arguments: &[&[u8]],
+    err: &mut dyn Write,
+) -> Result<(), CommandError> {
+    let [b"--events-fd", descriptor] = arguments else {
+        return usage(err, b"usage: nvx-time wait-frozen --events-fd FD\n");
+    };
+    if parse_decimal(descriptor).is_none_or(|number| number < 3 || number > i32::MAX as u64) {
+        return usage(err, b"usage: nvx-time wait-frozen --events-fd FD\n");
+    }
+    let descriptor = sys::c_string(descriptor)
+        .and_then(|text| sys::take_inherited_descriptor(&text))
+        .map_err(|error| {
+            report(
+                err,
+                &[
+                    format!("nvx-time: cannot borrow freezer events: {}\n", error.desc())
+                        .as_bytes(),
+                ],
+            );
+            CommandError::Operation
+        })?;
+    api::load_generation(runtime);
+    super::freezer::wait(&descriptor, |phase| runtime.trace(phase)).map_err(|error| {
+        if error == sys::Errno::ETIMEDOUT {
+            report(
+                err,
+                &[b"nvx-time: timed out freezing the workload cgroup\n"],
+            );
+        } else {
+            report(
+                err,
+                &[format!(
+                    "nvx-time: cannot observe frozen workload cgroup: {}\n",
+                    error.desc()
+                )
+                .as_bytes()],
+            );
+        }
+        CommandError::Operation
+    })
 }
 
 /// A certain fatal exit precedes rollback, preserving its original status without a grace wait.
@@ -509,6 +592,7 @@ pub(super) fn run(
         (b"boot", []) => cmd_boot(abi, &runtime, err),
         (b"check", arguments) => cmd_check(&runtime, arguments, err),
         (b"pre-capture", arguments) => cmd_pre_capture(abi, arguments, out, err),
+        (b"wait-frozen", arguments) => cmd_wait_frozen(&runtime, arguments, err),
         (b"capture", arguments) => cmd_capture(abi, arguments, out, err),
         (b"cancel-capture", arguments) => cmd_cancel_capture(abi, arguments, err),
         (b"restore-finish", arguments) => cmd_restore_finish(abi, arguments, err),
@@ -518,13 +602,15 @@ pub(super) fn run(
         (b"exhaustive", []) => checks::exhaustive(&runtime, out),
         _ => usage(err, USAGE),
     };
-    match sys::check_released() {
+    let outcome = match sys::check_released() {
         Ok(()) => {
             super::capture_trace::command("exit", command);
             result
         }
         Err(error) => Err(port_failure(err, error)),
-    }
+    };
+    super::capture_trace::finish(err);
+    outcome
 }
 
 #[cfg(test)]

@@ -51,6 +51,7 @@ mod cpu_mask;
 mod daemon;
 mod decoders;
 mod events;
+mod freezer;
 mod state;
 mod system;
 mod test_mode;
@@ -122,7 +123,8 @@ impl Phase {
 const USAGE: &[u8] = br#"usage: nvx-time [--report-only] COMMAND
   boot
   check --phase capture|restore [--new-cpus LIST]
-  pre-capture [--owner-output]
+  pre-capture [--owner-output [--generation-output]]
+  wait-frozen --events-fd FD
   capture 0|1 GENERATION_ID ENTROPY_FILE [--finish] [--owner TOKEN]
   cancel-capture --owner TOKEN
   restore-finish [--ack] [--new-cpus LIST]
