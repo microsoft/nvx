@@ -329,6 +329,171 @@ fn discipline_polls_report_only_nonzero_stall_counts() {
     );
 }
 
+/// Supplies the processor register, clocksource, and timer information for one online CPU.
+fn restore_runtime_ops() -> FakeOps {
+    let mut ops = FakeOps::new([]);
+    for (path, text) in [
+        (kernel::CURRENT_CLOCKSOURCE, b"tsc\n".as_slice()),
+        (kernel::AVAILABLE_CLOCKSOURCES, b"tsc\n".as_slice()),
+    ] {
+        ops.files.insert(path.to_owned(), Ok(text.to_vec()));
+    }
+    ops.files.insert(
+        kernel::TIMER_LIST.to_owned(),
+        Ok(
+            b"Tick Device: mode: 1\nPer CPU device: 0\nClock Event Device: lapic\n\
+             mode: 3\nevent_handler: hrtimer_interrupt\n"
+                .to_vec(),
+        ),
+    );
+    ops
+}
+
+/// Test-owned processor information and cleanup settings, never the host's sysfs settings.
+fn restore_files() -> (sys::TmpfsMount<'static>, sys::TmpfsMount<'static>) {
+    let kernel = sys::TmpfsMount::mount(c"nvx-test", c"/sys/kernel", c"mode=0755").unwrap();
+    let devices = sys::TmpfsMount::mount(c"nvx-test", c"/sys/devices", c"mode=0755").unwrap();
+    std::fs::create_dir_all("/sys/devices/system/cpu").unwrap();
+    std::fs::write("/sys/devices/system/cpu/possible", b"0\n").unwrap();
+    std::fs::write("/sys/devices/system/cpu/online", b"0\n").unwrap();
+    std::fs::write("/sys/kernel/rcu_normal", b"0\n").unwrap();
+    std::fs::write("/sys/kernel/rcu_stall_count", b"0\n").unwrap();
+    std::fs::write("/proc/self/comm", DAEMON_NAME.to_bytes()).unwrap();
+    std::fs::write("/run/nvx/time/daemon.pid", std::process::id().to_string()).unwrap();
+    let mut state = TimeState::default();
+    state.generation = 7;
+    state.tsc_hz = FakeOps::TSC_HZ;
+    state.lapic_hz = 100_000_000;
+    system::state_store(&state).unwrap();
+    (kernel, devices)
+}
+
+/// Starts elapsed and CPU accounting before synchronous restore work.
+fn restore_timing() -> RestoreTiming {
+    RestoreTiming {
+        start_ns: clock_ns(sys::Clock::Monotonic),
+        readiness_us: 37,
+        cpu_base_ns: cpu_time_ns(),
+        ..empty_restore_timing()
+    }
+}
+
+#[test]
+fn restore_work_records_successful_checks_and_restores_the_cleanup_setting() {
+    isolated_poll(
+        "guest::time::daemon::tests::restore_work_records_successful_checks_and_restores_the_cleanup_setting",
+        || {
+            let _files = restore_files();
+            let ops = restore_runtime_ops();
+            let mut timing = restore_timing();
+            timing.start_ns -= 2 * NSEC_PER_SEC;
+            timing.prior_cpu_ns = 2 * NSEC_PER_SEC;
+            let elapsed_min_us = timing.readiness_us
+                + (clock_ns(sys::Clock::Monotonic) - timing.start_ns) / NSEC_PER_USEC;
+            let cpu_min_us =
+                (timing.prior_cpu_ns + cpu_time_ns() - timing.cpu_base_ns) / NSEC_PER_USEC;
+            assert!(restore_work(
+                &Runtime::new(&ops, true),
+                CpuMask::EMPTY,
+                false,
+                &timing,
+            ));
+            let elapsed_max_us = timing.readiness_us
+                + (clock_ns(sys::Clock::Monotonic) - timing.start_ns) / NSEC_PER_USEC;
+            let cpu_max_us =
+                (timing.prior_cpu_ns + cpu_time_ns() - timing.cpu_base_ns) / NSEC_PER_USEC;
+            let state = state_load().unwrap();
+            let check = state.check(Phase::Restore).unwrap();
+            assert_eq!(check.status, Some(super::super::state::CheckStatus::Ok));
+            assert_eq!(
+                (check.cpus, check.generation, check.failures),
+                (1, 7, Some(0))
+            );
+            assert!(
+                (elapsed_min_us..=elapsed_max_us).contains(&check.elapsed_us),
+                "elapsed_us: {} outside {elapsed_min_us}..={elapsed_max_us}",
+                check.elapsed_us
+            );
+            assert!(
+                (cpu_min_us..=cpu_max_us).contains(&check.cpu_us),
+                "cpu_us: {} outside {cpu_min_us}..={cpu_max_us}",
+                check.cpu_us
+            );
+            assert_eq!(
+                std::fs::read_to_string("/sys/kernel/rcu_normal")
+                    .unwrap()
+                    .trim(),
+                "0"
+            );
+            assert!(ops.console.lock().unwrap().is_empty());
+        },
+    );
+}
+
+#[test]
+fn restore_work_reports_unreadable_cpu_sets_and_skips_processor_checks() {
+    isolated_poll(
+        "guest::time::daemon::tests::restore_work_reports_unreadable_cpu_sets_and_skips_processor_checks",
+        || {
+            let _files = restore_files();
+            std::fs::remove_file("/sys/devices/system/cpu/online").unwrap();
+            let ops = restore_runtime_ops();
+            assert!(restore_work(
+                &Runtime::new(&ops, true),
+                CpuMask::EMPTY,
+                false,
+                &restore_timing(),
+            ));
+            assert!(ops.msr_cpus.lock().unwrap().is_empty());
+            let state = state_load().unwrap();
+            let check = state.check(Phase::Restore).unwrap();
+            assert_eq!(check.status, Some(super::super::state::CheckStatus::Fail));
+            assert_eq!((check.cpus, check.failures), (0, Some(1)));
+            let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+            assert!(console.contains("G_CONFORMANCE_C6"), "{console}");
+            assert!(console.contains("phase=restore"), "{console}");
+            assert!(console.contains("cannot read the CPU sets"), "{console}");
+        },
+    );
+}
+
+#[test]
+fn restore_work_reports_failed_cleanup_but_still_releases_suppression_and_records() {
+    isolated_poll(
+        "guest::time::daemon::tests::restore_work_reports_failed_cleanup_but_still_releases_suppression_and_records",
+        || {
+            let _files = restore_files();
+            std::fs::remove_file("/sys/kernel/rcu_normal").unwrap();
+            std::fs::write("/run/nvx/detector", b"1").unwrap();
+            std::fs::write("/run/nvx/time-suppression", b"/run/nvx/detector=0\n").unwrap();
+            let ops = restore_runtime_ops();
+            assert!(!restore_work(
+                &Runtime::new(&ops, true),
+                CpuMask::EMPTY,
+                false,
+                &restore_timing(),
+            ));
+            assert_eq!(std::fs::read("/run/nvx/detector").unwrap(), b"0");
+            assert!(!std::path::Path::new("/run/nvx/time-suppression").exists());
+            assert!(
+                state_load()
+                    .unwrap()
+                    .check(Phase::Restore)
+                    .unwrap()
+                    .status
+                    .is_some()
+            );
+            let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+            assert!(console.contains("G_REPAIR_SUPPRESSION"), "{console}");
+            assert!(console.contains("phase=restore"), "{console}");
+            assert!(
+                console.contains("the RCU grace-period release failed"),
+                "{console}"
+            );
+        },
+    );
+}
+
 #[test]
 fn poll_deadlines_round_up_to_milliseconds() {
     let now = clock_ns(sys::Clock::Monotonic);
