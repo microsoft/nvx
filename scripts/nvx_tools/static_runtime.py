@@ -7,7 +7,12 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
-from .build_constants import BuildConstants, KernelBuildConstants, OpenVMMBuildConstants
+from .build_constants import (
+    AlpineBuildConstants,
+    BuildConstants,
+    KernelBuildConstants,
+    OpenVMMBuildConstants,
+)
 from .ci import OPTIONAL_CI_STATIC_QUALIFICATION_JOBS
 from .common import (
     ScriptError,
@@ -61,7 +66,7 @@ def _bindings(binary: Path, build_directory: Path) -> dict[str, object]:
         }
     ):
         raise ScriptError("OpenVMM provenance does not match the clean pinned ELF")
-    packages = build_directory / "initramfs.cpio.gz.packages.json"
+    packages = build_directory / AlpineBuildConstants.PACKAGE_MANIFEST_NAME
     helpers = require_object(_read(packages).get("helpers"), "initramfs helpers")
     if not helpers:
         raise ScriptError("missing initramfs helper digests")
@@ -96,7 +101,9 @@ def _bindings(binary: Path, build_directory: Path) -> dict[str, object]:
             "notice_sha256": sha256_file(notice),
         },
         "initramfs": {
-            "sha256": sha256_file(build_directory / "initramfs.cpio.gz"),
+            "sha256": sha256_file(
+                build_directory / AlpineBuildConstants.INITRAMFS_NAME
+            ),
             "packages_sha256": sha256_file(packages),
             "helpers": helpers,
         },
