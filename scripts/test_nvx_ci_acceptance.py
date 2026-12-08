@@ -556,14 +556,18 @@ class CiConfigurationTests(unittest.TestCase):
                 for leg in legs
                 if leg["backend"] == "kvm"
             ),
-            [
-                "nvx-microvm-tests-kvm-debug",
-                "nvx-microvm-tests-kvm-guests",
-                *(
-                    f"nvx-microvm-tests-kvm-shard-{index}"
-                    for index in range(1, shards + 1)
-                ),
-            ],
+            sorted(
+                [
+                    "nvx-microvm-tests-kvm-debug",
+                    "nvx-microvm-tests-kvm-guests",
+                    "nvx-microvm-tests-kvm-guests-musl",
+                    *(
+                        f"nvx-microvm-tests-kvm-shard-{index}{suffix}"
+                        for index in range(1, shards + 1)
+                        for suffix in ("", "-musl")
+                    ),
+                ]
+            ),
         )
 
     def test_ci_runs_each_default_microvm_suite_in_its_shards(self):
