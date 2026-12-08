@@ -316,6 +316,10 @@ class ReleaseTests(unittest.TestCase):
                 1,
             )
             self.assertEqual(
+                manifest["openvmm"]["boot_contract_version"],
+                OpenVMMBuildConstants.BOOT_CONTRACT_VERSION,
+            )
+            self.assertEqual(
                 manifest["openvmm"]["control_session_protocol_version"],
                 1,
             )

@@ -6,6 +6,7 @@
   },
   "openvmm": {
     "microvm_abi_version": 1,
+    "boot_contract_version": 5,
     "time_abi_version": 1,
     "restore_packet_version": 1,
     "control_session_protocol_version": 1,

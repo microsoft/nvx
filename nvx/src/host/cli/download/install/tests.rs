@@ -12,6 +12,7 @@ fn manifest(sections: &[&str], compatible: bool) -> Value {
     let mut manifest = json!({
         "openvmm": {
             "microvm_abi_version": MICROVM_ABI_VERSION,
+            "boot_contract_version": BOOT_CONTRACT_VERSION,
             "time_abi_version": TIME_ABI_VERSION,
             "restore_packet_version": RESTORE_PACKET_VERSION,
             "control_session_protocol_version": CONTROL_SESSION_PROTOCOL_VERSION,
@@ -226,6 +227,7 @@ fn release_manifests_must_match_every_bundled_contract() {
     assert!(manifest_mismatches(&manifest).is_empty());
     for field in [
         "microvm_abi_version",
+        "boot_contract_version",
         "time_abi_version",
         "restore_packet_version",
         "control_session_protocol_version",
@@ -244,6 +246,7 @@ fn mismatches_name_each_field_with_its_expected_and_declared_values() {
     let manifest = json!({
         "openvmm": {
             "microvm_abi_version": MICROVM_ABI_VERSION,
+            "boot_contract_version": BOOT_CONTRACT_VERSION,
             "control_session_protocol_version": 2,
             "control_contract_revision": CONTROL_CONTRACT_REVISION,
         }
@@ -263,7 +266,31 @@ fn mismatches_name_each_field_with_its_expected_and_declared_values() {
     assert!(manifest_mismatches(&other).contains(&format!(
         "control_contract_revision: expected \"{CONTROL_CONTRACT_REVISION}\", found \"other\""
     )));
-    assert_eq!(manifest_mismatches(&json!({})).len(), 5);
+    assert_eq!(manifest_mismatches(&json!({})).len(), 6);
+}
+
+#[test]
+fn a_release_without_a_boot_contract_is_reported_by_name() {
+    // The releases from before `boot_contract_version` declare the other versions alone.
+    let mut manifest = manifest(&[], true);
+    manifest["openvmm"]
+        .as_object_mut()
+        .unwrap()
+        .remove("boot_contract_version");
+    assert_eq!(
+        manifest_mismatches(&manifest),
+        [format!(
+            "boot_contract_version: expected {BOOT_CONTRACT_VERSION}, found none"
+        )]
+    );
+    manifest["openvmm"]["boot_contract_version"] = json!(BOOT_CONTRACT_VERSION + 1);
+    assert_eq!(
+        manifest_mismatches(&manifest),
+        [format!(
+            "boot_contract_version: expected {BOOT_CONTRACT_VERSION}, found {}",
+            BOOT_CONTRACT_VERSION + 1
+        )]
+    );
 }
 
 #[test]

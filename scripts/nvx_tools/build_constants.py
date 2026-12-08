@@ -125,6 +125,10 @@ class OpenVMMBuildConstants:
     PROVENANCE_NAME: Final = "openvmm.provenance.json"
     PROVENANCE_FORMAT: Final = 1
     MICROVM_ABI_VERSION: Final = 1
+    # The version of the boot contract between a program and the bundled guests,
+    # which the crate's BOOT_CONTRACT_VERSION and the release manifest declare
+    # too; the manifest's copy must equal both.
+    BOOT_CONTRACT_VERSION: Final = 5
     # The microVM ABI version under which benchmarks record their history.
     # OpenVMM's v4 microVM restarted its ABI version at 1 without changing the
     # machine that the benchmarks measure, so its results continue the series

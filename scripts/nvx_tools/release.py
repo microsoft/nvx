@@ -1084,6 +1084,7 @@ def _validate_root_manifest_contract(manifest: dict[str, object]) -> None:
         raise ScriptError("SOURCE-MANIFEST.json distribution must identify nvx")
     expected_openvmm = {
         "microvm_abi_version": OpenVMMBuildConstants.MICROVM_ABI_VERSION,
+        "boot_contract_version": OpenVMMBuildConstants.BOOT_CONTRACT_VERSION,
         "control_session_protocol_version": OpenVMMBuildConstants.CONTROL_SESSION_PROTOCOL_VERSION,
         "control_contract_revision": OpenVMMBuildConstants.CONTROL_CONTRACT_REVISION,
     }
