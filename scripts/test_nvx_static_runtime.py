@@ -57,7 +57,7 @@ class StaticRuntimeTests(unittest.TestCase):
             "GITHUB_RUN_ID": "123",
             "GITHUB_RUN_ATTEMPT": "1",
         }
-        self.results = dict.fromkeys(
+        self.results: dict[str, str] = dict.fromkeys(
             ci.OPTIONAL_CI_STATIC_QUALIFICATION_JOBS[:2], "success"
         )
         self.git_outputs: dict[tuple[str, ...], str] = {

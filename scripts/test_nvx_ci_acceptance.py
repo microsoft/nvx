@@ -378,7 +378,8 @@ class CiConfigurationTests(unittest.TestCase):
                 f"nvx-microvm-{kind}-{backend}"
                 for kind in ("tests", "guests", "debug")
                 for backend in backends
-            },
+            }
+            | set(ci.OPTIONAL_CI_STATIC_QUALIFICATION_JOBS[:2]),
         )
         for backend, label in backends.items():
             suite = jobs[f"nvx-microvm-tests-{backend}"]

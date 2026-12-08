@@ -940,14 +940,8 @@ jobs:
           --wait-minutes "${WAIT_MINUTES}"
           --summary "${GITHUB_STEP_SUMMARY}"
 
-  # Each backend runs its default suite in parallel shards of about equal
-  # duration, one leg of this matrix each, as
-  # scripts/nvx_tools/microvm_shards.json splits it
-  # (doc/ci.md#microvm-test-shards). A shard fails unless that file puts every
-  # default scenario in exactly one shard of every backend and splits this
-  # backend's suite into as many shards as the matrix runs. The job's result,
-  # which the required status check, the release, and the performance
-  # persistence read, succeeds only when every shard does.
+  # Opt-in static qualification reuses the existing musl producer.
+  # These jobs do not change the required CI result contract.
   nvx-microvm-tests-kvm-musl:
     name: NVX microVM tests / Linux / KVM / musl / Shard ${{ matrix.shard }} of ${{ strategy.job-total }}
     needs: [artifacts, build-openvmm-linux-musl, build-nvx-linux-musl, openvmm-changes]
@@ -1101,6 +1095,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # Each backend runs its default suite in parallel shards of about equal
+  # duration, one leg of this matrix each, as
+  # scripts/nvx_tools/microvm_shards.json splits it
+  # (doc/ci.md#microvm-test-shards). A shard fails unless that file puts every
+  # default scenario in exactly one shard of every backend and splits this
+  # backend's suite into as many shards as the matrix runs. The job's result,
+  # which the required status check, the release, and the performance
+  # persistence read, succeeds only when every shard does.
   nvx-microvm-tests-kvm:
     name: NVX microVM tests / Linux / KVM / Shard ${{ matrix.shard }} of ${{ strategy.job-total }}
     needs: [artifacts, build-openvmm-linux-gnu, build-nvx-linux-musl, openvmm-changes]

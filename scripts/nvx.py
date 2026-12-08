@@ -343,6 +343,7 @@ def command_static_qualification(args: argparse.Namespace) -> None:
                     zip(
                         OPTIONAL_CI_STATIC_QUALIFICATION_JOBS[:2],
                         (args.kvm_tests, args.kvm_guests),
+                        strict=True,
                     )
                 ),
             )
@@ -831,10 +832,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     static_elf.add_argument("--arch", choices=("x86_64", "aarch64"))
     static_elf.set_defaults(handler=command_check_static_elf)
 
-    for name in ("record-static-qualification", "verify-static-qualification"):
-        qualification = subparsers.add_parser(
-            name, help="record or verify a static runtime qualification sidecar"
-        )
+    record_qualification = subparsers.add_parser(
+        "record-static-qualification",
+        help="record a static runtime qualification sidecar",
+    )
+    verify_qualification = subparsers.add_parser(
+        "verify-static-qualification",
+        help="verify a static runtime qualification sidecar",
+    )
+    for name, qualification in (
+        ("record-static-qualification", record_qualification),
+        ("verify-static-qualification", verify_qualification),
+    ):
         for flag in ("binary", "build-dir"):
             qualification.add_argument(f"--{flag}", type=Path, required=True)
         if name == "record-static-qualification":
