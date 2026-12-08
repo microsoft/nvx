@@ -555,6 +555,9 @@ phase to stderr with the versioned `OPENVMM_SNAPSHOT_PROFILE_V1` prefix. Each re
 - `operation`, `phase`, and `exclusive`, where exclusive phases are disjoint intervals and
 	non-exclusive phases are cumulative milestones that may contain nested work;
 - monotonic `duration_ns` and process-relative `process_elapsed_ns`, plus the emitting `pid`;
+- on Linux only, optional `monotonic_end_ns`, an absolute `CLOCK_MONOTONIC`
+	timestamp sampled immediately after phase end. The phase start is approximately
+	`monotonic_end_ns - duration_ns`; the field is omitted when unavailable;
 - phase-specific `logical_bytes`, `allocated_bytes`, `gpa_faults`, and `populated_bytes` when
 	available.
 
