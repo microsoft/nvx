@@ -52,6 +52,7 @@ from nvx_tools.ci import (
     CI_CLASSIFIED_EVENTS,
     CI_EVENTS,
     OPENVMM_TEST_BACKENDS,
+    OPTIONAL_CI_STATIC_QUALIFICATION_JOBS,
     REQUIRED_CI_RESULT_ENVIRONMENTS,
     CiChanges,
     classify_ci_changes,
@@ -109,6 +110,10 @@ from nvx_tools.release import (
     create_release_archive,
     package_release,
     verify_source_tree,
+)
+from nvx_tools.static_runtime import (
+    build_static_qualification_sidecar,
+    verify_static_qualification_sidecar,
 )
 from nvx_tools.time_abi import (
     benchmark_cpu_profile_refusal,
@@ -323,7 +328,34 @@ def command_check_required_ci(args: argparse.Namespace) -> None:
 
 
 def command_check_static_elf(args: argparse.Namespace) -> None:
-    check_static_executables(args.paths)
+    check_static_executables(args.paths, expected_arch=args.arch)
+
+
+def command_static_qualification(args: argparse.Namespace) -> None:
+    if args.command == "record-static-qualification":
+        print(
+            build_static_qualification_sidecar(
+                args.binary,
+                args.build_dir,
+                args.output,
+                environment=os.environ,
+                results=dict(
+                    zip(
+                        OPTIONAL_CI_STATIC_QUALIFICATION_JOBS[:2],
+                        (args.kvm_tests, args.kvm_guests),
+                    )
+                ),
+            )
+        )
+    else:
+        verify_static_qualification_sidecar(
+            args.sidecar,
+            args.binary,
+            args.build_dir,
+            commit=args.commit,
+            repository=args.repository,
+            default_branch=args.default_branch,
+        )
 
 
 def command_test_openvmm(args: argparse.Namespace) -> None:
@@ -796,7 +828,29 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ),
     )
     static_elf.add_argument("paths", nargs="+", type=Path, metavar="PATH")
+    static_elf.add_argument("--arch", choices=("x86_64", "aarch64"))
     static_elf.set_defaults(handler=command_check_static_elf)
+
+    for name in ("record-static-qualification", "verify-static-qualification"):
+        qualification = subparsers.add_parser(
+            name, help="record or verify a static runtime qualification sidecar"
+        )
+        for flag in ("binary", "build-dir"):
+            qualification.add_argument(f"--{flag}", type=Path, required=True)
+        if name == "record-static-qualification":
+            qualification.add_argument("--output", type=Path, required=True)
+            for flag in ("kvm-tests", "kvm-guests"):
+                qualification.add_argument(
+                    f"--{flag}",
+                    choices=("success", "skipped", "failure", "cancelled"),
+                    required=True,
+                )
+        else:
+            qualification.add_argument("sidecar", type=Path)
+            qualification.add_argument("--commit", required=True)
+            qualification.add_argument("--repository", default="microsoft/nvx")
+            qualification.add_argument("--default-branch", default="dev")
+        qualification.set_defaults(handler=command_static_qualification)
 
     openvmm_unit_tests = subparsers.add_parser(
         "test-openvmm-unit",

@@ -144,6 +144,14 @@ runs:
       shell: bash
       run: test -x "${{ inputs.binary-path }}"
 
+    - name: Verify static OpenVMM ELF
+      if: runner.os != 'Windows' && inputs.backend == 'mshv'
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 scripts/nvx.py check-static-elf \
+          "${{ inputs.binary-path }}"
+
     - name: Verify OpenVMM binary on Windows
       if: runner.os == 'Windows'
       shell: powershell

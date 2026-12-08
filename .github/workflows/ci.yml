@@ -948,6 +948,159 @@ jobs:
   # backend's suite into as many shards as the matrix runs. The job's result,
   # which the required status check, the release, and the performance
   # persistence read, succeeds only when every shard does.
+  nvx-microvm-tests-kvm-musl:
+    name: NVX microVM tests / Linux / KVM / musl / Shard ${{ matrix.shard }} of ${{ strategy.job-total }}
+    needs: [artifacts, build-openvmm-linux-musl, build-nvx-linux-musl, openvmm-changes]
+    if: >-
+      ${{
+        always() &&
+        !cancelled() &&
+        vars.NVX_STATIC_KVM_QUALIFICATION == 'true' &&
+        (
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.draft == false
+        ) &&
+        (
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        ) &&
+        needs.artifacts.result == 'success' &&
+        needs.build-openvmm-linux-musl.result == 'success' &&
+        needs.build-nvx-linux-musl.result == 'success' &&
+        (
+          needs.openvmm-changes.result != 'success' ||
+          needs.openvmm-changes.outputs.run-microvm-tests == 'true'
+        )
+      }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    uses: ./.github/workflows/run-nvx-microvm-tests.yml
+    with:
+      display-name: Linux / KVM / musl / Shard ${{ matrix.shard }} of ${{ strategy.job-total }}
+      runner: '["self-hosted", "linux", "kvm", "virtual-machine", "general"]'
+      backend: kvm
+      openvmm-artifact: openvmm-linux-musl
+      nvx-artifact: nvx-linux-musl
+      artifact-suffix: -musl
+      shard: ${{ matrix.shard }}
+      shard-count: ${{ strategy.job-total }}
+    secrets:
+      OPENVMM_DEPLOY_KEY: ${{ secrets.OPENVMM_DEPLOY_KEY }}
+
+  nvx-microvm-guests-kvm-musl:
+    name: NVX microVM tests / Linux / KVM / musl / Guests and sandboxes
+    needs: [artifacts, distro-artifacts, build-openvmm-linux-musl, build-nvx-linux-musl, openvmm-changes]
+    if: >-
+      ${{
+        always() &&
+        !cancelled() &&
+        vars.NVX_STATIC_KVM_QUALIFICATION == 'true' &&
+        (
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.draft == false
+        ) &&
+        (
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        ) &&
+        needs.artifacts.result == 'success' &&
+        needs.distro-artifacts.result == 'success' &&
+        needs.build-openvmm-linux-musl.result == 'success' &&
+        needs.build-nvx-linux-musl.result == 'success' &&
+        (
+          needs.openvmm-changes.result != 'success' ||
+          needs.openvmm-changes.outputs.run-microvm-tests == 'true'
+        )
+      }}
+    uses: ./.github/workflows/run-nvx-microvm-tests.yml
+    with:
+      display-name: Linux / KVM / musl / Guests and sandboxes
+      runner: '["self-hosted", "linux", "kvm", "virtual-machine", "general"]'
+      backend: kvm
+      openvmm-artifact: openvmm-linux-musl
+      nvx-artifact: nvx-linux-musl
+      artifact-suffix: -musl
+      guests-and-sandboxes: true
+    secrets:
+      OPENVMM_DEPLOY_KEY: ${{ secrets.OPENVMM_DEPLOY_KEY }}
+
+  verify-static-runtime-x86_64:
+    name: verify-static-runtime-x86_64
+    needs: [artifacts, build-openvmm-linux-musl, nvx-microvm-tests-kvm-musl, nvx-microvm-guests-kvm-musl]
+    if: >-
+      always() && !cancelled() &&
+      needs.artifacts.result == 'success' &&
+      needs.build-openvmm-linux-musl.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Checkout OpenVMM
+        uses: ./.github/actions/checkout-openvmm
+        with:
+          ssh-key: ${{ secrets.OPENVMM_DEPLOY_KEY }}
+      - name: Download OpenVMM executable
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: openvmm-linux-musl-executable
+          path: openvmm/target/release
+      - name: Download OpenVMM provenance
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: openvmm-linux-musl-provenance
+          path: build
+      - name: Download guest kernel
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: guest-kernel
+          path: build
+      - name: Download Alpine initramfs
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: guest-alpine
+          path: build
+      - name: Verify static runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x openvmm/target/release/openvmm
+          python3 scripts/nvx.py check-static-elf --arch x86_64 openvmm/target/release/openvmm
+          docker run --rm --network none --volume "${PWD}/openvmm/target/release:/vmm:ro" gcr.io/distroless/static-debian13:nonroot@sha256:18f4cc26c9ffa7f20a359298be7deadac5c607c8e03a02b8119f1a5fc2f82c99 /vmm/openvmm --version
+      - name: Record static qualification
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        shell: bash
+        env:
+          NVX_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          KVM_TESTS_RESULT: ${{ needs.nvx-microvm-tests-kvm-musl.result }}
+          KVM_GUESTS_RESULT: ${{ needs.nvx-microvm-guests-kvm-musl.result }}
+        run: >-
+          python3 scripts/nvx.py record-static-qualification
+          --binary openvmm/target/release/openvmm --build-dir build --output build
+          --kvm-tests "${KVM_TESTS_RESULT}" --kvm-guests "${KVM_GUESTS_RESULT}"
+      - name: Upload static qualification
+        if: >-
+          github.ref == 'refs/heads/dev' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: static-runtime-qualification-x86_64
+          path: build/nvx-static-runtime-*-x86_64.qualification.json
+          if-no-files-found: error
+          retention-days: 30
+
   nvx-microvm-tests-kvm:
     name: NVX microVM tests / Linux / KVM / Shard ${{ matrix.shard }} of ${{ strategy.job-total }}
     needs: [artifacts, build-openvmm-linux-gnu, build-nvx-linux-musl, openvmm-changes]

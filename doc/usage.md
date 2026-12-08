@@ -778,6 +778,8 @@ is authorized for the organization when it enforces single sign-on.
 | `persist-recorded-performance` | Persist the performance results that the CI runs of `dev` pushes recorded, in `dev`'s first-parent order. |
 | `check-openvmm-ci` | Check that OpenVMM's own CI passed the pinned OpenVMM revision. |
 | `check-static-elf` | Check that executables are static ELF files without an interpreter or an executable stack. |
+| `record-static-qualification` | Record an external source-bound static runtime qualification from trusted CI. |
+| `verify-static-qualification` | Verify a qualified static runtime's source and artifact bindings. |
 | `test-openvmm-unit` | Run the OpenVMM workspace unit and documentation tests. |
 | `test-openvmm` | Run OpenVMM Petri VMM tests. |
 | `test-microvm` | Run NVX Linux and device correctness tests through OpenVMM. |
@@ -1119,7 +1121,7 @@ GitHub allows fewer requests without one.
 ### `check-static-elf`
 
 ```text
-python3 scripts/nvx.py check-static-elf PATH [PATH ...]
+python3 scripts/nvx.py check-static-elf [--arch {x86_64,aarch64}] PATH [PATH ...]
 ```
 
 Prints each executable's ELF type, size, and linkage, and fails unless every
@@ -1129,6 +1131,37 @@ without a dynamic loader. A static position-independent executable passes. It
 also fails for an executable stack: a `PT_GNU_STACK` program header with
 `PF_X`. The `nvx` CI job checks the
 [guest binaries](../nvx/README.md#guest-binaries) with it.
+With `--arch`, the ELF machine must also match the selected architecture.
+
+### `record-static-qualification`
+
+```text
+python3 scripts/nvx.py record-static-qualification \
+  --binary PATH --build-dir DIR --output DIR \
+  --kvm-tests RESULT --kvm-guests RESULT
+```
+
+Records a create-only `nvx-static-runtime-<commit12>-x86_64.qualification.json`
+in the output directory from the clean pinned checkout and actual artifacts.
+Each result is `success`, `skipped`, `failure` or `cancelled`; pending/fail
+records are not consumable. This requires the GitHub Actions source identity,
+repository, event and ref environment plus `NVX_DEFAULT_BRANCH`, and refuses
+PRs, merge groups, topic dispatches or a mismatched commit. Only default-branch
+pushes/dispatches are producers. See [qualification](distribution.md#static-runtime-qualification).
+
+### `verify-static-qualification`
+
+```text
+python3 scripts/nvx.py verify-static-qualification SIDECAR \
+  --binary PATH --build-dir DIR --commit SHA \
+  [--repository OWNER/REPO] [--default-branch BRANCH]
+```
+
+Requires the full expected source commit, repository (`microsoft/nvx` by
+default) and default branch (`dev` by default), trusted producer origin,
+passing KVM jobs and matching ELF/kernel/config/notice/initramfs/helper
+bindings. It refuses pending, failure and altered artifacts. This is an
+install/qualification check, not a provision, start or exec hook.
 
 ### `check-guest-binaries`
 

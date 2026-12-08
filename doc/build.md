@@ -69,6 +69,21 @@ MSVC on Windows. For example, this builds musl without requiring `/dev/mshv`:
 python3 scripts/nvx.py build-openvmm --backend mshv
 ```
 
+The resulting `x86_64-unknown-linux-musl` OpenVMM includes both Linux
+backends; KVM qualification reuses this executable rather than making another
+build. The existing CI producer still runs on the MSHV-labeled pool and its
+runner validation requires that device; this is not new MSHV qualification.
+The build action checks static ELF linkage after cache hits and fresh builds,
+without fixing an architecture. To also require the x86-64 machine type:
+
+```bash
+python3 scripts/nvx.py check-static-elf --arch x86_64 openvmm/target/release/openvmm
+```
+
+This qualification changes neither the existing provenance nor cache key or
+release archive. Architecture parsing also supports aarch64, not qualification
+of an aarch64 runtime.
+
 The combined `build` command rejects unsupported OS/backend combinations before
 producing guest artifacts. Guest-only and source-only commands do not select an
 OpenVMM build target.

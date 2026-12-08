@@ -1553,7 +1553,8 @@ Write-Output (Get-BenchmarkScratchDirectory)
             + kernel
             + part
             + shard
-            + "-${{ github.run_id }}-${{ github.run_attempt }}",
+            + "-${{ github.run_id }}-${{ github.run_attempt }}"
+            + "${{ inputs.artifact-suffix }}",
         )
         jobs = {
             job_name: job
@@ -1566,6 +1567,7 @@ Write-Output (Get-BenchmarkScratchDirectory)
             set(jobs),
             {
                 *ci.REQUIRED_CI_MICROVM_TEST_JOBS,
+                *ci.OPTIONAL_CI_STATIC_QUALIFICATION_JOBS[:2],
                 *ci.REQUIRED_CI_MICROVM_DEBUG_JOBS,
                 *ci.REQUIRED_CI_MICROVM_DEBUG_PUSH_JOBS,
             },
@@ -1591,6 +1593,10 @@ Write-Output (Get-BenchmarkScratchDirectory)
                         .replace(shard, f"-shard-{index}" if index else "")
                         .replace("${{ github.run_id }}", "39585909588")
                         .replace("${{ github.run_attempt }}", str(attempt))
+                        .replace(
+                            "${{ inputs.artifact-suffix }}",
+                            inputs.get("artifact-suffix", ""),
+                        )
                     )
                     with self.subTest(job=job_name, shard=index, attempt=attempt):
                         self.assertNotIn("${{", artifact)
@@ -1604,6 +1610,14 @@ Write-Output (Get-BenchmarkScratchDirectory)
                 "nvx-microvm-durations-Windows-whp-default-shard-1-39585909588-1",
                 "nvx-microvm-durations-Windows-whp-default-shard-2-39585909588-1",
                 "nvx-microvm-durations-Windows-whp-default-guests-39585909588-1",
+            },
+            artifacts,
+        )
+        self.assertLessEqual(
+            {
+                "nvx-microvm-durations-Linux-kvm-default-shard-1-39585909588-1-musl",
+                "nvx-microvm-durations-Linux-kvm-default-shard-2-39585909588-1-musl",
+                "nvx-microvm-durations-Linux-kvm-default-guests-39585909588-1-musl",
             },
             artifacts,
         )
