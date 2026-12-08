@@ -1,7 +1,6 @@
 use super::*;
 use crate::guest::sys::{ClockAdjustment, FrequencyHold};
-use crate::guest::time::system::tests::{FakeOps, sample_input, sample_tsc};
-use std::io::Write;
+use crate::guest::time::system::tests::{FakeOps, isolated_time_test, sample_input, sample_tsc};
 
 #[test]
 fn daemon_timing_constants_match_the_abi() {
@@ -119,62 +118,6 @@ fn a_correction_slews_or_steps_while_holding_the_host_frequency() {
     );
 }
 
-/// Runs polling assertions alone, with real locks and state on a private `/run`.
-fn isolated_poll(test: &str, check: fn()) {
-    if std::env::var_os("NVX_TIME_POLL_TEST_CHILD").is_some() {
-        let _run = sys::TmpfsMount::mount(c"nvx-test", c"/run", c"mode=0755").unwrap();
-        system::make_runtime_directories();
-        check();
-        writeln!(std::io::stderr(), "NVX_TIME_POLL_ASSERTIONS_EXERCISED").unwrap();
-        return;
-    }
-    let mut diagnostics = String::new();
-    for privileged in [false, true] {
-        let route = if privileged { "sudo" } else { "userns" };
-        let mut command = std::process::Command::new(if privileged { "sudo" } else { "unshare" });
-        if privileged {
-            // sudo resets the environment; keep the child marker and coverage output path.
-            command.args([
-                "-n",
-                "--preserve-env=NVX_TIME_POLL_TEST_CHILD,TMPDIR,TEMP,TMP,LLVM_PROFILE_FILE",
-                "/usr/bin/unshare",
-            ]);
-        } else {
-            command.args(["--user", "--map-root-user"]);
-        }
-        let output = command
-            .args(["--mount", "--propagation", "private"])
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", test, "--nocapture"])
-            .env("NVX_TIME_POLL_TEST_CHILD", "1")
-            .env("LC_ALL", "C")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap_or_else(|error| panic!("{diagnostics}\n{route} helper: {error}"));
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        diagnostics.push_str(&format!("{route}: {}\n{stdout}\n{stderr}\n", output.status));
-        if output.status.success() {
-            assert!(
-                stdout.contains("test result: ok. 1 passed")
-                    && stderr.contains("NVX_TIME_POLL_ASSERTIONS_EXERCISED"),
-                "{diagnostics}"
-            );
-            std::io::stderr().write_all(diagnostics.as_bytes()).unwrap();
-            return;
-        }
-        assert!(
-            !privileged
-                && output.status.code() == Some(1)
-                && stderr.contains("unshare:")
-                && (stderr.contains("Operation not permitted")
-                    || stderr.contains("Permission denied")),
-            "{diagnostics}"
-        );
-    }
-    unreachable!("both namespace setup failures must fail the test");
-}
-
 /// A daemon with valid, unused descriptors; polling does not start its event loop.
 fn polling_daemon(polls: i32) -> Daemon {
     Daemon {
@@ -207,7 +150,7 @@ fn polling_ops(disruption: u32) -> FakeOps {
 
 #[test]
 fn discipline_polls_accept_samples_with_the_initial_and_steady_correction_modes() {
-    isolated_poll(
+    isolated_time_test(
         "guest::time::daemon::tests::discipline_polls_accept_samples_with_the_initial_and_steady_correction_modes",
         || {
             for (polls, time_constant) in [(0, 4), (3, 4), (4, 6)] {
@@ -247,7 +190,7 @@ fn discipline_polls_accept_samples_with_the_initial_and_steady_correction_modes(
 
 #[test]
 fn discipline_polls_record_rejections_without_refreshing_the_last_accepted_time() {
-    isolated_poll(
+    isolated_time_test(
         "guest::time::daemon::tests::discipline_polls_record_rejections_without_refreshing_the_last_accepted_time",
         || {
             system::state_store(&TimeState::default()).unwrap();
@@ -281,7 +224,7 @@ fn discipline_polls_record_rejections_without_refreshing_the_last_accepted_time(
 
 #[test]
 fn discipline_polls_restart_fast_sampling_after_an_established_disruption() {
-    isolated_poll(
+    isolated_time_test(
         "guest::time::daemon::tests::discipline_polls_restart_fast_sampling_after_an_established_disruption",
         || {
             let mut state = TimeState::default();
@@ -302,7 +245,7 @@ fn discipline_polls_restart_fast_sampling_after_an_established_disruption() {
 
 #[test]
 fn discipline_polls_report_only_nonzero_stall_counts() {
-    isolated_poll(
+    isolated_time_test(
         "guest::time::daemon::tests::discipline_polls_report_only_nonzero_stall_counts",
         || {
             let _kernel =
@@ -380,7 +323,7 @@ fn restore_timing() -> RestoreTiming {
 
 #[test]
 fn restore_work_records_successful_checks_and_restores_the_cleanup_setting() {
-    isolated_poll(
+    isolated_time_test(
         "guest::time::daemon::tests::restore_work_records_successful_checks_and_restores_the_cleanup_setting",
         || {
             let _files = restore_files();
@@ -432,7 +375,7 @@ fn restore_work_records_successful_checks_and_restores_the_cleanup_setting() {
 
 #[test]
 fn restore_work_reports_unreadable_cpu_sets_and_skips_processor_checks() {
-    isolated_poll(
+    isolated_time_test(
         "guest::time::daemon::tests::restore_work_reports_unreadable_cpu_sets_and_skips_processor_checks",
         || {
             let _files = restore_files();
@@ -459,7 +402,7 @@ fn restore_work_reports_unreadable_cpu_sets_and_skips_processor_checks() {
 
 #[test]
 fn restore_work_reports_failed_cleanup_but_still_releases_suppression_and_records() {
-    isolated_poll(
+    isolated_time_test(
         "guest::time::daemon::tests::restore_work_reports_failed_cleanup_but_still_releases_suppression_and_records",
         || {
             let _files = restore_files();
