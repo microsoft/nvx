@@ -152,6 +152,9 @@ variant nvx::host::agent::AgentErrorKind::Io
 variant nvx::host::agent::AgentErrorKind::Protocol
 variant nvx::host::agent::AgentErrorKind::Reset
 variant nvx::host::agent::AgentErrorKind::TimedOut
+const nvx::host::agent::BOOT_CONTRACT_VERSION
+const nvx::host::agent::CONTROL_CONTRACT_REVISION
+const nvx::host::agent::CONTROL_SESSION_PROTOCOL_VERSION
 enum nvx::host::agent::Environment
 variant nvx::host::agent::Environment::Default
 variant nvx::host::agent::Environment::Layered
@@ -189,6 +192,8 @@ field nvx::host::agent::Workload::environment
 method nvx::host::agent::Workload::new
 field nvx::host::agent::Workload::timeout
 method nvx::host::agent::Workload::validate
+fn nvx::host::agent::boot_command_line
+fn nvx::host::agent::compatibility
 mod nvx::host::cli (hidden)
 fn nvx::host::cli::main (hidden)
 mod nvx::host::config

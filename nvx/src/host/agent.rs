@@ -15,6 +15,13 @@
 //! The guest agent serves one request at a time, and an agent is the one client of its
 //! connection: while an [`Agent`] holds a [`Connection`], the program sends and receives nothing
 //! on it. [`Agent::into_connection`] hands the connection back, where the agent left its stream.
+//!
+//! A program that boots the bundled guests names what it drives them through. [`compatibility`]
+//! joins the versions of their boot, control session, and control contract, which
+//! [`BOOT_CONTRACT_VERSION`], [`CONTROL_SESSION_PROTOCOL_VERSION`], and
+//! [`CONTROL_CONTRACT_REVISION`] give, into the
+//! [`CompatibilityIdentity`](super::runtime::CompatibilityIdentity) of its VMs' runtime, and
+//! [`boot_command_line`] renders the tokens that hand a layered root's boot to the guest agent.
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -25,9 +32,15 @@ use super::vm::{Connection, ConnectionErrorKind, io_kind};
 use crate::protocol::{self, HostMap, v2};
 use crate::{Error, ErrorKind};
 
+mod boot;
 mod execution;
 mod workload;
 
+pub use super::artifacts::compatibility::{
+    BOOT_CONTRACT_VERSION, CONTROL_CONTRACT_REVISION, CONTROL_SESSION_PROTOCOL_VERSION,
+    compatibility,
+};
+pub use boot::boot_command_line;
 pub use execution::{ExecEvent, Execution, Outcome};
 pub use workload::{Environment, Workload};
 
