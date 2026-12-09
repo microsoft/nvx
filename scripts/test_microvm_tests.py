@@ -7855,21 +7855,25 @@ class WorkloadSnapshotScenarioTests(unittest.TestCase):
                 root = Path(temporary)
                 (root / "state" / "io").mkdir(parents=True)
                 (root / "cgroup").mkdir()
-                (root / "container.pid").write_text("101\n", encoding="ascii")
+                (root / "container.pid").write_text(
+                    "101\n", encoding="ascii", newline="\n"
+                )
                 (root / "state" / "io" / "parent.pid").write_text(
-                    "102\n", encoding="ascii"
+                    "102\n", encoding="ascii", newline="\n"
                 )
                 (root / "state" / "io" / "detached.pid").write_text(
-                    "103\n", encoding="ascii"
+                    "103\n", encoding="ascii", newline="\n"
                 )
                 (root / "cgroup" / "cgroup.procs").write_text(
-                    "101\n102\n103\n", encoding="ascii"
+                    "101\n102\n103\n", encoding="ascii", newline="\n"
                 )
                 (root / "cgroup" / "cgroup.events").write_text(
-                    "populated 1\nfrozen 1\n", encoding="ascii"
+                    "populated 1\nfrozen 1\n", encoding="ascii", newline="\n"
                 )
                 (root / "self.cgroup").write_text(
-                    "0::/container\n" if inside else "0::/\n", encoding="ascii"
+                    "0::/container\n" if inside else "0::/\n",
+                    encoding="ascii",
+                    newline="\n",
                 )
                 result = subprocess.run(
                     [shell, "-s", "--", str(root)],
@@ -11079,7 +11083,11 @@ class MicrovmTests(unittest.TestCase):
 root=$NVX_SNAPSHOT_FIXTURE_ROOT
 export root
 record() {
-    value=$(cat "$root/cgroup/cgroup.freeze" 2>/dev/null || echo missing)
+    value=missing
+    if [ -r "$root/cgroup/cgroup.freeze" ]; then
+        value=
+        IFS= read -r value <"$root/cgroup/cgroup.freeze" || :
+    fi
     printf '%s freeze=%s\n' "$*" "$value" >>"$root/calls"
 }
 mountpoint() { [ "$NVX_FIXTURE_MOUNTED" = true ]; }
@@ -11136,24 +11144,27 @@ nvx_time() {
             (root / "cgroup").mkdir()
             freeze = root / "cgroup" / "cgroup.freeze"
             if freezer:
-                freeze.write_text("0\n", encoding="ascii")
+                freeze.write_text("0\n", encoding="ascii", newline="\n")
             (root / "cgroup" / "cgroup.events").write_text(
-                "populated 1\nfrozen 1\n", encoding="ascii"
+                "populated 1\nfrozen 1\n", encoding="ascii", newline="\n"
             )
             (root / "runtime" / "workload-machine-id").write_text(
-                "captured\n", encoding="ascii"
+                "captured\n", encoding="ascii", newline="\n"
             )
             if hook:
                 runtime_hook = root / "runtime" / "runtime-post-restore"
                 runtime_hook.write_text(
                     '#!/bin/sh\nprintf "hook\\n" >>"$root/calls"\n',
                     encoding="ascii",
+                    newline="\n",
                 )
                 runtime_hook.chmod(0o755)
             tokens = [] if tier == "legacy" else [f"nvx_snapshot_tier={tier}"]
             if scratch:
                 tokens.append("virtio_mmio.device=0x1000@0xd0006000:22")
-            (root / "cmdline").write_text(" ".join(tokens) + "\n", encoding="ascii")
+            (root / "cmdline").write_text(
+                " ".join(tokens) + "\n", encoding="ascii", newline="\n"
+            )
             result = subprocess.run(
                 [shell, "-s", "--", *([] if tier == "legacy" else ["--tier", tier])],
                 input=prelude + source,
