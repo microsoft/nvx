@@ -131,6 +131,12 @@ name = "external-launch"
 path = "examples/external-launch.rs"
 required-features = ["host"]
 
+# A cold VM that runs a workload through the `agent` client, which a microVM scenario runs.
+[[example]]
+name = "agent-workload"
+path = "examples/agent-workload.rs"
+required-features = ["agent"]
+
 # The ignored test of a cold VM's lifecycle, which drives its guest with the `agent` client.
 [[test]]
 name = "vm_lifecycle"
