@@ -63,8 +63,8 @@ this order:
 
 Without `NVX`, a built executable, or Cargo, they fail and name these
 choices. They rebuild nothing once the executable exists. The
-`managed-lifecycle` and `vm-lifecycle` scenarios also need Cargo, which runs
-their `nvx` tests.
+`managed-lifecycle`, `vm-lifecycle`, and `agent-workload` scenarios also need
+Cargo, which runs their `nvx` tests and example.
 
 The provenance of a checkout's `nvx`, `build/nvx.provenance.json`, binds
 the SHA-256 of its executable to a digest of the `nvx` sources that built
@@ -1386,8 +1386,8 @@ sandbox scenarios, drive the public `nvx sandbox` lifecycle commands (see
 [Run](run.md#managed-lifecycle)), `snapshot-core`, `snapshot-tiers`, and
 `untiered-network-policy` capture and restore named snapshots, the last with a
 NIC, with `nvx snapshot` and `nvx run` (see
-[Run](run.md#named-snapshots)), and `vm-lifecycle` drives a VM through the
-public API of `nvx`; they also read the Ubuntu distro layer, its
+[Run](run.md#named-snapshots)), and `vm-lifecycle` and `agent-workload` drive a VM
+through the public API of `nvx`; they also read the Ubuntu distro layer, its
 manifest, and the sandbox scratch template, which
 [`download`](#download) installs and the guest-artifact build makes; a run
 that selects one of them fails before its first scenario when one of those
@@ -1399,7 +1399,8 @@ the sandbox-control-dependent `snapshot-core`, `snapshot-tiers`,
 `platform-restore-processors`, `platform-zero-fill`, `platform-filesystem`,
 `platform-aggregate-export`, `platform-network-policy`, `managed-exec-config`,
 `sandbox-lifecycle`, `sandbox-proxy-only`, `sandbox-ram-upper`,
-`sandbox-gpt-layer`, `vm-lifecycle`, and `untiered-network-policy` scenarios.
+`sandbox-gpt-layer`, `vm-lifecycle`, `agent-workload`, and
+`untiered-network-policy` scenarios.
 Ubuntu also rejects
 the Alpine-prompt-specific `console-snapshot` scenario. `--debug-kernel` boots
 the CI debug kernel, `build/vmlinux-debug`, whose soft-lockup and hung-task
@@ -1451,7 +1452,12 @@ then checks OpenVMM's outcome report and the guest console. The
 over the Ubuntu layer and a scratch copy through the public API of `nvx`,
 reattaches to it from the values that it saved, and stops it through its
 guest with the client of the `agent` feature; the scenario then checks
-OpenVMM's outcome report. The
+OpenVMM's outcome report. The `agent-workload` scenario runs the `nvx` example
+`examples/agent-workload.rs` with Cargo, which boots the same VM through the
+public API, runs `/bin/sh -c 'echo out; echo err >&2; exit 3'` in it with that
+client, and requires `out` on its standard output, `err` on its standard error,
+and exit status 3 before it stops the VM; the scenario then checks OpenVMM's
+outcome report. The
 `virtio-features` scenario boots a guest with every fixed virtio device: the
 NIC, the dormant host filesystem slot, both consoles, and both sandbox blocks.
 The guest reports, for each device, the base of its MMIO window, its virtio

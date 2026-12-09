@@ -7,7 +7,7 @@ import json
 import sys
 import tempfile
 import unittest
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
@@ -39,9 +39,12 @@ class _FakeVmLifecycleTest:
         self.calls: list[tuple[list[str], dict[str, str]]] = []
         self.scratch = b""
 
+    def inputs(self, command: list[str], env: dict[str, str]) -> dict[str, Any]:
+        return json.loads(env["NVX_VM_LIFECYCLE"])
+
     def __call__(self, command: list[str], *, cwd: Path, env: dict[str, str]) -> Any:
         self.calls.append((command, env))
-        inputs = json.loads(env["NVX_VM_LIFECYCLE"])
+        inputs = self.inputs(command, env)
         self.scratch = Path(inputs["scratch"]).read_bytes()
         vm_dir = Path(inputs["vm_dir"])
         vm_dir.mkdir()
@@ -64,6 +67,30 @@ class _FakeVmLifecycleTest:
         return process
 
 
+class _FakeAgentWorkload(_FakeVmLifecycleTest):
+    """Emulates Cargo's run of the nvx example agent-workload, which takes its
+    inputs as arguments, in the order of its usage."""
+
+    ARGUMENTS = (
+        "backend",
+        "openvmm",
+        "kernel",
+        "initramfs",
+        "vm_dir",
+        "openvmm_sha256",
+        "kernel_sha256",
+        "initramfs_sha256",
+        "image",
+        "image_uuid",
+        "scratch",
+        "timeout_seconds",
+    )
+
+    def inputs(self, command: list[str], env: dict[str, str]) -> dict[str, Any]:
+        arguments = command[command.index("--") + 1 :]
+        return dict(zip(self.ARGUMENTS, arguments, strict=True))
+
+
 class PublicVmLifecycleTests(unittest.TestCase):
     def _run(
         self,
@@ -71,6 +98,7 @@ class PublicVmLifecycleTests(unittest.TestCase):
         test: _FakeVmLifecycleTest,
         processes: Sequence[tuple[int, ...]] = ((),),
         cargo: str | None = "cargo",
+        scenario: Callable[..., None] = microvm_tests.run_vm_lifecycle,
     ) -> tuple[Path, MagicMock]:
         distro = root / "ubuntu-distro.erofs"
         distro.write_bytes(b"distro")
@@ -103,7 +131,7 @@ class PublicVmLifecycleTests(unittest.TestCase):
             patch.object(microvm_tests, "terminate_process") as terminate,
             redirect_stdout(io.StringIO()),
         ):
-            microvm_tests.run_vm_lifecycle(
+            scenario(
                 root / "openvmm",
                 root / "vmlinux",
                 root / "initramfs.cpio.gz",
@@ -208,6 +236,106 @@ class PublicVmLifecycleTests(unittest.TestCase):
             test = _FakeVmLifecycleTest()
             with self.assertRaisesRegex(common.ScriptError, "with Cargo"):
                 self._run(Path(temporary), test, cargo=None)
+        self.assertEqual(test.calls, [])
+
+
+class PublicAgentWorkloadTests(unittest.TestCase):
+    _run = PublicVmLifecycleTests._run
+
+    def _scenario(
+        self,
+        root: Path,
+        test: _FakeAgentWorkload,
+        processes: Sequence[tuple[int, ...]] = ((),),
+        cargo: str | None = "cargo",
+    ) -> tuple[Path, MagicMock]:
+        return self._run(
+            root,
+            test,
+            processes,
+            cargo,
+            scenario=microvm_tests.run_agent_workload,
+        )
+
+    def test_the_example_takes_its_inputs_as_arguments_and_leaves_a_successful_stop(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            test = _FakeAgentWorkload()
+            output_dir, terminate = self._scenario(root, test)
+            evidence = {path.name for path in output_dir.iterdir()}
+            fixtures = list(root.glob("nvx-agent-workload-*"))
+
+        [(command, environment)] = test.calls
+        separator = command.index("--")
+        # The example needs the client of the `agent` feature, which a default
+        # build omits, so the command builds it.
+        self.assertEqual(command[command.index("--features") + 1], "agent")
+        self.assertEqual(command[command.index("--example") + 1], "agent-workload")
+        self.assertEqual(command[:2], ["cargo", "run"])
+        self.assertNotIn("NVX_VM_LIFECYCLE", environment)
+        arguments = command[separator + 1 :]
+        fixture = Path(arguments[4]).parent
+        self.assertEqual(
+            arguments,
+            [
+                "mshv",
+                str(root / "openvmm"),
+                str(root / "vmlinux"),
+                str(root / "initramfs.cpio.gz"),
+                str(fixture / "vm"),
+                hashlib.sha256(b"openvmm").hexdigest(),
+                hashlib.sha256(b"vmlinux").hexdigest(),
+                hashlib.sha256(b"initramfs.cpio.gz").hexdigest(),
+                str(root / "ubuntu-distro.erofs"),
+                "12345678-1234-1234-1234-123456789abc",
+                str(fixture / "scratch.ext4"),
+                "2",
+            ],
+        )
+        self.assertTrue(fixture.name.startswith("nvx-agent-workload-"))
+        self.assertEqual(test.scratch, b"scratch template")
+        self.assertEqual(
+            evidence, {"agent-workload-openvmm.log", "agent-workload-outcome.json"}
+        )
+        self.assertEqual(fixtures, [])
+        terminate.assert_not_called()
+
+    def test_a_failed_example_fails_the_scenario_and_keeps_the_evidence_of_its_vm(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "the nvx example agent-workload failed with exit status 101",
+            ):
+                self._scenario(root, _FakeAgentWorkload(returncode=101))
+            self.assertTrue((root / "results" / "agent-workload-openvmm.log").is_file())
+            self.assertEqual(list(root.glob("nvx-agent-workload-*")), [])
+
+    def test_a_failed_stop_fails_the_scenario(self):
+        outcome = {"operation": "run", "category": "killed", "status_code": 137}
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(RuntimeError, "the managed outcome is"):
+                self._scenario(Path(temporary), _FakeAgentWorkload(outcome=outcome))
+
+    def test_a_vm_that_outlives_the_example_is_ended_and_fails_the_scenario(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with self.assertRaisesRegex(
+                RuntimeError,
+                r"OpenVMM processes \[77\] outlived the nvx example agent-workload",
+            ):
+                self._scenario(root, _FakeAgentWorkload(), processes=((77,), ()))
+            self.assertEqual(list(root.glob("nvx-agent-workload-*")), [])
+
+    def test_the_scenario_needs_cargo_before_it_starts_anything(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            test = _FakeAgentWorkload()
+            with self.assertRaisesRegex(
+                common.ScriptError, "agent-workload scenario runs the nvx example"
+            ):
+                self._scenario(Path(temporary), test, cargo=None)
         self.assertEqual(test.calls, [])
 
 
