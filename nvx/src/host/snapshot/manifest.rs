@@ -795,6 +795,7 @@ impl SnapshotManifest {
     }
 
     /// Only the destination-generation projection is interpreted before arm; see D13.
+    #[cfg(all(feature = "cli", target_os = "linux"))]
     pub(in crate::host) fn profile_record(&self) -> (String, [u8; 32], &[u8]) {
         (
             self.machine.cpu.id(),
@@ -804,6 +805,7 @@ impl SnapshotManifest {
     }
 
     /// The pre-claim schema and effective-CPUID framing, not the worker's opaque device state.
+    #[cfg(all(feature = "cli", target_os = "linux"))]
     pub(in crate::host) fn check_instance_abi(&self) -> Result<()> {
         if self.device_state_schema != 1 {
             return Err(Error::unsupported("instance saved-state schema is not 1"));

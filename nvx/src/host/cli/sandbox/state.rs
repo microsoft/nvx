@@ -705,6 +705,7 @@ impl Config {
     }
 
     /// Imports exactly the consumed artifact, not the current holder of its former name.
+    #[cfg(target_os = "linux")]
     pub(super) fn restored_instance(
         snapshot: &crate::host::snapshot::StoredSnapshot,
         source: &Source,

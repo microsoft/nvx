@@ -11,6 +11,7 @@ use crate::host::snapshot::{RestorePolicy, SnapshotTier};
 use crate::net::Ipv4Cidr;
 
 impl SnapshotKey {
+    #[cfg(all(feature = "cli", target_os = "linux"))]
     pub(in crate::host) fn set_runtime_identity(&mut self, runtime: RuntimeIdentity) {
         self.runtime = runtime;
     }

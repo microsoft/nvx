@@ -126,6 +126,7 @@ fn catalog() -> Vec<Profile> {
 }
 
 /// Pinned profile digests; `openvmm_cpu_profiles` checks drift at submodule pin promotion.
+#[cfg(any(test, target_os = "linux"))]
 const PROFILE_DIGESTS: [(&str, &str); 10] = [
     (
         "intel.skylake-sp.v1",
@@ -170,6 +171,7 @@ const PROFILE_DIGESTS: [(&str, &str); 10] = [
 ];
 
 /// Checks exactly the destination inputs of OpenVMM's check_generation, without derivation.
+#[cfg(target_os = "linux")]
 pub(super) fn restore_generation(
     id: &str,
     digest: &[u8; 32],
@@ -180,6 +182,7 @@ pub(super) fn restore_generation(
     check_restore_generation(id, digest, document, &host)
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn check_restore_generation(
     id: &str,
     digest: &[u8; 32],

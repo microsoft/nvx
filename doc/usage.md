@@ -306,17 +306,21 @@ never after a dry run, a restore, an option that `nvx` refuses, or Ctrl-C.
 
 ```text
 nvx/target/release/nvx sandbox
-    [{run,provision,start,exec,stop,deprovision}]
+    [{run,provision,start,checkpoint,exec,stop,deprovision}]
     [--layer ROLE,PATH,IMAGE_UUID]
     [--layer-format {erofs,gpt}]
     [--scratch PATH]
     [--upper {scratch,ram}]
     [--ram-upper-percent PERCENT]
     [--state-dir PATH]
+    [--store-dir PATH]
     [--entrypoint PATH]
     [--arg VALUE]...
     [--hostname NAME]
     [--workload-user UID:GID]
+    [--workload-snapshots]
+    [--tier {workload-start,instance-checkpoint}]
+    [--workload-snapshot-hook COMMAND]
     [--memory-mib MIB]
     [--processors {1,2,4,8}]
     [--timeout SECONDS]
@@ -372,17 +376,21 @@ their names cannot be abbreviated either.
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `{run,provision,start,exec,stop,deprovision}` | `run` | Select a run, which keeps no state, or a managed lifecycle operation. |
+| `{run,provision,start,checkpoint,exec,stop,deprovision}` | `run` | Select a run, which keeps no state, or a managed lifecycle operation. |
 | `--layer ROLE,PATH,IMAGE_UUID` | required for `run` and `provision` | Attach exactly one `distro` image by path, of the format of `--layer-format`. The filesystem UUID or GPT disk GUID must be lowercase hexadecimal in canonical hyphenated form; braces, prefixes, uppercase, and unhyphenated forms are refused. |
 | `--layer-format {erofs,gpt}` | `erofs` | Select the image format of `run` or `provision` explicitly, without probing the file or inferring its format from its name. Other sandbox operations reject this option. |
 | `--scratch PATH` | required for `run` and `provision` with a scratch upper | Attach a preformatted ext4 scratch image as the overlay's writable upper: a file of its own, which may not be the distro layer of `--layer`, by path or through a link. `--upper ram` refuses it. |
 | `--upper {scratch,ram}` | `scratch` | Select the overlay's writable upper for `run` or `provision`: `scratch`, the image of `--scratch`, or `ram`, a tmpfs in guest memory with no scratch image, which loses the workload's writes when the VM stops. The default RAM cap is half of guest memory, which `--ram-upper-percent` changes. See [Overlay upper](run.md#overlay-upper). |
 | `--ram-upper-percent PERCENT` | `50` | Set the RAM upper's cap of `run` or `provision` to an ASCII decimal integer from 1 through 90 percent of VM memory. Requires `--upper ram`; other sandbox operations reject this option. The typed configuration of `provision` records the cap, image format and path, and upper kind, which each start reads unchanged. A configuration of another format is refused, not migrated; see [Upgrades](run.md#upgrades). |
 | `--state-dir PATH` | required for managed operations | Select persistent sandbox state. `run`, which keeps no state, rejects this option. On Linux, `provision` refuses a state directory in which OpenVMM could not take the sandbox's sockets, as [Managed lifecycle](run.md#managed-lifecycle) explains. |
+| `--store-dir PATH` | required for `checkpoint` | Select the named snapshot store for a checkpoint. It must share the state directory's filesystem; a successful capture ends the VM. |
 | `--entrypoint PATH` | `/bin/sh` | Select the absolute entrypoint of the workload of `run` or `exec`, which runs it over the control protocol. `provision`, which runs no workload, refuses one with whitespace, control characters, double quotes, or any UTF-8 byte that Linux treats as whitespace. |
 | `--arg VALUE` | none | Append one nonempty argument of the workload of `run` or `exec`. Repeat to pass multiple arguments. `provision` refuses one with whitespace, control characters, double quotes, or any UTF-8 byte that Linux treats as whitespace. |
 | `--hostname NAME` | `nvx-sandbox` | Set the workload UTS hostname. |
 | `--workload-user UID:GID` | `65534:65534` | Select the fixed non-root workload identity for `run` or `provision`. Both IDs must be ASCII decimal integers from 1 to 4294967294, without signs, whitespace, or underscores. |
+| `--workload-snapshots` | off | Enable workload checkpoints for `provision` only. Requires an explicit `--workload-snapshot-hook`, including an explicitly empty hook. |
+| `--tier {workload-start,instance-checkpoint}` | `workload-start` | Select the fixed workload family for `provision` or `checkpoint`. Provision requires `--workload-snapshots`; a checkpoint's tier must match the provisioned family. |
+| `--workload-snapshot-hook COMMAND` | required with `--workload-snapshots` | Set the workload's repair command at provision. `--workload-snapshot-hook=` explicitly selects no hook. Restore the captured workload with `nvx snapshot restore`, without a new exec. |
 | `--memory-mib MIB` | `256` | Set guest memory in MiB, an ASCII decimal integer from 1 to 17592186044415, without signs, whitespace, or underscores. |
 | `--processors {1,2,4,8}` | `1` | Select the microVM processor count of `run` or `provision`, written as one of the choices, as for [`run`](#run). `provision` records the count, and each `start` boots the sandbox with it; other sandbox operations reject this option. A sandbox that [`snapshot restore`](#snapshot-restore) provisioned keeps the processors that its snapshot had online. |
 | `--timeout SECONDS` | `60` | Set the timeout for each managed control request and its response in `run`, `start`, `exec`, and `stop`, within which the workload of `run` and `exec`, whose output streams until it ends, must end; the longest time that `run` and `stop` wait for the VM to exit once the guest shuts it down; and the longest time that `provision`, `start`, `exec`, `stop`, and `deprovision` wait for another lifecycle transition of the sandbox. It is a decimal number, with an optional fraction and exponent, that must be finite and greater than 0. |

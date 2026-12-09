@@ -360,18 +360,8 @@ fn link_count(path: &Path) -> Result<u64> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
-        };
         let file = platform::open_regular(path).map_err(Exit::from_os_error)?;
-        // SAFETY: this output-only structure accepts an all-zero initial value.
-        let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        // SAFETY: the live file handle and writable output structure outlast the call.
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) } == 0 {
-            return Err(Exit::from_os_error(std::io::Error::last_os_error()));
-        }
-        Ok(u64::from(information.nNumberOfLinks))
+        platform::opened_file_link_count(&file).map_err(Exit::from_os_error)
     }
     #[cfg(not(any(unix, windows)))]
     Err(Exit::error(

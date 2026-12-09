@@ -280,6 +280,12 @@ pub(crate) fn opened_file_identity(file: &fs::File) -> io::Result<(u64, u64)> {
     handle_identity(raw(file))
 }
 
+/// Returns the hard-link count of the file that `file` holds open.
+#[cfg(feature = "cli")]
+pub(crate) fn opened_file_link_count(file: &fs::File) -> io::Result<u64> {
+    handle_information(raw(file)).map(|information| u64::from(information.nNumberOfLinks))
+}
+
 /// Returns the identity by which the stores tell the file that `file` holds open apart from every
 /// other, as its [`FileSeal`](crate::host::seal::FileSeal) holds it: the volume serial number and
 /// the 128-bit file ID of `FILE_ID_INFO`, which a file system such as ReFS keeps unique where the

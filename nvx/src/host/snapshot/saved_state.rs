@@ -1,13 +1,18 @@
 //! Bounded SavedState and SavedStateUnit framing, without decoding opaque device payloads.
 
+#[cfg(all(feature = "cli", target_os = "linux"))]
 use std::fs::File;
 
+#[cfg(all(feature = "cli", target_os = "linux"))]
 use super::SnapshotManifest;
 use super::wire::{Message, WireError};
+#[cfg(all(feature = "cli", target_os = "linux"))]
 use crate::host::platform;
+#[cfg(all(feature = "cli", target_os = "linux"))]
 use crate::{Error, Result};
 
 /// OpenVMM's restore reader has the same state and inventory bounds.
+#[cfg(all(feature = "cli", target_os = "linux"))]
 const MAX_STATE: u64 = 256 * 1024 * 1024;
 /// The manifest and worker's maximum inventory count.
 const MAX_UNITS: usize = 512;
@@ -15,6 +20,7 @@ const MAX_UNITS: usize = 512;
 const MAX_NAME: usize = 256;
 
 /// Reads only bounded saved-device state, never RAM or disk contents.
+#[cfg(all(feature = "cli", target_os = "linux"))]
 pub(in crate::host) fn check(file: File, manifest: &SnapshotManifest) -> Result<()> {
     if manifest.device_state_schema != 1 {
         return Err(Error::unsupported("instance saved-state schema is not 1"));

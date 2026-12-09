@@ -1862,6 +1862,7 @@ impl RestoreFixture {
         self.write_metadata();
     }
 
+    #[cfg(target_os = "linux")]
     pub(in crate::host) fn scratch_restore_mode(&mut self, mode: super::ScratchRestoreMode) {
         self.snapshot.key.set_scratch_restore_mode(mode);
         self.snapshot.spec.contract().blocks[1].restore_mode = mode.as_str().to_owned();
