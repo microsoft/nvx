@@ -383,6 +383,8 @@ class CiConfigurationTests(unittest.TestCase):
             ("tmpfs", "ext2/ext3", "owner", False),
             ("tmpfs", "ext2/ext3", "newline", False),
             ("tmpfs", "ext2/ext3", "carriage", False),
+            ("tmpfs", "ext2/ext3", "trailing-newline", False),
+            ("tmpfs", "ext2/ext3", "symlink-newline", False),
         ):
             with (
                 self.subTest(inherited=inherited, selected=selected, target=target),
@@ -391,10 +393,21 @@ class CiConfigurationTests(unittest.TestCase):
                 root = Path(temporary)
                 inherited_path = root / "inherited temporary"
                 inherited_path.mkdir()
-                suffix = {"newline": "\nunsafe", "carriage": "\runsafe"}.get(target, "")
+                suffix = {
+                    "newline": "\nunsafe",
+                    "carriage": "\runsafe",
+                    "trailing-newline": "\n",
+                }.get(target, "")
                 runner_temp = root / ("runner temporary" + suffix)
-                if target != "missing":
+                if target == "symlink-newline":
+                    actual = root / "actual\n"
+                    actual.mkdir()
+                    (root / "actual").mkdir()
+                    runner_temp.symlink_to(actual, target_is_directory=True)
+                elif target != "missing":
                     runner_temp.mkdir()
+                if target == "trailing-newline":
+                    (root / "runner temporary").mkdir()
                 shims = root / "shims"
                 shims.mkdir()
                 stat_script = (

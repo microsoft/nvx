@@ -200,8 +200,11 @@ jobs:
           NVX_TEST_TEMP_ROOT: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          temporary=$(python3 -c 'import tempfile; print(tempfile.gettempdir())')
-          temporary=$(realpath -e -- "$temporary")
+          IFS= read -r -d '' temporary < <(python3 -c 'import sys, tempfile; sys.stdout.write(tempfile.gettempdir() + "\0")')
+          case "$temporary" in
+            *$'\n'*|*$'\r'*) echo "::error::Invalid temporary directory path"; exit 1 ;;
+          esac
+          IFS= read -r -d '' temporary < <(realpath -e -z -- "$temporary")
           case "$temporary" in
             *$'\n'*|*$'\r'*) echo "::error::Invalid temporary directory path"; exit 1 ;;
           esac
@@ -212,7 +215,10 @@ jobs:
           case "$filesystem" in
             tmpfs|ramfs)
               # Private-map faults allocate shmem pages before the fresh-overlay check.
-              runner_temp=$(realpath -e -- "$NVX_TEST_TEMP_ROOT")
+              case "$NVX_TEST_TEMP_ROOT" in
+                *$'\n'*|*$'\r'*) echo "::error::Invalid runner temporary directory path"; exit 1 ;;
+              esac
+              IFS= read -r -d '' runner_temp < <(realpath -e -z -- "$NVX_TEST_TEMP_ROOT")
               case "$runner_temp" in
                 *$'\n'*|*$'\r'*) echo "::error::Invalid runner temporary directory path"; exit 1 ;;
               esac

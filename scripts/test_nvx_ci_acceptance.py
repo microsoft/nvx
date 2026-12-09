@@ -507,7 +507,14 @@ class CiConfigurationTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     [step_name for step_name in suite_steps if step_name not in setup],
-                    [f"Run NVX microVM tests on {system}"],
+                    [
+                        *(
+                            ["Select KVM snapshot fixture storage"]
+                            if backend == "kvm"
+                            else []
+                        ),
+                        f"Run NVX microVM tests on {system}",
+                    ],
                 )
                 for step_name in (
                     f"Run public managed sandbox acceptance on {system}",
