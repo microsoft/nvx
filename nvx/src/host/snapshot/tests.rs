@@ -1221,6 +1221,8 @@ impl SnapshotFixture {
         let file = create_new(&lower_path).unwrap();
         platform::make_sparse(&file).unwrap();
         file.set_len(1024 * MIB).unwrap();
+        #[cfg(feature = "cli")]
+        let lower_path = crate::host::paths::resolve(&lower_path).unwrap();
         let DiskCapture::Live { workload, .. } = &mut context.capture.disks else {
             unreachable!()
         };

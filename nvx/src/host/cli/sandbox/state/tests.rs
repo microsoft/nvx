@@ -114,7 +114,10 @@ fn workload_config_round_trips_generation_hook_binding_and_allowed_egress() {
                 record.projection.network.as_ref().unwrap().host_loopback,
                 crate::host::snapshot::CapturedHostLoopback::Outbound,
             );
-            assert_eq!(record.projection.lower.path, image);
+            assert_eq!(
+                record.projection.lower.path,
+                paths::resolve(&image).unwrap()
+            );
             for field in ["tier", "generation_id", "projection"] {
                 let mut damaged = object.clone();
                 damaged["workload"].as_object_mut().unwrap().remove(field);

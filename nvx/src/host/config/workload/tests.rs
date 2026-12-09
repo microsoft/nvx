@@ -75,13 +75,14 @@ fn lower_record_checks_metadata_without_replacing_its_authority() {
     let path = directory.path().join("distro.erofs");
     let file = crate::host::platform::create_new(&path).unwrap();
     file.set_len(512).unwrap();
+    drop(file);
     let (context, _) = crate::host::snapshot::tests::workload_context(true);
     let crate::host::config::DiskCapture::Live { workload, .. } = context.capture.disks else {
         unreachable!()
     };
     let mut record = workload.lower;
     record.path = path;
-    record.image = FileSeal::of(&file).unwrap();
+    record.image = FileSeal::of(&File::open(&record.path).unwrap()).unwrap();
     drop(record.check().unwrap());
     let mut manifest = record.path.as_os_str().to_os_string();
     manifest.push(DISTRO_MANIFEST_SUFFIX);
@@ -89,7 +90,12 @@ fn lower_record_checks_metadata_without_replacing_its_authority() {
     assert!(record.check().is_err());
     std::fs::remove_file(manifest).unwrap();
     let authority = record.clone();
-    file.set_len(1024).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&record.path)
+        .unwrap()
+        .set_len(1024)
+        .unwrap();
     assert!(record.check().is_err());
     assert_eq!(record, authority);
 }
