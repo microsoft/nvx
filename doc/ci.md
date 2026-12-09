@@ -3188,8 +3188,11 @@ for the architecture and operational contract.
 [`copilot-setup-steps.yml`](../.github/workflows/copilot-setup-steps.yml)
 prepares the GitHub-hosted runner of Copilot cloud agent sessions, including
 sessions started from the GitHub web interface. The session's 59-minute limit
-includes these steps, so they only install pinned tools, restore caches, and
-stage downloads; they never compile NVX or OpenVMM. The workflow initializes
+includes these steps. After workspace placement and checkout, it calls the
+shared [`setup-agent-environment`](../.github/actions/setup-agent-environment/action.yml)
+composite action, which other Linux workflows can also call after checkout.
+The action only installs pinned tools, restores caches, and
+stages downloads; it never compiles NVX or OpenVMM. The action initializes
 the public OpenVMM submodule without a deploy key, grants access to the
 runner's `/dev/kvm`, installs the Python development tools into a virtual
 environment on the image's Python 3, which `validate-nvx` also uses, and
@@ -3215,14 +3218,18 @@ for package triggers, and stages the pinned Linux and Ubuntu Base archives, so
 agents can rebuild guest artifacts with `build-guest --native`. When a runner
 has a separate `/mnt` disk with more free space than `/`, it mounts the
 workspace there. A failed step would make Copilot skip every later setup step,
-so each step after checkout continues on error. The last step sets
+so preparation steps continue on error. The workflow passes its preceding
+step results through the action's optional `prior-steps` JSON input so that a
+workspace-placement failure is reported alongside failures within the action.
+The action's last step sets
 `NVX_COPILOT_SETUP` to `complete` or `incomplete`, lists failed step IDs in
 `NVX_COPILOT_SETUP_FAILED`, and fails the run when setup is incomplete.
 Copilot always runs the version on `dev`, even for sessions based on other
 branches, so changes reach agent sessions only after they merge. Pushes run it
 as a normal workflow for validation when they change the workflow or a file
 that its steps take versions, requirements, metadata, or code from: the
-`build-guest-artifacts` action, all `nvx/**` files, the files that pin its Rust, cargo-nextest,
+`setup-agent-environment` and `build-guest-artifacts` actions, all `nvx/**`
+files, the files that pin its Rust, cargo-nextest,
 and shell linter versions, `requirements-dev.txt`, `SOURCE-MANIFEST.json`,
 `.gitmodules`, the OpenVMM submodule pin, and the NVX CLI and its modules.
 

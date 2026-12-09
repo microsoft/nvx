@@ -262,7 +262,11 @@ Copilot cloud agent and code review environments. See
 
 The `actions/` directory contains the reusable implementations for validation,
 artifact builds, benchmarks, packaging, releases, and performance history
-management. The `skills/` directory defines Copilot agent skills for NVX's own
+management. The
+[`setup-agent-environment`](../.github/actions/setup-agent-environment/action.yml)
+action shares Linux agent preparation; the Copilot setup workflow calls it
+after workspace placement and checkout.
+The `skills/` directory defines Copilot agent skills for NVX's own
 workflows, which run their deterministic steps through the tools in `scripts/`:
 preparing a host, running and benchmarking microVMs on it, triaging CI runs,
 promoting OpenVMM pins, and rebasing the OpenVMM chain. Among them,
