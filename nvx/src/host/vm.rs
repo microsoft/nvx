@@ -412,7 +412,7 @@ pub struct Prepared {
     /// The restored tier, absent for cold boots.
     restored_tier: Option<SnapshotTier>,
     /// Only the internal consuming preparation may bind a launch to an ownership transaction.
-    #[cfg(all(feature = "cli", target_os = "linux"))]
+    #[cfg(feature = "cli")]
     instance_transaction: Option<StorageGenerationId>,
 }
 
@@ -1071,7 +1071,7 @@ fn prepare(
             capture_context,
             ready,
             restored_tier: from.map(|snapshot| snapshot.key().tier()),
-            #[cfg(all(feature = "cli", target_os = "linux"))]
+            #[cfg(feature = "cli")]
             instance_transaction: None,
         }),
         Err(mut error) => {

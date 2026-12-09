@@ -231,7 +231,7 @@ impl StoredSnapshot {
     }
 
     /// The fixed captured address, without admitting network replacement.
-    #[cfg(all(feature = "cli", target_os = "linux"))]
+    #[cfg(feature = "cli")]
     pub(in crate::host) fn nic(&self) -> Option<NicConfig> {
         self.nic
     }
