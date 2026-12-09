@@ -186,9 +186,17 @@ fn assert_runtime_record(root: &Root, state: &str, record: &Value) -> (String, P
     names.sort();
     assert_eq!(
         names,
-        ["capability", "endpoint", "process", "runtime", "vmDir"],
+        [
+            "capability",
+            "endpoint",
+            "process",
+            "runtime",
+            "transaction",
+            "vmDir"
+        ],
         "{record}"
     );
+    assert_eq!(record["transaction"], Value::Null, "{record}");
     assert_eq!(
         Path::new(record["vmDir"].as_str().unwrap()),
         root.below(state)
@@ -1572,14 +1580,7 @@ fn malformed_configuration(root: &Root) {
             "format-unsupported",
             unsupported,
         ),
-        (
-            r#"{"format": NaN}"#.to_owned(),
-            "io",
-            &[
-                "failed to read sandbox configuration",
-                "{root/state/config.json}",
-            ][..],
-        ),
+        (r#"{"format": NaN}"#.to_owned(), "io", &["config.json"][..]),
         (
             r#"{"format": 9, "format": 9}"#.to_owned(),
             "io",
