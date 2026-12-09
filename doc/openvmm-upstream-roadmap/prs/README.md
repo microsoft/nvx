@@ -17,14 +17,26 @@ dependency.
 
 ## Exact commit-to-PR mapping
 
-Each entry names its v9.0, v8.1, v8.0, and v7.2 positions only where they differ from its own. Each
-mapped foundation entry names the v6.1 position of the commit, its v6.0 position, which it had in
-v5.0 and v5.1 too, the v4.0 position, the v3.0 and v2.4 positions that v4.0 recorded, and the v2.4,
-v5.1, v6.1, v7.2, and v8.1 fixups that it folds; "(part)" marks a fixup that split across commits.
-Positions 016 and 017, which followed the v6.0 reorganization and the v6.1 rebase, name their
-OpenVMM pull request instead of earlier positions.
+Each entry names its position, its commit, and its subject, and then the v9.1 positions of the
+commits that it starts from, the notes of the v9.1 mapping's entry for the first of them, and the
+v9.1 positions of the other commits that it folds; "(part)" marks a commit that split across
+commits. The notes that the v10.0 reorganization wrote, for the commits that carry an open upstream
+pull request's change, that it re-expressed on upstream's designs, or that it inserted, count in
+v10.0 and name a v9.1 position as such. The notes copied from the v9.1 mapping, and the Remarks of
+the PR pages, count in v9.1, as written before the v10.0 reorganization; [Where the v9.1 commits
+went](../releases/v10.0.md#where-the-v91-commits-went) and the entries translate them. A v9.1
+position counts in `feature/microvm/dev` at `3722322d0`, whose first 424 commits are those of
+`feature/microvm/release/v9.1`. The rest of this section says how to read the copied notes, in v9.1
+positions.
 
-The entries of positions 127-424, which the v9.1 mapping assigned, also name the v6.1, v6.0, v5.1,
+The notes of each v9.1 entry name its v9.0, v8.1, v8.0, and v7.2 positions only where they differ
+from its v9.1 position. Each mapped foundation entry names the v6.1 position of the commit, its v6.0
+position, which it had in v5.0 and v5.1 too, the v4.0 position, the v3.0 and v2.4 positions that
+v4.0 recorded, and the v2.4, v5.1, v6.1, v7.2, and v8.1 fixups that it folds; "(part)" marks a fixup
+that split across commits. Positions 016 and 017, which followed the v6.0 reorganization and the
+v6.1 rebase, name their OpenVMM pull request instead of earlier positions.
+
+The notes of positions 127-424, which the v9.1 mapping assigned, also name the v6.1, v6.0, v5.1,
 v4.0, v3.0, and v2.4 positions that their commits had. Each of positions 127-181 combines the v2.4
 commits that it names, as v3.0 positions 145-160 and 162-200 did, which developed one concept, and
 position 215 combines v5.1 positions 222 and 223. Positions 182-186 followed the v3.0
@@ -35,19 +47,19 @@ rebase, positions 216-253 the v6.0 reorganization, positions 254-296 the v6.1 re
 rebase, positions 356-391 the v8.0 reorganization, position 392 the v8.1 rebase, and positions
 393-406 the v9.0 reorganization, and positions 407-424 are the v9.1 rebase's fixups. Position 425,
 past the mapped tip, is a PR21 fixup for 096, and positions 428 and 429 are PR13 fixups for 037 and
-046. Through
-position 368, a commit's v9.0 and v8.1 positions are its own, and each of positions 369-406 is its
-v9.0 position less the number of v9.0 positions 369, 393, and 397 before it, which the v9.1 rebase
-dropped. Through position 301, a commit's v7.2 position is its own, since the v8.0 reorganization
-folded v7.2 positions 302, 316, 333, 335-340, 342, 345, 347, 349, 351, and 365, and positions
-356-424 have none. Each commit through v7.2 position 316 has the position that it had in v7.0 and
-v7.1, and each of v7.2 positions 317-334 is its v7.1 position less one, since the v7.2 rebase
-dropped v7.1 position 317. Each commit's v6.1 position is its v6.0 position less seven, the number
-of commits that the v6.1 rebase dropped before it, its v6.0 position is its v5.1 position through
-147 and one less from v5.1 position 149 on, and positions 297-424 have no position before v7.0.
+046. Through position 368, a commit's v9.0 and v8.1 positions are its own, and each of positions
+369-406 is its v9.0 position less the number of v9.0 positions 369, 393, and 397 before it, which
+the v9.1 rebase dropped. Through position 301, a commit's v7.2 position is its own, since the v8.0
+reorganization folded v7.2 positions 302, 316, 333, 335-340, 342, 345, 347, 349, 351, and 365, and
+positions 356-424 have none. Each commit through v7.2 position 316 has the position that it had in
+v7.0 and v7.1, and each of v7.2 positions 317-334 is its v7.1 position less one, since the v7.2
+rebase dropped v7.1 position 317. Each commit's v6.1 position is its v6.0 position less seven, the
+number of commits that the v6.1 rebase dropped before it, its v6.0 position is its v5.1 position
+through 147 and one less from v5.1 position 149 on, and positions 297-424 have no position before
+v7.0.
 
-From position 182 on, an entry names the pull request through which its commit reached
-`feature/microvm/dev`, and an entry of the v9.1 rebase's fixups the upstream pull request that it
+From position 182 on, the notes name the pull request through which its commit reached
+`feature/microvm/dev`, and those of the v9.1 rebase's fixups the upstream pull request that it
 adapts the chain to. An entry that says `fold into` is a fixup of the commits that it names. Another
 entry that joins PR01-PR27 or the fork tail names the earlier commits whose lines its commit
 changes, and an entry whose commit changes lines of commits of later PRs names those commits, into
@@ -66,19 +78,23 @@ counts in `feature/microvm/dev` at `fe61f9cbf`, whose first 269 commits are thos
 `feature/microvm/release/v4.0`. Landed entries name the commits and positions of the branch that the
 rebase started from, `microvm/v2.1`, `feature/microvm/release/v2.2`, `feature/microvm/release/v2.3`,
 `feature/microvm/release/v2.4`, `feature/microvm/release/v3.0`, `feature/microvm/dev` at
-`e1ca353eb`, or `feature/microvm/dev` at `5ca20ee08`, and the counts exclude them. Partial upstream
-overlap is called out without striking the remaining fork work, **not upstream** names an upstream
-pull request that carried a commit and was closed without merging, **open upstream** an open one
-that carries its change, and **landed upstream past the fork base** an upstream commit newer than the
-fork base that lands it, so that the next rebase drops the commit.
+`e1ca353eb`, `feature/microvm/dev` at `5ca20ee08`, or, for the v10.0 reorganization,
+`feature/microvm/dev` at `3722322d0`, and the counts exclude them. Partial upstream overlap is
+called out without striking the remaining fork work, **not upstream** names an upstream pull request
+that carried a commit and was closed without merging, **open upstream** an open one that carries its
+change, and **landed upstream past the fork base** an upstream commit newer than the fork base that
+lands it, so that the next rebase drops the commit; **superseded upstream** names an upstream commit
+that covers what a dropped commit did in another way, and **partly landed upstream** one that lands
+part of a commit that stays.
 
 ## How positions 127-424 were assigned
 
-The v9.1 mapping assigned the 298 positions after the old mapped tip, position 126, to PRs. It
-blamed the lines that each commit removes or changes, on its parent and within the chain, or, for a
-commit that only adds lines, the lines beside each addition, to find the chain commits whose code it
-changes, and it took from the [remarks on positions 127-424](#remarks-on-positions-127-424) what
-each commit needs and whether it can go upstream on its own:
+This section describes the v9.1 mapping, and its positions are v9.1 positions. The v9.1 mapping
+assigned the 298 positions after the old mapped tip, position 126, to PRs. It blamed the lines that
+each commit removes or changes, on its parent and within the chain, or, for a commit that only adds
+lines, the lines beside each addition, to find the chain commits whose code it changes, and it took
+from the [remarks on positions 127-424](#remarks-on-positions-127-424) what each commit needs and
+whether it can go upstream on its own:
 
 - A commit of a series that adds a subsystem joins the series' new PR. PR28 holds the NVX time ABI
   and the CPU profile mechanism, positions 127-143, and the later commits that change mainly their
@@ -134,7 +150,12 @@ position 126, and the v9.1 mapping assigned those positions to PRs from them; se
 127-424 were assigned](#how-positions-127-424-were-assigned). Where they say that no PR has or maps
 a position yet, or that a position is not yet assigned to a PR, the [exact
 mapping](#exact-commit-to-pr-mapping) now gives its PR, and a fix that they fold into a commit once
-that commit goes into a PR is now a fixup of the commit's PR.
+that commit goes into a PR is now a fixup of the commit's PR. Their positions are v9.1 positions.
+The remarks on v9.1 positions 425-430, which followed the v9.1 mapped tip, moved from [the microVM
+chain](../chain.md) to the Remarks of PR13, PR21, PR31, PR32, and PR33 when the v10.0 mapping
+assigned those positions to PRs or folded them into the commits that they fix, and the v10.0
+reorganization folded each fix that the remarks fold into a commit into it; [Where the v9.1 commits
+went](../releases/v10.0.md#where-the-v91-commits-went) says where each position went.
 
 The remarks below retain the historical SHAs and review evidence of their original mappings.
 The remarks that say whether commits apply to upstream main record what was found on upstream main
