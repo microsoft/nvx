@@ -283,6 +283,12 @@ plain-process core:
   execs. A step that fails reports its stage and `errno` to the init and exits
   with status 125: the execution fails, rather than run as another identity or
   in another directory.
+- The launcher's internal isolation option starts the child itself in new
+  PID, UTS and mount namespaces. Before it drops privileges it makes the
+  mount tree recursively private, detaches the inherited `/proc`, and mounts
+  `nosuid,nodev,noexec` procfs for the child's PID namespace. A failed clone
+  or mount never falls back to a plain execution. Existing `EXEC` requests
+  use the plain path; they neither clone namespaces nor remount procfs.
 - **End, cancellation, timeout and reset** each kill the execution's process
   group: nvx-init kills it when the execution's leader ends, normally or not,
   when the host cancels the execution or shuts the VM down while it runs,
@@ -297,9 +303,9 @@ plain-process core:
 This is priority, not limits. PID 1 and its helpers run with an out-of-memory
 score adjustment of -1000 and a nice value of -10, ahead of the executions'
 0, which each child restores before it drops its privileges, so that no
-workload keeps them. There are no cgroups, namespaces, per-execution roots or
-per-execution limits: the VM is the limit, and the one limit within it is the
-RAM upper's cap.
+workload keeps them. For current `EXEC` requests there are no per-execution
+cgroups, namespaces, roots or limits: the VM is the limit, and the one limit
+within it is the RAM upper's cap.
 
 ## Coordinate a capture
 

@@ -457,6 +457,8 @@ pub(crate) struct ExecRequest {
     pub(crate) search_path: Option<CString>,
     /// Whether the child records its physical working directory in `PWD`.
     pub(crate) physical_pwd: bool,
+    /// Start the workload as PID 1 in private PID, mount and UTS namespaces.
+    pub(crate) isolate: bool,
 }
 
 impl ExecRequest {
@@ -494,14 +496,14 @@ impl LaunchReport {
         let code = u32::from_ne_bytes(self.bytes[..4].try_into().expect("four bytes"));
         let error = i32::from_ne_bytes(self.bytes[4..].try_into().expect("four bytes"));
         Some(
-            matches!(code, 1 | 4 | 13..=16 | 18..=21)
+            matches!(code, 1 | 4 | 13..=16 | 18..=22)
                 .then_some(Some(LaunchFailure { stage: code, error }))
                 .ok_or_else(|| Errno::EPROTO.into()),
         )
     }
 }
 
-/// One execution, with no arbitrary-signal interface or per-execution containment.
+/// One execution, with a pidfd for its leader and process group.
 pub(crate) struct Exec {
     leader: ProcessId,
     /// Pins the original group even after PID 1 collects the leader and its number is reused.
@@ -526,7 +528,7 @@ impl Exec {
         let mut spec = sys::ChildSpec::new(request.program, request.arguments);
         spec.set_environment(request.environment);
         spec.set_directory(request.directory);
-        spec.set_workload(request.uid, request.gid);
+        spec.set_workload(request.uid, request.gid, request.isolate);
         if let Some(path) = request.search_path {
             spec.set_search_path(path);
         }

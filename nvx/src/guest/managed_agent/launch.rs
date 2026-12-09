@@ -38,6 +38,7 @@ pub(crate) fn direct_request(
         input: false,
         search_path: None,
         physical_pwd,
+        isolate: false,
     })
 }
 

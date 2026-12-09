@@ -67,6 +67,7 @@ pub(super) fn request(script: &str) -> ExecRequest {
         input: true,
         search_path: None,
         physical_pwd: false,
+        isolate: false,
     }
 }
 
@@ -387,7 +388,7 @@ fn failed_start_collector_checks(simulated: bool) {
                     c"exec sleep 30".to_owned(),
                 ],
             );
-            spec.set_workload(0, 0);
+            spec.set_workload(0, 0, false);
             if simulated {
                 spec.simulate_credentials(None);
             }
@@ -579,7 +580,7 @@ fn privileged_cleanup_keeps_group_failure_when_the_leader_is_already_gone() {
                     c"sleep 30 >/dev/null 2>&1 & echo $!; exit 0".to_owned(),
                 ],
             );
-            spec.set_workload(0, 0);
+            spec.set_workload(0, 0, false);
             spec.set_stream(1, writer);
             let started = sys::PreparedChild::new(spec).unwrap().spawn().unwrap();
             let leader = started.process;
@@ -634,6 +635,122 @@ fn host_launch_tests_use_the_syscall_seam_without_mocking_the_execution_core() {
         );
         assert_eq!(collected.status.unwrap().code(), Some(125));
     });
+}
+
+#[test]
+fn a_refused_namespace_clone_never_falls_back_to_a_plain_workload() {
+    let name =
+        "guest::init::tests::exec::a_refused_namespace_clone_never_falls_back_to_a_plain_workload";
+    if isolate_process_test("NVX_INIT_ISOLATION_REFUSAL", name) {
+        return;
+    }
+    in_child(|| {
+        sys::reset_child_signal();
+        sys::tests::deny_system_call(nix::libc::SYS_clone3);
+        let mut values = request("exit 0");
+        values.isolate = true;
+        let failure = Exec::start_simulated(values, None).err().unwrap();
+        assert_eq!(failure.error.raw_os_error(), Some(Errno::EPERM as i32));
+        assert!(failure.process.is_none());
+
+        let mut plain = Exec::start_simulated(request("printf plain"), None).unwrap();
+        let mut result = Collected::default();
+        finish(&mut plain, &mut result);
+        assert_eq!(result.stdout, b"plain");
+        assert!(result.status.unwrap().success());
+    });
+}
+
+#[test]
+#[ignore = "requires a privileged Linux guest"]
+fn privileged_isolated_exec_has_its_own_proc_and_namespaces_or_never_execs() {
+    isolated(
+        "privileged_isolated_exec_has_its_own_proc_and_namespaces_or_never_execs",
+        || {
+            // Only the test's mount namespace participates in these two shared peer groups.
+            sys::enter_private_mount_namespace().unwrap();
+            for path in [c"/", c"/sys"] {
+                sys::mount(None, path, None, sys::MountFlags::MS_SHARED, None).unwrap();
+            }
+            let mountinfo = || std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+            let parent_mounts = mountinfo();
+            for target in ["/", "/sys"] {
+                assert!(parent_mounts.lines().any(|line| {
+                    line.split_ascii_whitespace().nth(4) == Some(target)
+                        && line.contains(" shared:")
+                }));
+            }
+            let namespace = |name| std::fs::read_link(format!("/proc/self/ns/{name}")).unwrap();
+            let kinds = ["mnt", "pid", "uts"];
+            let parent = kinds.map(namespace);
+            let proc = sys::mount_id(c"/proc").unwrap();
+            let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+            let root = std::fs::metadata("/").unwrap();
+            use std::os::unix::fs::MetadataExt;
+            let mut values = request(
+                "set -eu; test \"$$\" = 1; set -- /proc/[0-9]*; \
+                 test \"$#\" = 1 && test \"$1\" = /proc/1 || exit 1; \
+                 for ns in mnt pid uts; do readlink /proc/self/ns/$ns; done; \
+                 cat /proc/sys/kernel/hostname; stat -c '%d:%i' /; \
+                 awk '$0 ~ / (shared|master):[0-9]+ / {exit 1} \
+                      $5 == \"/proc\" {n++; if ($6 !~ /nosuid/ || $6 !~ /nodev/ || \
+                      $6 !~ /noexec/) exit 1} END {if (n != 1) exit 1}' /proc/self/mountinfo",
+            );
+            values.isolate = true;
+            values.uid = 65534;
+            values.gid = 65534;
+            let mut exec = Exec::start(values).unwrap();
+            let mut result = Collected::default();
+            finish(&mut exec, &mut result);
+            assert_eq!(result.launch, Some(None));
+            assert!(result.status.unwrap().success(), "{:?}", result.stderr);
+            let output = String::from_utf8(result.stdout).unwrap();
+            let mut lines = output.lines();
+            for (kind, original) in kinds.into_iter().zip(&parent) {
+                let link = lines.next().unwrap();
+                assert!(link.starts_with(&format!("{kind}:[")), "{link}");
+                assert_ne!(Path::new(link), original);
+            }
+            assert_eq!(lines.next(), Some(hostname.trim_end()));
+            assert_eq!(
+                lines.next().unwrap(),
+                format!("{}:{}", root.dev(), root.ino())
+            );
+            assert_eq!(lines.next(), None);
+            assert_eq!(kinds.map(namespace), parent);
+            assert_eq!(mountinfo(), parent_mounts);
+            assert_eq!(sys::mount_id(c"/proc"), Ok(proc));
+
+            let mut values = request("sleep 30 & printf ready; wait");
+            values.isolate = true;
+            values.uid = 65534;
+            values.gid = 65534;
+            let mut exec = Exec::start(values).unwrap();
+            let mut result = Collected::default();
+            until(&mut exec, &mut result, |seen| seen.stdout == b"ready");
+            assert_eq!(sys::mount_id(c"/proc"), Ok(proc));
+            exec.cancel();
+            finish(&mut exec, &mut result);
+            assert_eq!(result.status.unwrap().signal(), Some(9));
+            assert_eq!(exec.cause, Some(Cause::Cancelled));
+
+            sys::tests::deny_system_call(nix::libc::SYS_mount);
+            let mut values = request("printf should-not-run");
+            values.isolate = true;
+            let mut exec = Exec::start(values).unwrap();
+            let mut result = Collected::default();
+            finish(&mut exec, &mut result);
+            assert_eq!(
+                result.launch,
+                Some(Some(LaunchFailure {
+                    stage: 22,
+                    error: Errno::EPERM as i32,
+                }))
+            );
+            assert!(result.stdout.is_empty());
+            assert_eq!(result.status.unwrap().code(), Some(125));
+        },
+    );
 }
 
 #[test]
