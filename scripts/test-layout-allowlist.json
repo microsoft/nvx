@@ -2,6 +2,7 @@
   "schema": "nvx-test-layout-allowlist",
   "schema_version": 2,
   "seams": {
+    "nvx/src/error.rs": 3,
     "nvx/src/guest/init.rs": 2,
     "nvx/src/guest/reseed.rs": 1,
     "nvx/src/guest/sys/process.rs": 1,
@@ -9,6 +10,7 @@
     "nvx/src/guest/time/api.rs": 3,
     "nvx/src/guest/time/daemon.rs": 6,
     "nvx/src/guest/time/system.rs": 3,
+    "nvx/src/host/cli/cpu_profile.rs": 2,
     "nvx/src/host/cli/snapshots/transfer/fs.rs": 1,
     "nvx/src/host/network/address.rs": 2,
     "nvx/src/host/platform/durability.rs": 1,
@@ -18,6 +20,7 @@
     "nvx/src/host/platform/windows/mod.rs": 2,
     "nvx/src/host/platform/windows/process.rs": 2,
     "nvx/src/host/platform/windows/spawn.rs": 1,
+    "nvx/src/host/snapshot.rs": 1,
     "nvx/src/lib.rs": 1
   }
 }
