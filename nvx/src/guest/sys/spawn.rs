@@ -68,6 +68,8 @@ pub(crate) enum LaunchStage {
     /// The child places its standard streams. A workload's child first closes every descriptor
     /// that it does not use.
     Descriptors,
+    /// The isolated child makes its mounts private and replaces the guest's procfs with its own.
+    PrivateProc,
     /// The child drops every capability but its own from its bounding set.
     Bounding,
     /// The child takes its supplementary groups, group ID, and user ID.
@@ -89,14 +91,13 @@ pub(crate) enum LaunchStage {
 }
 
 impl LaunchStage {
-    /// Returns the stage's number: from 1, for [`ProcessGroup`](Self::ProcessGroup), to 21, for
-    /// [`Exec`](Self::Exec), in the order of the stages, with gaps where stages left. A stage
-    /// that NVX adds takes 22, then 23, and so on, wherever it comes in the order, and no stage
-    /// is numbered 0.
+    /// Returns the stage's stable, nonzero number. New stages take the next unused number,
+    /// wherever they come in the launch order.
     pub(crate) const fn code(self) -> u32 {
         match self {
             Self::ProcessGroup => 1,
             Self::Descriptors => 4,
+            Self::PrivateProc => 22,
             Self::Bounding => 13,
             Self::Identity => 14,
             Self::Capabilities => 15,
@@ -132,8 +133,10 @@ pub(crate) struct ChildSpec {
     /// Whether the child gives every signal its default disposition, and blocks none, before its
     /// program runs.
     reset_signals: bool,
-    /// The identity of an init workload, without an entry or per-execution containment.
+    /// The identity of an init workload.
     workload: Option<(u32, u32)>,
+    /// Whether the workload starts as PID 1 in new PID, mount and UTS namespaces.
+    isolate: bool,
     /// Test-only outcome of the credential system calls, which the child then skips:
     /// `Some(None)` succeeds, and `Some(Some(error))` fails the first one with `error`.
     #[cfg(test)]
@@ -155,6 +158,7 @@ impl ChildSpec {
             process_group: false,
             reset_signals: false,
             workload: None,
+            isolate: false,
             #[cfg(test)]
             simulated_credentials: None,
         }
@@ -186,9 +190,10 @@ impl ChildSpec {
         self.streams[stream] = Some(descriptor);
     }
 
-    /// Gives an init workload its identity, its own process group, and reset signals.
-    pub(crate) fn set_workload(&mut self, uid: u32, gid: u32) {
+    /// Gives a workload its identity, process group, reset signals and requested namespaces.
+    pub(crate) fn set_workload(&mut self, uid: u32, gid: u32, isolate: bool) {
         self.workload = Some((uid, gid));
+        self.isolate = isolate;
         self.process_group = true;
         self.reset_signals = true;
     }
@@ -286,6 +291,8 @@ pub(crate) struct PreparedChild {
     reset_signals: bool,
     /// The identity of an init workload, whose priority is reset before it takes it.
     workload: Option<(u32, u32)>,
+    /// Whether the child starts in new PID, mount and UTS namespaces.
+    isolate: bool,
     /// Reader of the launch report, which the caller receives.
     report_reader: FileDescriptor,
     /// Writer of the launch report, which only the child keeps.
@@ -307,6 +314,62 @@ pub(crate) struct Started {
     pub(crate) process: ProcessId,
     /// The reader of the child's launch report.
     pub(crate) report: FileDescriptor,
+}
+
+/// Forks a plain child or creates it directly in all three namespaces. No intermediate
+/// process becomes PID 1 or changes the namespaces of future executions.
+///
+/// # Safety
+///
+/// The child must follow the same post-fork restrictions as [`nix::unistd::fork`].
+unsafe fn fork_workload(isolate: bool) -> Result<ForkResult, Errno> {
+    use nix::libc;
+    if !isolate {
+        // SAFETY: the caller establishes the child-side restrictions.
+        return unsafe { nix::unistd::fork() };
+    }
+    // Version zero of Linux's struct clone_args, whose fields are all u64.
+    #[repr(C)]
+    #[derive(Default)]
+    struct CloneArgs {
+        flags: u64,
+        pidfd: u64,
+        child_tid: u64,
+        parent_tid: u64,
+        exit_signal: u64,
+        stack: u64,
+        stack_size: u64,
+        tls: u64,
+    }
+    let args = CloneArgs {
+        flags: (libc::CLONE_NEWPID | libc::CLONE_NEWUTS | libc::CLONE_NEWNS) as u64,
+        exit_signal: libc::SIGCHLD as u64,
+        ..CloneArgs::default()
+    };
+    // SAFETY: clone3 reads only args. Without CLONE_VM the child gets its own copy of the
+    // calling thread's stack, and the caller takes the nonreturning exec path.
+    let result =
+        unsafe { libc::syscall(libc::SYS_clone3, &raw const args, size_of::<CloneArgs>()) };
+    match Errno::result(result)? {
+        0 => Ok(ForkResult::Child),
+        pid => Ok(ForkResult::Parent {
+            child: Pid::from_raw(pid as libc::pid_t),
+        }),
+    }
+}
+
+/// Replaces the inherited procfs only after the new mount tree no longer propagates changes.
+fn private_proc() -> Result<(), Errno> {
+    use nix::mount::{MntFlags, MsFlags};
+    super::filesystem::make_mounts_private()?;
+    nix::mount::umount2(c"/proc", MntFlags::MNT_DETACH)?;
+    super::mount(
+        Some(c"proc"),
+        c"/proc",
+        Some(c"proc"),
+        MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC,
+        None,
+    )
 }
 
 impl PreparedChild {
@@ -355,6 +418,7 @@ impl PreparedChild {
             process_group: spec.process_group,
             reset_signals: spec.reset_signals,
             workload: spec.workload,
+            isolate: spec.isolate,
             report_reader,
             report_writer,
             used,
@@ -415,7 +479,7 @@ impl PreparedChild {
 
         // SAFETY: every child input and pointer vector was allocated above, and the child runs
         // only the non-returning routine below.
-        let child = match unsafe { nix::unistd::fork() }? {
+        let child = match unsafe { fork_workload(self.isolate) }? {
             ForkResult::Child => None,
             ForkResult::Parent { child } => Some(child),
         };
@@ -472,6 +536,12 @@ impl PreparedChild {
         if let Err(error) = self.place_descriptors() {
             // SAFETY: as above.
             unsafe { fail(report, LaunchStage::Descriptors, error) }
+        }
+        if self.isolate
+            && let Err(error) = private_proc()
+        {
+            // SAFETY: as above.
+            unsafe { fail(report, LaunchStage::PrivateProc, error) }
         }
         if let Some((uid, gid)) = self.workload
             && let Err((stage, error)) = self.take_workload(uid, gid)

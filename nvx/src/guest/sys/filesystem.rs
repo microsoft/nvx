@@ -140,6 +140,11 @@ pub(crate) fn path_exists(path: &CStr) -> bool {
 /// stop propagating to and from the namespace that it leaves, so that its mounts stay private.
 pub(crate) fn enter_private_mount_namespace() -> Result<(), Errno> {
     nix::sched::unshare(CloneFlags::CLONE_NEWNS)?;
+    make_mounts_private()
+}
+
+/// Stops mount propagation in the calling thread's existing mount namespace.
+pub(super) fn make_mounts_private() -> Result<(), Errno> {
     nix::mount::mount(
         None::<&CStr>,
         c"/",

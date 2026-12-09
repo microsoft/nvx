@@ -434,13 +434,12 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
         name="sandbox-isolation",
         summary="The namespaces, cgroups, seccomp, and BPF of programs in a guest",
         rationale=(
-            "Since SL7.8b, SL7.8c, and SL6.11b (#1123) deleted the old layered "
-            "sandbox root, no NVX component creates a cgroup, or a namespace "
-            "other than a mount namespace: nvx-init and the managed agent run "
-            "their workloads in the namespaces that they run in, without "
-            "cgroups (doc/design/4.3-isolation-and-resource-model.md). Only "
-            "root programs in a guest, such as an nvx run shell, can use "
-            "the PID and UTS namespaces, the memory, process-count, and block "
+            "The guest launcher can create PID, UTS, and mount namespaces for "
+            "one workload. The control protocol still requests plain executions "
+            "without namespaces of their own or cgroups "
+            "(doc/design/4.3-isolation-and-resource-model.md). Root programs "
+            "in a guest, such as an nvx run shell, can use the memory, "
+            "process-count, and block "
             "cgroups with their writeback, and the cgroup BPF programs that "
             "this feature keeps, and NAMESPACES also stays for NET_NS "
             "(guest-internal-networking). Workloads, which hold no "
@@ -450,6 +449,7 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
             "other namespace and cgroup controller types stay off."
         ),
         consumers=(
+            "the guest launcher's namespace isolation",
             "root programs in a guest, such as an nvx run shell",
             "generic sandbox workloads",
         ),
