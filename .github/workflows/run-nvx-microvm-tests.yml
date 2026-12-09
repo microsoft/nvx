@@ -193,6 +193,65 @@ jobs:
       # The runner signals only a step's shell when the job is cancelled, so
       # the Linux steps exec the test harness, which can then stop OpenVMM and
       # remove its scratch directories (doc/ci.md#cancellation).
+      - name: Select KVM snapshot fixture storage
+        if: runner.os != 'Windows' && inputs.backend == 'kvm' && !inputs.guests-and-sandboxes
+        shell: bash
+        env:
+          NVX_TEST_TEMP_ROOT: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          temporary=$(python3 -c 'import tempfile; print(tempfile.gettempdir())')
+          temporary=$(realpath -e -- "$temporary")
+          case "$temporary" in
+            *$'\n'*|*$'\r'*) echo "::error::Invalid temporary directory path"; exit 1 ;;
+          esac
+          filesystem=$(stat -f -c %T -- "$temporary")
+          printf 'Inherited KVM fixture temporary directory: %s (%s)\n' "$temporary" "$filesystem"
+          stat -c 'owner=%u mode=%a path=%n' -- "$temporary"
+          findmnt -T "$temporary" -n -o SOURCE,FSTYPE,OPTIONS
+          case "$filesystem" in
+            tmpfs|ramfs)
+              # Private-map faults allocate shmem pages before the fresh-overlay check.
+              runner_temp=$(realpath -e -- "$NVX_TEST_TEMP_ROOT")
+              case "$runner_temp" in
+                *$'\n'*|*$'\r'*) echo "::error::Invalid runner temporary directory path"; exit 1 ;;
+              esac
+              if [ ! -d "$runner_temp" ] || [ "$(stat -c %u -- "$runner_temp")" != "$(id -u)" ]; then
+                echo "::error::Runner temporary root must be an owned directory"
+                exit 1
+              fi
+              temporary=$(mktemp -d -- "$runner_temp/nvx-kvm-fixtures-XXXXXXXX")
+              if [ -L "$temporary" ]; then
+                echo "::error::KVM fixture directory must not be a symbolic link"
+                exit 1
+              fi
+              temporary=$(realpath -e -- "$temporary")
+              case "$temporary" in
+                *$'\n'*|*$'\r'*) echo "::error::Invalid fixture directory path"; exit 1 ;;
+              esac
+              filesystem=$(stat -f -c %T -- "$temporary")
+              printf 'Selected KVM fixture temporary directory: %s (%s)\n' "$temporary" "$filesystem"
+              stat -c 'owner=%u mode=%a path=%n' -- "$temporary"
+              findmnt -T "$temporary" -n -o SOURCE,FSTYPE,OPTIONS
+              if [ "${temporary%/*}" != "$runner_temp" ] ||
+                [ "$(stat -c %u -- "$temporary")" != "$(id -u)" ] ||
+                [ "$(stat -c %a -- "$temporary")" != 700 ]; then
+                echo "::error::KVM fixture directory must be directly under its owner with mode 0700"
+                exit 1
+              fi
+              case "$filesystem" in
+                tmpfs|ramfs|UNKNOWN*|unknown*)
+                  echo "::error::KVM snapshot fixtures require an owned disk temporary directory"
+                  exit 1
+                  ;;
+              esac
+              printf 'TMPDIR=%s\n' "$temporary" >> "$GITHUB_ENV"
+              ;;
+            *)
+              echo "Keeping inherited KVM fixture temporary storage unchanged"
+              ;;
+          esac
+
       - name: Run NVX microVM tests on Linux
         if: runner.os != 'Windows' && !inputs.guests-and-sandboxes
         shell: bash

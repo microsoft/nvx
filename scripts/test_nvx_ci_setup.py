@@ -342,6 +342,145 @@ class CiConfigurationTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"ok")
         self.assertEqual(RetryHandler.request_count, 2)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux KVM fixture storage")
+    def test_kvm_snapshot_fixture_storage_is_scoped_and_requires_owned_disk(self):
+        workflow = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "workflows"
+            / "run-nvx-microvm-tests.yml"
+        ).read_text(encoding="utf-8")
+        step = _workflow_step(workflow, "test", "Select KVM snapshot fixture storage")
+        self.assertEqual(
+            _yaml_field(step, "if"),
+            [
+                "runner.os != 'Windows' && inputs.backend == 'kvm' && !inputs.guests-and-sandboxes"
+            ],
+        )
+        self.assertEqual(
+            _yaml_field(step, "NVX_TEST_TEMP_ROOT"), ["${{ runner.temp }}"]
+        )
+        self.assertLess(
+            workflow.index("      - name: Validate runner\n"),
+            workflow.index("      - name: Select KVM snapshot fixture storage\n"),
+        )
+        script = "\n".join(_yaml_field(step, "run"))
+        real_stat = shutil.which("stat")
+        real_mktemp = shutil.which("mktemp")
+        self.assertIsNotNone(real_stat)
+        self.assertIsNotNone(real_mktemp)
+        assert real_stat is not None and real_mktemp is not None
+        for inherited, selected, target, expected in (
+            ("tmpfs", "ext2/ext3", "owned", True),
+            ("ramfs", "ext2/ext3", "owned", True),
+            ("ext2/ext3", "tmpfs", "missing", None),
+            ("UNKNOWN(0x123)", "tmpfs", "missing", None),
+            ("tmpfs", "tmpfs", "owned", False),
+            ("tmpfs", "ramfs", "owned", False),
+            ("tmpfs", "UNKNOWN(0x123)", "owned", False),
+            ("tmpfs", "ext2/ext3", "missing", False),
+            ("tmpfs", "ext2/ext3", "mode", False),
+            ("tmpfs", "ext2/ext3", "owner", False),
+            ("tmpfs", "ext2/ext3", "newline", False),
+            ("tmpfs", "ext2/ext3", "carriage", False),
+        ):
+            with (
+                self.subTest(inherited=inherited, selected=selected, target=target),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary)
+                inherited_path = root / "inherited temporary"
+                inherited_path.mkdir()
+                suffix = {"newline": "\nunsafe", "carriage": "\runsafe"}.get(target, "")
+                runner_temp = root / ("runner temporary" + suffix)
+                if target != "missing":
+                    runner_temp.mkdir()
+                shims = root / "shims"
+                shims.mkdir()
+                stat_script = (
+                    "#!/bin/sh\n"
+                    "for path; do :; done\n"
+                    'if [ "$1" = "-f" ]; then\n'
+                    f'  if [ "$path" = {shlex.quote(str(inherited_path))} ]; then\n'
+                    f"    printf '%s\\n' {shlex.quote(inherited)}\n"
+                    "  else\n"
+                    f"    printf '%s\\n' {shlex.quote(selected)}\n"
+                    "  fi\n"
+                    "  exit 0\n"
+                    "fi\n"
+                )
+                if target == "owner":
+                    stat_script += (
+                        'if [ "$1" = "-c" ] && [ "$2" = "%u" ]; then\n'
+                        f"  printf '%s\\n' {os.getuid() + 1}\n"
+                        "  exit 0\n"
+                        "fi\n"
+                    )
+                stat_script += f'exec {shlex.quote(real_stat)} "$@"\n'
+                (shims / "stat").write_text(stat_script, encoding="utf-8")
+                (shims / "findmnt").write_text(
+                    "#!/bin/sh\nprintf 'unit-probe source filesystem options\\n'\n",
+                    encoding="utf-8",
+                )
+                if target == "mode":
+                    (shims / "mktemp").write_text(
+                        "#!/bin/sh\n"
+                        f'temporary=$({shlex.quote(real_mktemp)} "$@")\n'
+                        'chmod 777 "$temporary"\n'
+                        'printf "%s\\n" "$temporary"\n',
+                        encoding="utf-8",
+                    )
+                for shim in shims.iterdir():
+                    shim.chmod(0o755)
+                output = root / "github-env"
+                output.write_text("", encoding="utf-8")
+                environment = dict(os.environ)
+                environment.update(
+                    TMPDIR=str(inherited_path),
+                    NVX_TEST_TEMP_ROOT=str(runner_temp),
+                    GITHUB_ENV=str(output),
+                    PATH=f"{shims}{os.pathsep}{environment['PATH']}",
+                )
+                result = subprocess.run(
+                    ["bash", "-e", "-o", "pipefail", "-c", script],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                    env=environment,
+                )
+                if expected is False:
+                    self.assertNotEqual(
+                        result.returncode, 0, result.stdout + result.stderr
+                    )
+                    self.assertEqual(output.read_text(encoding="utf-8"), "")
+                elif expected is None:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text(encoding="utf-8"), "")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    lines = output.read_text(encoding="utf-8").splitlines()
+                    self.assertEqual(len(lines), 1)
+                    self.assertTrue(lines[0].startswith("TMPDIR="), lines)
+                    path = Path(lines[0].removeprefix("TMPDIR="))
+                    self.assertEqual(path.parent, runner_temp.resolve())
+                    self.assertEqual(path.stat().st_uid, os.getuid())
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+                    child_environment = dict(environment, TMPDIR=str(path))
+                    child = subprocess.run(
+                        [
+                            sys.executable,
+                            "-c",
+                            "import tempfile; print(tempfile.gettempdir())",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        check=True,
+                        env=child_environment,
+                    )
+                    self.assertEqual(child.stdout.strip(), str(path))
+
     def test_backend_workflow_runner_roles_are_exclusive(self):
         workflows = BuildConstants.REPO_ROOT / ".github" / "workflows"
         platform_jobs = {"platform-kvm", "platform-mshv", "platform-whp"}

@@ -1069,6 +1069,16 @@ on WHP, so each backend has a partition of its own.
 that the shards of a backend take about as long as each other, whatever number
 of scenarios each runs.
 
+The cold rollback scenario positively checks zero-page skipping on a pristine
+disk-backed sparse RAM file, then owned zero clearing on retry. Memory-backed
+temporary storage remains a supported product context and correctly clears zero
+pages conservatively, but private-map faults allocate its file pages before that
+positive control. KVM default-suite jobs record the inherited temporary path,
+filesystem and ownership; only `tmpfs` or `ramfs` selects a fresh, owned disk
+directory under the job's temporary root. Ordinary-disk contexts are never
+rerouted. The harness retains its scratch cleanup and the job removes its
+temporary root.
+
 CI runs each shard in a job of its own. The default-suite job of each backend,
 `nvx-microvm-tests-<backend>`, is a matrix of its shards, which passes each leg
 its `matrix.shard` and the matrix's `strategy.job-total` as `--shard
