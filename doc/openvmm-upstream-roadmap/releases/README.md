@@ -8,6 +8,31 @@ the next major version, also folds fixups into the commits that they fix; [Chain
 rebases](../../contribute.md#chain-rebases) describes the procedure. Each section below summarizes a
 release, newest first, and links to the page that lists its conflicts or says where each fix went.
 
+## v10.0 reorganization
+
+The `feature/microvm/release/v10.0` reorganization moved the 430-commit chain of
+`feature/microvm/dev`, through NVX's previous pin `3722322d0`, from `adf166954` onto `661fac0b0`, 44
+upstream commits later, as 266 commits. It folded 157 commits into others: each component's later
+fixes and features into the commit that introduced the component, and the v9.1 rebase's fixups and
+those that followed it into the commits that they fix, which on the v9.1 base made 274 commits whose
+last tree is that of `3722322d0`. It put the changes of open upstream pull requests in place of the
+chain commits that they propose: microsoft/openvmm#4872, microsoft/openvmm#5404,
+microsoft/openvmm#5417, microsoft/openvmm#5444, microsoft/openvmm#5445, and microsoft/openvmm#5446.
+It dropped v9.1 positions 042, 044, and 047, which microsoft/openvmm#5436 and microsoft/openvmm#5441
+land in revised forms, and v9.1 positions 328, 356, and 366-368, whose `FUSE_INIT` changes
+microsoft/openvmm#5441's design supersedes; [Landed upstream](../upstream.md#landed-upstream) lists
+them. It re-expressed positions 042 and 044 on microsoft/openvmm#5436 and position 077 on
+microsoft/openvmm#5441, and resolved, at 68 positions, conflicts and upstream changes that broke a
+commit without one, most of them with microsoft/openvmm#5382, microsoft/openvmm#5417,
+microsoft/openvmm#4872, microsoft/openvmm#5436, and microsoft/openvmm#5427; [The v10.0
+reorganization](v10.0.md) says where each v9.1 commit went and lists them. It changes behavior, so
+it claims neither tree nor patch equivalence with `3722322d0`. Each of its commits builds and passes
+the format and lint checks on x86_64 Linux and Windows. OpenVMM CI's first run found an upstream
+`vhost_user_frontend` test whose queue progress 037's restore validation refuses, so 037 adapts that
+test. Its second found that microsoft/openvmm#5446's kick of an MSHV VP signals `SIGRTMIN`, which
+the chain's race-free `RUN_VP` cancellation no longer handles, so that change moved ahead of the
+cancellation, which converts the kick, and the release was published again at `8276c7830`.
+
 ## v9.1 rebase
 
 The `feature/microvm/release/v9.1` rebase moved the 409-commit chain of `feature/microvm/dev`,
