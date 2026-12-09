@@ -412,7 +412,7 @@ class CiConfigurationTests(unittest.TestCase):
                 if target == "owner":
                     stat_script += (
                         'if [ "$1" = "-c" ] && [ "$2" = "%u" ]; then\n'
-                        f"  printf '%s\\n' {os.getuid() + 1}\n"
+                        f"  printf '%s\\n' {root.stat().st_uid + 1}\n"
                         "  exit 0\n"
                         "fi\n"
                     )
@@ -464,7 +464,7 @@ class CiConfigurationTests(unittest.TestCase):
                     self.assertTrue(lines[0].startswith("TMPDIR="), lines)
                     path = Path(lines[0].removeprefix("TMPDIR="))
                     self.assertEqual(path.parent, runner_temp.resolve())
-                    self.assertEqual(path.stat().st_uid, os.getuid())
+                    self.assertEqual(path.stat().st_uid, root.stat().st_uid)
                     self.assertEqual(path.stat().st_mode & 0o777, 0o700)
                     child_environment = dict(environment, TMPDIR=str(path))
                     child = subprocess.run(
