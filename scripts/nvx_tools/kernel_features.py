@@ -448,8 +448,10 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
             "(guest-internal-networking). Workloads, which hold no "
             "capabilities, can filter their system calls with seccomp, and "
             "unprivileged BPF stays off. Without capabilities or user "
-            "namespaces, workloads create no namespaces of their own, so the "
-            "other namespace and cgroup controller types stay off."
+            "namespaces, workloads create no namespaces of their own. Root-run "
+            "container runtimes can use the IPC namespaces and CPU controller "
+            "enabled by container-isolation; other namespace and cgroup "
+            "controller types stay off unless another feature enables them."
         ),
         consumers=(
             "nvx-init's opt-in workload-snapshot freezer",
@@ -472,6 +474,39 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
             "CONFIG_SECCOMP=y",
         ),
         expects=("CONFIG_SECCOMP_FILTER=y", "CONFIG_CGROUP_WRITEBACK=y"),
+    ),
+    KernelFeature(
+        name="container-isolation",
+        summary="IPC namespaces, POSIX message queues, and cgroup CPU quotas",
+        rationale=(
+            "Container runtimes in a guest need private IPC namespaces and "
+            "POSIX message queues mounted at /dev/mqueue. Hierarchical fair "
+            "CPU scheduling and CFS bandwidth control implement cpu.weight "
+            "and cpu.max in the unified cgroup hierarchy. This feature adds "
+            "kernel support; it does not apply resource limits to NVX-managed "
+            "workloads or grant workloads namespace capabilities."
+        ),
+        consumers=(
+            "container runtimes in a guest",
+            "root programs that manage guest cgroup v2 subtrees",
+        ),
+        validation=(
+            "build-kernel's sandbox group",
+            "IPC namespace and POSIX message queue isolation checks",
+            "cgroup v2 CPU quota throttling checks",
+        ),
+        settings=(
+            "CONFIG_IPC_NS=y",
+            "CONFIG_POSIX_MQUEUE=y",
+            "CONFIG_CGROUP_SCHED=y",
+            "CONFIG_FAIR_GROUP_SCHED=y",
+            "CONFIG_CFS_BANDWIDTH=y",
+        ),
+        expects=(
+            "CONFIG_SYSVIPC=y",
+            "CONFIG_NAMESPACES=y",
+            "CONFIG_CGROUPS=y",
+        ),
     ),
     KernelFeature(
         name="guest-internal-networking",
@@ -705,6 +740,7 @@ KERNEL_CONFIG_CHECKS: dict[str, tuple[str, ...]] = {
         "block-storage",
         "sandbox-filesystems",
         "sandbox-isolation",
+        "container-isolation",
         "guest-internal-networking",
         "unix-sockets",
     ),
