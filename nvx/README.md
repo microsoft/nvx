@@ -924,8 +924,9 @@ calls with the I/O errors of the operating system.
 
 `read` returns OpenVMM's outcome report of a VM: a `Report` of its outcome's
 category and status code and of whether its teardown completed, without the
-report's free-form fields. A missing report is `Ok(None)`, and an unreadable or
-malformed one an `Io` error, which retains the underlying error.
+report's free-form fields. A missing report is `Ok(None)`. An unreadable report,
+or one that is not a valid JSON object, is an `Io` error that retains the
+underlying error.
 
 ### `nvx::guest`
 

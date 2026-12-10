@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{Error, Result};
 
@@ -24,8 +24,8 @@ pub struct Report {
 
 /// Reads the report at `path`, or returns `Ok(None)` if it is missing.
 ///
-/// An unreadable or malformed report fails with [`ErrorKind::Io`](crate::ErrorKind::Io),
-/// retaining the underlying filesystem or JSON error.
+/// An unreadable report, or one that is not a valid JSON object, fails with
+/// [`ErrorKind::Io`](crate::ErrorKind::Io), retaining the underlying filesystem or JSON error.
 pub fn read(path: &Path) -> Result<Option<Report>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -37,7 +37,7 @@ pub fn read(path: &Path) -> Result<Option<Report>> {
             );
         }
     };
-    let report: Value = serde_json::from_slice(&bytes).map_err(|error| {
+    let report: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|error| {
         Error::io(format!("cannot parse outcome report {}", path.display())).with_source(error)
     })?;
     let mut summary = Report::default();
