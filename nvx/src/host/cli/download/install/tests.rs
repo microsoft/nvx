@@ -15,8 +15,11 @@ fn manifest(sections: &[&str], compatible: bool) -> Value {
             "boot_contract_version": BOOT_CONTRACT_VERSION,
             "time_abi_version": TIME_ABI_VERSION,
             "restore_packet_version": RESTORE_PACKET_VERSION,
-            "control_session_protocol_version": CONTROL_SESSION_PROTOCOL_VERSION,
-            "control_contract_revision": if compatible { CONTROL_CONTRACT_REVISION } else { "other" },
+            "control_session_protocol_version": if compatible {
+                CONTROL_SESSION_PROTOCOL_VERSION
+            } else {
+                CONTROL_SESSION_PROTOCOL_VERSION + 1
+            },
         },
     });
     for section in sections {
@@ -216,7 +219,8 @@ fn a_package_of_other_contracts_installs_but_is_reported() {
     assert_eq!(
         plan.mismatches(),
         [format!(
-            "control_contract_revision: expected \"{CONTROL_CONTRACT_REVISION}\", found \"other\""
+            "control_session_protocol_version: expected {CONTROL_SESSION_PROTOCOL_VERSION}, found {}",
+            CONTROL_SESSION_PROTOCOL_VERSION + 1
         )]
     );
 }
@@ -231,7 +235,6 @@ fn release_manifests_must_match_every_bundled_contract() {
         "time_abi_version",
         "restore_packet_version",
         "control_session_protocol_version",
-        "control_contract_revision",
     ] {
         let mut incompatible = manifest.clone();
         incompatible["openvmm"][field] = Value::Null;
@@ -241,14 +244,11 @@ fn release_manifests_must_match_every_bundled_contract() {
 
 #[test]
 fn mismatches_name_each_field_with_its_expected_and_declared_values() {
-    // A release from before time ABI 2 declares the control revision but neither the time
-    // ABI nor the restore packet, so naming the revision alone would not tell what differs.
     let manifest = json!({
         "openvmm": {
             "microvm_abi_version": MICROVM_ABI_VERSION,
             "boot_contract_version": BOOT_CONTRACT_VERSION,
             "control_session_protocol_version": 2,
-            "control_contract_revision": CONTROL_CONTRACT_REVISION,
         }
     });
     assert_eq!(
@@ -262,11 +262,7 @@ fn mismatches_name_each_field_with_its_expected_and_declared_values() {
             ),
         ]
     );
-    let other = json!({"openvmm": {"control_contract_revision": "other"}});
-    assert!(manifest_mismatches(&other).contains(&format!(
-        "control_contract_revision: expected \"{CONTROL_CONTRACT_REVISION}\", found \"other\""
-    )));
-    assert_eq!(manifest_mismatches(&json!({})).len(), 6);
+    assert_eq!(manifest_mismatches(&json!({})).len(), 5);
 }
 
 #[test]

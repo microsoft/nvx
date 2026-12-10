@@ -81,7 +81,6 @@ class BuildConstantsTests(unittest.TestCase):
             OpenVMMBuildConstants.MUSL_RUST_TARGET,
             OpenVMMBuildConstants.WINDOWS_RUST_TARGET,
             OpenVMMBuildConstants.PROVENANCE_NAME,
-            OpenVMMBuildConstants.CONTROL_CONTRACT_REVISION,
             AlpineBuildConstants.VERSION,
             AlpineBuildConstants.BRANCH,
             AlpineBuildConstants.MINIROOTFS_SHA256,
@@ -224,10 +223,6 @@ class BuildConstantsTests(unittest.TestCase):
         self.assertEqual(
             OpenVMMBuildConstants.CONTROL_SESSION_PROTOCOL_VERSION,
             manifest["openvmm"]["control_session_protocol_version"],
-        )
-        self.assertEqual(
-            OpenVMMBuildConstants.CONTROL_CONTRACT_REVISION,
-            manifest["openvmm"]["control_contract_revision"],
         )
         self.assertEqual(
             manifest["guest_rust"],

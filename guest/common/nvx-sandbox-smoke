@@ -14,10 +14,15 @@ device_view="fd full null ptmx pts random shm stderr stdin stdout tty urandom ze
 # A first argument `init` checks an execution that nvx-init runs as a plain
 # process in the VM's switched root. It has no container entry: it shares
 # nvx-init's mount, PID, and UTS namespaces and its cgroup, and the VM is its
-# boundary.
+# boundary. `init-isolated` requests the same root checks and also verifies
+# the workload's private namespaces.
 nvx_init=false
-if [ "${1:-}" = init ]; then
+isolated=false
+if [ "${1:-}" = init ] || [ "${1:-}" = init-isolated ]; then
     nvx_init=true
+    if [ "$1" = init-isolated ]; then
+        isolated=true
+    fi
     shift
 fi
 
@@ -86,15 +91,24 @@ check_namespaces() {
                 fail "unexpected $namespace_type namespace link $namespace_link"
                 ;;
         esac
-        [ "$namespace_inode" != "$initial_inode" ] ||
-            fail "the workload shares the initial $namespace_type namespace"
+        if [ "${1:-}" = shared ]; then
+            [ "$namespace_inode" = "$initial_inode" ] ||
+                fail "the plain workload has a private $namespace_type namespace"
+        else
+            [ "$namespace_inode" != "$initial_inode" ] ||
+                fail "the workload shares the initial $namespace_type namespace"
+        fi
     done
+    check_hostname
+    if [ "${1:-}" = shared ]; then
+        [ "$$" != 1 ] || fail "the plain workload is PID 1"
+        return
+    fi
     # PID 1 of the workload's PID namespace is the workload, not the guest's
     # root-owned init.
     init_uids=$(status_field /proc/1/status Uid)
     [ "$init_uids" = "$workload_ids" ] ||
         fail "PID 1 of the workload PID namespace runs as $init_uids"
-    check_hostname
 }
 
 # The workload's host name is the one that the kernel command line names, or
@@ -628,8 +642,16 @@ check_shares_isolated() {
 
 check_identity
 check_capabilities
-if [ "$nvx_init" = true ]; then
-    check_hostname
+if [ "$isolated" = true ]; then
+    [ "$$" = 1 ] || fail "the isolated workload has PID $$"
+    # No subprocess is running during this shell expansion.
+    for process in /proc/[0-9]*; do
+        [ "$process" = /proc/1 ] || fail "unexpected process $process"
+    done
+    check_namespaces
+    echo "NVX-UBUNTU-SANDBOX-NAMESPACES-OK"
+elif [ "$nvx_init" = true ]; then
+    check_namespaces shared
 else
     check_namespaces
 fi

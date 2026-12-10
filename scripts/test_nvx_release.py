@@ -323,10 +323,7 @@ class ReleaseTests(unittest.TestCase):
                 manifest["openvmm"]["control_session_protocol_version"],
                 1,
             )
-            self.assertEqual(
-                manifest["openvmm"]["control_contract_revision"],
-                "nvx-microvm-v2-control-v2",
-            )
+            self.assertNotIn("control_contract_revision", manifest["openvmm"])
             self.assertEqual(
                 manifest["linux"]["kernel_sha256"],
                 common.sha256_file(destination / "guest" / "vmlinux"),

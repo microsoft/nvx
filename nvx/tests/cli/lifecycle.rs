@@ -210,7 +210,7 @@ fn assert_runtime_record(root: &Root, state: &str, record: &Value) -> (String, P
             "openvmm": digest(0),
             "kernel": digest(1),
             "initramfs": digest(2),
-            "compatibility": "nvx-boot-v5+nvxs-v1+nvx-microvm-v2-control-v2",
+            "compatibility": "nvx-boot-v5+nvxs-v1",
         }),
         "{record}"
     );

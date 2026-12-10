@@ -96,6 +96,9 @@ class _FakeSandboxCli:
             if command[index].startswith("--arg="):
                 arguments.append(command[index].removeprefix("--arg="))
                 index += 1
+            elif command[index] == "--isolate":
+                values["--isolate"] = ""
+                index += 1
             else:
                 values[command[index]] = command[index + 1]
                 index += 2
@@ -319,7 +322,7 @@ class _FakeSandboxCli:
                         "openvmm": "sha256:" + "1" * 64,
                         "kernel": "sha256:" + "2" * 64,
                         "initramfs": "sha256:" + "3" * 64,
-                        "compatibility": "nvx-boot-v5+nvxs-v1+nvx-microvm-v2-control-v2",
+                        "compatibility": "nvx-boot-v5+nvxs-v1",
                     },
                 }
             ),
@@ -375,13 +378,16 @@ class _FakeSandboxCli:
                 returncode = 1
                 stderr = b"NVX-UBUNTU-SANDBOX-FAIL: the workload shares a namespace\n"
             else:
-                if arguments != ["init", "entry"]:
+                mode = "init-isolated" if "--isolate" in values else "init"
+                if arguments != [mode, "entry"]:
                     raise AssertionError(f"unexpected probe arguments {arguments}")
                 stdout = (
                     b"NVX-UBUNTU-SANDBOX-PROFILE-OK uid=65534 gid=65534\n"
                     + b"NVX-UBUNTU-SANDBOX-ENTRY-OK\n"
                     + b"NVX-UBUNTU-SANDBOX-OK uid=65534 gid=65534\n"
                 )
+                if mode == "init-isolated":
+                    stdout += b"NVX-UBUNTU-SANDBOX-NAMESPACES-OK\n"
         elif entrypoint == "/usr/bin/head":
             size = int(arguments[1])
             if "capped-output" in self.faults:
@@ -595,6 +601,7 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
         "exec",
         "exec",
         "exec",
+        "exec",
         "deprovision",
         "exec",
         # Stop, and the operations that need a running sandbox.
@@ -713,6 +720,7 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
                 "sandbox-lifecycle-identity-openvmm.log",
                 "sandbox-lifecycle-identity-outcome.json",
                 "sandbox-lifecycle-runtime.json",
+                "sandbox-lifecycle-isolated-probe.log",
                 "sandbox-lifecycle-probe.log",
                 "sandbox-lifecycle-streamed-output-outcome.json",
                 "sandbox-lifecycle-outcome.json",

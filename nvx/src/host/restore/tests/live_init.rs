@@ -106,6 +106,7 @@ fn workload(script: &str, environment: WorkloadEnvironment<'_>) -> Result<Vec<u8
         timeout_ms: 10_000,
         cwd: Some("/"),
         environment,
+        isolate: false,
     })?)
 }
 

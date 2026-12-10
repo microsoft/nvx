@@ -109,12 +109,13 @@ options:
 /// The options of `sandbox` that only an execution or a cold boot takes, which a restore lacks:
 /// a restore's NIC, processors, and CPU profile come from its snapshot, which `snapshot capture
 /// --net` gives a NIC, so it takes no `--net`, `--processors`, or `--cpu-profile`.
-const NOT_RESTORED: [&str; 12] = [
+const NOT_RESTORED: [&str; 13] = [
     "--cwd",
     "--environment",
     "--environment-file",
     "--inherit-default-environment",
     "--exec-timeout-ms",
+    "--isolate",
     "--wait",
     "--outcome-report",
     "--cmdline",
@@ -274,6 +275,7 @@ pub(super) fn restore_source(
         cwd: None,
         environment: None,
         inherit_default_environment: false,
+        isolate: false,
     })?;
     let nic = Store::open(&store)?
         .lock(&snapshot, Deadline::after(options.timeout))?

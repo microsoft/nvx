@@ -315,6 +315,8 @@ pub(super) struct ExecRequest {
     pub(super) environment: Option<Vec<String>>,
     /// `--inherit-default-environment`.
     pub(super) inherit_default_environment: bool,
+    /// `--isolate`.
+    pub(super) isolate: bool,
 }
 
 /// How a workload ended: `ManagedExecResult`, whose output already went to the standard streams.
@@ -638,6 +640,7 @@ impl Session {
             environment,
             timeout: (request.timeout_ms != 0)
                 .then(|| Duration::from_millis(request.timeout_ms.into())),
+            isolate: request.isolate,
         }
     }
 

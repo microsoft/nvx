@@ -22,6 +22,7 @@ fn execution() -> GuestExecPayload {
         cwd: Some(b"/work".to_vec()),
         environment: None,
         inherit_default_env: false,
+        isolate: false,
     }
 }
 
@@ -32,6 +33,20 @@ fn prepare_direct(config: &AgentConfig, execution: &GuestExecPayload) -> ExecReq
 
 fn strings(strings: &[CString]) -> Vec<&[u8]> {
     strings.iter().map(|string| string.to_bytes()).collect()
+}
+
+#[test]
+fn an_exec_request_selects_namespaces_only_for_its_own_launch() {
+    let legacy = [0, 0, 0, 0, 1, 0, 0, 0];
+    let isolated = [0, 0, 0, 0, 1, 0, 1, 0, 8, 0, 0, 0, 0, 0, 0, 0];
+    for (header, expected) in [(&legacy[..], false), (&isolated, true), (&legacy, false)] {
+        let payload = [header, b"\x09\0\0\0/bin/true"].concat();
+        let execution = crate::protocol::decode_guest_exec_payload(&payload).unwrap();
+        assert_eq!(
+            direct_request(&config(), &execution).unwrap().isolate,
+            expected
+        );
+    }
 }
 
 #[test]

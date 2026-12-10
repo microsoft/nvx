@@ -70,6 +70,8 @@ options:
   --exec-timeout-ms EXEC_TIMEOUT_MS
                         guest workload timeout in milliseconds; zero disables
                         it
+  --isolate             run the workload of run or exec as PID 1 in new PID,
+                        UTS, and mount namespaces with a private /proc
   --cwd CWD             absolute guest working directory of the workload of run
                         or exec (default: /)
   --environment KEY=VALUE
@@ -179,7 +181,7 @@ pub(in crate::host::cli) fn mount_owner(value: &str) -> std::result::Result<Moun
 
 /// The options of `nvx sandbox`, which parse with the defaults of the former
 /// `nvx.py sandbox`.
-pub(in crate::host::cli) const OPTIONS: [Spec; 39] = [
+pub(in crate::host::cli) const OPTIONS: [Spec; 40] = [
     Spec::one("--layer"),
     Spec::one("--layer-format"),
     Spec::one("--scratch"),
@@ -195,6 +197,7 @@ pub(in crate::host::cli) const OPTIONS: [Spec; 39] = [
     Spec::one("--timeout"),
     Spec::one("--wait"),
     Spec::one("--exec-timeout-ms"),
+    Spec::flag("--isolate"),
     Spec::one("--cwd"),
     Spec::one("--environment"),
     Spec::one("--environment-file"),
@@ -257,6 +260,8 @@ pub(crate) struct Options {
     pub(crate) wait: f64,
     /// `--exec-timeout-ms`, 0 by default.
     pub(crate) exec_timeout_ms: u32,
+    /// `--isolate`.
+    pub(crate) isolate: bool,
     /// `--cwd`.
     pub(crate) cwd: Option<String>,
     /// The `--environment` options.
@@ -306,6 +311,7 @@ impl Default for Options {
             timeout: DEFAULT_TIMEOUT_SECONDS,
             wait: DEFAULT_WAIT_SECONDS,
             exec_timeout_ms: 0,
+            isolate: false,
             cwd: None,
             environment: Vec::new(),
             environment_file: None,
@@ -371,6 +377,7 @@ impl Receiver for Options {
             "--timeout" => self.timeout = seconds(&text())?,
             "--wait" => self.wait = seconds(&text())?,
             "--exec-timeout-ms" => self.exec_timeout_ms = integer(&text(), 0..=u32::MAX)?,
+            "--isolate" => self.isolate = true,
             "--cwd" => self.cwd = Some(text()),
             "--environment" => self.environment.push(text()),
             "--environment-file" => self.environment_file = Some(text()),

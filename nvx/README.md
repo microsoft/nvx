@@ -635,10 +635,9 @@ source it then is: `TimedOut`, `Exited` and `Io` keep their kinds,
 `Protocol`.
 
 The module also names what a program needs to boot the bundled guests that this
-client drives. `BOOT_CONTRACT_VERSION`, `CONTROL_SESSION_PROTOCOL_VERSION`, and
-`CONTROL_CONTRACT_REVISION` are the versions of their boot, control session, and
-control contract, and `compatibility` joins them into the `CompatibilityIdentity`,
-`nvx-boot-v5+nvxs-v1+nvx-microvm-v2-control-v2`, that the program names in the
+client drives. `compatibility` joins `BOOT_CONTRACT_VERSION` and
+`CONTROL_SESSION_PROTOCOL_VERSION` into the `CompatibilityIdentity`,
+`nvx-boot-v5+nvxs-v1`, that the program names in the
 `RuntimeIdentity` of each VM that it starts. `boot_command_line(uid, gid,
 create_account)` renders the kernel command-line tokens that hand a layered
 root's boot to the guest agent, `nvx_sandbox=1 nvx_mode=managed
@@ -1909,11 +1908,10 @@ keeps running: it never ends OpenVMM otherwise, except one of another
 `start` records the runtime identity of its artifacts in the runtime record:
 the SHA-256 digests of OpenVMM, the kernel, and the Alpine initramfs, and the
 compatibility identity of the CLI's bundled guests,
-`nvx-boot-v5+nvxs-v1+nvx-microvm-v2-control-v2`, which joins this build's boot
-contract, control session, and control contract versions. With feature `agent`,
-`nvx::host::agent` exports them as `BOOT_CONTRACT_VERSION`,
-`CONTROL_SESSION_PROTOCOL_VERSION`, and `CONTROL_CONTRACT_REVISION`, with the
-changes that make each one change, and `compatibility` returns the identity.
+`nvx-boot-v5+nvxs-v1`, which joins this build's boot contract and control-session
+versions. With feature `agent`, `nvx::host::agent` exports them as
+`BOOT_CONTRACT_VERSION` and `CONTROL_SESSION_PROTOCOL_VERSION`, and
+`compatibility` returns the identity.
 The boot contract covers
 the microVM ABI, the kernel command-line tokens that configure the guest, such
 as those of `nvx::protocol::root`, and the root that the guest assembles from
@@ -2294,7 +2292,10 @@ tells.
 nvx-init's plain-process core: each child resets its priority, drops its
 credentials and capabilities, and enters its working directory before exec.
 Each execution ends its process group, including on normal completion, without
-cgroups, namespaces, limits, or a privilege-dropping helper. It applies its
+cgroups, resource limits, or a privilege-dropping helper. A request with
+`Workload::isolate` starts the workload as PID 1 with private PID, UTS, and
+mount namespaces and a private `/proc`; plain requests still share the guest
+namespaces. It applies its
 host mapping table through the table of `mappings` and nvx-init's mapper, from
 its mount of the host's export, beneath `/` in direct mode.
 Any guest init or agent can also run the boot steps of `nvx-time` and the steps

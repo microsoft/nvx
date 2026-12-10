@@ -340,6 +340,7 @@ fn named_snapshots_restore_each_image_format_and_upper_with_their_own_policy_and
             timeout_ms: 0,
             cwd: None,
             environment: WorkloadEnvironment::Default,
+            isolate: false,
         };
         assert_eq!(requests[2].1, encode_exec_payload(&workload).unwrap());
         let [(reference, arguments, _)] = &fixture.spawned()[..] else {

@@ -245,6 +245,7 @@ fn exec_requests_carry_their_workload_unchanged() {
         timeout_ms: 30_000,
         cwd: Some("/work"),
         environment: WorkloadEnvironment::Layered(&environment),
+        isolate: false,
     };
     let payload = encode_exec_payload(&workload).unwrap();
     let bytes = Frame::Exec(&payload).encode(ID).unwrap();

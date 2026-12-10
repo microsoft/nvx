@@ -718,9 +718,8 @@ SHA-256, the digest of the `nvx` sources that built it, and the build's Rust
 release, target, and features. Its `guest_rust` section pins Rust 1.97.1 and
 `x86_64-unknown-linux-musl`, and each guest's `guest_sources` includes `nvx`
 and `rust-toolchain.toml`. The OpenVMM section advertises microVM ABI 1, boot
-contract 5, time ABI 1, restore packet 1, control-session protocol 1, and
-contract `nvx-microvm-v2-control-v2`; product guest-agent metadata is
-intentionally not part of this platform manifest.
+contract 5, time ABI 1, restore packet 1, and control-session protocol 1.
+Product guest-agent metadata is not part of this platform manifest.
 
 A binary release directory has this layout:
 

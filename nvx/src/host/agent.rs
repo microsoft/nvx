@@ -17,9 +17,7 @@
 //! on it. [`Agent::into_connection`] hands the connection back, where the agent left its stream.
 //!
 //! A program that boots the bundled guests names what it drives them through. [`compatibility`]
-//! joins the versions of their boot, control session, and control contract, which
-//! [`BOOT_CONTRACT_VERSION`], [`CONTROL_SESSION_PROTOCOL_VERSION`], and
-//! [`CONTROL_CONTRACT_REVISION`] give, into the
+//! joins [`BOOT_CONTRACT_VERSION`] and [`CONTROL_SESSION_PROTOCOL_VERSION`] into the
 //! [`CompatibilityIdentity`](super::runtime::CompatibilityIdentity) of its VMs' runtime, and
 //! [`boot_command_line`] renders the tokens that hand a layered root's boot to the guest agent.
 
@@ -37,8 +35,7 @@ mod execution;
 mod workload;
 
 pub use super::artifacts::compatibility::{
-    BOOT_CONTRACT_VERSION, CONTROL_CONTRACT_REVISION, CONTROL_SESSION_PROTOCOL_VERSION,
-    compatibility,
+    BOOT_CONTRACT_VERSION, CONTROL_SESSION_PROTOCOL_VERSION, compatibility,
 };
 pub use boot::boot_command_line;
 pub use execution::{ExecEvent, Execution, Outcome};

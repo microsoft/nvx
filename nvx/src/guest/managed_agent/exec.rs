@@ -161,7 +161,7 @@ pub(crate) fn run(
             LaunchKind::WorkingDirectory => {
                 return refuse_cwd(session, request_id, execution, failure.raw_os_error());
             }
-            LaunchKind::Credentials => {
+            LaunchKind::Credentials | LaunchKind::PrivateProc => {
                 super::diagnostics::error(system, "exec-launch", failure.raw_os_error());
                 return session.send_error(request_id, 125, LAUNCH_FAILED);
             }
@@ -227,6 +227,7 @@ enum LaunchKind {
     WorkingDirectory,
     Exec,
     Credentials,
+    PrivateProc,
     Other,
 }
 
@@ -239,6 +240,7 @@ impl LaunchFailure {
         match stage {
             18 => LaunchKind::WorkingDirectory,
             21 => LaunchKind::Exec,
+            22 => LaunchKind::PrivateProc,
             13..=17 | 19 => LaunchKind::Credentials,
             _ => LaunchKind::Other,
         }
