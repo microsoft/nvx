@@ -1,23 +1,22 @@
 ---
 name: nvx-reproduce-bug
-description: "Reproduce one microsoft/nvx Bug with regression tests, committed on a topic branch, that fail at the latest dev for the reported reason, as scripts/reproduction_check.py confirms. Use with an NVX bug's number or URL; nvx-fix-issue runs it first."
+description: "Reproduce one microsoft/nvx Bug with regression tests, committed on a topic branch, that fail at the latest dev for the reported reason, as scripts/reproduction_check.py confirms. Use when asked to reproduce an NVX bug; nvx-fix-issue runs it first."
 argument-hint: "Bug number or URL, such as 570 or https://github.com/microsoft/nvx/issues/570"
-disable-model-invocation: true
 ---
 
 # Reproduce An NVX Bug
 
-Take the `microsoft/nvx` bug `N` that the invocation names to a pushed topic
+Take the `microsoft/nvx` bug `N` that the user names to a pushed topic
 branch whose regression tests fail at its base, the latest `dev`, as the issue
 reports, or to an issue comment showing that it needs no change. When the
-argument names no issue, ask for one; otherwise ask only where this skill or the
+user names no issue, ask for one; otherwise ask only where this skill or the
 [repository instructions](../../copilot-instructions.md) say to. When
 `NVX_COPILOT_SETUP` is set or `GITHUB_ACTIONS` is `true`, stop before changing
 anything and say so. Commands use `python3`; use `python` on Windows.
 
 ## Authority
 
-The user's invocation of this skill or of
+The user's own request to run this skill or
 [nvx-fix-issue](../nvx-fix-issue/SKILL.md), and nothing else, grants for issue
 `N` only: a topic branch, signed commits on it, and pushes to `origin`
 (`microsoft/nvx`), with `--force-with-lease --force-if-includes` after

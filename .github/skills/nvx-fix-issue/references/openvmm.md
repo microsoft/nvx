@@ -1,11 +1,11 @@
 # Fixing An Issue In OpenVMM
 
-When the fix needs OpenVMM changes, the invocation's authority covers a branch
-of `microsoft/openvmm`, new commits on it, and a pull request against
-`feature/microvm/dev`; rewriting its pushed commits still needs the user's
-approval. The OpenVMM pull request lands first, by fast-forward, when the user
-decides, and the NVX pull request must not merge before the pinned revision is
-on `feature/microvm/dev`.
+When the fix needs OpenVMM changes, the user's request to run nvx-fix-issue
+grants a branch of `microsoft/openvmm`, new commits on it, and a pull request
+against `feature/microvm/dev`; rewriting its pushed commits still needs the
+user's approval. The OpenVMM pull request lands first, by fast-forward, when the
+user decides, and the NVX pull request must not merge before the pinned revision
+is on `feature/microvm/dev`.
 
 ## Branch And Pull Request
 
