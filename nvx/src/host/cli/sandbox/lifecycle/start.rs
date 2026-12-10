@@ -299,13 +299,7 @@ fn launch_locked(
             return Err(error_with_cause(error));
         }
     };
-    let saved = SavedVm {
-        vm_dir: dir,
-        endpoint: launched.outputs.endpoint.clone(),
-        capability: *launched.capability.as_bytes(),
-        process: launched.process.reference().clone(),
-        runtime: runtime.identity.clone(),
-    };
+    let saved = saved_vm(dir, &launched, runtime);
     let maps = config.mapping_table();
     let mut stopping = false;
     // The restore driver's error of a restore that failed before its guest was ready.
@@ -335,11 +329,7 @@ fn launch_locked(
         return starting.commit(&saved).map_err(error_with_cause);
     };
     drop(starting);
-    let grace = if stopping || matches!(error, Exit::EndpointClosed) {
-        Deadline::after(timeout)
-    } else {
-        Deadline::after(0.0)
-    };
+    let grace = exit_grace(stopping, Some(&error), timeout);
     if let Err(wait) = super::stop::wait_for_exit(&launched.process, grace) {
         if !matches!(wait, Exit::Interrupted) {
             return Err(wait);
@@ -525,6 +515,30 @@ fn check_ready(saved: &SavedVm, runtime: &Runtime, timeout: f64) -> Result<Sessi
     let mut session = Session::reattach(saved, runtime, timeout)?;
     session.ping(timeout)?;
     Ok(session)
+}
+
+/// Returns what a launch saves of `launched`, its VM in `dir`, which `runtime` runs: the record
+/// through which a session reaches the VM.
+fn saved_vm(dir: VmDir, launched: &Launched, runtime: &Runtime) -> SavedVm {
+    SavedVm {
+        vm_dir: dir,
+        endpoint: launched.outputs.endpoint.clone(),
+        capability: *launched.capability.as_bytes(),
+        process: launched.process.reference().clone(),
+        runtime: runtime.identity.clone(),
+    }
+}
+
+/// Returns how long a launch that ended with `failure`, if any, waits for its VM to exit before
+/// it forces the VM down: `timeout` seconds, a stop's grace, for a VM that is shutting down
+/// already, as one is that was asked to stop (`stopping`) or whose control endpoint closed, and
+/// none otherwise.
+fn exit_grace(stopping: bool, failure: Option<&Exit>, timeout: f64) -> Deadline {
+    if stopping || matches!(failure, Some(Exit::EndpointClosed)) {
+        Deadline::after(timeout)
+    } else {
+        Deadline::after(0.0)
+    }
 }
 
 /// Restores the guest of `launched` from its guest-restore `record` and runs the workload of
@@ -836,13 +850,7 @@ pub(crate) fn run(
             cleanup = error.kind() != ErrorKind::StillRunning;
             error_with_cause(error)
         })?;
-        let saved = SavedVm {
-            vm_dir: dir.clone(),
-            endpoint: launched.outputs.endpoint.clone(),
-            capability: *launched.capability.as_bytes(),
-            process: launched.process.reference().clone(),
-            runtime: runtime.identity.clone(),
-        };
+        let saved = saved_vm(dir.clone(), &launched, &runtime);
         let mut session = None;
         let ready = check_ready(&saved, &runtime, timeout).and_then(|ready| {
             let maps = vm_config.mapping_table();
@@ -876,11 +884,7 @@ pub(crate) fn run(
         };
         // So is one whose endpoint closed while it was asked to stop: it gets a stop's grace.
         let stopping = matches!(requested, Some(Ok(()) | Err(Exit::EndpointClosed)));
-        let grace = if stopping || matches!(executed, Err(Exit::EndpointClosed)) {
-            Deadline::after(timeout)
-        } else {
-            Deadline::after(0.0)
-        };
+        let grace = exit_grace(stopping, executed.as_ref().err(), timeout);
         let mut executed = executed;
         // No record of the VM outlives the run, so it forces the VM down whatever ended the wait,
         // Ctrl-C included, which leaves the workload's own failure for the run to report below.

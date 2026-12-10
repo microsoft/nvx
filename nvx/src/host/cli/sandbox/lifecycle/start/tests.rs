@@ -283,6 +283,29 @@ fn interrupted_force_down() {
     assert!(unconfirmed.is_none(), "the held exit showed");
 }
 
+/// A launch that ends waits a stop's grace, its timeout, for a VM that is shutting down already,
+/// as one is that it asked to stop or whose control endpoint closed, and no time for any other.
+#[test]
+fn launches_give_only_a_vm_that_is_shutting_down_a_grace_to_exit() {
+    use std::time::Duration;
+
+    let grace =
+        |stopping: bool, failure: Option<&Exit>| exit_grace(stopping, failure, 60.0).remaining();
+    assert_eq!(grace(false, None), Some(Duration::ZERO));
+    assert_eq!(grace(false, Some(&Exit::Interrupted)), Some(Duration::ZERO));
+    for (stopping, failure) in [
+        (true, None),
+        (true, Some(&Exit::Interrupted)),
+        (false, Some(&Exit::EndpointClosed)),
+    ] {
+        let left = grace(stopping, failure);
+        assert!(
+            left.is_some_and(|left| left > Duration::from_secs(30)),
+            "{stopping} {left:?}"
+        );
+    }
+}
+
 /// The error of a launch whose OpenVMM failed during startup quotes the end of OpenVMM's log: at
 /// most 12 of the lines that begin in its last 4096 bytes, from its last fatal error, or else its
 /// last lines, without trailing whitespace or blank lines at their end, and with control
