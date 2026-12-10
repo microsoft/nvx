@@ -69,6 +69,21 @@ runs:
       shell: bash
       run: python scripts/check_test_layout.py
 
+    - name: Install gh-aw
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        version=$(sed -n 's/^gh_aw\.version=//p' scripts/setup/tool-versions.conf)
+        gh extension install github/gh-aw --pin "v${version}"
+
+    - name: Check agentic workflows
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python scripts/check_agentic_workflows.py
+
     # Every symbol that kernel/config-microvm sets is an inventory setting or
     # recorded in kernel/config-microvm.derived (doc/build.md), so a newly
     # enabled, untracked symbol fails here on every change.

@@ -191,6 +191,26 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("nvx-guest-binaries-build", gate_ids)
         self.assertTrue(report.ci_suites.run_microvm_tests)
 
+    def test_agentic_inputs_select_the_compilation_gate_on_both_platforms(self) -> None:
+        for operating_system in local_gates.BOTH:
+            for path in (
+                ".github/workflows/agent.md",
+                ".github/workflows/agent.lock.yml",
+                ".github/aw/actions-lock.json",
+                "scripts/setup/tool-versions.conf",
+                "scripts/check_agentic_workflows.py",
+            ):
+                with self.subTest(operating_system=operating_system, path=path):
+                    gate = _gate(
+                        self.report((path,), operating_system), "agentic-workflows"
+                    )
+                    self.assertEqual(gate.status, "selected")
+                    self.assertNotIn("GH_TOKEN", gate.environment)
+                    environment = local_gates.prepare_execution_environment(
+                        gate, {"GH_TOKEN": "caller-token"}
+                    )
+                    self.assertEqual(environment["GH_TOKEN"], "caller-token")
+
     def test_a_documentation_change_selects_only_the_always_run_gates(self) -> None:
         report = self.report(("doc/contribute.md",))
         self.assertEqual(

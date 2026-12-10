@@ -2672,6 +2672,57 @@ change the SHA and the comment of each reference that moves together.
 Dependabot proposes action updates using these pins. The contributor guide
 describes its [schedule, limits, and review process](contribute.md#dependency-updates).
 
+## Agentic workflows
+
+The [tool manifest](../scripts/setup/tool-versions.conf) pins `gh_aw.version`,
+the [GitHub Agentic Workflows](https://github.github.com/gh-aw/) compiler.
+The [quality action](../.github/actions/check-quality/action.yml) installs that
+release and runs [check_agentic_workflows.py](../scripts/check_agentic_workflows.py).
+This is compilation only: it neither calls an AI engine nor dispatches a
+workflow, and needs no engine credential or additional workflow permissions.
+
+Install the pinned extension locally with GitHub CLI authenticated:
+
+```bash
+version=$(sed -n 's/^gh_aw\.version=//p' scripts/setup/tool-versions.conf)
+gh extension install github/gh-aw --pin "v${version}"
+```
+
+If another release is installed, remove it with `gh extension remove aw`,
+then install the pinned release. The check fails on a compiler version that
+does not match the manifest; local gates do not install or replace extensions.
+
+Keep executable workflow sources in `.github/workflows/*.md`, with their
+generated `.lock.yml` files next to them. Shared imports belong below
+`.github/workflows/shared/`, not among executable sources. Regenerate with:
+
+```bash
+gh aw compile --strict --no-check-update --no-logo --action-mode action \
+  --schedule-seed microsoft/nvx --dir .github/workflows --purge
+python3 scripts/check_agentic_workflows.py
+```
+
+The check invokes the same native compiler in a temporary snapshot of the
+working files, including untracked files that Git does not ignore. It compares
+the workflow locks and `.github/aw/actions-lock.json` with the checkout and
+fails for changed, missing, or orphaned generated files, without rewriting the
+working tree. With no executable sources, it verifies the tool version and
+reports that there is nothing to compile; leftover generated files still fail.
+The `agentic-workflows` local gate selects this check when its script, the tool
+manifest, or files under `.github/` change.
+
+Update the compiler through the manifest, reinstall it, and regenerate all
+locks in the same change. For Dependabot action updates in generated files,
+use `gh aw upgrade` to refresh the compiler's action lock, review its changes,
+and recompile with the command above; do not retain hand edits to generated
+YAML. That command can also upgrade the extension and workflow sources, so
+keep the manifest aligned with the reviewed compiler release. For actions
+declared in a source workflow, update that source before recompiling. Review
+the resulting SHA pins and release comments under
+[Action references](#action-references).
+The existing permission and action-pin tests apply to generated workflows
+without exemptions.
+
 ## Compilation cache
 
 Every self-hosted runner keeps a persistent

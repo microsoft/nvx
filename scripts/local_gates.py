@@ -217,6 +217,32 @@ GATE_RULES = (
         requirements=PYTHON_REQUIREMENT,
     ),
     GateRule(
+        "ci-setup-gh-aw",
+        CHECK_QUALITY,
+        "Install gh-aw",
+        (
+            ".github/",
+            "scripts/check_agentic_workflows.py",
+            "scripts/setup/tool-versions.conf",
+        ),
+        requirements=("GitHub CLI and GitHub authentication",),
+        setup=True,
+    ),
+    GateRule(
+        "agentic-workflows",
+        CHECK_QUALITY,
+        "Check agentic workflows",
+        (
+            ".github/",
+            "scripts/check_agentic_workflows.py",
+            "scripts/setup/tool-versions.conf",
+        ),
+        requirements=(
+            "Python, Git, and GitHub CLI with the pinned gh-aw extension",
+            "GitHub authentication for resolving action and container pins",
+        ),
+    ),
+    GateRule(
         "specula-wiring",
         CHECK_QUALITY,
         "Test Specula CI wiring",
@@ -407,6 +433,7 @@ CI_SETUP_STEPS = frozenset(
     {
         (CHECK_QUALITY, None, "Set up Python"),
         (CHECK_QUALITY, None, "Install development tools"),
+        (CHECK_QUALITY, None, "Install gh-aw"),
         (CHECK_NVX, None, "Install Rust toolchains"),
         (CI_WORKFLOW, "nvx-cli-linux", "Checkout"),
         (CI_WORKFLOW, "nvx-cli-linux", "Checkout OpenVMM"),
@@ -428,6 +455,7 @@ GATE_ORDER = (
     "test-changes",
     "markdown-links",
     "test-layout",
+    "agentic-workflows",
     "powershell-syntax",
     "kernel-config",
     "quality-code",
@@ -963,6 +991,12 @@ def _load_gate(
     )
     all_unknown = list(unknown)
     for name, value in loaded.environment.items():
+        if (
+            rule.gate_id == "agentic-workflows"
+            and name == "GH_TOKEN"
+            and value == "${{ github.token }}"
+        ):
+            continue
         substituted, environment_unknown = substitute_ci_expressions(
             value,
             root=root,
@@ -1004,6 +1038,10 @@ def _load_gate(
     )
     if all_unknown:
         gate.block(f"needs CI context: {', '.join(all_unknown)}")
+    if gate.gate_id == "agentic-workflows":
+        gate.adaptations.append(
+            "Use inherited GitHub credentials or gh auth login instead of CI's token"
+        )
     if gate.gate_id == "specula-wiring" and operating_system == "windows":
         gate.block("Test Specula CI wiring imports POSIX fcntl")
     return gate
