@@ -1447,6 +1447,28 @@ fn snapshot_description_needs_no_data_read_access() {
     assert_eq!(Snapshot::open(&fixture.dir).unwrap().key(), &fixture.key);
 }
 
+/// Returns `Some(id)` when the host reports a machine identity, prints the skip notice and
+/// returns `None` when the identity is absent (`NotFound`, as in a Linux container without
+/// `/etc/machine-id`), and panics on any other error.
+fn host_id_or_skip(result: std::io::Result<[u8; 16]>) -> Option<[u8; 16]> {
+    match result {
+        Ok(id) => Some(id),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipped: this host has no machine identity: {error}");
+            None
+        }
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// Samples this host's time for restore tests, or skips with the same notice as the platform and
+/// eligibility tests when this host has no machine identity.
+#[cfg(any(target_os = "linux", windows))]
+pub(in crate::host) fn current_host_time() -> Option<super::HostTime> {
+    host_id_or_skip(crate::host::platform::host_id())?;
+    Some(super::HostTime::now().unwrap())
+}
+
 pub(in crate::host) struct RestoreFixture {
     snapshot: SnapshotFixture,
     pub(in crate::host) config: VmConfig,
@@ -1456,10 +1478,11 @@ pub(in crate::host) struct RestoreFixture {
 
 impl RestoreFixture {
     #[cfg(any(target_os = "linux", windows))]
-    pub(in crate::host) fn current(nic: bool) -> Self {
+    pub(in crate::host) fn current(nic: bool) -> Option<Self> {
+        let now = current_host_time()?;
         let mut fixture = Self::new(nic);
-        fixture.retime(super::HostTime::now().unwrap());
-        fixture
+        fixture.retime(now);
+        Some(fixture)
     }
 
     /// Makes the snapshot one that `backend` captured, rather than KVM, and the fixture's runtime
@@ -2224,4 +2247,22 @@ fn snapshot_accepts_never_reopens_snapshot_paths_or_reads_runtime_artifacts() {
     snapshot
         .accepts(&fixture.config, &fixture.runtime, &fixture.now)
         .unwrap();
+}
+
+#[test]
+fn host_id_or_skip_returns_identity_and_skips_missing_host_identity() {
+    assert_eq!(host_id_or_skip(Ok([0xab; 16])), Some([0xab; 16]));
+    assert_eq!(
+        host_id_or_skip(Err(std::io::Error::from(std::io::ErrorKind::NotFound))),
+        None
+    );
+}
+
+#[test]
+#[should_panic(expected = "unexpected format")]
+fn host_id_or_skip_panics_on_unexpected_errors() {
+    let _ = host_id_or_skip(Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "unexpected format",
+    )));
 }

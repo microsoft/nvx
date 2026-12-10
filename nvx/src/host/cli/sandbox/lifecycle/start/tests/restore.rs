@@ -89,13 +89,14 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(nic: bool) -> Self {
+    fn new(nic: bool) -> Option<Self> {
         Self::captured_by(nic, Hypervisor::Kvm)
     }
 
-    /// Returns the fixture of [`new`](Self::new), whose snapshot `backend` captured.
-    fn captured_by(nic: bool, backend: Hypervisor) -> Self {
-        let mut restore = RestoreFixture::current(nic);
+    /// Returns the fixture of [`new`](Self::new), whose snapshot `backend` captured, or `None`
+    /// after skipping when this host has no machine identity.
+    fn captured_by(nic: bool, backend: Hypervisor) -> Option<Self> {
+        let mut restore = RestoreFixture::current(nic)?;
         restore.captured_by(backend);
         let root = tempfile::tempdir().unwrap();
         let store = Store::create(&root.path().join("store")).unwrap();
@@ -108,12 +109,12 @@ impl Fixture {
             }
             held.publish(staged).unwrap();
         }
-        Self {
+        Some(Self {
             root,
             restore,
             store,
             spawned: Mutex::new(Vec::new()),
-        }
+        })
     }
 
     fn state(&self, state: &str) -> PathBuf {
@@ -305,7 +306,9 @@ fn restored_config(fixture: &Fixture, gpt: bool, ram: bool) -> VmConfig {
 #[test]
 fn named_snapshots_restore_each_image_format_and_upper_with_their_own_policy_and_workload() {
     for (gpt, ram) in [(false, false), (false, true), (true, false), (true, true)] {
-        let fixture = Fixture::new(true);
+        let Some(fixture) = Fixture::new(true) else {
+            return;
+        };
         let config = restored_config(&fixture, gpt, ram);
         let maps = config.mapping_table();
         fixture.start("state", config, "ready", 30.0).unwrap();
@@ -392,7 +395,9 @@ fn run_options(arguments: &[&str]) -> run::Options {
 
 #[test]
 fn a_one_off_restore_installs_the_network_options_of_run_as_its_own_policy() {
-    let fixture = Fixture::new(true);
+    let Some(fixture) = Fixture::new(true) else {
+        return;
+    };
     let options = run_options(&[
         "--restore-snapshot",
         "source",
@@ -462,7 +467,9 @@ fn a_one_off_restore_installs_the_network_options_of_run_as_its_own_policy() {
 #[test]
 fn a_one_off_restore_refuses_the_network_options_of_a_snapshot_without_a_nic_before_it_provisions()
 {
-    let fixture = Fixture::new(false);
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
     let store = fixture.root.path().join("store");
     let state = fixture.state("state");
     let options = run_options(&[
@@ -488,7 +495,9 @@ fn a_one_off_restore_refuses_the_network_options_of_a_snapshot_without_a_nic_bef
 
 #[test]
 fn a_one_off_restore_ends_with_the_status_of_its_workload_once_its_vm_and_launch_have_ended() {
-    let fixture = Fixture::new(false);
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
     let config = &fixture.restore.config;
     // A forwarded status changes nothing for a workload that exits with status 0.
     fixture
@@ -518,7 +527,9 @@ fn a_one_off_restore_ends_with_the_status_of_its_workload_once_its_vm_and_launch
 
 #[test]
 fn concurrent_restores_of_one_snapshot_wait_for_its_lock_until_the_first_vm_has_exited() {
-    let fixture = Fixture::new(false);
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
     let config = &fixture.restore.config;
     let (first, second) = thread::scope(|scope| {
         let first = scope.spawn(|| fixture.start("first", config.clone(), "stall", 2.0));
@@ -558,7 +569,9 @@ fn a_failed_restore_ends_its_vm_and_its_launch_before_its_snapshot_goes_free() {
         // by itself before the start ends it.
         ("hangup", ErrorCode::Exited, "OpenVMM exited during startup"),
     ] {
-        let fixture = Fixture::new(false);
+        let Some(fixture) = Fixture::new(false) else {
+            return;
+        };
         let error = fixture
             .start("state", fixture.restore.config.clone(), behavior, 30.0)
             .unwrap_err();
@@ -588,7 +601,9 @@ fn a_failed_restored_workload_is_named_as_its_guest_reports_its_end() {
         ("failing", "exit status 3"),
         ("signaled", "signal status 143"),
     ] {
-        let fixture = Fixture::new(false);
+        let Some(fixture) = Fixture::new(false) else {
+            return;
+        };
         let error = fixture
             .start("state", fixture.restore.config.clone(), behavior, 30.0)
             .unwrap_err();
@@ -630,7 +645,9 @@ fn a_restore_that_fails_before_its_guest_is_ready_reports_its_attribution() {
             ": Malformed, of unknown attribution",
         ),
     ] {
-        let fixture = Fixture::new(false);
+        let Some(fixture) = Fixture::new(false) else {
+            return;
+        };
         let error = fixture
             .start("state", fixture.restore.config.clone(), behavior, 30.0)
             .unwrap_err();
@@ -648,7 +665,9 @@ fn a_restore_that_fails_before_its_guest_is_ready_reports_its_attribution() {
 #[test]
 fn a_restore_whose_spawn_cannot_confirm_that_its_vm_ended_recovers_it_before_its_snapshot_goes_free()
  {
-    let fixture = Fixture::new(false);
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
     let state_dir = fixture.state("state");
     let mut lock = LifecycleLock::acquire(&state_dir, 30.0, true).unwrap();
     let source = fixture.source();
@@ -689,7 +708,9 @@ fn a_restore_whose_spawn_cannot_confirm_that_its_vm_ended_recovers_it_before_its
 #[test]
 fn a_later_start_restores_again_with_an_upper_in_ram_but_never_with_a_scratch_image_it_gave() {
     for ram in [true, false] {
-        let fixture = Fixture::new(false);
+        let Some(fixture) = Fixture::new(false) else {
+            return;
+        };
         let mut config = fixture.restore.config.clone();
         if ram {
             let RootConfig::Layered(root) = &mut config.root else {
@@ -734,7 +755,9 @@ fn a_later_start_restores_again_with_an_upper_in_ram_but_never_with_a_scratch_im
 #[test]
 fn a_restore_boots_the_processors_that_its_snapshot_had_online_whatever_its_record_holds() {
     for processors in [1, 4, 8] {
-        let fixture = Fixture::new(false);
+        let Some(fixture) = Fixture::new(false) else {
+            return;
+        };
         let mut config = fixture.restore.config.clone();
         config.processors = processors;
         fixture.start("state", config, "ready", 30.0).unwrap();
@@ -746,7 +769,9 @@ fn a_restore_boots_the_processors_that_its_snapshot_had_online_whatever_its_reco
 
 #[test]
 fn a_restore_whose_command_dies_before_ready_never_activates_and_recovery_ends_its_vm() {
-    let fixture = Fixture::new(false);
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
     let state_dir = fixture.state("state");
     vm::create_private_dir(&state_dir).unwrap();
     let state = StateDir::open(&state_dir).unwrap();
@@ -775,7 +800,9 @@ fn a_restore_whose_command_dies_before_ready_never_activates_and_recovery_ends_i
 
 #[test]
 fn deprovision_removes_a_restored_sandboxs_view_only_under_its_snapshots_lock() {
-    let fixture = Fixture::new(false);
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
     let state_dir = fixture.state("state");
     vm::create_private_dir(&state_dir).unwrap();
     {
@@ -841,7 +868,9 @@ fn deprovision_removes_a_restored_sandboxs_view_only_under_its_snapshots_lock() 
 /// own, the helper, whose current directory the test sets.
 #[test]
 fn deprovision_removes_a_restored_sandbox_from_inside_its_view() {
-    let fixture = Fixture::new(false);
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
     let image = fixture.root.path().join("distro.erofs");
     fs::write(&image, b"distro layer\n").unwrap();
     let layer = SandboxLayer::new(
@@ -922,7 +951,9 @@ fn deprovision_helper() {
 /// snapshot's lock or launches anything.
 #[test]
 fn a_restored_start_refuses_a_share_of_its_snapshot_store() {
-    let fixture = Fixture::new(false);
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
     let state_dir = fixture.state("state");
     vm::create_private_dir(&state_dir).unwrap();
     let image = fixture.root.path().join("distro.erofs");
@@ -1023,7 +1054,9 @@ fn artifact_root(root: &Path) -> String {
 /// launches or links anything, and leaves the sandbox provisioned.
 #[test]
 fn snapshot_restore_records_its_source_and_starts_a_restore_of_it() {
-    let fixture = Fixture::captured_by(false, HOST_BACKEND);
+    let Some(fixture) = Fixture::captured_by(false, HOST_BACKEND) else {
+        return;
+    };
     let root = artifact_root(&fixture.state("checkout"));
     let layer = fixture.state("distro.erofs");
     fs::write(&layer, RESTORED_LAYER).unwrap();
@@ -1092,7 +1125,9 @@ fn snapshot_restore_records_its_source_and_starts_a_restore_of_it() {
 /// state directory would find provisioned.
 #[test]
 fn snapshot_restore_refuses_a_share_of_its_snapshot_store_before_it_provisions() {
-    let fixture = Fixture::new(false);
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
     let root = artifact_root(&fixture.state("checkout"));
     let layer = fixture.state("distro.erofs");
     fs::write(&layer, "distro").unwrap();
@@ -1144,7 +1179,9 @@ fn snapshot_restore_refuses_a_share_of_its_snapshot_store_before_it_provisions()
 fn snapshot_restore_refuses_a_configuration_that_its_snapshot_cannot_restore_before_it_provisions()
 {
     const MIB: u64 = 1024 * 1024;
-    let fixture = Fixture::captured_by(false, HOST_BACKEND);
+    let Some(fixture) = Fixture::captured_by(false, HOST_BACKEND) else {
+        return;
+    };
     let root = artifact_root(&fixture.state("checkout"));
     let store = fixture.root.path().join("store");
     let state = fixture.state("command");
@@ -1254,7 +1291,9 @@ fn snapshot_restore_refuses_a_configuration_that_its_snapshot_cannot_restore_bef
 /// names both backends, and `run --restore-snapshot` refuses another backend alike.
 #[test]
 fn snapshot_restore_refuses_another_backend_than_its_snapshots_before_it_provisions() {
-    let fixture = Fixture::new(false);
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
     let root = artifact_root(&fixture.state("checkout"));
     let layer = fixture.state("distro.erofs");
     fs::write(&layer, RESTORED_LAYER).unwrap();
@@ -1311,7 +1350,9 @@ fn snapshot_restore_refuses_another_backend_than_its_snapshots_before_it_provisi
 /// that it reports that refusal and leaves the store as it was, whatever the snapshot.
 #[test]
 fn snapshot_restore_refuses_a_hypervisor_that_this_host_cannot_run_before_it_locks_the_snapshot() {
-    let fixture = Fixture::new(false);
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
     let root = artifact_root(&fixture.state("checkout"));
     let layer = fixture.state("distro.erofs");
     fs::write(&layer, "distro").unwrap();
@@ -1361,7 +1402,9 @@ fn snapshot_restore_refuses_a_hypervisor_that_this_host_cannot_run_before_it_loc
 #[cfg(unix)]
 #[test]
 fn snapshot_restore_refuses_a_state_directory_whose_restore_ready_socket_openvmm_cannot_take() {
-    let fixture = Fixture::new(false);
+    let Some(fixture) = Fixture::new(false) else {
+        return;
+    };
     let root = artifact_root(&fixture.state("checkout"));
     let layer = fixture.state("distro.erofs");
     // A configuration that the snapshot restores, so that only the state directory is refused.
@@ -1414,7 +1457,9 @@ fn snapshot_restore_refuses_a_state_directory_whose_restore_ready_socket_openvmm
 /// before it launches or links anything, and then removes the sandbox.
 #[test]
 fn a_one_off_restore_takes_the_workloads_of_snapshot_restore() {
-    let fixture = Fixture::captured_by(false, HOST_BACKEND);
+    let Some(fixture) = Fixture::captured_by(false, HOST_BACKEND) else {
+        return;
+    };
     let root = artifact_root(&fixture.state("checkout"));
     let layer = fixture.state("distro.erofs");
     fs::write(&layer, RESTORED_LAYER).unwrap();
