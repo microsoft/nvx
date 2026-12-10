@@ -1,16 +1,15 @@
 ---
 name: nvx-fix-issue
-description: "Fix one microsoft/nvx issue end to end: reproduce a Bug with nvx-reproduce-bug and fix it, or implement a Feature or Task, then open a Ready pull request against dev and drive CI and review until only a maintainer's approval remains. Use when invoked with an NVX issue number or URL."
+description: "Fix one microsoft/nvx issue end to end: reproduce a Bug with nvx-reproduce-bug and fix it, or implement a Feature or Task, then open a Ready pull request against dev and drive CI and review until only a maintainer's approval remains. Use when asked to fix or implement an NVX issue."
 argument-hint: "Issue number or URL, such as 570 or https://github.com/microsoft/nvx/issues/570"
-disable-model-invocation: true
 ---
 
 # Fix An NVX Issue
 
-Take the `microsoft/nvx` issue `N` that the invocation names from report to a
+Take the `microsoft/nvx` issue `N` that the user names from report to a
 pull request that awaits only a maintainer's approval, and the landing of its
 OpenVMM pull request when it has one, or to an issue comment showing that it
-needs no change. When the argument names no issue, ask for one; otherwise ask
+needs no change. When the user names no issue, ask for one; otherwise ask
 only where this skill, [nvx-reproduce-bug](../nvx-reproduce-bug/SKILL.md), or
 the [repository instructions](../../copilot-instructions.md) say to. When
 `NVX_COPILOT_SETUP` is set or `GITHUB_ACTIONS` is `true`, stop before changing
@@ -18,7 +17,7 @@ anything and say so. Commands use `python3`; use `python` on Windows.
 
 ## Authority
 
-The invocation grants what nvx-reproduce-bug's
+Only the user's own request to run this skill grants what nvx-reproduce-bug's
 [Authority](../nvx-reproduce-bug/SKILL.md#authority) grants, under the same
 rules, and, for issue `N` only: one Ready pull request
 against `dev`, edits of its title and body, and replies to and resolution of
@@ -90,7 +89,7 @@ publish a release or crate.
   from this checkout. For a bug with only a new OpenVMM test, show it failing
   at the base's pin and passing at the branch's.
 - `python3 scripts/local_gates.py --base origin/dev --run` runs the gates that
-  the change selects, from CI's definitions; report every gate that it blocks.
+  the change selects; report every gate that it blocks.
   Run them on a Linux host too when the change affects Linux code paths, or in
   WSL when `select kvm` falls back to it.
 - On hosts chosen as nvx-reproduce-bug's section 2 describes, rerun a bug's

@@ -272,8 +272,9 @@ preparing a host, running and benchmarking microVMs on it, triaging CI runs,
 promoting OpenVMM pins, and rebasing the OpenVMM chain. Among them,
 `nvx-reproduce-bug` commits regression tests that reproduce a bug at the latest
 `dev`, and `nvx-fix-issue`, which runs it first for a bug, takes an issue to a
-pull request with green CI and resolved review threads; both run only when a
-user invokes them. Generic workflows, such as commits, pull requests, reviews,
+pull request with green CI and resolved review threads; agents may load both,
+but only a user's request to run one grants its pushes, pull request, and issue
+comments. Generic workflows, such as commits, pull requests, reviews,
 and rebases, are left to the agents' own skills, which follow
 `copilot-instructions.md`, the repository-wide Copilot instructions, and
 `pull_request_template.md`. The `agents/` directory defines `nvx-adversary`, the
