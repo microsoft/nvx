@@ -99,32 +99,18 @@ pub(crate) fn spawn_vm_with_mode(
     log: File,
     foreground: bool,
 ) -> io::Result<Launched> {
-    spawn_inner(command, capability, log, true, foreground)
-}
-
-/// Shares the legacy spawn mechanics without its optional Windows log-job fallback for a VM.
-fn spawn_inner(
-    command: &VmmCommand<'_>,
-    capability: &[u8; CAPABILITY_LEN],
-    log: File,
-    require_log_job: bool,
-    foreground: bool,
-) -> io::Result<Launched> {
-    #[cfg(not(windows))]
-    let _ = require_log_job;
     let (stdin, mut writer) = io::pipe()?;
     writer.write_all(capability)?;
     drop(writer);
     let stderr = log.try_clone()?;
     #[cfg(windows)]
     {
-        let job = platform::create_log_job(&log)?;
-        if require_log_job && job.is_none() {
+        let Some(job) = platform::create_log_job(&log)? else {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "the VM log has no trusted log-named job",
             ));
-        }
+        };
         let mode = if foreground {
             platform::SpawnMode::Foreground
         } else {
@@ -139,7 +125,7 @@ fn spawn_inner(
             [stdin.into(), log.into(), stderr.into()],
             &command.inherit,
             mode,
-            job,
+            Some(job),
         )
         .map(|process| Launched { process })
     }
