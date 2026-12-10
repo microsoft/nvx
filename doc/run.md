@@ -1021,7 +1021,7 @@ a `provision` and a `start` of its options would launch, in a fresh temporary
 VM directory, and prints its OpenVMM command as `>> COMMAND`. Once nvx-init is
 ready and has mapped the shares, the run executes its workload once over the
 control session, as [`sandbox exec`](#managed-lifecycle) does, with the same
-`--cwd`, `--environment`, `--environment-file`,
+`--isolate`, `--cwd`, `--environment`, `--environment-file`,
 `--inherit-default-environment`, and `--exec-timeout-ms` options, and streams
 its standard input, output and error as `sandbox exec` does. It then asks
 nvx-init to stop the VM, terminates OpenVMM if it does not exit within
@@ -1093,11 +1093,12 @@ A managed workload that mounted into the agent's namespace would stack its
 runtime mounts on those of earlier requests, so the single-mount check also
 covers repeated managed execs. With `--arg init` as its first argument, for an
 execution of `sandbox run`, or in a sandbox that `sandbox start` started, which
-nvx-init runs as a plain process in the VM's root, it checks the host name,
-which nvx-init's kernel command line encodes in hexadecimal, instead of the
-namespaces, and no cgroup:
-such an execution shares nvx-init's mount, PID, and UTS namespaces and its
-cgroup. With `--arg entry`, for a managed execution, it also requires every
+nvx-init runs as a plain process in the VM's root, it checks that the workload
+is not PID 1 and shares nvx-init's mount, PID, and UTS namespaces. It checks
+the hostname encoded in the kernel command line, but not a separate cgroup.
+The lifecycle scenario first runs `--isolate --arg init-isolated`,
+which checks the private namespaces and verifies that the workload is PID 1
+and alone in its `/proc`. With `--arg entry`, for a managed execution, it also requires every
 mount other than `/dev` and its devpts instance to be `nodev`, as the managed
 agent's execution entry and nvx-init's root make them. With
 `--arg limits --arg MEMORY_MAX --arg PIDS_MAX`, for a workload whose cgroup has
@@ -1985,10 +1986,13 @@ entries it has no effect. Inline values are visible in host process arguments
 and should not be used for secrets. These options apply to `sandbox exec`,
 and to `sandbox run`, which executes its one workload as `exec` does. nvx-init,
 the VM's init, runs each managed exec as a plain process in a process group of
-its own, in the VM's root and in nvx-init's mount, PID, and UTS namespaces and
-cgroup: the VM is the
-boundary of its workloads. Every mount of the root but `/dev` and its devpts
-instance is `nodev`. The workload sees one machine ID for the life of the VM.
+its own, sharing the VM's root and cgroup. By default it shares nvx-init's
+namespaces too. `--isolate` starts the workload as PID 1 in new PID, UTS and
+mount namespaces, with a private `/proc`; PID 1 must reap orphaned children,
+and its exit ends the remaining processes in the namespace. This adds no
+resource limit and the VM remains the security boundary. Every mount of the
+root but `/dev` and its devpts instance is `nodev`. The workload sees one
+machine ID for the life of the VM.
 On `stop`, nvx-init syncs the file systems and powers the VM off with them
 mounted, and the next `start` replays the journal of the scratch file system.
 The operation-less `sandbox` form is `sandbox run`, which keeps no state and

@@ -595,6 +595,7 @@ class LifecycleAcceptance:
         runtime = self.start(description="first start")
         self.check_running_transitions(runtime)
         self.check_warm_state()
+        self.check_isolated_execution()
         self.check_security_profile()
         self.check_bounded_results()
         self.check_deprovision_while_running(runtime)
@@ -810,6 +811,12 @@ class LifecycleAcceptance:
         self.require_output(result, b"", "the state-writing request")
         result = self.exec("/bin/cat", f"--arg={STATE_PATH}", expected=None)
         self.require_output(result, STATE_CONTENT, "the state-reading request")
+
+    def check_isolated_execution(self) -> None:
+        result = self.exec(PROBE, "--isolate", "--arg=init-isolated", "--arg=entry")
+        self.save_evidence("isolated-probe.log", result.stdout + result.stderr)
+        if b"NVX-UBUNTU-SANDBOX-NAMESPACES-OK" not in result.stdout:
+            raise RuntimeError("the isolated execution did not complete its checks")
 
     def check_security_profile(self) -> None:
         # nvx-init runs each request as a plain process in the VM's root, so

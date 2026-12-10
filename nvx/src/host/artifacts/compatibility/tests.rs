@@ -15,9 +15,6 @@ fn the_boot_contract_version_names_the_microvm_abi() {
 }
 
 #[test]
-fn the_compatibility_identity_joins_the_three_contracts() {
-    assert_eq!(
-        compatibility().unwrap().as_str(),
-        "nvx-boot-v5+nvxs-v1+nvx-microvm-v2-control-v2"
-    );
+fn the_compatibility_identity_joins_the_boot_contract_and_control_session() {
+    assert_eq!(compatibility().unwrap().as_str(), "nvx-boot-v5+nvxs-v1");
 }

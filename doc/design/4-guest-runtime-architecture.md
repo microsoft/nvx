@@ -10,8 +10,9 @@ root that the whole VM shares. In the
 nvx-init assembles that root, sets one VM-wide hostname, and switches into the
 root once; in the
 [blockless managed root](4.1-guest-filesystem-and-image-model.md#413-blockless-managed-root),
-the managed agent runs the executions in the guest's initramfs root. Neither
-creates a namespace or a cgroup for an execution: each execution takes the
+the managed agent runs the executions in the guest's initramfs root. Both
+support opt-in PID, UTS, and mount namespaces, but neither creates a cgroup
+for an execution. Each execution takes the
 VM's workload credentials and runs in a process group of its own. The
 architecture does not introduce pod infrastructure, a pause container, or a
 guest-side service for creating arbitrary additional containers.

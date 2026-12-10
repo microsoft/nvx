@@ -135,7 +135,6 @@ class OpenVMMBuildConstants:
     # of ABI 3, and version 1 keeps naming the legacy unsuffixed history.
     MICROVM_PERFORMANCE_ABI_VERSION: Final = 3
     CONTROL_SESSION_PROTOCOL_VERSION: Final = 1
-    CONTROL_CONTRACT_REVISION: Final = "nvx-microvm-v2-control-v2"
 
 
 class GuestRustBuildConstants:

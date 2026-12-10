@@ -211,6 +211,7 @@ fn workload() -> Workload<'static> {
             timeout_ms: 0,
             cwd: None,
             environment: WorkloadEnvironment::Default,
+            isolate: false,
         },
         request_id: 19,
     }

@@ -198,6 +198,12 @@ fn sandbox_refusals() -> Vec<Refusal> {
         ),
         // A run checks the execution of its workload, as exec does, before it launches anything.
         refusal(
+            "isolation outside run or exec",
+            "unsupported",
+            ["sandbox", "provision", "--isolate"],
+            exec_options,
+        ),
+        refusal(
             "relative working directory of run",
             "unsupported",
             sandbox_run(&["--cwd", "tmp"]),

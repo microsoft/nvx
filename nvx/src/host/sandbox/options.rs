@@ -103,6 +103,8 @@ pub(crate) struct SandboxOptions {
     pub(crate) environment_file: Option<String>,
     /// `--inherit-default-environment`.
     pub(crate) inherit_default_environment: bool,
+    /// `--isolate`.
+    pub(crate) isolate: bool,
     /// Whether any network policy option was given: `--net`, `--network-profile`,
     /// `--network-egress`, `--network-ingress`, `--network-egress-policy-file`,
     /// `--host-loopback`, `--network-proxy`, `--network-egress-allow`,
@@ -159,7 +161,8 @@ impl SandboxOptions {
             && (self.cwd.is_some()
                 || !self.environment.is_empty()
                 || self.environment_file.is_some()
-                || self.inherit_default_environment)
+                || self.inherit_default_environment
+                || self.isolate)
         {
             return Err(refused(
                 "managed execution options are only valid for sandbox run or exec",

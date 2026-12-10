@@ -435,8 +435,8 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
         summary="The namespaces, cgroups, seccomp, and BPF of programs in a guest",
         rationale=(
             "The guest launcher can create PID, UTS, and mount namespaces for "
-            "one workload. The control protocol still requests plain executions "
-            "without namespaces of their own or cgroups "
+            "one workload when its EXEC request asks for isolation. A plain "
+            "request shares the guest namespaces; neither creates a cgroup "
             "(doc/design/4.3-isolation-and-resource-model.md). Root programs "
             "in a guest, such as an nvx run shell, can use the memory, "
             "process-count, and block "

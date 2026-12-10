@@ -19,17 +19,11 @@
 //! - [`CONTROL_SESSION_PROTOCOL_VERSION`] is the version of the control session, through which a
 //!   program reaches the guest agent over OpenVMM's control console. It changes with the session's
 //!   framing, records, credits, or authentication.
-//! - [`CONTROL_CONTRACT_REVISION`] is the revision of the control contract that the session
-//!   carries: the requests and responses of NVX's own control protocol, which NVX's guest agents
-//!   serve. It changes with them.
 //!
-//! A release declares the microVM ABI, boot contract, time ABI, restore-packet, control-session,
-//! and control contract versions of its artifacts in its `SOURCE-MANIFEST.json`, which
-//! `nvx download` checks against these and against the versions that the CLI's snapshot decoder
-//! reads. A crate and a release pair when the release declares the versions that the crate's
-//! constants hold: `BOOT_CONTRACT_VERSION`, `CONTROL_SESSION_PROTOCOL_VERSION`, and
-//! `CONTROL_CONTRACT_REVISION` are the manifest's `boot_contract_version`,
-//! `control_session_protocol_version`, and `control_contract_revision`.
+//! The guest-agent requests carried by the control session have no separate compatibility marker.
+//! `nvx download` checks the release manifest's `boot_contract_version` and
+//! `control_session_protocol_version`, as well as its microVM ABI, time ABI, and restore-packet
+//! versions.
 
 use crate::error::Result;
 use crate::host::runtime::CompatibilityIdentity;
@@ -49,14 +43,6 @@ use crate::host::runtime::CompatibilityIdentity;
 pub const BOOT_CONTRACT_VERSION: u64 = 5;
 /// Version of the control session through which a program reaches the bundled guest agent.
 pub const CONTROL_SESSION_PROTOCOL_VERSION: u64 = 1;
-/// Revision of the control contract that the bundled guest agent serves.
-///
-/// It stayed the same when a restored clone took its guest-restore record from its restore packet
-/// rather than from a request: each mismatched pair fails closed on the wire instead. A guest that
-/// awaits the request refuses the host's request for Ready as an unsupported operation, which the
-/// host reports as an incompatible guest of the snapshot, and a guest whose packet carries no
-/// record ends its VM with the record's status.
-pub const CONTROL_CONTRACT_REVISION: &str = "nvx-microvm-v2-control-v2";
 /// Version of the restore packet that the bundled guest decodes, which a release must declare. It
 /// must match the guest's decoder and `RESTORE_PACKET_VERSION` in OpenVMM's
 /// `vm/devices/chipset_resources/src/microvm_time.rs`, which the ignored test
@@ -65,13 +51,11 @@ pub const CONTROL_CONTRACT_REVISION: &str = "nvx-microvm-v2-control-v2";
 pub(crate) const RESTORE_PACKET_VERSION: u64 = 1;
 
 /// Returns the compatibility identity that a program names in the runtime identity of each VM that
-/// it starts from the bundled guests: `nvx-boot-vB+nvxs-vS+R`, of the
-/// [boot contract](BOOT_CONTRACT_VERSION), the [control session](CONTROL_SESSION_PROTOCOL_VERSION),
-/// and the [control contract](CONTROL_CONTRACT_REVISION).
+/// it starts from the bundled guests: `nvx-boot-vB+nvxs-vS`, of the
+/// [boot contract](BOOT_CONTRACT_VERSION) and [control session](CONTROL_SESSION_PROTOCOL_VERSION).
 pub fn compatibility() -> Result<CompatibilityIdentity> {
     CompatibilityIdentity::new(format!(
-        "nvx-boot-v{BOOT_CONTRACT_VERSION}+nvxs-v{CONTROL_SESSION_PROTOCOL_VERSION}+\
-         {CONTROL_CONTRACT_REVISION}"
+        "nvx-boot-v{BOOT_CONTRACT_VERSION}+nvxs-v{CONTROL_SESSION_PROTOCOL_VERSION}"
     ))
 }
 

@@ -153,7 +153,6 @@ variant nvx::host::agent::AgentErrorKind::Protocol
 variant nvx::host::agent::AgentErrorKind::Reset
 variant nvx::host::agent::AgentErrorKind::TimedOut
 const nvx::host::agent::BOOT_CONTRACT_VERSION
-const nvx::host::agent::CONTROL_CONTRACT_REVISION
 const nvx::host::agent::CONTROL_SESSION_PROTOCOL_VERSION
 enum nvx::host::agent::Environment
 variant nvx::host::agent::Environment::Default
@@ -189,6 +188,7 @@ struct nvx::host::agent::Workload
 field nvx::host::agent::Workload::argv
 field nvx::host::agent::Workload::cwd
 field nvx::host::agent::Workload::environment
+field nvx::host::agent::Workload::isolate
 method nvx::host::agent::Workload::new
 field nvx::host::agent::Workload::timeout
 method nvx::host::agent::Workload::validate

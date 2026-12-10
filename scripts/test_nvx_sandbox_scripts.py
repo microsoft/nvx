@@ -912,8 +912,7 @@ class SandboxSmokeProfileTests(unittest.TestCase):
         result = run("/workspace")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("check_entry ", result.stdout.splitlines())
-        # An execution of nvx-init shares its namespaces and cgroup, so the
-        # profile checks only its host name of them.
+        # A plain execution must share the initial namespaces and needs no cgroup.
         result = run("init", "entry", "/workspace", "rw")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
@@ -921,7 +920,7 @@ class SandboxSmokeProfileTests(unittest.TestCase):
             [
                 "check_identity ",
                 "check_capabilities ",
-                "check_hostname ",
+                "check_namespaces shared",
                 "check_mounts ",
                 "check_devices ",
                 "check_device_creation ",

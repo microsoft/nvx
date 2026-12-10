@@ -18,6 +18,7 @@ fn execution(environment: Option<Vec<Vec<u8>>>) -> GuestExecPayload {
         argv: vec![b"/bin/true".to_vec()],
         cwd: None,
         inherit_default_env: environment.is_some(),
+        isolate: false,
         environment,
     }
 }

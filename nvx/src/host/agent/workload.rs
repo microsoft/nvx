@@ -55,11 +55,15 @@ pub struct Workload {
     /// [`u32::MAX`] milliseconds, a shorter time rounded up to a whole millisecond; `None` lets it
     /// run without limit.
     pub timeout: Option<Duration>,
+    /// Run as PID 1 in new PID, UTS, and mount namespaces with a private `/proc`. The guest
+    /// root and initial hostname are unchanged. Isolation is off by default; when requested,
+    /// the guest never falls back to a plain launch.
+    pub isolate: bool,
 }
 
 impl Workload {
     /// Returns the workload that runs `argv`, the program followed by its arguments, from `/`,
-    /// in the guest's default environment and without a timeout.
+    /// in the guest's default environment and namespaces and without a timeout.
     pub fn new<I, S>(argv: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -70,6 +74,7 @@ impl Workload {
             cwd: None,
             environment: Environment::Default,
             timeout: None,
+            isolate: false,
         }
     }
 
@@ -104,6 +109,7 @@ impl Workload {
             timeout_ms,
             cwd: self.cwd.as_deref(),
             environment,
+            isolate: self.isolate,
         })
         .map_err(|error| AgentError::invalid_request(error.into_message()))
     }

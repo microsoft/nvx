@@ -58,14 +58,26 @@ fn a_plain_workload_encodes_as_the_legacy_payload() {
 }
 
 #[test]
+fn isolation_alone_requires_the_extended_payload() {
+    let mut workload = Workload::new(["/bin/true"]);
+    workload.isolate = true;
+    let head = [0, 0, 0, 0, 1, 0, 1, 0, 8, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(
+        workload.encode().unwrap(),
+        encoded(&head, &["/bin/true"], &[])
+    );
+}
+
+#[test]
 fn a_workload_with_everything_encodes_as_the_extended_payload() {
     let mut workload = with(Environment::Layered(variables(&[("A", "b=c")])));
     workload.cwd = Some("/tmp".to_owned());
     workload.timeout = Some(Duration::from_millis(1500));
+    workload.isolate = true;
     // The timeout, the number of arguments, the extension, the flags (working directory,
-    // environment, and the default environment underneath), the number of environment entries,
-    // and the length of the working directory.
-    let head = [0xdc, 5, 0, 0, 1, 0, 1, 0, 7, 0, 1, 0, 4, 0, 0, 0];
+    // layered environment, and namespace isolation), the number of environment entries, and
+    // the length of the working directory.
+    let head = [0xdc, 5, 0, 0, 1, 0, 1, 0, 15, 0, 1, 0, 4, 0, 0, 0];
     let mut after = b"/tmp".to_vec();
     after.extend([5, 0, 0, 0]);
     after.extend(b"A=b=c");

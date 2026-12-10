@@ -73,8 +73,7 @@ on nvx-init's conventions. Its boot tokens, its root, and its protocol with its
 host are its own, and its host names them in the compatibility identity of
 each VM's runtime identity, which `nvx` compares and never interprets, as
 [Runtime Identity](design/1.5-compatibility-and-versioning-model.md#155-runtime-identity)
-describes. NVX's CLI names there the boot contract, control session, and
-control contract of nvx-init and its guest agent.
+describes. NVX's CLI names the boot contract and control-session versions there.
 
 ## Build the space
 
@@ -259,7 +258,7 @@ fn apply_part<E>(
 ## Run the executions
 
 An init runs its executions itself. nvx-init runs them one at a time, at the
-host's request, as plain processes in the VM's one space, with its own
+host's request, in the VM's root, with its own
 plain-process core:
 
 - **Before the fork**, it builds the program's arguments and environment. The
@@ -283,11 +282,11 @@ plain-process core:
   execs. A step that fails reports its stage and `errno` to the init and exits
   with status 125: the execution fails, rather than run as another identity or
   in another directory.
-- The launcher's internal isolation option starts the child itself in new
+- An `EXEC` request with the isolation flag starts the child itself in new
   PID, UTS and mount namespaces. Before it drops privileges it makes the
   mount tree recursively private, detaches the inherited `/proc`, and mounts
   `nosuid,nodev,noexec` procfs for the child's PID namespace. A failed clone
-  or mount never falls back to a plain execution. Existing `EXEC` requests
+  or mount never falls back to a plain execution. Requests without isolation
   use the plain path; they neither clone namespaces nor remount procfs.
 - **End, cancellation, timeout and reset** each kill the execution's process
   group: nvx-init kills it when the execution's leader ends, normally or not,
@@ -303,8 +302,8 @@ plain-process core:
 This is priority, not limits. PID 1 and its helpers run with an out-of-memory
 score adjustment of -1000 and a nice value of -10, ahead of the executions'
 0, which each child restores before it drops its privileges, so that no
-workload keeps them. For current `EXEC` requests there are no per-execution
-cgroups, namespaces, roots or limits: the VM is the limit, and the one limit
+workload keeps them. There are no per-execution cgroups, roots or resource
+limits, even with namespace isolation: the VM is the limit, and the one limit
 within it is the RAM upper's cap.
 
 ## Coordinate a capture
@@ -334,6 +333,7 @@ nvx-init captures only the Fresh boot of a platform capture,
 `nvx_snapshot_tier=platform`, which assembles no root and admits no
 execution: a session with a root, cold-booted or restored, refuses the request
 with `ENOTSUP` before it checks or kills anything.
+Namespace isolation changes neither this rule nor the host's permission to kill.
 
 An init captures before it mounts anything from the devices that a restore
 replaces: the `distro` image, the scratch and the host filesystem device, and

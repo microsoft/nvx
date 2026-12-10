@@ -2907,6 +2907,10 @@ impl<S: Read + Write + Pending> Session<'_, S> {
         let Ok(exec) = decode_exec_payload(payload) else {
             return self.send_some(APP_ERROR, request_id, 22, INVALID_REQUEST.as_bytes());
         };
+        // The fake interprets scripts without a guest kernel or private namespaces.
+        if exec.isolate {
+            return self.send_some(APP_ERROR, request_id, 125, LAUNCH_FAILED.as_bytes());
+        }
         self.stdin.clear();
         self.stdin_ended = false;
         let mut environment = if exec.inherit_default_env {

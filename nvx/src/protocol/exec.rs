@@ -38,6 +38,8 @@ pub(crate) const EXEC_CWD_PRESENT: u16 = 1 << 0;
 pub(crate) const EXEC_ENVIRONMENT_PRESENT: u16 = 1 << 1;
 /// Flag of an extended payload whose environment entries layer over the default environment.
 pub(crate) const EXEC_INHERIT_DEFAULT_ENV: u16 = 1 << 2;
+/// Flag requesting new PID, UTS, and mount namespaces and a private procfs.
+pub(crate) const EXEC_ISOLATE: u16 = 1 << 3;
 
 /// The environment that the guest agent gives a workload.
 #[cfg(feature = "agent")]
@@ -65,6 +67,8 @@ pub(crate) struct Workload<'a> {
     pub(crate) cwd: Option<&'a str>,
     /// The program's environment.
     pub(crate) environment: WorkloadEnvironment<'a>,
+    /// Whether the guest must launch the workload in its own namespaces.
+    pub(crate) isolate: bool,
 }
 
 /// Encodes the payload of an `EXEC` request.
@@ -73,8 +77,8 @@ pub(crate) struct Workload<'a> {
 /// at most [`MAX_ARGUMENT_BYTES`] long, an absolute program path, an absolute working directory
 /// of at most [`MAX_ARGUMENT_BYTES`] without NUL bytes, and at most [`MAX_ENVIRONMENT`]
 /// `KEY=VALUE` environment entries with unique names. It accepts any value of the 32-bit
-/// timeout, and zero disables it. A workload without a working directory or an explicit
-/// environment keeps the legacy payload.
+/// timeout, and zero disables it. A workload without a working directory, explicit
+/// environment, or namespace isolation keeps the legacy payload.
 #[cfg(feature = "agent")]
 pub(crate) fn encode_exec_payload(workload: &Workload<'_>) -> Result<Vec<u8>, ProtocolError> {
     let argv = &workload.argv;
@@ -109,6 +113,9 @@ pub(crate) fn encode_exec_payload(workload: &Workload<'_>) -> Result<Vec<u8>, Pr
     }
     if cwd.is_some() {
         flags |= EXEC_CWD_PRESENT;
+    }
+    if workload.isolate {
+        flags |= EXEC_ISOLATE;
     }
     let count = u16::try_from(argv.len()).unwrap_or(u16::MAX);
     let mut payload = Vec::new();
@@ -187,6 +194,8 @@ pub(crate) struct ExecPayload {
     /// Whether the program starts from the default environment: true without explicit entries,
     /// and true when the entries layer over the default environment rather than replace it.
     pub(crate) inherit_default_env: bool,
+    /// Whether the workload requires its own PID, UTS, and mount namespaces.
+    pub(crate) isolate: bool,
 }
 
 /// An `EXEC` payload as the guest agent reads it, without imposing UTF-8 on guest byte strings.
@@ -207,6 +216,8 @@ pub(crate) struct GuestExecPayload {
     pub(crate) environment: Option<Vec<Vec<u8>>>,
     /// Whether explicit entries layer over the default environment.
     pub(crate) inherit_default_env: bool,
+    /// Whether the workload requires its own PID, UTS, and mount namespaces.
+    pub(crate) isolate: bool,
 }
 
 /// The layout of an `EXEC` payload's fixed header, which the module comment describes: the offsets
@@ -293,7 +304,10 @@ fn decode_exec_header(payload: &[u8], max_cwd: usize) -> Result<ExecHeader, Prot
             let environment_count =
                 usize::from(u16_at(payload, header::ENVIRONMENT_COUNT).ok_or_else(truncated)?);
             let cwd_len = u32_at(payload, header::CWD_LEN).ok_or_else(truncated)? as usize;
-            let known = EXEC_CWD_PRESENT | EXEC_ENVIRONMENT_PRESENT | EXEC_INHERIT_DEFAULT_ENV;
+            let known = EXEC_CWD_PRESENT
+                | EXEC_ENVIRONMENT_PRESENT
+                | EXEC_INHERIT_DEFAULT_ENV
+                | EXEC_ISOLATE;
             let cwd_valid = if flags & EXEC_CWD_PRESENT == 0 {
                 cwd_len == 0
             } else {
@@ -443,6 +457,7 @@ pub(crate) fn decode_exec_payload(payload: &[u8]) -> Result<ExecPayload, Protoco
         environment,
         inherit_default_env: flags & EXEC_ENVIRONMENT_PRESENT == 0
             || flags & EXEC_INHERIT_DEFAULT_ENV != 0,
+        isolate: flags & EXEC_ISOLATE != 0,
     })
 }
 
@@ -470,6 +485,7 @@ pub(crate) fn decode_guest_exec_payload(payload: &[u8]) -> Result<GuestExecPaylo
         cwd,
         environment,
         inherit_default_env: flags & EXEC_INHERIT_DEFAULT_ENV != 0,
+        isolate: flags & EXEC_ISOLATE != 0,
     })
 }
 

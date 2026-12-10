@@ -127,7 +127,7 @@ which Cargo builds, alone, and so installs releases from before packages
 shipped `nvx` too. It warns when a release, such as that of an ancestor,
 declares other OpenVMM contracts than the `nvx` that installs it speaks,
 such as another microVM ABI, boot contract, time ABI, restore packet, or
-control contract, and names each field of its manifest that differs.
+control-session version, and names each field of its manifest that differs.
 
 CI follows the binary-only path. A package job for each of the `linux-kvm`,
 `linux-mshv`, and `windows-whp` platforms stages
@@ -169,11 +169,11 @@ release started `0.2.0-alpha.1`. Only `nvx`'s version changes in
 `nvx/Cargo.lock`.
 
 A crate that uses the `agent` feature drives the bundled guests through the
-boot contract, control session, and control contract that
+boot contract and control session that
 [`nvx::host::agent::compatibility`](../nvx/README.md#nvxhostagent) reports,
 and a release pairs with it when its `SOURCE-MANIFEST.json` declares the same
-`boot_contract_version`, `control_session_protocol_version`, and
-`control_contract_revision`. A pull request that changes one of them changes the
+`boot_contract_version` and `control_session_protocol_version`.
+A pull request that changes one of them changes the
 crate's constant, the manifest, and the scripts' constants together; the tests of
 `nvx` and of the scripts compare the repository's manifest with the constants.
 

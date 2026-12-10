@@ -35,6 +35,7 @@ fn defaults(operation: SandboxOperation) -> SandboxOptions {
         environment: Vec::new(),
         environment_file: None,
         inherit_default_environment: false,
+        isolate: false,
         network_options: false,
         net: false,
         network_profile: false,

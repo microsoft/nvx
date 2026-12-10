@@ -147,6 +147,7 @@ impl Guest {
             timeout_ms,
             cwd,
             environment,
+            isolate: false,
         };
         // The longest wait bounds the whole exchange, so the workloads must end well before it.
         let deadline = Instant::now() + self.timeout;
@@ -482,6 +483,7 @@ fn layered_mapping_session(
         timeout_ms: 0,
         cwd: None,
         environment: WorkloadEnvironment::Default,
+        isolate: false,
     })
     .unwrap();
     session
