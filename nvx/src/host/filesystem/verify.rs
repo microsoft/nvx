@@ -194,11 +194,7 @@ impl ExportPlan {
                     bind.child
                 ));
             }
-            let path = if bind.source.is_empty() {
-                child.root.clone()
-            } else {
-                child.root.join(&bind.source)
-            };
+            let path = child.mapped(&bind.source);
             // The host checks the object at that path, which must be the one that the guest maps:
             // the source must hold the host's names below the root, joined with `/`, as `plan`
             // spells them. A Windows host would read a backslash in a name as a separator, and a
@@ -268,18 +264,11 @@ impl ExportPlan {
             previous = Some(bind);
         }
         for (index, child) in self.children.iter().enumerate() {
-            let bound = |bind: &Bind| {
-                if bind.source.is_empty() {
-                    child.root.clone()
-                } else {
-                    child.root.join(&bind.source)
-                }
-            };
             let read_write: Vec<PathBuf> = self
                 .binds
                 .iter()
                 .filter(|bind| bind.child == index && !bind.read_only)
-                .map(bound)
+                .map(|bind| child.mapped(&bind.source))
                 .collect();
             // A child that a read-write bind maps whole is writable throughout, unless write paths
             // narrow its writes, which must then keep its other read-write binds writable; any
@@ -318,12 +307,7 @@ impl ExportPlan {
                 "the sandbox state maps a path of an unknown host directory",
             ));
         };
-        let path = if bind.source.is_empty() {
-            child.root.clone()
-        } else {
-            child.root.join(&bind.source)
-        };
-        Ok((child, path))
+        Ok((child, child.mapped(&bind.source)))
     }
 
     /// Kernel command-line token that tells the guest agent how many bind mounts to expect over
@@ -392,6 +376,17 @@ impl ExportChild {
     /// Returns the paths to which OpenVMM limits the guest's writes.
     fn write_paths(&self) -> &[PathBuf] {
         &self.write
+    }
+
+    /// Returns the host path that a bind of `source`, a [`Bind::source`], maps: the root itself
+    /// for an empty source, which [`Path::join`](std::path::Path::join) would spell with a
+    /// trailing separator, through which a file's root cannot be inspected.
+    pub(super) fn mapped(&self, source: &str) -> PathBuf {
+        if source.is_empty() {
+            self.root.clone()
+        } else {
+            self.root.join(source)
+        }
     }
 }
 
