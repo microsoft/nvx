@@ -2,6 +2,7 @@
 //! reserves for its own system or runtime.
 
 use super::within;
+use crate::protocol::maps::normal_relative;
 use crate::protocol::share::{RESERVED_EXACT_MOUNT_TARGETS, RESERVED_MOUNT_TARGETS};
 
 /// Longest guest path, without the terminating NUL.
@@ -79,10 +80,7 @@ pub(super) fn target_problem(target: &str) -> Option<&'static str> {
     if target.contains('\0') {
         return Some("contains a NUL character");
     }
-    if rest
-        .split('/')
-        .any(|component| matches!(component, "" | "." | ".."))
-    {
+    if !normal_relative(rest.as_bytes()) {
         return Some("has an empty, `.`, or `..` component");
     }
     None

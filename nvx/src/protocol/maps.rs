@@ -270,15 +270,24 @@ fn truncated() -> ProtocolError {
 /// empty, `.`, nor `..`. UTF-8 text follows these rules as its bytes, in which `/` and NUL occur
 /// only as themselves.
 fn acceptable(source: &[u8], target: &[u8]) -> bool {
-    let normal = |components: &[u8]| {
-        !components.is_empty()
-            && components
-                .split(|&byte| byte == b'/')
-                .all(|component| !matches!(component, b"" | b"." | b".."))
-    };
     [source, target]
         .iter()
         .all(|path| path.len() <= MAX_MAP_PATH_BYTES && !path.contains(&0))
-        && (source.is_empty() || normal(source))
-        && target.strip_prefix(b"/").is_some_and(normal)
+        && (source.is_empty() || normal_relative(source))
+        && target.strip_prefix(b"/").is_some_and(normal_relative)
 }
+
+/// Returns whether `path` is a normal relative path: one or more `/`-separated components, each
+/// neither empty, `.`, nor `..`. It is the rule that the guest agent applies to the part of a
+/// mapping's source and target below its root, and that the host and the guest apply to the
+/// other guest paths that they check alike. UTF-8 text follows it as its bytes, in which `/`
+/// occurs only as itself.
+pub(crate) fn normal_relative(path: &[u8]) -> bool {
+    !path.is_empty()
+        && path
+            .split(|&byte| byte == b'/')
+            .all(|component| !matches!(component, b"" | b"." | b".."))
+}
+
+#[cfg(test)]
+mod tests;

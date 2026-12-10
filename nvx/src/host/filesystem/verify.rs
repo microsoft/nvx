@@ -23,6 +23,7 @@ use super::{
 use crate::error::{Error, Result};
 #[cfg(feature = "cli")]
 use crate::host::platform;
+use crate::protocol::maps::normal_relative;
 use crate::protocol::{HostMap, MAPS_TOKEN, MAX_HOST_MAPPINGS};
 
 impl ExportPlan {
@@ -161,13 +162,7 @@ impl ExportPlan {
                     bind.child
                 ));
             };
-            if !bind.source.is_empty()
-                && (child.file
-                    || bind
-                        .source
-                        .split('/')
-                        .any(|component| matches!(component, "" | "." | "..")))
-            {
+            if !bind.source.is_empty() && (child.file || !normal_relative(bind.source.as_bytes())) {
                 return invalid(format!(
                     "it maps the path {:?} of child {}, which is not a path inside a directory",
                     bind.source, bind.child

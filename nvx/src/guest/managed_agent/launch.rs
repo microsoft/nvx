@@ -4,6 +4,7 @@ use crate::guest::init::ExecRequest;
 use crate::guest::parse::parse_decimal;
 use crate::guest::sys::{Errno, c_string};
 use crate::protocol::GuestExecPayload;
+use crate::protocol::maps::normal_relative;
 use crate::protocol::workload::WORKLOAD_IDS;
 
 use super::AgentConfig;
@@ -109,13 +110,7 @@ fn workload_environment(
 
 /// Returns whether an absolute path has only canonical nonempty components.
 fn safe_path(path: &[u8]) -> bool {
-    let Some(components) = path.strip_prefix(b"/") else {
-        return false;
-    };
-    !components.is_empty()
-        && components
-            .split(|&byte| byte == b'/')
-            .all(|component| !matches!(component, b"" | b"." | b".."))
+    path.strip_prefix(b"/").is_some_and(normal_relative)
 }
 
 /// Parses one decimal UID or GID in [`WORKLOAD_IDS`].

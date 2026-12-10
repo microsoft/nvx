@@ -21,6 +21,8 @@ use crate::host::paths;
 #[cfg(feature = "cli")]
 use crate::host::sandbox::{has_kernel_separator, refused};
 #[cfg(feature = "cli")]
+use crate::protocol::maps::normal_relative;
+#[cfg(feature = "cli")]
 use crate::protocol::share::{self, RESERVED_TARGET_CHARACTERS, Reservation};
 
 /// Splits a `--mount` value, `GUEST_TARGET,HOST_PATH[,ro|rw]`, into its guest target, host path,
@@ -66,9 +68,8 @@ pub(in crate::host::sandbox) fn has_forbidden_character(target: &str) -> bool {
 #[cfg(feature = "cli")]
 pub(in crate::host::sandbox) fn has_irregular_component(target: &str) -> bool {
     target
-        .split('/')
-        .skip(1)
-        .any(|component| matches!(component, "" | "." | ".."))
+        .split_once('/')
+        .is_some_and(|(_, rest)| !normal_relative(rest.as_bytes()))
 }
 
 /// Checks a live share's guest target inside the sandbox container rootfs: an absolute non-root

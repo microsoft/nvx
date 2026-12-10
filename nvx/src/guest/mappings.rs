@@ -36,6 +36,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::sys::{self, FileKind, MountAttributes, MountFlags};
+use crate::protocol::maps::normal_relative;
 
 pub(crate) use self::kernel::{Kernel, SystemKernel};
 pub(crate) use self::mapper::{
@@ -225,11 +226,6 @@ pub(crate) fn below_its_root(path: &Path, absolute: bool) -> Option<&Path> {
     } else {
         bytes
     };
-    let valid = bytes.len() <= MAX_PATH_BYTES
-        && !bytes.contains(&0)
-        && !components.is_empty()
-        && components
-            .split(|&byte| byte == b'/')
-            .all(|component| !matches!(component, b"" | b"." | b".."));
+    let valid = bytes.len() <= MAX_PATH_BYTES && !bytes.contains(&0) && normal_relative(components);
     valid.then(|| Path::new(OsStr::from_bytes(components)))
 }
