@@ -729,6 +729,25 @@ fn outermost_paths_are_sorted_once_without_the_paths_inside_others() {
     );
 }
 
+/// A bind maps its source below its child's root, and a bind of the root maps the root as the
+/// plan spells it, without the separator that joining the empty source would append.
+#[test]
+fn binds_map_their_source_below_the_root_and_the_root_as_spelled() {
+    let child = ExportChild {
+        root: PathBuf::from("/work"),
+        file: false,
+        writable: false,
+        denied: Vec::new(),
+        allowed: Vec::new(),
+        write: Vec::new(),
+    };
+    assert_eq!(child.mapped("").as_os_str(), child.root.as_os_str());
+    assert_eq!(
+        child.mapped("src/lib").as_os_str(),
+        child.root.join("src/lib").as_os_str()
+    );
+}
+
 #[cfg(feature = "cli")]
 #[test]
 fn unenforceable_policies_are_rejected() {
