@@ -637,3 +637,5 @@ windows-whp-virtual-machine,3,2,c89d20bfd35670a8c2a49e90afc7cc872ad88c91,shell_s
 windows-whp-virtual-machine,3,2,d19d4968faf76d6e0528006e64fe7f30515ed483,shell_snapshot_restore_512_mib,ms,lower,173.8
 windows-whp-virtual-machine,3,2,c0955d57d4abeb8b12541aec1fd4375e404047b2,shell_snapshot_restore_512_mib,ms,lower,165.4
 windows-whp-virtual-machine,3,2,d93f12653d05842eca1c82945a85e23cf4342b36,shell_snapshot_restore_512_mib,ms,lower,158.9
+windows-whp-virtual-machine,3,2,9ae175051941ebb65fb74290ff247644db7d3628,shell_snapshot_restore_512_mib,ms,lower,164.5
+windows-whp-virtual-machine,3,2,1244f523104703a554abc22ad927313c5f65f2d6,shell_snapshot_restore_512_mib,ms,lower,170.4

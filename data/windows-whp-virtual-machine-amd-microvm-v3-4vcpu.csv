@@ -35,3 +35,5 @@ windows-whp-virtual-machine-amd,3,4,c89d20bfd35670a8c2a49e90afc7cc872ad88c91,she
 windows-whp-virtual-machine-amd,3,4,d19d4968faf76d6e0528006e64fe7f30515ed483,shell_snapshot_restore_512_mib,ms,lower,107
 windows-whp-virtual-machine-amd,3,4,c0955d57d4abeb8b12541aec1fd4375e404047b2,shell_snapshot_restore_512_mib,ms,lower,115.4
 windows-whp-virtual-machine-amd,3,4,d93f12653d05842eca1c82945a85e23cf4342b36,shell_snapshot_restore_512_mib,ms,lower,111.7
+windows-whp-virtual-machine-amd,3,4,9ae175051941ebb65fb74290ff247644db7d3628,shell_snapshot_restore_512_mib,ms,lower,118
+windows-whp-virtual-machine-amd,3,4,1244f523104703a554abc22ad927313c5f65f2d6,shell_snapshot_restore_512_mib,ms,lower,115.5
