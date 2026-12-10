@@ -68,6 +68,7 @@ pub(super) fn request(script: &str) -> ExecRequest {
         search_path: None,
         physical_pwd: false,
         isolate: false,
+        cgroup: None,
     }
 }
 
@@ -343,6 +344,80 @@ fn invalid_requests_fail_before_a_child_starts() {
     assert!(Exec::start(invalid).is_err());
 }
 
+#[test]
+fn a_non_cgroup_descriptor_never_starts_a_workload() {
+    let mut values = request("exit 0");
+    values.cgroup = Some(FileDescriptor::from_owned(
+        std::fs::File::open("/dev/null").unwrap().into(),
+    ));
+    let failure = Exec::start(values).err().expect("started outside cgroup");
+    assert!(failure.process.is_none());
+}
+
+#[test]
+#[ignore = "requires a disposable guest with cgroup v2 and mount privileges"]
+fn privileged_exec_is_born_in_the_requested_cgroup_with_or_without_namespaces() {
+    isolated(
+        "privileged_exec_is_born_in_the_requested_cgroup_with_or_without_namespaces",
+        || {
+            use nix::mount::{MsFlags, mount, umount};
+            use std::fs;
+
+            sys::enter_private_mount_namespace().unwrap();
+            let root = tempfile::tempdir().unwrap();
+            mount(
+                Some("cgroup2"),
+                root.path(),
+                Some("cgroup2"),
+                MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC,
+                None::<&str>,
+            )
+            .unwrap();
+            let name = format!("nvx-placement-test-{}", std::process::id());
+            let group = root.path().join(&name);
+            fs::create_dir(&group).unwrap();
+            let parent_group = fs::read_to_string("/proc/self/cgroup").unwrap();
+            for isolate in [false, true] {
+                fs::write(group.join("cgroup.freeze"), "1").unwrap();
+                let mut values = request("printf '%s\\n' \"$$\"; exec cat /proc/self/cgroup");
+                values.uid = 65534;
+                values.gid = 65534;
+                values.isolate = isolate;
+                values.cgroup = Some(FileDescriptor::from_owned(
+                    fs::File::open(&group).unwrap().into(),
+                ));
+                let mut execution = Exec::start(values).unwrap();
+                let pid = execution.id();
+                assert_eq!(
+                    fs::read_to_string(group.join("cgroup.procs")).unwrap(),
+                    format!("{pid}\n")
+                );
+                assert_eq!(
+                    fs::read_link(format!("/proc/{pid}/exe")).unwrap(),
+                    fs::read_link("/proc/self/exe").unwrap()
+                );
+                fs::write(group.join("cgroup.freeze"), "0").unwrap();
+                let mut output = Collected::default();
+                finish(&mut execution, &mut output);
+                assert_eq!(output.launch, Some(None));
+                assert!(output.status.unwrap().success());
+                let visible_pid = if isolate { 1 } else { pid };
+                let stdout = std::str::from_utf8(&output.stdout).unwrap();
+                let mut lines = stdout.lines();
+                assert_eq!(lines.next(), Some(visible_pid.to_string().as_str()));
+                let membership = format!("0::/{name}");
+                assert!(lines.any(|line| line == membership), "{stdout}");
+            }
+            assert_eq!(
+                fs::read_to_string("/proc/self/cgroup").unwrap(),
+                parent_group
+            );
+            fs::remove_dir(&group).unwrap();
+            umount(root.path()).unwrap();
+        },
+    );
+}
+
 /// Forces real failures at both post-fork descriptor boundaries while init remains the reaper.
 fn failed_start_collector_checks(simulated: bool) {
     struct Helper(std::process::Child);
@@ -392,7 +467,7 @@ fn failed_start_collector_checks(simulated: bool) {
             if simulated {
                 spec.simulate_credentials(None);
             }
-            let mut started = sys::PreparedChild::new(spec).unwrap().spawn().unwrap();
+            let mut started = sys::PreparedChild::new(spec).unwrap().spawn(None).unwrap();
             started.report = sys::open(
                 c"/",
                 OpenFlags::O_PATH | OpenFlags::O_CLOEXEC,
@@ -509,7 +584,7 @@ fn a_failed_start_preserves_its_first_errno_and_the_cleanup_failure() {
         sys::reset_child_signal();
         let signals = SignalDescriptor::new(&SIGNALS).unwrap();
         let spec = sys::ChildSpec::new(c"/bin/true".to_owned(), vec![c"true".to_owned()]);
-        let mut started = sys::PreparedChild::new(spec).unwrap().spawn().unwrap();
+        let mut started = sys::PreparedChild::new(spec).unwrap().spawn(None).unwrap();
         let process = started.process;
         let descriptor = sys::open_pidfd(process).unwrap();
         assert!(sys::readable_or_hung_up(&[descriptor.borrowed()], 1000).unwrap()[0]);
@@ -582,7 +657,7 @@ fn privileged_cleanup_keeps_group_failure_when_the_leader_is_already_gone() {
             );
             spec.set_workload(0, 0, false);
             spec.set_stream(1, writer);
-            let started = sys::PreparedChild::new(spec).unwrap().spawn().unwrap();
+            let started = sys::PreparedChild::new(spec).unwrap().spawn(None).unwrap();
             let leader = started.process;
             let mut text = String::new();
             output.read_to_string(&mut text).unwrap();

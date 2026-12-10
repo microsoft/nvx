@@ -24,7 +24,7 @@
 //! its working directory, every descriptor but its standard streams and its launch report's.
 
 use std::ffi::{CStr, CString};
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::process::CommandExt;
 
 use nix::fcntl::{FcntlArg, FdFlag};
@@ -51,6 +51,8 @@ pub(crate) const REPORT_LENGTH: usize = 8;
 /// The number of Linux's signals, numbered from 1: its `_NSIG` on x86-64 and AArch64, whose
 /// signal sets `rt_sigaction` and `rt_sigprocmask` take as one 64-bit word.
 const SIGNALS: c_int = 64;
+/// Linux's 64-bit clone3 flag; it does not fit in the `int` flags of `clone(2)`.
+const CLONE_INTO_CGROUP: u64 = 1 << 33;
 
 /// A step that a child takes after it starts and before its program runs.
 ///
@@ -316,19 +318,22 @@ pub(crate) struct Started {
     pub(crate) report: FileDescriptor,
 }
 
-/// Forks a plain child or creates it directly in all three namespaces. No intermediate
-/// process becomes PID 1 or changes the namespaces of future executions.
+/// Forks a plain child or creates it in the requested namespaces, cgroup, or both.
+/// A failed placement never falls back to starting the workload in the parent's cgroup.
 ///
 /// # Safety
 ///
 /// The child must follow the same post-fork restrictions as [`nix::unistd::fork`].
-unsafe fn fork_workload(isolate: bool) -> Result<ForkResult, Errno> {
+unsafe fn fork_workload(
+    isolate: bool,
+    cgroup: Option<BorrowedFd<'_>>,
+) -> Result<ForkResult, Errno> {
     use nix::libc;
-    if !isolate {
+    if !isolate && cgroup.is_none() {
         // SAFETY: the caller establishes the child-side restrictions.
         return unsafe { nix::unistd::fork() };
     }
-    // Version zero of Linux's struct clone_args, whose fields are all u64.
+    // Version 2 of Linux's struct clone_args adds cgroup after version 1's set_tid fields.
     #[repr(C)]
     #[derive(Default)]
     struct CloneArgs {
@@ -340,12 +345,21 @@ unsafe fn fork_workload(isolate: bool) -> Result<ForkResult, Errno> {
         stack: u64,
         stack_size: u64,
         tls: u64,
+        set_tid: u64,
+        set_tid_size: u64,
+        cgroup: u64,
     }
-    let args = CloneArgs {
-        flags: (libc::CLONE_NEWPID | libc::CLONE_NEWUTS | libc::CLONE_NEWNS) as u64,
+    let mut args = CloneArgs {
         exit_signal: libc::SIGCHLD as u64,
         ..CloneArgs::default()
     };
+    if isolate {
+        args.flags |= (libc::CLONE_NEWPID | libc::CLONE_NEWUTS | libc::CLONE_NEWNS) as u64;
+    }
+    if let Some(directory) = cgroup {
+        args.flags |= CLONE_INTO_CGROUP;
+        args.cgroup = directory.as_raw_fd() as u64;
+    }
     // SAFETY: clone3 reads only args. Without CLONE_VM the child gets its own copy of the
     // calling thread's stack, and the caller takes the nonreturning exec path.
     let result =
@@ -429,7 +443,8 @@ impl PreparedChild {
     }
 
     /// Forks the child, which runs its launch stages and then its program, and returns its
-    /// process ID and the reader of its launch report.
+    /// process ID and the reader of its launch report. When `cgroup` is set, the child is born
+    /// in that cgroup; the caller owns its configuration and lifetime.
     ///
     /// On x86-64, it fails with `EPERM`, before it forks, while the calling thread may still
     /// hold the permission for OpenVMM's I/O ports that a time call could not revoke, which the
@@ -440,7 +455,7 @@ impl PreparedChild {
     /// value or to this frame, which the child's copied stack keeps, and the child path never
     /// returns into Rust. `fork` may occur in a multithreaded process: the child makes only
     /// direct async-signal-safe system calls over storage allocated before the fork.
-    pub(crate) fn spawn(mut self) -> Result<Started, Errno> {
+    pub(crate) fn spawn(mut self, cgroup: Option<BorrowedFd<'_>>) -> Result<Started, Errno> {
         #[cfg(target_arch = "x86_64")]
         if super::check_released().is_err() {
             return Err(Errno::EPERM);
@@ -479,7 +494,7 @@ impl PreparedChild {
 
         // SAFETY: every child input and pointer vector was allocated above, and the child runs
         // only the non-returning routine below.
-        let child = match unsafe { fork_workload(self.isolate) }? {
+        let child = match unsafe { fork_workload(self.isolate, cgroup) }? {
             ForkResult::Child => None,
             ForkResult::Parent { child } => Some(child),
         };
