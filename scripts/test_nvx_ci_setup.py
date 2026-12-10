@@ -37,7 +37,6 @@ from nvx_tools_testing import (
     composite_action_step as _composite_action_step,
 )
 from nvx_tools_testing import workflow_job as _workflow_job
-from nvx_tools_testing import workflow_step as _workflow_step
 from nvx_tools_testing import yaml_field as _yaml_field
 from powershell_testing import run_powershell  # noqa: E402
 
@@ -1383,13 +1382,14 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
         setup = (workflows / "copilot-setup-steps.yml").read_text(encoding="utf-8")
         self.assertIn("      - rust-toolchain.toml\n", setup)
         self.assertIn("      - nvx/**\n", setup)
+        environment = (
+            github / "actions" / "setup-agent-environment" / "action.yml"
+        ).read_text(encoding="utf-8")
         self.assertIn(
             "rust-toolchain.toml",
-            _workflow_step(
-                setup, "copilot-setup-steps", "Resolve pinned tool versions"
-            ),
+            _composite_action_step(environment, "Resolve pinned tool versions"),
         )
-        rust = _workflow_step(setup, "copilot-setup-steps", "Install Rust toolchains")
+        rust = _composite_action_step(environment, "Install Rust toolchains")
         self.assertIn('rustup default "${RUST_TOOLCHAIN}"', rust)
         self.assertIn("x86_64-unknown-linux-musl", rust)
         self.assertNotIn("stable", rust)
@@ -1413,6 +1413,88 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
         ):
             self.assertIsNotNone(pattern.match("rust-toolchain.toml"))
         self.assertIsNone(ci.OPENVMM_CI_CHECK_INPUT_PATHS.match("rust-toolchain.toml"))
+
+    def test_copilot_setup_delegates_after_checkout(self):
+        github = BuildConstants.REPO_ROOT / ".github"
+        source = (github / "workflows" / "copilot-setup-steps.yml").read_text(
+            encoding="utf-8"
+        )
+        workflow = yaml.safe_load(source)
+        self.assertEqual(list(workflow["jobs"]), ["copilot-setup-steps"])
+        job = workflow["jobs"]["copilot-setup-steps"]
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertEqual(job["permissions"], {"contents": "read"})
+        workspace, checkout, prepare = job["steps"]
+        self.assertEqual(workspace["id"], "workspace")
+        self.assertTrue(workspace["continue-on-error"])
+        self.assertEqual(checkout["with"], {"persist-credentials": False})
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertEqual(prepare["uses"], "./.github/actions/setup-agent-environment")
+        self.assertEqual(prepare["with"], {"prior-steps": "${{ toJSON(steps) }}"})
+        self.assertIn(
+            "      - .github/actions/setup-agent-environment/action.yml\n", source
+        )
+
+    def test_agent_setup_collects_caller_and_internal_failures(self):
+        action = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "actions"
+            / "setup-agent-environment"
+            / "action.yml"
+        ).read_text(encoding="utf-8")
+        definition = yaml.safe_load(action)
+        steps = definition["runs"]["steps"]
+        for step in steps[:-1]:
+            with self.subTest(step=step["name"]):
+                self.assertTrue(step["continue-on-error"])
+        summary = steps[-1]
+        self.assertEqual(summary["env"]["STEPS"], "${{ toJSON(steps) }}")
+        self.assertEqual(summary["env"]["PRIOR_STEPS"], "${{ inputs.prior-steps }}")
+        bash, jq = shutil.which("bash"), shutil.which("jq")
+        if os.name != "posix" or bash is None or jq is None:
+            self.skipTest("requires POSIX bash and jq")
+        # Run only failure collection, without preparing or inspecting the host.
+        script = summary["run"].split("if ! python3", 1)[0]
+        script += 'printf "%s\\n" "${failed[@]}"\n'
+        for prior, internal, expected in (
+            ({}, {}, [""]),
+            (
+                {"workspace": {"outcome": "failure", "conclusion": "success"}},
+                {"rust": {"outcome": "success"}},
+                ["workspace"],
+            ),
+            (
+                {"workspace": {"outcome": "failure"}},
+                {"rust": {"outcome": "failure", "conclusion": "success"}},
+                ["rust", "workspace"],
+            ),
+            (
+                {"rust": {"outcome": "success"}},
+                {"rust": {"outcome": "failure", "conclusion": "success"}},
+                ["rust"],
+            ),
+            (
+                {"rust": {"outcome": "failure"}},
+                {"rust": {"outcome": "success"}},
+                ["rust"],
+            ),
+        ):
+            with self.subTest(prior=prior, internal=internal):
+                result = subprocess.run(
+                    [bash, "-c", script],
+                    env={
+                        **os.environ,
+                        "PRIOR_STEPS": json.dumps(prior),
+                        "STEPS": json.dumps(internal),
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), expected)
 
     def test_remote_actions_are_pinned_to_release_commits(self):
         # A tag or a branch is a pointer that whoever controls the action's

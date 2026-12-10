@@ -791,9 +791,9 @@ class CiConfigurationTests(unittest.TestCase):
 
     def test_copilot_setup_restores_ci_cache_entries(self):
         github = BuildConstants.REPO_ROOT / ".github"
-        setup = (github / "workflows" / "copilot-setup-steps.yml").read_text(
-            encoding="utf-8"
-        )
+        setup = (
+            github / "actions" / "setup-agent-environment" / "action.yml"
+        ).read_text(encoding="utf-8")
         workflow = (github / "workflows" / "ci.yml").read_text(encoding="utf-8")
         build_workflow = (github / "workflows" / "build-openvmm-binary.yml").read_text(
             encoding="utf-8"
@@ -806,8 +806,8 @@ class CiConfigurationTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
         # Guest artifact keys stay in sync because both sides use one action.
-        guest_artifacts = _workflow_step(
-            setup, "copilot-setup-steps", "Restore guest artifacts built by CI"
+        guest_artifacts = _composite_action_step(
+            setup, "Restore guest artifacts built by CI"
         )
         self.assertEqual(
             _yaml_field(guest_artifacts, "uses"),
@@ -823,8 +823,8 @@ class CiConfigurationTests(unittest.TestCase):
         [binary] = _yaml_field(producer, "binary")
         self.assertIn("binary-path: ${{ inputs.binary }}", build_workflow)
         saved = _composite_action_step(build_action, "Save OpenVMM binary on Linux")
-        restored = _workflow_step(
-            setup, "copilot-setup-steps", "Restore the OpenVMM binary built by CI"
+        restored = _composite_action_step(
+            setup, "Restore the OpenVMM binary built by CI"
         )
         self.assertEqual(
             _yaml_field(restored, "key"),
@@ -843,9 +843,7 @@ class CiConfigurationTests(unittest.TestCase):
             ],
         )
 
-        prepare = _workflow_step(
-            setup, "copilot-setup-steps", "Prepare OpenVMM cache restore"
-        )
+        prepare = _composite_action_step(setup, "Prepare OpenVMM cache restore")
         for revision_source in (checkout_action, prepare):
             self.assertIn("sha=$(git rev-parse :openvmm)", revision_source)
 

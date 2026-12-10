@@ -1223,11 +1223,14 @@ class ToolManifestConsumerTests(unittest.TestCase):
         workflow = COPILOT_SETUP.read_text(encoding="utf-8")
         # Copilot revalidates its setup when a pin that it installs changes.
         self.assertIn("\n      - scripts/setup/tool-versions.conf\n", workflow)
-        step = workflow.split("      - name: Resolve pinned tool versions\n", 1)[1]
-        step = step.split("\n      - name: ", 1)[0]
+        action = (
+            REPO_ROOT / ".github" / "actions" / "setup-agent-environment" / "action.yml"
+        ).read_text(encoding="utf-8")
+        step = action.split("    - name: Resolve pinned tool versions\n", 1)[1]
+        step = step.split("\n    - name: ", 1)[0]
         script = "".join(
-            line.removeprefix("          ") + "\n"
-            for line in step.split("        run: |\n", 1)[1].splitlines()
+            line.removeprefix("        ") + "\n"
+            for line in step.split("      run: |\n", 1)[1].splitlines()
         )
         self.assertIn("scripts/setup/tool-versions.conf", script)
         # The step reads LF-only checkouts, as on the hosted Linux runner.
