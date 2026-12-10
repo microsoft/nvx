@@ -9,6 +9,8 @@ permissions:
   contents: read
   copilot-requests: write
 engine: copilot
+imports:
+  - shared/environment.md
 timeout-minutes: 10
 max-turns: 5
 max-ai-credits: 1
@@ -29,31 +31,6 @@ safe-outputs:
     max-ai-credits: 1
   create-issue:
     max: 1
-jobs:
-  agent:
-    timeout-minutes: 60
-steps:
-  - name: Prepare agent environment
-    uses: ./.github/actions/setup-agent-environment
-  - name: Check smoke preflight
-    shell: bash
-    run: |
-      set -euo pipefail
-      if [[ "${NVX_COPILOT_SETUP:-}" != complete ]]; then
-        printf '::error::Agent environment setup did not complete (status=%s; failed=%s)\n' \
-          "${NVX_COPILOT_SETUP:-unset}" "${NVX_COPILOT_SETUP_FAILED:-unavailable}" >&2
-        exit 1
-      fi
-      test "$(git remote get-url origin)" = "https://github.com/microsoft/nvx"
-      git fetch --no-tags origin dev
-      python3 scripts/nvx.py verify
-      test "$(git -C openvmm rev-parse HEAD)" = "$(git rev-parse HEAD:openvmm)"
-      test -r /dev/kvm
-      test -w /dev/kvm
-      mkdir -p /tmp/gh-aw/agent
-      printf '%s\n' 'NVX-SMOKE-PREFLIGHT-OK: repository, dev, verification, OpenVMM pin, KVM access' \
-        > /tmp/gh-aw/agent/nvx-preflight.txt
-      cat /tmp/gh-aw/agent/nvx-preflight.txt >> "${GITHUB_STEP_SUMMARY}"
 ---
 
 # Agentic smoke test
