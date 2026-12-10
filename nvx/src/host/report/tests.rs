@@ -54,6 +54,22 @@ fn missing_reports_are_distinct_from_malformed_or_unreadable_reports() {
     );
 }
 
+#[test]
+fn non_object_reports_return_a_json_error() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("outcome.json");
+    for json in ["null", "[]"] {
+        fs::write(&path, json).unwrap();
+        let error = read(&path).expect_err("a non-object outcome report must be rejected");
+        assert_eq!(error.kind(), crate::ErrorKind::Io);
+        assert!(
+            std::error::Error::source(&error)
+                .unwrap()
+                .is::<serde_json::Error>()
+        );
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn a_report_opened_without_read_sharing_returns_its_io_error() {
