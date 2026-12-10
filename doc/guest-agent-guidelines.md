@@ -288,6 +288,11 @@ plain-process core:
   `nosuid,nodev,noexec` procfs for the child's PID namespace. A failed clone
   or mount never falls back to a plain execution. Requests without isolation
   use the plain path; they neither clone namespaces nor remount procfs.
+- The internal launcher can take an open cgroup v2 directory. With or
+  without private namespaces, `clone3(CLONE_INTO_CGROUP)` starts the child
+  directly in that cgroup, so its limits apply before the child can run.
+  If the kernel refuses placement, no child starts. The launcher does not
+  create the cgroup or change its limits; today's `EXEC` requests supply none.
 - **End, cancellation, timeout and reset** each kill the execution's process
   group: nvx-init kills it when the execution's leader ends, normally or not,
   when the host cancels the execution or shuts the VM down while it runs,

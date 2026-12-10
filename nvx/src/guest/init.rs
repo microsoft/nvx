@@ -459,6 +459,8 @@ pub(crate) struct ExecRequest {
     pub(crate) physical_pwd: bool,
     /// Start the workload as PID 1 in private PID, mount and UTS namespaces.
     pub(crate) isolate: bool,
+    /// An already configured cgroup v2 directory. The kernel places the child in it at birth.
+    pub(crate) cgroup: Option<FileDescriptor>,
 }
 
 impl ExecRequest {
@@ -559,7 +561,8 @@ impl Exec {
         let (stderr, writer) = sys::create_pipe()?;
         stderr.set_nonblocking()?;
         spec.set_stream(2, writer);
-        let started = sys::PreparedChild::new(spec)?.spawn()?;
+        let started = sys::PreparedChild::new(spec)?
+            .spawn(request.cgroup.as_ref().map(FileDescriptor::borrowed))?;
         Self::from_started(
             started.process,
             started.report,

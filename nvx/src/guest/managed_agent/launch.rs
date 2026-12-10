@@ -39,6 +39,7 @@ pub(crate) fn direct_request(
         search_path: None,
         physical_pwd,
         isolate: execution.isolate,
+        cgroup: None,
     })
 }
 

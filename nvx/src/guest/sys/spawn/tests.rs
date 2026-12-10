@@ -107,7 +107,7 @@ fn run(spec: ChildSpec) -> (Option<(u32, i32)>, Option<ChildStatus>) {
         process,
         report: mut reader,
         ..
-    } = PreparedChild::new(spec).unwrap().spawn().unwrap();
+    } = PreparedChild::new(spec).unwrap().spawn(None).unwrap();
     let mut report = Vec::new();
     reader.read_to_end(&mut report).unwrap();
     let report = (report.len() == REPORT_LENGTH).then(|| {
@@ -223,7 +223,7 @@ fn a_new_process_group_is_led_by_the_child() {
             process,
             report: _report,
             ..
-        } = PreparedChild::new(spec).unwrap().spawn().unwrap();
+        } = PreparedChild::new(spec).unwrap().spawn(None).unwrap();
         let child = Pid::from_raw(process.raw());
         let expected = if process_group {
             child

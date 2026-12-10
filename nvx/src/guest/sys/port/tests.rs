@@ -165,7 +165,7 @@ mod transactions {
                 vec![c"true".to_owned()],
             ))
             .unwrap()
-            .spawn()
+            .spawn(None)
         };
         let backend = FakePermission::default();
         let access = PortAccess::with_backend(&backend).unwrap();
