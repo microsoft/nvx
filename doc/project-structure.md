@@ -188,6 +188,7 @@ nvx/
 |   |   |-- setup-windows-whp.ps1 Windows/WHP development-host and Actions runner bootstrap
 |   |   `-- tool-versions.conf    Shared tool release and checksum pins
 |   |-- benchmark_series.py      Benchmark series with CI's validation, for local and remote hosts
+|   |-- check_agentic_workflows.py Pinned gh-aw compilation and generated-file freshness check
 |   |-- check_issue_link.py      Checks that a pull request references an issue
 |   |-- check_markdown_links.py  Markdown link, anchor, and doc/ path check run by CI
 |   |-- check_test_changes.py    Flags the changes of a pull request to existing tests

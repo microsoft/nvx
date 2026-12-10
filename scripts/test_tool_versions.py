@@ -24,8 +24,11 @@ import tempfile
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
+import check_agentic_workflows  # noqa: E402
+from nvx_tools.common import CommandResult, ScriptError  # noqa: E402
 from powershell_testing import run_powershell  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +47,11 @@ GUIDES = (
 )
 
 PLATFORMS = ("linux-x86_64", "windows-x86_64")
-RELEASES = ("rust.toolchain", "cargo_nextest.version", "cargo_llvm_cov.version")
+RELEASES = (
+    "rust.toolchain",
+    "cargo_nextest.version",
+    "cargo_llvm_cov.version",
+)
 ARTIFACT_TOOLS = ("rustup", "sccache", "actions_runner")
 # What the installers assume about each artifact: rustup's installer runs
 # directly, each sccache archive holds a directory named after it, and
@@ -63,6 +70,7 @@ TOOL_WORDS = {
     "rust.toolchain": r"rust[-_.]?toolchain|rust_version",
     "cargo_nextest.version": r"nextest",
     "cargo_llvm_cov.version": r"llvm[-_]?cov",
+    "gh_aw.version": r"gh[-_ ]?aw",
     "rustup.version": r"rustup",
     "sccache.version": r"sccache",
     "actions_runner.version": r"actions[-_ ]?runner|runner_?version",
@@ -472,6 +480,132 @@ def _run_powershell(
     )
 
 
+class AgenticWorkflowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        manifest = self.root / "scripts/setup/tool-versions.conf"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("gh_aw.version=0.0.0\n", encoding="utf-8")
+        self.workflows = self.root / check_agentic_workflows.WORKFLOWS
+        self.workflows.mkdir(parents=True)
+        (self.workflows / "smoke.md").write_text("current source\n", encoding="utf-8")
+        self.outputs = {
+            check_agentic_workflows.WORKFLOWS / "smoke.lock.yml": "compiled\n",
+            check_agentic_workflows.ACTION_LOCK: "action pins\n",
+        }
+        for path, content in self.outputs.items():
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        self.compile_error = False
+        for name, effect in (
+            ("run_capture", self.capture),
+            ("run_checked", self.compile),
+        ):
+            patcher = mock.patch.object(
+                check_agentic_workflows, name, side_effect=effect
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def capture(self, args: list[str], *, cwd: Path) -> CommandResult:
+        self.assertEqual(cwd, self.root)
+        if args == ["gh", "aw", "version"]:
+            stdout = b"gh aw version v0.0.0\n"
+        else:
+            self.assertEqual(
+                args,
+                ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            )
+            stdout = b"\0".join(
+                path.relative_to(self.root).as_posix().encode("utf-8")
+                for path in self.root.rglob("*")
+                if path.is_file()
+            )
+        return CommandResult(tuple(args), 0, stdout, b"")
+
+    def compile(self, args: list[str] | tuple[str, ...], *, cwd: Path) -> None:
+        if args[0] == "git":
+            return
+        self.assertEqual(args, check_agentic_workflows.COMPILE)
+        self.assertNotEqual(cwd, self.root)
+        self.assertEqual(
+            (cwd / check_agentic_workflows.WORKFLOWS / "smoke.md").read_text(
+                encoding="utf-8"
+            ),
+            "current source\n",
+        )
+        if self.compile_error:
+            raise ScriptError("compiler rejected source")
+        for path in check_agentic_workflows.generated_files(cwd):
+            (cwd / path).unlink()
+        for path, content in self.outputs.items():
+            target = cwd / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+
+    def test_fresh_compilation_preserves_working_files(self) -> None:
+        check_agentic_workflows.check(self.root)
+        self.assertEqual(
+            check_agentic_workflows.generated_files(self.root), self.outputs
+        )
+
+    def test_rejects_stale_missing_or_orphaned_generated_files(self) -> None:
+        lock = check_agentic_workflows.WORKFLOWS / "smoke.lock.yml"
+        orphan = check_agentic_workflows.WORKFLOWS / "removed.lock.yml"
+        for path, content in (
+            (lock, "stale\n"),
+            (lock, None),
+            (orphan, "orphan\n"),
+            (check_agentic_workflows.ACTION_LOCK, "stale pins\n"),
+        ):
+            with self.subTest(path=path, content=content):
+                target = self.root / path
+                if content is None:
+                    target.unlink()
+                else:
+                    target.write_text(content, encoding="utf-8")
+                before = check_agentic_workflows.generated_files(self.root)
+                with self.assertRaisesRegex(ScriptError, "differ from a fresh"):
+                    check_agentic_workflows.check(self.root)
+                self.assertEqual(
+                    check_agentic_workflows.generated_files(self.root), before
+                )
+                if path in self.outputs:
+                    target.write_text(self.outputs[path], encoding="utf-8")
+                else:
+                    target.unlink()
+
+    def test_compiler_failure_preserves_working_files(self) -> None:
+        self.compile_error = True
+        with self.assertRaisesRegex(ScriptError, "compiler rejected source"):
+            check_agentic_workflows.check(self.root)
+        self.assertEqual(
+            check_agentic_workflows.generated_files(self.root), self.outputs
+        )
+
+    def test_no_sources_is_explicit_and_orphaned_outputs_fail(self) -> None:
+        (self.workflows / "smoke.md").unlink()
+        with self.assertRaisesRegex(ScriptError, "without workflow sources"):
+            check_agentic_workflows.check(self.root)
+        for path in self.outputs:
+            (self.root / path).unlink()
+        with mock.patch.object(check_agentic_workflows, "run_checked") as compiler:
+            check_agentic_workflows.check(self.root)
+        compiler.assert_not_called()
+
+    def test_wrong_compiler_version_fails_before_compilation(self) -> None:
+        with mock.patch.object(
+            check_agentic_workflows,
+            "run_capture",
+            return_value=CommandResult((), 0, b"gh aw version v9.9.9\n", b""),
+        ):
+            with self.assertRaisesRegex(ScriptError, "must match gh_aw.version"):
+                check_agentic_workflows.check(self.root)
+
+
 class ToolManifestTests(unittest.TestCase):
     def setUp(self) -> None:
         self.entries = parse_manifest(MANIFEST.read_text(encoding="utf-8"))
@@ -479,6 +613,7 @@ class ToolManifestTests(unittest.TestCase):
     def test_manifest_pins_every_tool_for_both_platforms(self):
         expected = {
             *RELEASES,
+            "gh_aw.version",
             *(
                 key
                 for tool in ARTIFACT_TOOLS

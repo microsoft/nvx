@@ -363,6 +363,11 @@ repeats a pin. Each line is a `#` comment or `KEY=VALUE` without spaces:
 | `TOOL.artifacts.PLATFORM.name` | Artifact path in the release, where `{version}` stands for `TOOL.version` |
 | `TOOL.artifacts.PLATFORM.sha256` | Lowercase SHA-256 checksum of that artifact |
 
+The manifest also pins `gh_aw.version`, the GitHub CLI extension that the
+quality action installs to compile agentic workflows. Host provisioning does
+not install this extension; see [Agentic workflows](../../doc/ci.md#agentic-workflows)
+for installation, compilation, and generated-file checks.
+
 `PLATFORM` is `linux-x86_64` or `windows-x86_64`. The scripts read the
 manifest as data, with nothing but the shell or PowerShell, right after they
 parse their options and before they inspect or change the host. They exit with
