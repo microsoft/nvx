@@ -2725,6 +2725,105 @@ the resulting SHA pins and release comments under
 The existing permission and action-pin tests apply to generated workflows
 without exemptions.
 
+### Shared configuration
+
+The imports in [workflows/shared](../.github/workflows/shared/) have no
+triggers and produce no executable workflows of their own:
+
+| Import | Purpose |
+| --- | --- |
+| [environment.md](../.github/workflows/shared/environment.md) | Shared runner setup, repository and OpenVMM preflight, KVM access checks, and a sixty-minute agent job timeout |
+| [maintenance.md](../.github/workflows/shared/maintenance.md) | Common instructions for duplicate investigation, validation, private vulnerability reporting, and bounded work |
+| [issues.md](../.github/workflows/shared/issues.md) | One issue with explicit labels, title deduplication, and native failure reporting |
+| [assignment.md](../.github/workflows/shared/assignment.md) | One assignment to an explicitly allowed user, restricted by the workflow's issue labels |
+| [pull-requests.md](../.github/workflows/shared/pull-requests.md) | One signed Ready pull request to `dev`, restricted to explicitly allowed files, with protected files blocked |
+
+Import only the capabilities the workflow needs. The smoke workflow imports
+only the environment; it does not inherit the maintenance instructions,
+assignment, pull-request creation, or automatic issue reporting.
+
+For example, a future maintenance workflow can select the output imports
+below. This fragment is not an executable workflow or authorization to
+enable one:
+
+```yaml
+imports:
+  - shared/environment.md
+  - shared/maintenance.md
+  - uses: shared/issues.md
+    with:
+      labels: [code-quality, "area: nvx"]
+  - uses: shared/pull-requests.md
+    with:
+      allowed-files: ["nvx/src/**"]
+```
+
+Pass nonempty, reviewed lists: labels must identify the workflow's work,
+assignment requires explicit `users` and `labels`, and the PR file allowlist
+must exclude `openvmm/`, `data/`, and unrelated paths. The quality gate
+checks the compiler-expanded restrictions, including nested imports, and
+rejects empty effective file, user, and label scopes. The
+assignment handler requires those labels on its target, but labels are
+not proof that an issue belongs to the current run. The shared instructions
+restrict which matching issues the agent may select. Duplicate investigation
+also relies on the agent: the native exact-title check is supplementary and
+does not replace searching closed work, related PRs, and workflow branches.
+Issue types are left to maintainers for now. Automatic type changes are not
+enabled because title deduplication can map a new issue's temporary reference
+to an existing issue, which must not be retyped as a side effect.
+
+The quality gate also compiles a temporary representative workflow that uses
+all shared imports and checks its generated output restrictions and job
+permissions. This fixture exists only in the gate's temporary checkout; it
+is never committed as an executable workflow or dispatched.
+
+The pinned compiler does not import top-level `timeout-minutes`, `max-turns`,
+`max-ai-credits`, or `concurrency`. Every executable source must declare them
+explicitly. Policy tests cap an agent at thirty minutes, fifty turns, and
+five AI credits; the smoke workflow keeps its smaller limits. Use a unique
+concurrency group equal to the workflow source's stem, with
+`cancel-in-progress: false`, so a new run does not interrupt earlier work.
+Keep the compiler's `job-discriminator: ${{ github.run_id }}` when needed
+for manual dispatch; do not put the run ID in the workflow concurrency group.
+Threat detection has its own budget and should remain enabled.
+
+The PR import caps a patch at 128 KB and twenty files, leaving headroom below
+the historical 512-KB signed-push limit for encoding and metadata. These are
+conservative input limits, not a guarantee about the final API payload.
+Oversized changes must be reduced or left for a human, not retried with
+unsigned commits. Ready status does not authorize merging or bypass review.
+
+Permissions, triggers, the `microsoft/nvx` and `dev` execution guards, network
+access, and tools remain explicit in each executable workflow. Imported
+permissions are validated rather than automatically granted; network
+allowlists from multiple imports are combined. Do not collect every future
+agent's domains or permissions into a broad shared default. The existing
+shared setup runs outside the agent firewall, while commands executed by
+the AI remain subject to its network policy.
+
+### Operations and remaining integration
+
+Future issue-producing workflows use gh-aw's native failure reporting.
+The pinned runtime can reuse matching open failure reports, but does not
+promise one issue per workflow across all different failure causes.
+Native reporting can grant `issues: write` to activation. With PR outputs,
+the compiler also grants repository-write permissions to conclusion and
+safe-output jobs; the AI job remains read-only for repository resources.
+Review those exact jobs before enabling a consumer.
+Do not add an independent reporting service just to normalize that count.
+The shared instructions stop repeated requests after a rate limit and
+preserve the reason; they cannot guarantee that an engine-side HTTP 429
+becomes a green or skipped Actions run. Read the actual failure diagnostics
+rather than treating authentication or policy errors as expected rate limits.
+The staged smoke workflow deliberately leaves issue reporting disabled.
+
+Use the Actions page or `gh run list --workflow WORKFLOW.lock.yml` to find
+runs, and `gh run view RUN_ID --log-failed` for failure logs. Read the run's
+summaries and available usage diagnostics for outcomes and consumed AI
+credits; configured limits are ceilings, not measured cost. Include threat
+detection when assessing inference usage. Pause one workflow with
+`gh workflow disable WORKFLOW.lock.yml`.
+
 ### Manual staged smoke test
 
 [`agentic-smoke.md`](../.github/workflows/agentic-smoke.md) and its
