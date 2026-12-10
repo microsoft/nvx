@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # pyright: reportPrivateUsage=false
 
+import configparser
 import http.server
 import json
 import os
@@ -84,6 +85,41 @@ def _action_references() -> list[tuple[str, str, str]]:
 
 
 class CiConfigurationTests(unittest.TestCase):
+    def test_checkout_openvmm_uses_the_nonfloating_nanvix_gitlink(self):
+        root = BuildConstants.REPO_ROOT
+        submodules = configparser.ConfigParser()
+        submodules.read(root / ".gitmodules", encoding="utf-8")
+        openvmm = submodules['submodule "openvmm"']
+        self.assertEqual(openvmm["url"], "https://github.com/nanvix/openvmm.git")
+        self.assertNotIn("branch", openvmm)
+
+        action = yaml.safe_load(
+            (root / ".github/actions/checkout-openvmm/action.yml").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertFalse(action["inputs"]["ssh-key"]["required"])
+        steps = {step["name"]: step for step in action["runs"]["steps"]}
+        checkout = steps["Checkout OpenVMM"]["with"]
+        self.assertEqual(
+            f"https://github.com/{checkout['repository']}.git", openvmm["url"]
+        )
+        self.assertEqual(
+            checkout["ref"],
+            "${{ steps.revision-linux.outputs.sha || steps.revision-windows.outputs.sha }}",
+        )
+        self.assertEqual(checkout["ref"], action["outputs"]["sha"]["value"])
+        self.assertFalse(checkout["persist-credentials"])
+        self.assertNotIn("ssh-key", checkout)
+        for platform, step_id in (
+            ("Linux", "revision-linux"),
+            ("Windows", "revision-windows"),
+        ):
+            with self.subTest(platform=platform):
+                step = steps[f"Resolve OpenVMM revision on {platform}"]
+                self.assertEqual(step["id"], step_id)
+                self.assertIn("git rev-parse :openvmm", step["run"])
+
     def test_dependabot_covers_independent_dependencies_only(self):
         root = BuildConstants.REPO_ROOT
         configuration = yaml.safe_load(

@@ -1,4 +1,3 @@
 [submodule "openvmm"]
 	path = openvmm
-	url = https://github.com/microsoft/openvmm.git
-	branch = feature/microvm/dev
+	url = https://github.com/nanvix/openvmm.git

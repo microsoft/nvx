@@ -3,8 +3,8 @@ description: Checkout the OpenVMM revision pinned by the NVX repository
 
 inputs:
   ssh-key:
-    description: SSH deploy key used to checkout OpenVMM
-    required: true
+    description: Unused legacy input retained for caller compatibility
+    required: false
 
 outputs:
   sha:
@@ -45,8 +45,7 @@ runs:
         USERDOMAIN: ${{ steps.checkout-identity.outputs.domain }}
         USERNAME: ${{ steps.checkout-identity.outputs.username }}
       with:
-        repository: microsoft/openvmm
+        repository: nanvix/openvmm
         ref: ${{ steps.revision-linux.outputs.sha || steps.revision-windows.outputs.sha }}
         path: openvmm
         persist-credentials: false
-        ssh-key: ${{ inputs.ssh-key }}
