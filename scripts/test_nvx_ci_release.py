@@ -172,10 +172,14 @@ class CiConfigurationTests(unittest.TestCase):
         self.assertEqual(workflow.count("CARGO_REGISTRY_TOKEN"), 1)
         self.assertEqual(workflow.count("steps.auth.outputs.token"), 1)
 
-    def test_only_the_crate_release_can_request_an_oidc_token(self):
-        # crates.io trusts the OpenID Connect token of ci.yml's jobs in the
-        # crates-io environment, so no other job may request one or deploy
-        # to it.
+    def test_oidc_is_limited_and_only_the_crate_release_uses_an_environment(self):
+        # Identity tokens do not themselves authorize crate publication.
+        # Only ci.yml's release job may enter the trusted crates-io environment.
+        permitted = {
+            "ci.yml:crate-release",
+            "agentic-smoke.lock.yml:activation",
+            "agentic-smoke.lock.yml:conclusion",
+        }
         holders: set[str] = set()
         environments: set[str] = set()
         workflows = BuildConstants.REPO_ROOT / ".github" / "workflows"
@@ -184,13 +188,14 @@ class CiConfigurationTests(unittest.TestCase):
             scopes = {"(workflow)": parsed, **parsed.get("jobs", {})}
             for scope, definition in scopes.items():
                 permissions = definition.get("permissions")
-                if permissions == "write-all" or (
-                    isinstance(permissions, dict) and "id-token" in permissions
-                ):
-                    holders.add(f"{path.name}:{scope}")
+                location = f"{path.name}:{scope}"
+                self.assertNotEqual(permissions, "write-all", location)
+                if isinstance(permissions, dict) and "id-token" in permissions:
+                    holders.add(location)
+                    self.assertEqual(permissions["id-token"], "write", location)
                 if "environment" in definition:
-                    environments.add(f"{path.name}:{scope}")
-        self.assertEqual(holders, {"ci.yml:crate-release"})
+                    environments.add(location)
+        self.assertEqual(holders, permitted)
         self.assertEqual(environments, {"ci.yml:crate-release"})
 
     def test_pull_requests_package_releases_that_only_dev_uploads(self):

@@ -75,10 +75,14 @@ TOOL_WORDS = {
     "sccache.version": r"sccache",
     "actions_runner.version": r"actions[-_ ]?runner|runner_?version",
 }
-# Rustup and the build tooling cannot read the manifest, so these files repeat
-# its Rust release; test_nvx_ci_setup.py keeps them equal to it.
+# Build tooling and generated workflows mirror the manifest's releases.
+# CI setup tests and the native compilation freshness gate keep them aligned.
 PIN_MIRRORS = {
     "rust.toolchain": (REPO_ROOT / "scripts" / "nvx_tools" / "build_constants.py",),
+    "gh_aw.version": (
+        REPO_ROOT / check_agentic_workflows.ACTION_LOCK,
+        *sorted((REPO_ROOT / check_agentic_workflows.WORKFLOWS).glob("*.lock.yml")),
+    ),
 }
 
 _RELEASE_PATTERN = r"(?<![0-9])(?<![0-9]\.){}(?![0-9])(?!\.[0-9])"
