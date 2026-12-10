@@ -15,6 +15,64 @@ use crate::guest::time::NSEC_PER_MSEC;
 use crate::guest::time::events::CheckId;
 use crate::guest::time::state::HostClockStatus;
 
+/// Runs timekeeping assertions alone, with real locks and state on a private `/run`.
+pub(crate) fn isolated_time_test(test: &str, check: fn()) {
+    use std::io::Write;
+
+    if std::env::var_os("NVX_TIME_POLL_TEST_CHILD").is_some() {
+        let _run = sys::TmpfsMount::mount(c"nvx-test", c"/run", c"mode=0755").unwrap();
+        make_runtime_directories();
+        check();
+        writeln!(std::io::stderr(), "NVX_TIME_POLL_ASSERTIONS_EXERCISED").unwrap();
+        return;
+    }
+    let mut diagnostics = String::new();
+    for privileged in [false, true] {
+        let route = if privileged { "sudo" } else { "userns" };
+        let mut command = std::process::Command::new(if privileged { "sudo" } else { "unshare" });
+        if privileged {
+            // sudo resets the environment; keep the child marker and coverage output path.
+            command.args([
+                "-n",
+                "--preserve-env=NVX_TIME_POLL_TEST_CHILD,TMPDIR,TEMP,TMP,LLVM_PROFILE_FILE",
+                "/usr/bin/unshare",
+            ]);
+        } else {
+            command.args(["--user", "--map-root-user"]);
+        }
+        let output = command
+            .args(["--mount", "--propagation", "private"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env("NVX_TIME_POLL_TEST_CHILD", "1")
+            .env("LC_ALL", "C")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap_or_else(|error| panic!("{diagnostics}\n{route} helper: {error}"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        diagnostics.push_str(&format!("{route}: {}\n{stdout}\n{stderr}\n", output.status));
+        if output.status.success() {
+            assert!(
+                stdout.contains("test result: ok. 1 passed")
+                    && stderr.contains("NVX_TIME_POLL_ASSERTIONS_EXERCISED"),
+                "{diagnostics}"
+            );
+            std::io::stderr().write_all(diagnostics.as_bytes()).unwrap();
+            return;
+        }
+        assert!(
+            !privileged
+                && output.status.code() == Some(1)
+                && stderr.contains("unshare:")
+                && (stderr.contains("Operation not permitted")
+                    || stderr.contains("Permission denied")),
+            "{diagnostics}"
+        );
+    }
+    unreachable!("both namespace setup failures must fail the test");
+}
+
 impl Runtime<'_> {
     /// Reads the strict violation without consuming the production finalizer's input.
     pub(crate) fn peek_violation(&self) -> Option<Violation> {

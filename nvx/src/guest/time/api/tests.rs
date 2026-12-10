@@ -11,7 +11,7 @@ use crate::guest::time::NSEC_PER_MSEC;
 use crate::guest::time::decoders::{HostClock, PACKET_DNS_SIZE};
 use crate::guest::time::state::HostClockStatus;
 use crate::guest::time::system::PORTB_TIME_WINDOW;
-use crate::guest::time::system::tests::{FakeOps, sample_input, sample_tsc};
+use crate::guest::time::system::tests::{FakeOps, isolated_time_test, sample_input, sample_tsc};
 use crate::protocol::status;
 
 impl Restore {
@@ -791,6 +791,255 @@ fn a_packet_read_takes_its_activation_record_before_the_time_sample() {
         assert_eq!(packet.activation.as_deref(), Some(record));
         assert!(ops.input.lock().unwrap().is_empty());
     }
+}
+
+/// A decoded restore packet and its accepted sample, using the existing capture input.
+fn repair_input() -> (RestorePacket, SampleRead) {
+    let entropy = [7; Seed::LENGTH];
+    let ops = FakeOps::new(restore_input(1, &entropy)[1..].iter().copied());
+    let runtime = Runtime::new(&ops, true);
+    let ports = runtime.open_ports().unwrap();
+    let read = read_packet(&runtime, &ports, 0);
+    ports.release().unwrap();
+    let PacketRead::Packet(Ok((packet, sample))) = read else {
+        panic!("the restore fixture did not decode");
+    };
+    (packet, sample)
+}
+
+/// A repair that returns its seed and leaves completion to the caller.
+fn repair_target() -> RepairTarget {
+    RepairTarget {
+        previous_id: GenerationId::from_bytes([1; GenerationId::LENGTH]),
+        entropy: EntropySink::Seed,
+        finish: false,
+        daemon_pid: None,
+    }
+}
+
+#[test]
+fn repair_restore_records_the_clock_step_and_returns_the_restore() {
+    isolated_time_test(
+        "guest::time::api::tests::repair_restore_records_the_clock_step_and_returns_the_restore",
+        || {
+            let mut initial = TimeState::default();
+            initial.discontinuities = 2;
+            state_store(&initial).unwrap();
+            let (mut packet, sample) = repair_input();
+            let (result, mut sample) = sample.unwrap();
+            sample.frequency = 6_553_600;
+            sample.host.correction = 6_553_600;
+            packet.header.flags = decoders::PACKET_MEMORY_TARGET | decoders::PACKET_ACTIVATION;
+            packet.header.online_vp_count = 2;
+            packet.header.range_count = 1;
+            packet.header.downtime_ns = 5_000_000;
+            packet.ranges = vec![(1 << 32, 128 << 20)];
+            packet.activation = Some(vec![0xa1, 0xa2]);
+            let ops = FakeOps::new([]);
+            let runtime = Runtime::new(&ops, true);
+            let start = clock_ns(sys::Clock::Monotonic) - 2_000_000_000;
+            let elapsed_min = (clock_ns(sys::Clock::Monotonic) - start) / NSEC_PER_USEC;
+            let realtime_min = clock_ns(sys::Clock::Realtime);
+            let outcome = repair_restore(
+                &runtime,
+                PacketRead::Packet(Ok((packet, Ok((result, sample))))),
+                repair_target(),
+                start,
+            )
+            .unwrap();
+            let realtime_max = clock_ns(sys::Clock::Realtime);
+            let elapsed_max = (clock_ns(sys::Clock::Monotonic) - start) / NSEC_PER_USEC;
+            let CaptureOutcome::Restored(mut restore) = outcome else {
+                panic!("the repair returned no restore");
+            };
+            assert_eq!(restore.processor_target(), Some(2));
+            assert!(restore.memory_target() && !restore.finished());
+            assert_eq!(
+                restore.memory_ranges(),
+                [MemoryRange {
+                    start: 1 << 32,
+                    length: 128 << 20,
+                }]
+            );
+            assert_eq!(restore.activation_record(), Some([0xa1, 0xa2].as_slice()));
+            assert_eq!(
+                restore.generation_id(),
+                GenerationId::from_bytes([7; GenerationId::LENGTH])
+            );
+            assert_eq!(
+                restore.take_seed().map(|seed| *seed.bytes()),
+                Some([7; Seed::LENGTH])
+            );
+            assert_eq!(
+                ops.adjustments.lock().unwrap().as_slice(),
+                [
+                    ClockAdjustment::Step {
+                        seconds: 0,
+                        nanoseconds: 50,
+                    },
+                    ClockAdjustment::Frequency(FrequencyHold {
+                        scaled_ppm: 6_553_600,
+                        maximum_error_us: 2,
+                        estimated_error_us: 2,
+                    }),
+                ]
+            );
+            let state = state_load().unwrap();
+            assert_eq!((runtime.generation(), state.generation), (1, 1));
+            assert_eq!(state.discontinuities, 3);
+            assert_eq!(state.last_discontinuity, Discontinuity::Restore);
+            assert_eq!((state.last_step_ns, state.offset_ns), (50, 50));
+            assert!((realtime_min..=realtime_max).contains(&state.last_step_realtime_ns));
+            assert_eq!(state.last_downtime_ns, 5_000_000);
+            assert_eq!(state.last_downtime_source, DowntimeSource::Monotonic);
+            assert!(state.synchronized);
+            assert_eq!(state.samples, 1);
+            assert_eq!(state.frequency_ppb, 100_000);
+            let check = state.check(Phase::Restore).unwrap();
+            assert_eq!(check.status, Some(CheckStatus::Pending));
+            assert_eq!(check.generation, 1);
+            assert!((elapsed_min..=elapsed_max).contains(&check.elapsed_us));
+            assert!(ops.console.lock().unwrap().is_empty());
+        },
+    );
+}
+
+#[test]
+fn repair_restore_rejects_an_unchanged_vm_generation_id() {
+    isolated_time_test(
+        "guest::time::api::tests::repair_restore_rejects_an_unchanged_vm_generation_id",
+        || {
+            state_store(&TimeState::default()).unwrap();
+            let (packet, sample) = repair_input();
+            let target = RepairTarget {
+                previous_id: packet.entropy.generation_id(),
+                ..repair_target()
+            };
+            let ops = FakeOps::new([]);
+            let runtime = Runtime::new(&ops, true);
+            let error = repair_restore(
+                &runtime,
+                PacketRead::Packet(Ok((packet, sample))),
+                target,
+                clock_ns(sys::Clock::Monotonic),
+            )
+            .unwrap_err();
+            let TimeError::Violation(violation) = error else {
+                panic!("{error:?}");
+            };
+            assert_eq!(violation.code(), "G_REPAIR_GENERATION");
+            assert_eq!(violation.detail(), "the VM generation ID did not change");
+            assert_eq!(runtime.generation(), 0);
+            assert!(ops.adjustments.lock().unwrap().is_empty());
+            let state = state_load().unwrap();
+            assert_eq!(
+                (state.generation, state.discontinuities, state.samples),
+                (0, 0, 0)
+            );
+        },
+    );
+}
+
+#[test]
+fn repair_restore_rejects_unusable_time_samples_before_adjusting_the_clock() {
+    isolated_time_test(
+        "guest::time::api::tests::repair_restore_rejects_unusable_time_samples_before_adjusting_the_clock",
+        || {
+            let (_, accepted) = repair_input();
+            let (_, mut wide) = accepted.unwrap();
+            wide.epsilon = 100_001;
+            for (sample, code, detail) in [
+                (
+                    Ok((SampleResult::Wide, wide)),
+                    "G_REPAIR_SAMPLE",
+                    "time sample uncertainty 100001 ns exceeds 100000 ns",
+                ),
+                (
+                    Err(SampleError::Generation {
+                        sample: 2,
+                        expected: 1,
+                    }),
+                    "G_REPAIR_GENERATION",
+                    "time sample generation 2, expected 1",
+                ),
+                (
+                    Err(SampleError::NoTimeWindow(0)),
+                    "G_REPAIR_SAMPLE",
+                    "portb status 0x00 has no time-sample window",
+                ),
+            ] {
+                state_store(&TimeState::default()).unwrap();
+                let (packet, _) = repair_input();
+                let ops = FakeOps::new([]);
+                let runtime = Runtime::new(&ops, true);
+                let error = repair_restore(
+                    &runtime,
+                    PacketRead::Packet(Ok((packet, sample))),
+                    repair_target(),
+                    clock_ns(sys::Clock::Monotonic),
+                )
+                .unwrap_err();
+                let TimeError::Violation(violation) = error else {
+                    panic!("{error:?}");
+                };
+                assert_eq!(violation.code(), code);
+                assert_eq!(violation.detail(), detail);
+                let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+                assert!(
+                    console.contains(code) && console.contains("phase=restore"),
+                    "{console}"
+                );
+                assert!(ops.adjustments.lock().unwrap().is_empty());
+                let state = state_load().unwrap();
+                assert_eq!(
+                    (state.generation, state.discontinuities, state.samples),
+                    (0, 0, 0)
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn repair_restore_reports_a_failed_clock_step_without_recording_a_restore() {
+    isolated_time_test(
+        "guest::time::api::tests::repair_restore_reports_a_failed_clock_step_without_recording_a_restore",
+        || {
+            state_store(&TimeState::default()).unwrap();
+            let (packet, sample) = repair_input();
+            let mut ops = FakeOps::new([]);
+            ops.adjust_error = Some(Errno::EPERM);
+            let runtime = Runtime::new(&ops, true);
+            let error = repair_restore(
+                &runtime,
+                PacketRead::Packet(Ok((packet, sample))),
+                repair_target(),
+                clock_ns(sys::Clock::Monotonic),
+            )
+            .unwrap_err();
+            let TimeError::Violation(violation) = error else {
+                panic!("{error:?}");
+            };
+            assert_eq!(violation.code(), "G_REPAIR_CLOCK");
+            assert_eq!(
+                violation.detail(),
+                format!("adjtimex: {}", Errno::EPERM.desc())
+            );
+            assert_eq!(
+                ops.adjustments.lock().unwrap().as_slice(),
+                [ClockAdjustment::Step {
+                    seconds: 0,
+                    nanoseconds: 50
+                }]
+            );
+            let state = state_load().unwrap();
+            assert_eq!(
+                (state.generation, state.discontinuities, state.samples),
+                (0, 0, 0)
+            );
+            assert!(!state.synchronized);
+        },
+    );
 }
 
 /// Returns whether a file below `directory` holds `secret`, as bytes or in hexadecimal.
