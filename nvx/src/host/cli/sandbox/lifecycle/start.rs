@@ -32,11 +32,10 @@ use crate::host::cli::sandbox::state::{
     Config, RecordedDistro, RecordedScratch, Source, read_config, serialize_launch,
 };
 use crate::host::cli::sandbox::{
-    Artifacts, Options, check_hypervisor, error_with_cause, export_tokens, path_string,
+    Artifacts, Options, check_hypervisor, error_with_cause, export_tokens, print_openvmm_command,
     refuse_own_files,
 };
 use crate::host::cli::session::{ExecRequest, ExecResult, Session, closes};
-use crate::host::cli::shell::format_command;
 use crate::host::cli::snapshots::Store;
 use crate::host::cli::store::{self, StateFile};
 use crate::host::cli::{Exit, Result, io_error, output, random_bytes, warn};
@@ -824,15 +823,7 @@ pub(crate) fn run(
         let mut prepared = vm::create(&runtime, &vm_config, None, &dir)
             .map_err(error_with_cause)?
             .for_foreground();
-        let command = std::iter::once(path_string(&runtime.openvmm))
-            .chain(prepared.arguments().iter().map(|argument| {
-                argument.to_str().map(str::to_owned).ok_or_else(|| {
-                    Exit::error(ErrorCode::Unsupported, "an OpenVMM argument is not Unicode")
-                })
-            }))
-            .collect::<Result<Vec<_>>>()?;
-        output::print_stdout(&format!(">> {}", format_command(&command)))
-            .map_err(Exit::from_os_error)?;
+        print_openvmm_command(&runtime.openvmm, prepared.arguments())?;
         let Some((_, scratch)) = &images else {
             return Ok(None);
         };
