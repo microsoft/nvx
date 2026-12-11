@@ -320,3 +320,31 @@ proptest! {
         prop_assert_eq!(options.policy_paths, expected);
     }
 }
+
+/// The OpenVMM command of a launch in the foreground refuses text that is not Unicode with
+/// `unsupported`: the binary's path first, then the first argument that is not.
+#[cfg(any(unix, windows))]
+#[test]
+fn the_openvmm_command_refuses_its_binary_then_an_argument_that_is_not_unicode() {
+    #[cfg(unix)]
+    let invalid = {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(vec![b'e', 0xff])
+    };
+    #[cfg(windows)]
+    let invalid = {
+        use std::os::windows::ffi::OsStringExt;
+        OsString::from_wide(&[101, 0xd800])
+    };
+    let arguments = [OsString::from("--hypervisor"), invalid.clone()];
+    let error = print_openvmm_command(Path::new(&invalid), &arguments).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::Unsupported));
+    let message = error.message().unwrap();
+    assert!(
+        message.starts_with("path is not valid Unicode: "),
+        "{message}"
+    );
+    let error = print_openvmm_command(Path::new("openvmm"), &arguments).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::Unsupported));
+    assert_eq!(error.message(), Some("an OpenVMM argument is not Unicode"));
+}

@@ -58,7 +58,7 @@ use super::network::{NativeRules, NetworkOptions};
 use super::output::ConsoleOutput;
 use super::sandbox::{
     self, HYPERVISORS, MAX_MEMORY_MIB, check_hypervisor, copy_openvmm_outcome, error_with_cause,
-    export_tokens, hypervisor, mount_owner, path_string, path_text, sandbox_network,
+    export_tokens, hypervisor, mount_owner, path_text, print_openvmm_command, sandbox_network,
     validate_outcome_destination,
 };
 use super::session::{AttachmentCancellation, Session};
@@ -1052,16 +1052,7 @@ fn run_cold(
         let prepared = vm::create(&runtime, &config, None, &vm_dir)
             .map_err(error_with_cause)?
             .for_foreground();
-        let command: Vec<_> = std::iter::once(&runtime.openvmm)
-            .map(|path| path_string(path))
-            .chain(prepared.arguments().iter().map(|arg| {
-                arg.to_str().map(str::to_owned).ok_or_else(|| {
-                    Exit::error(ErrorCode::Unsupported, "an OpenVMM argument is not Unicode")
-                })
-            }))
-            .collect::<Result<_>>()?;
-        output::print_stdout(&format!(">> {}", format_command(&command)))
-            .map_err(Exit::from_os_error)?;
+        let command = print_openvmm_command(&runtime.openvmm, prepared.arguments())?;
         if options.dry_run {
             return Ok(());
         }

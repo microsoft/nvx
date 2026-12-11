@@ -20,11 +20,13 @@ mod lock;
 mod options;
 mod state;
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::artifacts::{Located, OPENVMM_VARIABLE, locate};
 use super::download::{self, Hold};
 use super::session::ExecRequest;
+use super::shell::format_command;
 use super::{Exit, Result, io_error, output, warn};
 use crate::ErrorCode;
 use crate::host::artifacts::{Guest, KERNEL_NAME, require_artifact};
@@ -149,6 +151,25 @@ pub(crate) fn export_tokens(plan: &ExportPlan) -> String {
         " virtfs_dir={EXPORT_DIRECTORY} virtfs_tag={MOUNT_TAG} virtfs_mode={mode} \
          virtfs_aggregate=1"
     )
+}
+
+/// Prints the OpenVMM command of a launch in the foreground, as `run` and `sandbox run` print it:
+/// `openvmm` followed by `arguments`, quoted as [`format_command`] quotes them, after `>> `. It
+/// returns the command's words.
+///
+/// Fails with `unsupported`, and prints nothing, if `openvmm` or an argument is not Unicode,
+/// checking `openvmm` first.
+pub(super) fn print_openvmm_command(openvmm: &Path, arguments: &[OsString]) -> Result<Vec<String>> {
+    let command = std::iter::once(path_string(openvmm))
+        .chain(arguments.iter().map(|argument| {
+            argument.to_str().map(str::to_owned).ok_or_else(|| {
+                Exit::error(ErrorCode::Unsupported, "an OpenVMM argument is not Unicode")
+            })
+        }))
+        .collect::<Result<Vec<_>>>()?;
+    output::print_stdout(&format!(">> {}", format_command(&command)))
+        .map_err(Exit::from_os_error)?;
+    Ok(command)
 }
 
 /// Runs the operation of `options`, as `command_sandbox` did.
