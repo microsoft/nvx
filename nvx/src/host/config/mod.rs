@@ -125,12 +125,17 @@ pub(in crate::host) const DEFAULT_PROCESSOR_COUNT: u32 = 1;
 /// memory capacity is a multiple.
 pub(in crate::host) const MEMORY_BLOCK_MIB: u64 = 128;
 
+/// The most MiB of memory that a VM takes and that a capture reserves, 17592186044415: the most
+/// whose count of bytes fits in 64 bits, as OpenVMM reads a size of RAM.
+pub(in crate::host) const MAX_MEMORY_MIB: u64 = u64::MAX / (1024 * 1024);
+
 /// The configuration of a VM.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmConfig {
     /// The number of processors: 1, 2, 4, or 8, the counts that OpenVMM's microVM takes.
     pub processors: u32,
-    /// The memory, in MiB: at least 1.
+    /// The memory, in MiB: from 1 to 17592186044415, the most whose count of bytes fits in 64
+    /// bits, as OpenVMM reads a size of RAM.
     pub memory_mib: u64,
     /// The root that the guest runs.
     pub root: RootConfig,
@@ -792,8 +797,9 @@ impl VmConfig {
     ///
     /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), naming the first
     /// refusal in the order of the fields: a processor count other than 1, 2, 4, or 8, which
-    /// OpenVMM's microVM would refuse at every launch; no memory; a layered root without an image
-    /// path, with a bound of an EROFS image's first partition or a bound of 0, with a scratch upper
+    /// OpenVMM's microVM would refuse at every launch; no memory, or more than 17592186044415 MiB,
+    /// whose bytes OpenVMM could not count in 64 bits; a layered root without an image path, with
+    /// a bound of an EROFS image's first partition or a bound of 0, with a scratch upper
     /// without a path, or with a RAM upper whose cap is not 1 to 90 percent; a hostname that is
     /// empty, longer than [`MAX_HOSTNAME_BYTES`], or holds a NUL; an export that
     /// [`ExportPlan::check`] refuses for the root, whose error is the source; a boot's capture
@@ -820,6 +826,13 @@ impl VmConfig {
         }
         if self.memory_mib == 0 {
             return Err(Error::unsupported("a VM needs memory"));
+        }
+        if self.memory_mib > MAX_MEMORY_MIB {
+            return Err(Error::unsupported(format!(
+                "VmConfig.memory_mib of {} MiB overflows the 64 bits in which OpenVMM counts its \
+                 bytes: it must be at most {MAX_MEMORY_MIB} MiB",
+                self.memory_mib
+            )));
         }
         let reserved = match &self.root {
             RootConfig::Blockless => ReservedTargets::BLOCKLESS_ROOT,
@@ -1036,8 +1049,9 @@ impl CaptureConfig {
     ///
     /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for processors online
     /// at boot or a processor capacity other than 1, 2, 4, or 8, more processors online at boot
-    /// than the capacity, no memory at boot, a memory capacity below the memory at boot or not a
-    /// multiple of 128 MiB, and a disk whose geometry is invalid.
+    /// than the capacity, no memory at boot, a memory capacity below the memory at boot, above
+    /// 17592186044415 MiB, whose bytes OpenVMM could not count in 64 bits, or not a multiple of
+    /// 128 MiB, and a disk whose geometry is invalid.
     pub fn check(&self) -> Result<()> {
         let Capacity { boot, capacity } = self.processors;
         let supported =
@@ -1060,6 +1074,12 @@ impl CaptureConfig {
         if capacity < boot {
             return Err(Error::unsupported(format!(
                 "a capture's memory capacity of {capacity} MiB is below its {boot} MiB at boot"
+            )));
+        }
+        if capacity > MAX_MEMORY_MIB {
+            return Err(Error::unsupported(format!(
+                "a capture's memory capacity of {capacity} MiB exceeds {MAX_MEMORY_MIB} MiB, the \
+                 most whose bytes OpenVMM counts in 64 bits"
             )));
         }
         if !capacity.is_multiple_of(MEMORY_BLOCK_MIB) {

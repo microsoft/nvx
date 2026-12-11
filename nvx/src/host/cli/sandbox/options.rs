@@ -9,6 +9,7 @@ use crate::host::cli::cpu_profile;
 use crate::host::cli::network::{NativeRules, NetworkOptions};
 use crate::host::cli::run::processors;
 use crate::host::cli::{Exit, Result};
+pub(in crate::host::cli) use crate::host::config::MAX_MEMORY_MIB;
 use crate::host::config::NetworkConfig;
 use crate::host::network::{
     Access, EgressRule, EgressRules, HostLoopback, LoopbackForward, NetworkPolicy, NetworkProxy,
@@ -23,7 +24,6 @@ use crate::host::sandbox::options::{PolicyPathOption, SandboxOperation};
 use crate::host::sandbox::{
     DEFAULT_ENTRYPOINT, DEFAULT_HOSTNAME, DEFAULT_WORKLOAD_IDENTITY, parse_workload_identity,
 };
-use crate::host::snapshot::MIB;
 use crate::net::Ipv4Cidr;
 use crate::protocol::root::RootUpper;
 
@@ -150,9 +150,6 @@ const LAYER_FORMATS: [&str; 2] = ["erofs", "gpt"];
 pub(in crate::host::cli) const HYPERVISORS: [&str; 4] = ["auto", "whp", "kvm", "mshv"];
 /// The owners that `--mount-owner` chooses from, in the order in which usage messages list them.
 const MOUNT_OWNERS: [MountOwner; 2] = [MountOwner::Vmm, MountOwner::Caller];
-/// The most MiB of guest RAM that `--memory-mib` and the memory options of `run` take: the most
-/// whose count of bytes fits in 64 bits, as OpenVMM reads a size of RAM.
-pub(in crate::host::cli) const MAX_MEMORY_MIB: u64 = u64::MAX / MIB;
 /// The MiB of guest RAM without `--memory-mib`, the default of the former `nvx.py sandbox`, which
 /// a restore by `run --restore-snapshot` or `snapshot restore` takes from [`Options::default`] too.
 const DEFAULT_MEMORY_MIB: u64 = 256;
