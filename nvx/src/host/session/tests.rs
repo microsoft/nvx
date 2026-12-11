@@ -58,6 +58,7 @@ fn workload(argv: &[&str]) -> Vec<u8> {
         cwd: None,
         environment: WorkloadEnvironment::Default,
         isolate: false,
+        limits: Default::default(),
     })
     .unwrap()
 }
@@ -463,6 +464,7 @@ fn exec_sends_the_working_directory_and_reports_its_refusal() {
         cwd: Some("/work"),
         environment: WorkloadEnvironment::Default,
         isolate: false,
+        limits: Default::default(),
     })
     .unwrap();
     session.start_exec(5, &payload, deadline()).unwrap();

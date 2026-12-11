@@ -98,6 +98,8 @@ pub(crate) use fd::{
     CreatedFile, FileDescriptor, FileLock, Mode, OpenFlags, create_directory, create_pipe,
     lock_file, open, page_size, try_lock_directory, unlink,
 };
+#[cfg(target_arch = "x86_64")]
+pub(crate) use filesystem::mount_cgroup2;
 pub(crate) use filesystem::{
     MountFlags, PATH_MAX, ScratchDirectory, TmpfsMount, check_exists, chmod, chown,
     enter_private_mount_namespace, mount, mount_id, path_c_string, path_exists, read_file,

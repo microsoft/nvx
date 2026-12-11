@@ -69,6 +69,30 @@ fn isolation_alone_requires_the_extended_payload() {
 }
 
 #[test]
+fn limits_encode_independently_and_together_before_the_arguments() {
+    let mut workload = Workload::new(["/bin/true"]);
+    for (memory, pids, flags, bytes) in [
+        (Some(1u64 << 32), None, 16, &[0, 0, 0, 0, 1, 0, 0, 0][..]),
+        (None, Some(11u32), 32, &[11, 0, 0, 0][..]),
+        (
+            Some(1 << 32),
+            Some(11),
+            48,
+            &[0, 0, 0, 0, 1, 0, 0, 0, 11, 0, 0, 0][..],
+        ),
+    ] {
+        workload.limits.memory_max = memory.and_then(std::num::NonZeroU64::new);
+        workload.limits.pids_max = pids.and_then(std::num::NonZeroU32::new);
+        let mut header = vec![0, 0, 0, 0, 1, 0, 1, 0, flags, 0, 0, 0, 0, 0, 0, 0];
+        header.extend_from_slice(bytes);
+        assert_eq!(
+            workload.encode().unwrap(),
+            encoded(&header, &["/bin/true"], &[])
+        );
+    }
+}
+
+#[test]
 fn a_workload_with_everything_encodes_as_the_extended_payload() {
     let mut workload = with(Environment::Layered(variables(&[("A", "b=c")])));
     workload.cwd = Some("/tmp".to_owned());

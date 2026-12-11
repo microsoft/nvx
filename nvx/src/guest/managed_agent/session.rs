@@ -34,6 +34,8 @@ pub(crate) struct Session<'r> {
     /// Error of the connection's latest failure, which a connection that a failure ended reports
     /// again.
     last_error: Option<Errno>,
+    /// A killed execution's leaf while the kernel still has members in it.
+    retiring: Option<Box<dyn super::cgroup::ExecutionCgroup>>,
 }
 
 /// Byte transport only: the existing connection still owns all record framing.
@@ -290,6 +292,7 @@ impl<'r> Session<'r> {
             }),
             capture: None,
             last_error: None,
+            retiring: None,
         }
     }
 
@@ -613,6 +616,18 @@ impl<'r> Session<'r> {
 
     /// Blocks until the broker's next record completes, and returns what the session accepted.
     pub(crate) fn next_event(&mut self) -> Result<Event, ReceiveFailure> {
+        while let Some(leaf) = &mut self.retiring {
+            if leaf.remove_if_empty().map_err(ReceiveFailure::Read)? {
+                self.retiring = None;
+                break;
+            }
+            self.collect(|_, _| {}).map_err(ReceiveFailure::Read)?;
+            match sys::readable_or_hung_up(&[self.descriptor().borrowed()], 25) {
+                Ok(ready) if ready[0] => break,
+                Ok(_) | Err(Errno::EINTR) => {}
+                Err(error) => return Err(ReceiveFailure::Read(error)),
+            }
+        }
         match self.connection.next_event() {
             Ok(GuestEvent::Reset(_)) => {
                 if let Some(capture) = &mut self.capture {
@@ -628,6 +643,28 @@ impl<'r> Session<'r> {
             Ok(GuestEvent::Data(payload)) => Ok(Event::Data(payload)),
             Err(error) => Err(self.receive_failure(error)),
         }
+    }
+
+    /// Records OOM before removal. A slow kernel exit keeps the session responsive,
+    /// but no new execution may start until the previous leaf is gone.
+    pub(super) fn retire(
+        &mut self,
+        leaf: Option<Box<dyn super::cgroup::ExecutionCgroup>>,
+    ) -> Result<bool, Errno> {
+        let Some(mut leaf) = leaf else {
+            return Ok(false);
+        };
+        let oom = leaf.oom_killed()?;
+        if !leaf.remove_if_empty()? {
+            leaf.kill()?;
+            self.retiring = Some(leaf);
+        }
+        Ok(oom)
+    }
+
+    /// Whether a previous execution is still releasing its cgroup.
+    pub(super) fn retiring(&self) -> bool {
+        self.retiring.is_some()
     }
 
     /// Acknowledges the broker's reset with NVX's receive window.
@@ -793,6 +830,7 @@ fn outcome(category: &[u8]) -> v2::Outcome {
         b"signal" => v2::Outcome::Signal,
         b"timeout" => v2::Outcome::Timeout,
         b"cancelled" => v2::Outcome::Cancelled,
+        b"out-of-memory" => v2::Outcome::OutOfMemory,
         _ => v2::Outcome::Failed,
     }
 }

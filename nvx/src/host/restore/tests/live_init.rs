@@ -107,6 +107,7 @@ fn workload(script: &str, environment: WorkloadEnvironment<'_>) -> Result<Vec<u8
         cwd: Some("/"),
         environment,
         isolate: false,
+        limits: Default::default(),
     })?)
 }
 

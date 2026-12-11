@@ -96,6 +96,7 @@ fn program<'a>(argv: &[&str]) -> Workload<'a> {
         cwd: None,
         environment: WorkloadEnvironment::Default,
         isolate: false,
+        limits: Default::default(),
     }
 }
 
@@ -349,6 +350,7 @@ fn exec_payloads_match_their_vectors() {
             timeout_ms,
             cwd: host_cwd.as_deref(),
             isolate: false,
+            limits: Default::default(),
             environment: match (mode, &host_environment) {
                 ("LAYERED", Some(entries)) => WorkloadEnvironment::Layered(entries),
                 ("REPLACED", Some(entries)) => WorkloadEnvironment::Replaced(entries),
@@ -364,6 +366,7 @@ fn exec_payloads_match_their_vectors() {
             environment: host_environment.clone(),
             inherit_default_env: mode != "REPLACED",
             isolate: false,
+            limits: Default::default(),
         };
         assert_eq!(decode_exec_payload(&vector.bytes).unwrap(), host, "{name}");
         let guest = GuestExecPayload {
@@ -373,6 +376,7 @@ fn exec_payloads_match_their_vectors() {
             environment,
             inherit_default_env: mode == "LAYERED",
             isolate: false,
+            limits: Default::default(),
         };
         let decoded = decode_guest_exec_payload(&vector.bytes).unwrap();
         assert_eq!(decoded, guest, "{name}");
@@ -610,7 +614,7 @@ fn exec_requests_are_refused_where_the_guest_agent_refuses_them() {
         // An unknown flag, and the inherit flag without an environment.
         {
             let mut payload = extended(&["/usr/bin/env"], None, &[]);
-            payload[8] = 0x10;
+            payload[8] = 0x40;
             payload
         },
         {
@@ -627,6 +631,26 @@ fn exec_requests_are_refused_where_the_guest_agent_refuses_them() {
     assert!(decode_exec_payload(&inherit_only).is_err());
     let most = decode_exec_payload(&extended(&["/bin/true"; MAX_ARGUMENTS], None, &[])).unwrap();
     assert_eq!(most.argv.len(), MAX_ARGUMENTS);
+}
+
+#[cfg(feature = "testing")]
+#[test]
+fn exec_limits_require_their_full_nonzero_values() {
+    let mut header = vec![0, 0, 0, 0, 1, 0, 1, 0, 0x30, 0, 0, 0, 0, 0, 0, 0];
+    header.extend(0x100000000u64.to_le_bytes());
+    header.extend(11u32.to_le_bytes());
+    for len in 16..header.len() {
+        assert!(decode_exec_payload(&header[..len]).is_err());
+    }
+    header.extend(b"\x02\0\0\0/x");
+    let limits = decode_exec_payload(&header).unwrap().limits;
+    assert_eq!(limits.memory_max.unwrap().get(), 1 << 32);
+    assert_eq!(limits.pids_max.unwrap().get(), 11);
+    for field in [16..24, 24..28] {
+        let mut bad = header.clone();
+        bad[field].fill(0);
+        assert!(decode_exec_payload(&bad).is_err());
+    }
 }
 
 #[test]
@@ -999,6 +1023,7 @@ fn host_exec_encoding_round_trips_through_the_guest_decoder() {
         cwd: Some("/work"),
         environment: WorkloadEnvironment::Layered(&environment),
         isolate: false,
+        limits: Default::default(),
     };
     let payload = encode_exec_payload(&workload).unwrap();
     let decoded = decode_guest_exec_payload(&payload).unwrap();

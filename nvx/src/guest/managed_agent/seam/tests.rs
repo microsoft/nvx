@@ -14,6 +14,7 @@ pub(crate) struct TestSystem {
     pub(crate) fail_environment: Option<Vec<u8>>,
     pub(crate) execs: Vec<RecordedExec>,
     pub(crate) spawn_calls: usize,
+    pub(crate) cgroup: Option<Box<dyn ExecutionCgroup>>,
     pub(crate) direct_starter:
         Option<fn(init::ExecRequest) -> Result<init::Exec, init::StartFailure>>,
     pub(crate) tty_configured: usize,
@@ -29,6 +30,7 @@ impl TestSystem {
             fail_environment: None,
             execs: Vec::new(),
             spawn_calls: 0,
+            cgroup: None,
             direct_starter: None,
             tty_configured: 0,
             tty_drained: 0,
@@ -59,6 +61,17 @@ impl TestSystem {
 }
 
 impl System for TestSystem {
+    fn prepare_cgroup(
+        &mut self,
+        limits: ResourceLimits,
+    ) -> Result<Option<Box<dyn ExecutionCgroup>>, Errno> {
+        if limits == ResourceLimits::default() {
+            Ok(None)
+        } else {
+            self.cgroup.take().map(Some).ok_or(Errno::ENOTSUP)
+        }
+    }
+
     fn paths(&self) -> &Paths {
         &self.paths
     }

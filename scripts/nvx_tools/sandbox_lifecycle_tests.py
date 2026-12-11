@@ -597,6 +597,7 @@ class LifecycleAcceptance:
         self.check_warm_state()
         self.check_isolated_execution()
         self.check_security_profile()
+        self.check_execution_limits()
         self.check_bounded_results()
         self.check_deprovision_while_running(runtime)
         self.stop(runtime, layer_digest)
@@ -833,6 +834,46 @@ class LifecycleAcceptance:
                 raise RuntimeError(
                     f"the sandbox security probe did not report {marker.decode()}"
                 )
+
+    def check_execution_limits(self) -> None:
+        memory, tasks = 16 * 1024 * 1024, 8
+        result = self.exec(
+            PROBE,
+            "--isolate",
+            "--memory-max",
+            str(memory),
+            "--pids-max",
+            str(tasks),
+            "--arg=init-isolated",
+            "--arg=limits",
+            f"--arg={memory}",
+            f"--arg={tasks}",
+        )
+        if (
+            f"NVX-UBUNTU-SANDBOX-LIMITS-OK memory_max={memory} pids_max={tasks}".encode()
+            not in result.stdout
+        ):
+            raise RuntimeError("the limited execution did not verify its limits")
+        # The OOM counter alone cannot tell whether the shell survived the child.
+        survived = "/tmp/nvx-lifecycle-oom-survived"
+        report = self.root / "oom-outcome.json"
+        self.exec(
+            "/bin/sh",
+            "--memory-max",
+            str(memory),
+            "--outcome-report",
+            str(report),
+            "--arg=-c",
+            f"--arg=dd if=/dev/zero of=/dev/null bs={2 * memory} count=1; : >{survived}",
+            expected=137,
+        )
+        read_exec_outcome(report, category="out-of-memory", status_code=137)
+        self.copy_evidence(report, "oom-outcome.json")
+        self.exec(
+            "/bin/sh",
+            "--arg=-c",
+            f"--arg=test ! -e {survived} && test ! -e /sys/fs/cgroup/nvx-exec",
+        )
 
     def check_bounded_results(self) -> None:
         # The host receives all of the workload's output, and the outcome

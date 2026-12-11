@@ -86,6 +86,24 @@ pub(crate) fn unmount(target: &CStr) -> Result<(), Errno> {
     nix::mount::umount(target)
 }
 
+/// Reuses a cgroup2 mount or mounts it at the kernel's empty mount point in sysfs.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn mount_cgroup2() -> Result<(), Errno> {
+    use nix::sys::statfs::{CGROUP2_SUPER_MAGIC, SYSFS_MAGIC, statfs};
+    let path = c"/sys/fs/cgroup";
+    match statfs(path)?.filesystem_type() {
+        CGROUP2_SUPER_MAGIC => Ok(()),
+        SYSFS_MAGIC => mount(
+            Some(c"cgroup2"),
+            path,
+            Some(c"cgroup2"),
+            MountFlags::MS_NOSUID | MountFlags::MS_NODEV | MountFlags::MS_NOEXEC,
+            None,
+        ),
+        _ => Err(Errno::ENODEV),
+    }
+}
+
 /// Returns the ID of the mount that `path`, after its symbolic links, is on, which procfs, at
 /// `/proc/thread-self/fdinfo`, shows for a descriptor in the calling thread's table, as
 /// `mountinfo` numbers the mounts. Two paths are on one mount exactly when their IDs are equal,

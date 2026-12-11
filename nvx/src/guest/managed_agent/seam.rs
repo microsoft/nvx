@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use crate::guest::init;
 use crate::guest::mappings::{Kernel as MappingKernel, SystemKernel};
 use crate::guest::sys::{self, Errno, FileDescriptor, Mode, OpenFlags};
+use crate::protocol::exec::ResourceLimits;
+
+use super::cgroup::{ExecutionCgroup, Leaf};
 
 /// Production paths used by the managed agent and replaceable paths used by tests.
 #[derive(Clone, Debug)]
@@ -67,6 +70,14 @@ pub(crate) trait System {
         request: init::ExecRequest,
     ) -> Result<init::Exec, init::StartFailure> {
         init::Exec::start(request)
+    }
+
+    /// Creates a configured execution leaf only when the caller supplied a limit.
+    fn prepare_cgroup(
+        &mut self,
+        limits: ResourceLimits,
+    ) -> Result<Option<Box<dyn ExecutionCgroup>>, Errno> {
+        Leaf::prepare(limits)
     }
 }
 

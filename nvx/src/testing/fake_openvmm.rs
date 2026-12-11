@@ -2907,8 +2907,8 @@ impl<S: Read + Write + Pending> Session<'_, S> {
         let Ok(exec) = decode_exec_payload(payload) else {
             return self.send_some(APP_ERROR, request_id, 22, INVALID_REQUEST.as_bytes());
         };
-        // The fake interprets scripts without a guest kernel or private namespaces.
-        if exec.isolate {
+        // The fake has no guest kernel to enforce private namespaces or cgroups.
+        if exec.isolate || exec.limits != Default::default() {
             return self.send_some(APP_ERROR, request_id, 125, LAUNCH_FAILED.as_bytes());
         }
         self.stdin.clear();

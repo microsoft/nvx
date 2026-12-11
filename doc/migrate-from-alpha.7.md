@@ -376,8 +376,9 @@ script that ran alpha.7's:
   `--restore-processors`, `--restore-memory-mib`, and `--restore-ready-path`
   are gone. `snapshot capture` and
   [`snapshot restore`](usage.md#snapshot-restore) are new.
-- `sandbox provision` and `sandbox run` refuse `--memory-max` and
-  `--pids-max`: the VM's resources are the only limit.
+- `sandbox provision` no longer records `--memory-max` or `--pids-max`.
+  Pass them with `sandbox run` or with each `sandbox exec` to limit that
+  execution; without them the VM's resources are its only limit.
 - `sandbox exec` runs one execution at a time in a sandbox: another waits for
   it up to `--wait`, 60 seconds by default, then fails with `sandbox-busy`.
   `sandbox exec`, which refused more than 1 MiB of a workload's output, and

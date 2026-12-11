@@ -361,7 +361,17 @@ class _FakeSandboxCli:
                     f"{argument}\n" for argument in arguments[3:]
                 ).encode()
         elif entrypoint == "/bin/sh" and arguments[1].startswith("test ! -e "):
-            returncode = int(arguments[1].removeprefix("test ! -e ") in files)
+            returncode = int(
+                any(
+                    check.removeprefix("test ! -e ") in files
+                    for check in arguments[1].split(" && ")
+                )
+            )
+        elif entrypoint == "/bin/sh" and arguments[1].startswith("dd if=/dev/zero "):
+            assert values["--memory-max"] == "16777216"
+            if "oom-spares-shell" in self.faults:
+                files[arguments[1].split("; : >", 1)[1]] = b""
+            returncode, category = 137, "out-of-memory"
         elif entrypoint == "/bin/cat":
             if arguments[0] in files:
                 stdout = files[arguments[0]]
@@ -379,6 +389,14 @@ class _FakeSandboxCli:
                 stderr = b"NVX-UBUNTU-SANDBOX-FAIL: the workload shares a namespace\n"
             else:
                 mode = "init-isolated" if "--isolate" in values else "init"
+                if arguments == [mode, "limits", "16777216", "8"]:
+                    assert values["--memory-max"] == "16777216"
+                    assert values["--pids-max"] == "8"
+                    return (
+                        0,
+                        b"NVX-UBUNTU-SANDBOX-LIMITS-OK memory_max=16777216 pids_max=8\n",
+                        b"",
+                    )
                 if arguments != [mode, "entry"]:
                     raise AssertionError(f"unexpected probe arguments {arguments}")
                 stdout = (
@@ -602,6 +620,10 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
         "exec",
         "exec",
         "exec",
+        # Verify the limits, trigger a group OOM, and check removal in the next execution.
+        "exec",
+        "exec",
+        "exec",
         "deprovision",
         "exec",
         # Stop, and the operations that need a running sandbox.
@@ -721,6 +743,7 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
                 "sandbox-lifecycle-identity-outcome.json",
                 "sandbox-lifecycle-runtime.json",
                 "sandbox-lifecycle-isolated-probe.log",
+                "sandbox-lifecycle-oom-outcome.json",
                 "sandbox-lifecycle-probe.log",
                 "sandbox-lifecycle-streamed-output-outcome.json",
                 "sandbox-lifecycle-outcome.json",
@@ -795,6 +818,7 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
             "duplicate-start": "start returned 0, expected 1",
             "exec-loses-state": "the state-reading request returned status 1",
             "probe-fails": "exec returned 1, expected 0",
+            "oom-spares-shell": "exec returned 1, expected 0",
             "capped-output": "exec returned 125, expected 0",
             "short-output": "the streamed output forwarded 2064384 stdout",
             "overwrite-report": "exec returned 0, expected 1",

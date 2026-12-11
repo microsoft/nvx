@@ -288,13 +288,17 @@ plain-process core:
   `nosuid,nodev,noexec` procfs for the child's PID namespace. A failed clone
   or mount never falls back to a plain execution. Requests without isolation
   use the plain path; they neither clone namespaces nor remount procfs.
-- The internal launcher can take an open cgroup v2 directory. With or
-  without private namespaces, `clone3(CLONE_INTO_CGROUP)` starts the child
-  directly in that cgroup, so its limits apply before the child can run.
-  If the kernel refuses placement, no child starts. The launcher does not
-  create the cgroup or change its limits; today's `EXEC` requests supply none.
+- Only a request with a memory or task limit uses cgroup v2. The agent
+  mounts it at `/sys/fs/cgroup` if necessary, enables the requested controllers
+  in the root, and creates a fresh `nvx-exec` leaf. It sets `memory.max` and
+  `memory.oom.group=1` for a memory limit, and `pids.max` for a task limit.
+  With or without private namespaces, `clone3(CLONE_INTO_CGROUP)` starts
+  the child directly in that leaf. Setup or placement failure refuses the
+  execution; neither the agent nor its helpers move. The parent removes the
+  child's inherited OOM exemption without waiting for child setup to run.
 - **End, cancellation, timeout and reset** each kill the execution's process
-  group: nvx-init kills it when the execution's leader ends, normally or not,
+  group, or its entire cgroup with `cgroup.kill` when limited: nvx-init
+  kills it when the execution's leader ends, normally or not,
   when the host cancels the execution or shuts the VM down while it runs,
   when its timeout passes, and when a session reset abandons it. None of an
   abandoned execution's output reaches the new session: nvx-init reads no
@@ -304,12 +308,20 @@ plain-process core:
   group is a cleanup scope, not containment: a process that leaves its group
   escapes it, as the capture's sweep allows for.
 
-This is priority, not limits. PID 1 and its helpers run with an out-of-memory
+The agent removes the leaf once it is empty, before accepting another
+execution. For a memory-limited execution, an `oom_kill` in its
+`memory.events` reports `out-of-memory` (137), rather than an ordinary
+signal. Cancellation and timeout keep their precedence. Containment changes
+neither capture admission nor the host's permission to kill.
+If killed tasks are still releasing a leaf, control and shutdown remain
+available, but a new execution receives `busy` until removal. A group OOM
+ends output streaming even if a dying task still holds a pipe open.
+
+PID 1 and its helpers run with an out-of-memory
 score adjustment of -1000 and a nice value of -10, ahead of the executions'
 0, which each child restores before it drops its privileges, so that no
-workload keeps them. There are no per-execution cgroups, roots or resource
-limits, even with namespace isolation: the VM is the limit, and the one limit
-within it is the RAM upper's cap.
+workload keeps them. Without a requested limit, even with namespace
+isolation, the VM is the execution's resource limit.
 
 ## Coordinate a capture
 

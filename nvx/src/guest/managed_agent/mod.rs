@@ -55,6 +55,7 @@ use std::process::ExitCode;
 use super::status::{CommandError, ExitStatus};
 use super::sys::{self, Errno};
 
+mod cgroup;
 /// C-compatible diagnostics.
 mod diagnostics;
 /// Long-lived control request dispatcher.

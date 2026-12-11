@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::AgentError;
+use super::{AgentError, ResourceLimits};
 use crate::protocol::{self, WorkloadEnvironment};
 
 /// The environment that the guest agent gives a workload.
@@ -59,6 +59,9 @@ pub struct Workload {
     /// root and initial hostname are unchanged. Isolation is off by default; when requested,
     /// the guest never falls back to a plain launch.
     pub isolate: bool,
+    /// Per-execution memory and task limits; absent by default. A guest unable to enforce a
+    /// requested limit refuses the execution.
+    pub limits: ResourceLimits,
 }
 
 impl Workload {
@@ -75,6 +78,7 @@ impl Workload {
             environment: Environment::Default,
             timeout: None,
             isolate: false,
+            limits: ResourceLimits::default(),
         }
     }
 
@@ -110,6 +114,7 @@ impl Workload {
             cwd: self.cwd.as_deref(),
             environment,
             isolate: self.isolate,
+            limits: self.limits,
         })
         .map_err(|error| AgentError::invalid_request(error.into_message()))
     }

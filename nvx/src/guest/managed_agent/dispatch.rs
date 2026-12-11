@@ -243,6 +243,10 @@ fn handle_data(
             }
         }
         APP_EXEC => {
+            if session.retiring() {
+                session.send_error(request.request_id, Errno::EBUSY as i32, protocol::BUSY)?;
+                return Ok(None);
+            }
             if !mappings.table.is_complete() {
                 session.send_error(
                     request.request_id,

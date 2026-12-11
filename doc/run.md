@@ -1022,7 +1022,7 @@ a `provision` and a `start` of its options would launch, in a fresh temporary
 VM directory, and prints its OpenVMM command as `>> COMMAND`. Once nvx-init is
 ready and has mapped the shares, the run executes its workload once over the
 control session, as [`sandbox exec`](#managed-lifecycle) does, with the same
-`--isolate`, `--cwd`, `--environment`, `--environment-file`,
+`--isolate`, `--memory-max`, `--pids-max`, `--cwd`, `--environment`, `--environment-file`,
 `--inherit-default-environment`, and `--exec-timeout-ms` options, and streams
 its standard input, output and error as `sandbox exec` does. It then asks
 nvx-init to stop the VM, terminates OpenVMM if it does not exit within
@@ -1103,11 +1103,12 @@ and alone in its `/proc`. With `--arg entry`, for a managed execution, it also r
 mount other than `/dev` and its devpts instance to be `nodev`, as the managed
 agent's execution entry and nvx-init's root make them. With
 `--arg limits --arg MEMORY_MAX --arg PIDS_MAX`, for a workload whose cgroup has
-those limits, it also requires the memory controller to kill an allocation of
-twice `MEMORY_MAX` with `SIGKILL` while a 1 MiB allocation succeeds, and the
-pids controller to stop the workload at `PIDS_MAX` processes, itself included;
-keep twice `MEMORY_MAX` within the guest's free memory. `nvx sandbox` sets no
-such limit: the VM is the limit of its workload. With
+those limits, it checks that a 1 MiB allocation succeeds and the pids
+controller stops the workload at `PIDS_MAX` tasks, itself included. On
+nvx-init it also checks the leaf's exact limits and group OOM setting.
+The lifecycle scenario separately exceeds a memory limit inside the VM,
+checks the `out-of-memory` report and verifies that the leaf is gone.
+With
 `--arg TARGET --arg ro|rw`, it also checks a live share at
 `TARGET` as described below, including symbolic links in an `rw` share; the
 share needs a host-created, world-writable `nvx-links` directory for them.
@@ -1987,7 +1988,8 @@ entries it has no effect. Inline values are visible in host process arguments
 and should not be used for secrets. These options apply to `sandbox exec`,
 and to `sandbox run`, which executes its one workload as `exec` does. nvx-init,
 the VM's init, runs each managed exec as a plain process in a process group of
-its own, sharing the VM's root and cgroup. By default it shares nvx-init's
+its own, sharing the VM's root and, unless `--memory-max` or `--pids-max`
+requests a limited cgroup, its cgroup. By default it shares nvx-init's
 namespaces too. `--isolate` starts the workload as PID 1 in new PID, UTS and
 mount namespaces, with a private `/proc`; PID 1 must reap orphaned children,
 and its exit ends the remaining processes in the namespace. This adds no

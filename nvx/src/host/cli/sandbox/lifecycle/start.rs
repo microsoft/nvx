@@ -562,6 +562,7 @@ fn restore_guest(
             cwd: None,
             environment: WorkloadEnvironment::Default,
             isolate: false,
+            limits: Default::default(),
         },
         request_id: 1,
     };

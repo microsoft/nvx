@@ -288,6 +288,7 @@ fn request(arguments: &[&str]) -> ExecRequest {
         environment: None,
         inherit_default_environment: false,
         isolate: false,
+        limits: Default::default(),
     }
 }
 
@@ -725,6 +726,7 @@ fn exec_encodes_extended_cwd_and_environment_exactly() {
         environment: Some(environment.map(str::to_owned).to_vec()),
         inherit_default_environment: false,
         isolate: false,
+        limits: Default::default(),
     });
     assert_eq!(
         (

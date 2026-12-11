@@ -23,6 +23,8 @@ pub enum Outcome {
     Timeout,
     /// A cancellation ended the workload.
     Cancelled,
+    /// The execution's memory cgroup recorded an out-of-memory kill; its status is 137.
+    OutOfMemory,
     /// The guest agent could not supervise the workload.
     Failed,
 }
@@ -34,6 +36,7 @@ impl From<v2::Outcome> for Outcome {
             v2::Outcome::Signal => Self::Signal,
             v2::Outcome::Timeout => Self::Timeout,
             v2::Outcome::Cancelled => Self::Cancelled,
+            v2::Outcome::OutOfMemory => Self::OutOfMemory,
             v2::Outcome::Failed => Self::Failed,
         }
     }

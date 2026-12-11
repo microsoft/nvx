@@ -23,6 +23,7 @@ fn execution() -> GuestExecPayload {
         environment: None,
         inherit_default_env: false,
         isolate: false,
+        limits: Default::default(),
     }
 }
 
