@@ -14,7 +14,9 @@ went](releases/v10.0.md#where-the-v91-commits-went) says, and its replays and ty
 of the v9.1 chain until the packs are checked on the v10.0 chain. The reorganization did some of
 what the packs needed before they go up, which their rows say, emptied S29, whose two commits went
 mostly into S05's 028 and 030, and shrank S07, S08, and S23, whose other commits upstream landed or
-superseded; see [Landed upstream](upstream.md#landed-upstream). Position 264 backports the open
+superseded; see [Landed upstream](upstream.md#landed-upstream). Since then, upstream main has landed
+S02, S05's 029, and S09's 016 and 017 past the fork base; see [Landed upstream past the fork
+base](#landed-upstream-past-the-fork-base). Position 264 backports the open
 upstream microsoft/openvmm#4267, which no pack carries; see [Open upstream pull requests that
 overlap the chain](#open-upstream-pull-requests-that-overlap-the-chain). Position 265, which
 releases the handle of a FUSE open whose reply cannot be sent, builds on PR31's session tests, so
@@ -107,14 +109,30 @@ dependencies that replays miss, which the plan keeps too:
 
 ### Wave 0: open upstream pull requests
 
-| Pack | Tier | Positions | Upstream pull request | Status on 2026-12-08 |
+| Pack | Tier | Positions | Upstream pull request | Status on 2026-12-10 |
 | --- | --- | --- | --- | --- |
-| S01 | T1 | 011 (PR09) | microsoft/openvmm#4872, 9 commits on `12dda04b2` | Open since its author reopened it on 2026-12-04, without an approving review. Carries 011's rollback of a partial start with review changes, and makes `VmRpc::Resume` failable, as v9.1 012 did; 011 carries its change at `705be3d3f`. On 2026-12-04 its checks passed on every target but AMD SNP, whose VMM-test job failed on upstream main too. On 2026-11-05, before it was closed, a maintainer commented that it looked good apart from a needed rebase. |
-| S02 | T1 | 012 (PR09) | microsoft/openvmm#5404, 1 commit on `ef6b89ef5` | Open since its author opened it on 2026-12-04 in place of microsoft/openvmm#4626, without needing microsoft/openvmm#4872, and without an approving review; 012 carries its change at `3c778473f`. On 2026-12-04 its builds, Clippy, and unit tests passed on every target; its Linux VMM-test artifacts failed to install their build packages, an infrastructure failure that upstream main's builds met that day too. |
+| S01 | T1 | 011 (PR09) | microsoft/openvmm#4872, 9 commits on `12dda04b2` | Open since its author reopened it on 2026-12-04, without an approving review. Carries 011's rollback of a partial start with review changes, and makes `VmRpc::Resume` failable, as v9.1 012 did; 011 carries its change at `705be3d3f`. On 2026-12-04 its checks passed on every target but AMD SNP, whose VMM-test job failed on upstream main too. On 2026-11-05, before it was closed, a maintainer commented that it looked good apart from a needed rebase. Since microsoft/openvmm#5404 merged on 2026-12-09, it conflicts with upstream main. |
 
-microsoft/openvmm#4872 and microsoft/openvmm#5404 conflict only where each declares its module of
-`state_unit`, `start` and `quiesce`, so whichever merges second keeps both declarations, as 012
-does.
+microsoft/openvmm#4872 conflicts with microsoft/openvmm#5404, which landed S02, only where each
+declares its module of `state_unit`, `start` and `quiesce`, so its rebase onto upstream main keeps
+both declarations, as 012 does, and unwraps the four unit starts of microsoft/openvmm#5404's tests,
+which it makes must-use, as 012's tests do.
+
+### Landed upstream past the fork base
+
+Upstream main has landed S02, S05's 029, and S09's 016 and 017 since the fork base, so they no
+longer go up, and the next rebase drops their commits; see [Upstream main past the fork
+base](upstream.md#upstream-main-past-the-fork-base).
+
+| Pack | Tier | Positions | Upstream pull request | Upstream commit | What it lands |
+| --- | --- | --- | --- | --- | --- |
+| S02 | T1 | 012 (PR09) | microsoft/openvmm#5404, merged on 2026-12-09 | `36212c86b` | 012's input gate, with the patch ID of `3c778473f`, whose change 012 carries with both of `state_unit`'s module declarations and the four unit starts that its tests unwrap for microsoft/openvmm#4872, which move into 011 |
+| S05, part | T1 | 029 (PR11) | microsoft/openvmm#5435 and microsoft/openvmm#5438, merged on 2026-12-09 and 2026-12-10 | `c1a6edc0f`, `db4271267` | 029's bounds of `manifest.bin` and `state.bin`, its format identifiers, and its recorded length of `state.bin`, in its field numbers, but at manifest version 1, where 029 raises the version to 3 and keeps reading version 2 manifests |
+| S09, part | T1 | 016-017 (PR10) | microsoft/openvmm#5477, merged on 2026-12-10 | `edb97d58b` | 016's and 017's periodic timers, with the patch ID of the two together |
+
+S12, S16, S18, and S34, which went up on S02, now go up on upstream main and their other bases, and
+S17, which waited for S09 only for 017's periodic timer deadline, waits only for S16. S05 and S09
+keep their other commits; the replays and type-checks of their rows included 029, 016, and 017.
 
 ### Wave 1: critical packs
 
@@ -122,20 +140,20 @@ does.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | S03 | T1 | 013 (PR09) | Exact state-unit inventory in saved state | main | applies, applies | Windows and Linux passed | Nothing |
 | S04 | T1 | 005 (PR02) | Bounded flush of file-backed mappings, which a capture needs before it publishes guest RAM | main | applies, applies | Windows and Linux passed | Leave its ignored timing test, `profile_fragmented_file_flush`, in the fork |
-| S05 | T1 | 028-030 (PR11) | A versioned manifest and durable staged publication, with the long paths and the refusal to publish over an empty directory that S29 carried | main | applies, applies | Windows and Linux passed, and so did the unit tests of `openvmm_helpers` | 028 is microsoft/openvmm#5417 (draft), whose change at `ca0dc03d5` carries v9.1 030's publication, v9.1 204's long paths, and a `memory_length_must_match_the_manifest` test that shortens `memory.bin` after publication; leave 030's profiling spans in the fork |
+| S05 | T1 | 028, 030 (PR11) | Durable staged publication, with the long paths and the refusal to publish over an empty directory that S29 carried | main | applies, applies | Windows and Linux passed, and so did the unit tests of `openvmm_helpers` | 028 is microsoft/openvmm#5417, whose change at `ca0dc03d5` carries v9.1 030's publication, v9.1 204's long paths, and a `memory_length_must_match_the_manifest` test that shortens `memory.bin` after publication; on 2026-12-09 the pull request was rebased onto microsoft/openvmm#5435, and gained a commit that moves the snapshot's file-system operations into `pal`, as review asked, and it now conflicts with microsoft/openvmm#5438; leave 030's profiling spans in the fork |
 | S06 | T1 | 037 (PR13) | Device-private virtio state, restored while the device is stopped, and the queue progress that a failed start keeps | main | applies, applies | Windows and Linux passed | Nothing |
 | S07 | T1 | 042-043 (PR13) | TAP queue quiesce on microsoft/openvmm#5436's contract, and the static IPv4 identity | main | applies, applies | Failed in `vmm_tests` | Nothing: the v10.0 reorganization moved v9.1 407's `virtio_bounce` lines into 043, and microsoft/openvmm#5436 landed the contract and Consomme's quiesce |
 | S08 | T1 | 045 (PR13) | Virtio-fs inode aliases | main | applies, applies | Windows and Linux passed | Nothing: microsoft/openvmm#5441 landed the FUSE session state |
-| S09 | T1 | 016-017 (PR10), 139 (PR33) | Periodic timers that skip missed periods and start at a deadline, and VM times past the host clock | main | applies, applies | Windows and Linux passed | Nothing; 256 is withdrawn |
+| S09 | T1 | 139 (PR33) | VM times past the host clock | main | applies, applies | Windows and Linux passed | Nothing; 256 is withdrawn |
 | S10 | T1 | 168, 176, 180, 182 (PR30) | KVM interrupts held outside `KVM_RUN`, XSAVE bounds, and a backend's refusal to save what it cannot hold | main | applies, applies | Linux failed at v9.1 262, now 180 | Nothing: the v10.0 reorganization folded into 180 the `XsaveFeatures` masks of the fixup at v9.1 413 |
 | S11 | T1 | 010 (PR06), 214 (PR31) | Bounded virtio-fs guest payloads and rate-limited diagnostics, and FUSE request data checked against what the request carries before it is allocated | main | applies, applies | Windows and Linux passed | Nothing |
-| S12 | T1 | 038 (PR13) | Input gate through the virtio transports | S02, S06 | applies, applies | Fork base passed on Windows; failed on S02 | Nothing: the v10.0 reorganization made 038 follow S02's `InputGateWait` |
+| S12 | T1 | 038 (PR13) | Input gate through the virtio transports | S06 | applies, applies | Fork base passed on Windows; failed on S02 | Nothing: the v10.0 reorganization made 038 follow S02's `InputGateWait` |
 | S13 | T1 | 004 (PR02), 039-041 (PR13) | Console attachments, write failures, and buffered console I/O across a restore | S12 | applies, applies | Fork base passed on Windows | Nothing: the v10.0 reorganization made 041 follow S02's `InputGateWait` |
 | S14 | T1 | 044, 161 (PR13) | Drained virtio-net queues across a restore | S07, S13 | applies, applies | Failed in `vmm_tests` | Agree it with microsoft/openvmm#4713; the v10.0 reorganization moved v9.1 407's `virtio_bounce` lines into 044, made it follow S02's `InputGateWait`, and re-expressed it on microsoft/openvmm#5436's `QuiescedQueue` |
 | S15 | T1 | 033-036 (PR12), 259 (PR33) | Private copy-on-write restore, restore readiness, and WHP's lazy RAM registration | S01, S03, S05 | failed at 033, which needs 031's `OpenedSnapshotDirectory` | Not rechecked as a pack; 033, changed as the next column says, type-checked for `openvmm_helpers` at v9.1 030 on Windows and Linux, where its unit tests passed; with 032, the fork base failed in `virt_whp`'s test | Unless S33 goes up first, take into 033 031's `OpenedSnapshotDirectory`, without its two publication methods, and its `nix_error`, and leave 033's test `source_ram_removal_after_open_keeps_the_memory_generation`, which publishes through 031, to S33; keep 033's other restore tests, which replace the one that S05 changes; leave the profiling spans of 034 and 035, and 035's use of 032's counters, in the fork; add 036's dev-dependency; build on microsoft/openvmm#5357. The v10.0 reorganization adapted 035 to S01's VM worker, which tears the VM down after a failed load, and to its REPL's handling of a resume |
-| S16 | T1 | 015 (PR10) | Guest time across stopped downtime | S01, S02, S03, S09, S18 | applies, failed at 015 | Fork base passed on Windows | Nothing: the v10.0 reorganization put S18's 014 first and moved its changes to the lines of 015 into 015, whose time advance calls the `run_op` with an uncertain state and the `check_no_terminal_units` that 014 adds, and whose tests extend 014's `tests/lost.rs`, `tests/stop.rs`, and `tests/terminal.rs`, so S16 waits for S18 and moves no test; it also adapted 015 to S01's documentation of `start` |
-| S17 | T1 | 018-019 (PR10) | RTC and PIT state across a restore | S09, S16 | applies, waits for S16 | Fork base passed on Windows | Agree it with microsoft/openvmm#5112 and microsoft/openvmm#5113 |
-| S18 | T1 | 014 (PR09) | Failed stops, and the other state changes that meet a lost unit | S01, S02 | failed at v9.1 236 | Not checked | Nothing: the v10.0 reorganization re-expressed 014 on S01 and S02, and moved its changes to the lines of 015, 061, 062, 065, 084, and 160 into those commits, with v9.1 237 and 415, so it no longer waits for S16, as v9.1 237 did, and S16 waits for it |
+| S16 | T1 | 015 (PR10) | Guest time across stopped downtime | S01, S03, S09, S18 | applies, failed at 015 | Fork base passed on Windows | Nothing: the v10.0 reorganization put S18's 014 first and moved its changes to the lines of 015 into 015, whose time advance calls the `run_op` with an uncertain state and the `check_no_terminal_units` that 014 adds, and whose tests extend 014's `tests/lost.rs`, `tests/stop.rs`, and `tests/terminal.rs`, so S16 waits for S18 and moves no test; it also adapted 015 to S01's documentation of `start` |
+| S17 | T1 | 018-019 (PR10) | RTC and PIT state across a restore | S16 | applies, waits for S16 | Fork base passed on Windows | Agree it with microsoft/openvmm#5112 and microsoft/openvmm#5113 |
+| S18 | T1 | 014 (PR09) | Failed stops, and the other state changes that meet a lost unit | S01 | failed at v9.1 236 | Not checked | Nothing: the v10.0 reorganization re-expressed 014 on S01 and S02, and moved its changes to the lines of 015, 061, 062, 065, 084, and 160 into those commits, with v9.1 237 and 415, so it no longer waits for S16, as v9.1 237 did, and S16 waits for it |
 | S19 | T1 | 162, 209 (PR13) | Device start confirmation and its restore cases | S12, S14, S16 | failed at v9.1 209, waits for S16 | Not checked | The split that [PR13](prs/pr13.md) records: 162's changes to the lines of PR16's 156 move into that commit. The v10.0 reorganization moved v9.1 209's changes into 078 and 112, and reconciled 209 with microsoft/openvmm#4725 |
 
 ### Wave 2: fixes
@@ -165,7 +183,7 @@ the microVM profile.
 | S31 | T3 | 006 (PR03) | Linux descriptor-table pre-expansion, which shortens a restore | main | applies, applies | Linux passed |
 | S32 | T3 | 009 (PR05) | MSHV BSP created after guest RAM, about 10 ms less per launch and restore | S20 | applies, applies | Linux passed |
 | S33 | T3 | 031 (PR11) | OpenVMM-owned guest RAM published as the exact file, which spares a capture the copy of guest RAM | S05 | applies, applies, without its spans | Windows and Linux passed, and so did the unit tests of `openvmm_helpers` |
-| S34 | T3 | 160 (PR09) | A log of the units that a state change still waits for | S01, S02 | failed at 160 | Not checked |
+| S34 | T3 | 160 (PR09) | A log of the units that a state change still waits for | S01 | failed at 160 | Not checked |
 | S35 | T3 | 263 (PR33) | Where a fault outside `trycopy`'s recovery regions happened, written to stderr before the process ends | S25 | applies, applies | Windows and Linux passed |
 
 Upstream declined 009 in microsoft/openvmm#4607, but PR28's MSHV time ABI registers its CPUID on the
@@ -182,10 +200,10 @@ only for 262, which passes the faults that it reports to the previous handler.
 | --- | --- | --- | --- |
 | 001 | PR01 | Upstream declined it in microsoft/openvmm#4451; it avoids a delay-load fault on some Windows builds | Keep it in the fork while NVX's Windows builds need it |
 | 002 | PR01 | Local VMM-test temporary directories; microsoft/openvmm#4618 was closed without a maintainer's review | Keep it in the fork |
-| 003 | PR01 | UEFI boot from PCIe NVMe on WHP, which a Windows servicing release fixes (microsoft/openvmm#4615); a microVM boots without UEFI and without Hyper-V enlightenments, whose leaf 003 masks. The v10.0 reorganization folded v9.1 423 into it, and microsoft/openvmm#5443 (draft) proposes both for upstream main | Drop it; PR17's 066, the next commit to change `virt_whp`'s `cpu_contract.rs`, creates it, and the later CPUID tests stop masking the GPA pinning enlightenment |
-| 007 | PR05 | PIC ExtINT on MSHV; the microVM's MP table routes every interrupt through the IOAPIC. 007 carries the change of microsoft/openvmm#5446 (draft), which proposes it for upstream main | Keep it in the fork or drop it, with 008's conversion of its LINT0 kick |
-| 046 | PR14 | MADT overrides for level-triggered IRQs; a microVM builds no ACPI tables and has no level-triggered IRQ. 046 carries the change of microsoft/openvmm#5444 (draft), which proposes it for upstream main | Drop it, moving the tests that PR15's 159 extends; 261 does not need it |
-| 256 | PR33 | microsoft/openvmm#5385 fixed the panic that v9.1 398 fixed, in the same way, so 256 carries only the tests of microsoft/openvmm#5445 (draft) | Keep it in the fork while microsoft/openvmm#5445 is open, and drop it once that merges |
+| 003 | PR01 | UEFI boot from PCIe NVMe on WHP, which a Windows servicing release fixes (microsoft/openvmm#4615); a microVM boots without UEFI and without Hyper-V enlightenments, whose leaf 003 masks. The v10.0 reorganization folded v9.1 423 into it, and microsoft/openvmm#5443 proposes both for upstream main | Drop it; PR17's 066, the next commit to change `virt_whp`'s `cpu_contract.rs`, creates it, and the later CPUID tests stop masking the GPA pinning enlightenment |
+| 007 | PR05 | PIC ExtINT on MSHV; the microVM's MP table routes every interrupt through the IOAPIC. 007 carries the change of microsoft/openvmm#5446, which proposes it for upstream main | Keep it in the fork or drop it, with 008's conversion of its LINT0 kick |
+| 046 | PR14 | MADT overrides for level-triggered IRQs; a microVM builds no ACPI tables and has no level-triggered IRQ. 046 carries the change of microsoft/openvmm#5444, which proposes it for upstream main | Drop it, moving the tests that PR15's 159 extends; 261 does not need it |
+| 256 | PR33 | microsoft/openvmm#5385 fixed the panic that v9.1 398 fixed, in the same way, so 256 carries only the tests of microsoft/openvmm#5445 | Keep it in the fork while microsoft/openvmm#5445 is open, and drop it once that merges |
 
 ### Fork-only commits
 
