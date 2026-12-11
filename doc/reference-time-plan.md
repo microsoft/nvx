@@ -1,0 +1,1241 @@
+# Moving the Time ABI to Hyper-V Reference Time
+
+**Design plan.** Status: proposed. The design decisions were settled on
+2026-12-11 ([1.11](#111-design-decisions)). Last updated: 2026-12-11.
+
+This plan moves the [time ABI](design/3.2-clock-and-time.md) from a raw
+invariant TSC, behind a hypervisor identity that OpenVMM serves itself, to
+the Hyper-V reference TSC page that KVM, MSHV, and WHP already implement.
+Where Linux would fall back to the reference-counter MSR, the guest fails
+explicitly instead. The time ABI keeps its name, and no ABI or format
+version changes: the contract changes in place, without backward
+compatibility (D9 and D13).
+[Part 1](#part-1-architecture) defines the architecture: the guest-visible
+contract, the lifecycle, the failure model, and what each backend provides.
+[Part 2](#part-2-implementation) defines how to build, validate, and land
+it.
+
+The evidence comes from an uncommitted prototype: a backend probe and an
+OpenVMM switch that boots NVX's kernel without today's time ABI. It ran on a
+local workstation and 24 Azure CI runners;
+[Appendix A](#appendix-a-prototype-evidence) summarizes the results.
+
+## Summary
+
+- **Clock.** The guest's only clock becomes Linux's
+  `hyperv_clocksource_tsc_page`, which also drives the scheduler clock and
+  the vDSO. The hypervisor keeps the page's scale and offset current, so
+  reference time stays continuous when the TSC's rate or offset changes,
+  including after a restore on a host with another TSC rate.
+- **Partition profile.** Every backend exposes its own Hyper-V
+  implementation under one privilege mask, `0xa60`: hypercall MSRs, VP index,
+  the reference TSC page, and the frequency MSRs. OpenVMM:
+  - presents the same identity leaves on every backend;
+  - withholds the reference counter, so that a fallback read raises #GP;
+  - rejects guest writes of the TSC.
+- **Explicit failure.** A guest kernel patch panics on an invalid page
+  instead of reading the reference counter. A broken clock therefore stops
+  the VM with a fixed message.
+- **Downtime.** Guest time follows Linux's suspend semantics. Monotonic time
+  and the scheduler clock hide a snapshot's downtime, as if the VM had been
+  paused, while boot time and the wall clock count it, through a guest
+  kernel patch.
+- **What stays.** CPU profiles, downtime selection, which now feeds boot
+  time, time samples, wall-clock discipline, and the restore packet stay.
+- **What goes.** The TSC-only parts go: the declared rate, the ±250 ppm
+  restore window, the measured guest TSC offset, and the synchronized TSC
+  set with its downtime-advanced target and host-time pairing. Only KVM
+  keeps a single common TSC-offset write. Because guest time no longer
+  jumps at restore, the LAPIC-timer advance, the VM-time and RTC advance,
+  stall suppression, and the downtime bounds go too.
+- **Code.**
+  - OpenVMM deletes about 8,000 lines of clock contract, rewrites its
+    3,400-line time orchestrator, and reworks 5,900 lines of restore
+    services. Its 30,600 lines of CPU profiles stay.
+  - NVX rewrites its guest time module and time scripts, enables
+    `CONFIG_HYPERV`, and changes the snapshot, packet, and sample formats in
+    place. Existing snapshots fail to restore and must be recaptured.
+- **Delivery.** The change lands in stages: an opt-in OpenVMM mode, one NVX
+  pull request that switches, then the deletion, as soon as the switch is on
+  `dev`. It takes an estimated 10–18 engineer-weeks, starting with a
+  one-week feasibility spike.
+
+## Part 1: Architecture
+
+### 1.1 Background
+
+Today, the time ABI gives the guest one stable clock that behaves the same
+on KVM, MSHV, and WHP. It does so by making the raw invariant TSC the only
+clocksource:
+
+- OpenVMM serves a minimal Hyper-V identity itself on every backend, with
+  privileges `0x8860`: hypercall MSRs, VP index, frequency MSRs, and
+  invariant-TSC control.
+- It declares the TSC rate `F` through the frequency MSR.
+- The guest marks the TSC reliable, which disables the kernel's clocksource
+  watchdog and TSC-warp checks, whose false positives the design set out to
+  end.
+
+To keep the TSC a valid clock across a snapshot, restore:
+
+- accepts only a host whose native rate lies within 250 ppm of `F`;
+- sets every processor's TSC to one target at one host instant;
+- pairs host UTC with the guest TSC through a measured offset.
+
+That contract has three costs:
+
+- an identity and MSR surface that OpenVMM serves itself on three backends;
+- a TSC orchestration that each backend implements differently;
+- a restore window that refuses a host of the snapshot's CPU generation
+  whose TSC rate differs from the cold-boot host's by more than 250 ppm, as
+  between SKUs with different base clocks. The guest kernel converts TSC
+  cycles to time at the rate that it read at cold boot and never
+  recalibrates. Afterwards, it can correct its clocks' rate by at most
+  ±500 ppm, and the host's own clock correction needs half of that.
+
+None of it uses OpenVMM's own Hyper-V support.
+
+The hypervisors already implement a clock built for this problem.
+
+- **The page.** The Hyper-V reference TSC page holds a scale and an offset
+  that turn the TSC into reference time, in 100 ns units. The hypervisor
+  rewrites them whenever the TSC's rate or offset changes.
+- **Linux.** The `hyperv_timer` driver uses the page as the clocksource,
+  the scheduler clock, and the vDSO clock, and it needs no ACPI, PCI, or
+  VMBus.
+- **OpenVMM.** It already:
+  - saves and restores reference time and the page MSR
+    (`virt::x86::vm::ReferenceTime` and `ReferenceTscPage`);
+  - reads reference time on every backend
+    (`vmcore::reference_time::GetReferenceTime`);
+  - freezes partition time on MSHV and WHP (`virt::PartitionTimeControl`).
+    Its partition unit already does so when it stops for a save.
+
+The [non-goals](design/1.2-non-goals.md) exclude paravirtual clocks and name
+the reference TSC page among them. This plan lifts that exclusion for the
+page alone.
+
+### 1.2 Goals and Non-Goals
+
+Goals:
+
+1. One guest clock, the reference TSC page, with the same guest-visible
+   behavior on KVM, MSHV, and WHP.
+2. Explicit failure: nothing falls back to the reference-counter MSR or to
+   another clocksource, and a broken clock stops the VM with a stable
+   reason.
+3. Linux's suspend semantics across capture and restore, including on a
+   host with another TSC rate: monotonic time hides a snapshot's downtime,
+   and boot time and the wall clock count it.
+4. Everything that does not depend on the TSC being the clock stays.
+5. Less custom code: each hypervisor's Hyper-V implementation and OpenVMM's
+   existing reference-time support do the work.
+
+Non-goals:
+
+- The reference-counter MSR, even as a fallback.
+- Synthetic timers, SynIC, VMBus, the enlightened APIC, enlightened TLB-flush
+  and IPI hypercalls, and paravirtual spinlocks.
+- Restore across backends or CPU generations, which CPU profiles still
+  refuse.
+- Backward compatibility: no ABI or format version changes, and nothing
+  keeps the snapshots, guests, or APIs of the raw-TSC time ABI working
+  (D13).
+- Unpatched guest kernels. Today's time ABI needs no kernel patch, but the
+  explicit failure and the boot-time accounting rely on NVX's patches
+  ([1.4](#14-guest-visible-contract)). Every NVX guest boots that kernel.
+- The raw TSC as a clock for software. It stays readable and continuous, but
+  a restore can change its rate, and it does not count downtime.
+- Live migration and capture-and-continue, as today.
+
+### 1.3 Overview
+
+```mermaid
+flowchart LR
+  subgraph Guest["Guest: NVX Linux with CONFIG_HYPERV"]
+    CS["Page clocksource,<br/>sched_clock, vDSO"]
+    LT["One-shot LAPIC timer"]
+    AG["Guest agents: checks,<br/>watcher, wall clock"]
+  end
+  subgraph HV["Hypervisor: KVM, MSHV, or WHP"]
+    PG["Reference TSC page"]
+    MSR["Granted synthetic MSRs"]
+  end
+  subgraph VMM["OpenVMM"]
+    PROF["Partition profile and CPU profile"]
+    LIFE["Capture and restore of reference time<br/>and LAPIC timers, downtime selection"]
+    PORT["Time samples and restore packet"]
+  end
+  NVX["nvx host"]
+  CS -->|reads| PG
+  PROF -->|configures| HV
+  LIFE -->|freezes, reads, and sets time| HV
+  PORT -->|host UTC with reference time| AG
+  NVX -->|launches, captures, restores| VMM
+```
+
+| Layer | Responsibility |
+| --- | --- |
+| Guest kernel | Reads all time through the page, uses the one-shot LAPIC timer as its only tick device, panics if the page is invalid, and adds a restore's downtime to boot time |
+| Guest agents | Check the profile at boot, capture, and restore, watch for violations, inject the downtime at repair, and discipline the wall clock from time samples |
+| Hypervisor | Maintains the page, serves the synthetic MSRs that the profile grants and faults the rest, and freezes partition time (MSHV, WHP) |
+| OpenVMM | Applies the profile and the CPU profile, rejects guest TSC writes, captures and restores reference time and the LAPIC timers, selects the downtime, serves time samples and the restore packet, and records the time contract in the manifest |
+| `nvx` | Launches, captures, and restores VMs, keys snapshots, and qualifies hosts with `doctor` |
+
+### 1.4 Guest-Visible Contract
+
+The time ABI's contract becomes a fixed subset of the standard Hyper-V guest
+interface, plus the CPU time bits and NVX's restore rules. It keeps its name,
+its version, and its row in the
+[contracts table](design/1.5-compatibility-and-versioning-model.md), whose
+text changes in place (D9 and D13).
+
+#### Identity
+
+**Table 1.** Identity leaves on every backend.
+
+| Leaf | EAX | EBX | ECX | EDX |
+| --- | --- | --- | --- | --- |
+| `0x40000000` | `0x40000005`, the highest leaf | `"Micr"` | `"osof"` | `"t Hv"` |
+| `0x40000001` | `"Hv#1"` | 0 | 0 | 0 |
+| `0x40000002` | `0x0058564e` (`"NVX"`) | `0x00010000`: time ABI 1.0, unchanged | 0 | 0 |
+| `0x40000003` | `0x00000a60`: the privileges | 0 | 0 | `0x00000100`: frequency MSRs available |
+| `0x40000004` | 0: no recommendations | `0xffffffff`: never notify a long spin wait | 0 | 0 |
+| `0x40000005` | VP count | VP count | 0 | 0 |
+
+The privileges are hypercall MSRs, VP index, the reference TSC page, and the
+frequency MSRs; see [Appendix B](#appendix-b-hyper-v-privileges). Linux
+recognizes Hyper-V only with the first two privileges and a highest leaf of
+at least `0x40000005`. Every other leaf from `0x40000006` to `0x4fffffff`
+reads zero, as today, and CPUID leaf 1 sets the hypervisor
+bit.
+
+The leaves also state the partition's actual grant. OpenVMM sets the
+synthetic processor features of MSHV and WHP to the same privileges. Their
+feature bank encodes them differently: it puts hypervisor-present and Hv#1
+in bits 0 and 1, hypercall access in bit 7, and VP-index access in bit 8,
+so the bank for Table 1 is `0xb83`, not `0xa60`. On KVM, OpenVMM enables
+`KVM_CAP_HYPERV_ENFORCE_CPUID`, so KVM enforces the CPUID that OpenVMM
+programs. The hypervisor therefore raises #GP on every other synthetic MSR,
+the reference counter included.
+
+OpenVMM presents these exact values on every backend, whatever the
+hypervisor would present:
+
+- **KVM** takes them from the CPUID table that OpenVMM programs.
+- **WHP** already exits on `0x40000000` through `0x4000000f` when its
+  Hyper-V interface is on, and OpenVMM answers from its table.
+- **MSHV** takes per-leaf CPUID intercept results. Phase 0 must confirm that
+  they apply to this range; see [D1](#111-design-decisions).
+
+Fixed values keep host-specific bits out of the guest. The prototype saw
+hints of `0x220`, `0x228`, `0x40220`, and `0x40228` on different MSHV and
+WHP hosts. Its features were `0x40130` on MSHV and WHP but `0x100` on KVM.
+
+#### MSRs
+
+**Table 2.** Synthetic and time MSRs.
+
+| MSR | Name | Guest access |
+| --- | --- | --- |
+| `0x40000000` | Guest OS ID | Read and write |
+| `0x40000001` | Hypercall | Read and write. The guest enables the hypercall page, but the profile recommends no hypercall, and Linux makes none |
+| `0x40000002` | VP index | Read |
+| `0x40000021` | Reference TSC | Read and write: the page's guest physical address and enable bit |
+| `0x40000022` | TSC frequency | Read: the backend's TSC rate in Hz |
+| `0x40000023` | APIC frequency | Read: the backend's LAPIC timer rate in Hz. It is 1 GHz on KVM and 200 MHz on MSHV and WHP, as today |
+| `0x40000020` | Reference counter | #GP |
+| Any other MSR from `0x40000000` to `0x400001ff` | | #GP |
+| `0x10` | `IA32_TSC` | Read; a write raises #GP |
+| `0x3b` | `IA32_TSC_ADJUST` | #GP, as today |
+| `0x6e0` | `IA32_TSC_DEADLINE` | #GP, as today |
+
+Rejecting TSC writes protects the clock. Under today's time ABI, a guest TSC
+write moved only that processor's clock. Under reference time, it
+invalidates the page permanently on MSHV and WHP and makes reference time
+jump on KVM; see [Appendix A](#appendix-a-prototype-evidence). The MSR
+pinning of CPU profiles stays as it is: AMD's configuration MSRs, `HWCR`,
+`DE_CFG`, and the PMU.
+
+#### CPU Time Bits
+
+The CPU time bits are
+[today's](design/3.2-clock-and-time.md#323-cpu-time-bits), unchanged.
+OpenVMM applies them over the CPU profile.
+
+**Table 3.** CPU time bits.
+
+| Leaf and bit | Value | Reason |
+| --- | --- | --- |
+| `0x1` ECX[31]: hypervisor | 1 | Linux reads the identity leaves only when it is set. Without a CPU profile, OpenVMM's KVM backend copies it from KVM, which clears it on the Azure KVM hosts |
+| `0x1` ECX[24]: TSC-deadline timer | 0 | The LAPIC timer runs in one-shot mode only |
+| `0x6` EAX[2]: ARAT | 1 | Without it, Linux keeps the PIT and registers it as the broadcast device. MSHV and WHP clear this bit natively |
+| `0x7.0` EBX[1]: `IA32_TSC_ADJUST` | 0 | |
+| `0xa`, `0x15`, and `0x16` | 0 | No PMU; the frequency MSRs give the rates |
+| `0x80000001` EDX[27]: RDTSCP | 1 | |
+| `0x80000007` EDX[8]: invariant TSC | 1 | Each secondary processor then reuses the delay calibration of a processor already online in its socket. Bringing up a processor took 1–3 ms with this bit and 147–160 ms without it |
+
+Under the profile, the invariant-TSC bit no longer makes the TSC a clock.
+Linux marks the TSC unstable on Hyper-V unless it may use the invariant-TSC
+control, which the profile withholds. The bit therefore only describes the
+host's TSC.
+
+#### Clocks and Timers
+
+After boot, the guest must be in this state, which the guest agents check:
+
+- The kernel detected Hyper-V with exactly the privileges of Table 1.
+- `hyperv_clocksource_tsc_page` is the current clocksource and the only
+  available one, and the TSC is marked unstable. The scheduler clock and the
+  vDSO read the page.
+- Every online CPU's tick device is the LAPIC timer in one-shot mode. No PIT,
+  HPET, synthetic timer, or broadcast device exists.
+- The LAPIC timer is never periodic and never in TSC-deadline mode after
+  boot, and PIT channel 0 never counts after boot.
+- The kernel took its TSC rate and LAPIC timer period from the frequency
+  MSRs.
+
+Capture and restore still reject an armed periodic or TSC-deadline LAPIC
+timer and a counting PIT channel 0, as
+[today](design/3.2-clock-and-time.md#325-clocksource-tick-and-timers).
+
+#### Guest Kernel
+
+The NVX kernel enables `CONFIG_HYPERV`, which brings in
+`CONFIG_HYPERV_TIMER`, and leaves `CONFIG_HYPERV_VMBUS` off. It carries the
+patches of Table 4.
+
+**Table 4.** Kernel patches.
+
+| Patch | Change | Status |
+| --- | --- | --- |
+| P1 | `read_hv_clock_msr()` panics instead of reading the MSR when the reference counter is not granted, with "Hyper-V: the reference TSC page is invalid and the reference counter is unavailable". Every clock read that finds the page invalid falls back through this helper: `read_hv_clock_tsc()`, which the clocksource and the scheduler clock use, and `read_hv_clock_tsc_cs_snapshot()` | Prototyped at both callers and run on all backends |
+| P2 | `hv_cpu_init()` enables the VP assist page only when the APIC-access privilege allows it. Linux 7.3 writes it unconditionally, and under `0xa60`, the write raises #GP and the kernel logs an unchecked MSR access | Not written; the warning appeared on all 6 hosts that ran `0xa60` |
+| P3 | `hyperv_init()` installs the synthetic-timer clock-event setup only when synthetic timers are granted, so the kernel stops logging "stimer setup failed with error -22" | Not written; optional |
+| P4 | A root-only write injects a sleep interval into timekeeping, as a resume from suspend does: boot time and the wall clock advance by the interval, while monotonic time and the scheduler clock don't. The guest's repair writes the restore's downtime to it once. Linux does this in `__timekeeping_inject_sleeptime()`, but builds its public entry point, `timekeeping_inject_sleeptime64()`, only with `CONFIG_PM_SLEEP` and `CONFIG_RTC_HCTOSYS_DEVICE`, both off in the NVX kernel. P4 refuses, without changing either clock, an interval that would take boot time or the wall clock past what the kernel represents: its signed 64-bit nanoseconds, less the 30 years of uptime that `settimeofday()` reserves (`TIME_SETTOD_SEC_MAX`). Linux's helper checks only the interval, and skips an invalid one with a warning | Not written |
+| `0005` | The [scheduler charge cap](../kernel/patches/0005-sched-charge-at-most-a-second-at-once.patch), unchanged. Restore no longer moves the scheduler clock, but a host suspend still can | Kept as a guard |
+
+P2 must not null the VP assist page array: `hyperv_init()` treats a null
+array as an allocation failure and stops initializing Hyper-V. P1 and P4
+stay NVX-only, and P2 and P3 go upstream as fixes. The command line still
+carries no clock parameter, and the forbidden list keeps today's entries.
+
+### 1.5 Lifecycle
+
+This section uses this notation:
+
+- `R_c`: reference time at the capture anchor.
+- `T_c`: the first processor's TSC at the capture anchor.
+- `D`: the downtime.
+
+#### Cold Boot
+
+1. OpenVMM builds the partition with the profile and the CPU profile.
+   Reference time is zero at reset.
+2. The guest enables the page in `ms_hyperv_init_platform()`, before it would
+   otherwise register a TSC clocksource.
+3. Before readiness, the guest takes one time sample, steps its realtime
+   clock to host UTC, and holds the host's frequency correction, as today.
+
+#### Capture
+
+1. Guest preparation no longer holds a frequency correction or suppresses
+   stall detection: guest time doesn't jump at restore, and P4 adds the
+   downtime to boot time and the wall clock exactly.
+2. Quiesce stops the state units in their dependency order. On MSHV and
+   WHP, the partition unit's stop freezes partition time.
+3. The capture anchor is the instant at which guest time stops:
+   - **MSHV and WHP.** The anchor is the partition unit's freeze. OpenVMM
+     dates it with host clock reads around the freeze call and pairs it with
+     `R_c`. It records them every time the partition unit freezes time.
+   - **KVM.** KVM cannot freeze time, so the anchor follows the save of
+     step 4. As soon as every processor's LAPIC state and TSC are saved,
+     before the memory, OpenVMM reads the KVM clock together with host UTC
+     and the host TSC (`KVM_GET_CLOCK` with `KVM_CLOCK_REALTIME` and
+     `KVM_CLOCK_HOST_TSC`), from which it derives `T_c`. That read is the
+     anchor, so every saved count precedes it.
+4. OpenVMM saves:
+   - each processor's state, the TSC included;
+   - the LAPIC timers;
+   - the Hyper-V state: the guest OS ID, the hypercall page, the page MSR,
+     and, on MSHV and WHP, the page's sequence number
+     (`ReferenceTscSequence`).
+
+   On MSHV and WHP, frozen time gives all of it one instant. On KVM, the
+   save dates each LAPIC count with the TSC read after it, as today, and
+   capture counts each count down to the anchor at this host's TSC rate, by
+   [today's tick rule](design/3.2-clock-and-time.md#325-clocksource-tick-and-timers):
+   a timer that the ticks expire gets a count of zero and its interrupt
+   queued, unless its entry is masked. Saving before the anchor makes this
+   exact; a save after it would find a timer that expired in between at
+   zero, without the count that it had at the anchor. The snapshot thus
+   holds each timer as of the anchor on every backend, so no restore needs
+   the capturing host's TSC rate, which differs from the guest's boot rate
+   after a cross-host restore.
+5. The manifest records the time contract; see
+   [1.9](#19-snapshot-format-and-compatibility).
+
+A capture that rolls back after its anchor resumes guest time from `R_c`
+on every backend, so the guest sees the quiesce as a pause, as it sees a
+restore's downtime. MSHV and WHP thaw partition time, which resumes where
+the freeze stopped it. KVM rolls back as an in-place restore without
+downtime: it writes the common TSC offset that targets `T_c`, sets its
+clock to `R_c`, and re-applies the LAPIC state as of the anchor, counted
+down as restore's step 4 counts it. The discipline then corrects the wall
+clock, but boot time loses the pause, which lasts at most as long as the
+capture.
+
+Only KVM can roll back before its anchor, from a failure before the
+processors' save ends
+([capture transaction](design/5.3-snapshot-protocol.md#533-capture-transaction),
+steps 5 through 7): the INIT and SIPI check, the time contract's LAPIC and
+PIT checks, or a processor state that the save can't represent. On MSHV and
+WHP, the freeze that anchors the capture comes with the quiesce, before
+every failure that rolls back. Such a KVM capture has no `R_c`, `T_c`, or
+complete set of saved timers, and needs none: KVM's clock, the TSCs, and the
+LAPIC timers ran on through the quiesce. The rollback therefore starts the
+state units again without touching time, and the guest sees the quiesce as
+elapsed time, as after a long preemption, with every clock continuous.
+
+#### Restore
+
+1. Preflight runs today's backend, CPU-profile, and CPUID checks. It also
+   checks the backend's reference-time capabilities; see
+   [1.8](#18-backend-obligations).
+2. OpenVMM builds the partition, with time frozen on MSHV and WHP, and
+   restores the saved state. Each processor's TSC resumes from its value at
+   the capture anchor:
+   - On MSHV and WHP, the restore writes the saved TSCs while time is
+     frozen.
+   - On KVM, it writes one common `KVM_VCPU_TSC_OFFSET` that targets `T_c`
+     to every vCPU, as the time ABI does today. It never writes `IA32_TSC`,
+     because KVM's TSC synchronization heuristic can discard a host write of
+     that MSR.
+3. OpenVMM sets reference time to `R_c`. On MSHV and WHP, its existing
+   restore of the saved `ReferenceTime` element does so while time is
+   frozen, since frozen time gave the element the anchor's value. On KVM,
+   whose saved element precedes the anchor, it sets the KVM clock to `R_c`
+   with `KVM_SET_CLOCK`, which also recomputes KVM's page.
+4. Each LAPIC timer resumes with its count at the anchor, which the
+   snapshot holds, and doesn't advance by `D`. Restore still applies the
+   tick rule to the restored time that has run when it sets the timer, so
+   that the timer keeps step with reference time and one whose deadline has
+   passed expires with its interrupt queued. On MSHV and WHP, that time is
+   zero, since time stays frozen until step 6; on KVM, it is the reference
+   time past `R_c`.
+5. VM time and the RTC resume from their saved values without advancing.
+   They then trail reference time by the restore latency, and the RTC trails
+   host UTC by `D`, which no NVX guest observes: its PIT is off, and its
+   kernel reads the RTC only at cold boot.
+6. On MSHV and WHP, OpenVMM thaws partition time.
+7. The restore anchor is the instant at which reference time restarts:
+   `KVM_SET_CLOCK` in step 3 on KVM, and the thaw on MSHV and WHP. OpenVMM
+   dates it with host clock reads around that call, as it dates the
+   capture's freeze. `D`, the host time from the capture anchor to the
+   restore anchor, is selected exactly as
+   [today](design/3.2-clock-and-time.md#328-downtime-and-continuity):
+   within one host boot, from host monotonic time, and otherwise from host
+   UTC. Reference time counts what follows the restore anchor and `D` what
+   precedes it, so the restore's own work is counted once. `D` no longer
+   moves a clock that OpenVMM keeps, so no policy bounds it. It only reaches
+   the guest.
+8. While every processor is still stopped, OpenVMM seals the time fields of
+   the restore packet, the downtime and its source, as today. The packet's
+   `downtime_ns` stays unsigned, so OpenVMM encodes `max(D, 0)`: a negative
+   `D`, from a host UTC step back between hosts, reaches the guest as zero.
+9. OpenVMM starts the state units, which release the processors.
+10. The guest's repair writes the packet's downtime to P4, which adds it to
+    boot time and the wall clock, and then steps the wall clock to host UTC
+    from a time sample, as today. P4 refuses an interval that either clock
+    can't represent; see [1.7](#17-failure-model).
+
+At the restored guest's first instruction, reference time is `R_c` plus at
+most the restore latency. Monotonic time and the scheduler clock therefore
+resume where they stopped, as after a pause, and after repair, boot time and
+the wall clock have advanced by `D`, as after a suspend. The destination
+hypervisor computes the page's scale for its own TSC rate and the page's
+offset for the restored TSC, so reference time stays continuous whatever the
+destination's TSC rate. The raw TSC resumes from its capture value.
+
+The capture can stop a processor in the middle of a page read, between the
+reader's two reads of the page's sequence number. That reader retries only
+if the restored page's sequence number differs from the saved one; if they
+match, it combines a pre-capture scale or offset with a post-restore TSC and
+returns a wrong time without failing. Two mechanisms rule this out:
+
+- **KVM.** The page lies in guest RAM, and KVM increments the sequence
+  number that it finds there when it rewrites the page.
+- **MSHV and WHP.** OpenVMM restores the saved `ReferenceTscSequence`
+  before it sets reference time, which then moves the sequence number past
+  it.
+
+Phase 0 confirms this by stopping a processor between the loads of a page
+read.
+
+### 1.6 Time Samples and Wall Clock
+
+Selector `0xa7` keeps the 48-byte layout and the version of today's
+samples. Two fields change meaning in place:
+
+```text
+offset size field
+     0    1 version = 1, unchanged
+    16    8 reference_time  u64, little-endian, guest reference time in
+                            100 ns units at the instant of utc_ns
+    32    8 correction      i64, little-endian, ppm scaled by 2^16: how fast
+                            host UTC runs against reference time
+```
+
+**Pairing.** KVM reads reference time and host UTC atomically
+(`KVM_GET_CLOCK` with `KVM_CLOCK_REALTIME`). MSHV and WHP bracket a
+reference-time read with host UTC reads and keep the tightest of up to 16
+brackets, as today's TSC pairing does. `pairing_ns` bounds the distance.
+Nothing measures a guest TSC offset any more, so `E_TSC_ANCHOR` goes.
+
+**Guest checks.** The guest checks each sample against its own reference
+time, which it reads around the latch, as it reads its TSC today.
+
+**Discipline.** The discipline is unchanged except that `correction` no
+longer carries a restore's rate deviation. Reference time runs at the
+hypervisor's rate wherever the guest runs, so only the host's own correction
+of host UTC remains.
+
+**Host qualification.** Qualification bounds how fast host UTC runs against
+reference time, rather than how fast the TSC runs against the declared rate.
+With no rate tolerance to reserve, the whole ±500 ppm that the kernel
+allows, less a margin, is available.
+
+### 1.7 Failure Model
+
+**Table 5.** Failures and their outcomes.
+
+| Failure | Detected by | Outcome |
+| --- | --- | --- |
+| The backend lacks a capability that the profile needs | OpenVMM preflight | Start or restore fails before any processor runs, with a stable code |
+| MSHV or WHP presents identity leaves other than Table 1 (only under D1's fallback) | OpenVMM preflight | As above |
+| KVM's clock is not TSC-stable, so KVM would publish an invalid page | OpenVMM preflight, which checks `KVM_CLOCK_TSC_STABLE` | As above |
+| Setting reference time fails | OpenVMM restore | Restore fails before any processor runs |
+| The downtime is negative, because host UTC moved back between hosts | OpenVMM restore | OpenVMM sends a downtime of zero, so the guest adds nothing to boot time and steps the wall clock back to host UTC |
+| Boot time or the wall clock can't represent the downtime, which only a host UTC centuries off gives | P4, during guest repair | P4 changes neither clock, and the repair fails as its time steps fail today: a violation event and power-off with status 195 |
+| A snapshot of the raw-TSC time ABI, or an older guest or OpenVMM | OpenVMM restore; the guest's conformance checks | Restore refuses an old snapshot with `E_MANIFEST_TIME`, and a mismatched guest powers off with status 193; see [1.9](#19-snapshot-format-and-compatibility) |
+| The page becomes invalid while the guest runs | Guest kernel (P1) | P1's panic, then a triple fault (`panic=-1 reboot=t`). OpenVMM reports the halt, and `nvx` classifies it from the console |
+| On a nested KVM host, Hyper-V reenlightenment changes the L1 TSC, and KVM leaves the page valid but stale | Nothing in the guest or OpenVMM | Host qualification excludes such hosts until KVM requests a page update on reenlightenment; see [2.8](#28-risks) |
+| The guest reads the reference counter | Hypervisor | #GP. The violation watcher reports the unchecked MSR access and powers the guest off |
+| The guest writes `IA32_TSC` or `IA32_TSC_ADJUST` | OpenVMM's MSR policy | #GP; the clock is unaffected |
+| A profile check fails in the guest | Guest agents | Power-off with status 193, as for a time ABI check today |
+
+Explicit failure has two layers, and it needs both:
+
+- **Partition.** Withholding the privilege turns the fallback read into #GP
+  on every backend. On its own, that is not a stop: Linux's exception fixup
+  logs an unchecked MSR access and reads zero, and the violation watcher,
+  which runs later, cannot keep the kernel from using that value first.
+- **Kernel.** P1 panics before the read, at the first clock read that finds
+  the page invalid, so no kernel or vDSO clock read uses a broken value. An
+  invalid page makes the vDSO fall back to the system call, which reaches
+  P1. The prototype showed this on MSHV and WHP.
+
+A report that OpenVMM sees directly would need the Hyper-V crash MSRs, which
+the profile doesn't grant (D6). OpenVMM reports the triple fault that the
+panic causes, and `nvx` classifies it from the console.
+
+### 1.8 Backend Obligations
+
+**Table 6.** What each backend provides.
+
+| Obligation | KVM | MSHV | WHP |
+| --- | --- | --- | --- |
+| Grant exactly the profile's privileges | Program the identity leaves, set the hypervisor bit, and enable `KVM_CAP_HYPERV_ENFORCE_CPUID` | Synthetic processor features at partition creation | Synthetic processor feature banks |
+| Present Table 1 | CPUID table | CPUID intercept results (phase 0) | CPUID exits for `0x40000000` through `0x4000000f` (existing) |
+| Maintain the page | KVM, from its master clock | Hypervisor | Hypervisor |
+| Freeze time | Not available; the KVM clock's pairing with host UTC dates the anchor | `TimeFreeze` partition property | Partition time suspension |
+| Read reference time | KVM clock divided by 100 | `ReferenceTime` partition property | Partition reference time |
+| Set reference time | `KVM_SET_CLOCK`, which recomputes the page | `ReferenceTime`, which MSHV accepts only while time is frozen | `ReferenceTime` partition property; restore sets it while time is frozen |
+| Restore the TSCs | One common `KVM_VCPU_TSC_OFFSET` for every vCPU, targeting the capture TSC | Each processor's saved TSC, while frozen | Each processor's saved TSC, while frozen |
+| Move the page's sequence past the saved one at restore | KVM increments the sequence that the page holds in guest RAM | Restore `ReferenceTscSequence` before setting reference time (phase 0) | Same as MSHV |
+| Reject guest TSC writes | MSR filter, which the time ABI already installs | MSR intercept | MSR exit (`TscMsrWrite`) |
+| Save the Hyper-V state | Needs `hv1`, which phase 2 derives from the effective CPUID | Existing | Existing |
+| Pair a time sample | `KVM_GET_CLOCK` with `KVM_CLOCK_REALTIME` | Bracketed reads | Bracketed reads |
+
+Two of the KVM changes are also upstream OpenVMM fixes:
+
+- **Hypervisor bit.** Without a CPU profile, OpenVMM copies the hypervisor
+  bit from `KVM_GET_SUPPORTED_CPUID`, which clears it on the Azure KVM hosts
+  (Linux 6.6). A guest there neither detects Hyper-V nor has its reference
+  time saved, since `hv1` is false. NVX's microVM gets the bit from the CPU
+  time bits anyway.
+- **Enforced CPUID.** OpenVMM never enables `KVM_CAP_HYPERV_ENFORCE_CPUID`,
+  so KVM serves synthetic MSRs that the CPUID withholds, the reference
+  counter included. NVX needs this fix for the reference counter to raise
+  #GP.
+
+### 1.9 Snapshot Format and Compatibility
+
+No ABI or format version changes (D13). Each format changes in place:
+
+- **Manifest.** The time contract keeps its manifest version:
+  - It adds `R_c`, which every capture records and the decoder requires.
+  - It keeps `T_c`, the capture TSC, which the KVM restore targets.
+  - It keeps the lineage's TSC rate, which now means the rate that the guest
+    calibrated at its cold boot. The rate serves diagnosis only and is no
+    longer checked at restore (D12).
+  - It drops the TSC rate tolerance and the VM-time cut `Q`.
+  - It keeps the capture UTC and monotonic times, the host and boot
+    identities, the host clock kind, and the lineage, from which restore
+    selects `D`.
+  - It keeps the LAPIC rate, which restore still requires to match
+    (`E_LAPIC_RATE_MISMATCH`).
+- **Snapshot key.** `nvx` keeps the time ABI's version in the key and
+  removes the TSC rate from the key's compatibility identity.
+- **Restore packet.** Selector `0xa5` keeps its version. Its rate-deviation
+  field becomes reserved and zero. Its `downtime_ns` stays an unsigned
+  64-bit field and carries `max(D, 0)`, without the 365-day limit that the
+  guest's decoder checks today.
+- **Time sample.** Selector `0xa7` keeps its version; see
+  [1.6](#16-time-samples-and-wall-clock).
+- **Restore compatibility.** The 250 ppm rule and the downtime bound of
+  [1.5.1](design/1.5-compatibility-and-versioning-model.md#151-restore-compatibility)
+  go. The rules on the backend, the CPU generation, the CPU-profile
+  revision, the effective CPUID, the processor state elements, and the
+  attachments stay.
+- **Existing snapshots.** Nothing keeps them restorable. Their time contract
+  lacks `R_c`, so OpenVMM refuses them with `E_MANIFEST_TIME`, and they must
+  be recaptured. A guest and an OpenVMM from opposite sides of the switch
+  refuse each other too: the guest's conformance checks find the other
+  identity and power the guest off with status 193.
+
+The time ABI's 32 stable codes change as Table 7 shows. `nvx` matches 15 of
+them today, including five that go: `E_TSC_SYNC_UNSUPPORTED`,
+`E_TSC_ANCHOR`, `E_TSC_RATE_IMPLAUSIBLE`, `E_DOWNTIME_EXCESSIVE`, and
+`E_DOWNTIME_NEGATIVE`.
+
+**Table 7.** Stable codes.
+
+| Codes | Fate |
+| --- | --- |
+| `E_TSC_RATE_TOLERANCE`, `E_TSC_RATE_UNAVAILABLE`, `E_TSC_RATE_IMPLAUSIBLE`, `E_TSC_SCALING_ACTIVE`, `E_TSC_SYNC_UNSUPPORTED`, `E_TSC_SYNC_READBACK`, `E_TSC_TARGET_OVERFLOW`, `E_TSC_ANCHOR`, `E_IDENTITY_ROUTING`, `E_DOWNTIME_NEGATIVE`, and `E_DOWNTIME_EXCESSIVE` | Removed (11) |
+| The CPU-profile codes (`E_PROFILE_*` and `E_CPU_*`), `E_SNAPSHOT_VERSION`, `E_MANIFEST_TIME`, `E_BACKEND_MISMATCH`, `E_HOST_IDENTITY`, `E_LAPIC_*`, `E_PIT_ACTIVE`, `E_GENERATION_EXHAUSTED`, `E_VP_LATE_CREATION`, `E_CMDLINE_CLOCK_TOKEN`, and `E_TEST_HOOK` | Kept (21) |
+| `E_REFTIME_UNSUPPORTED`, `E_REFTIME_IDENTITY`, `E_REFTIME_CLOCK_UNSTABLE`, and `E_REFTIME_SET` | Added; the names are proposals |
+
+### 1.10 CPU Profiles
+
+CPU profiles still own the guest's CPU surface. Their selection
+(`--cpu-profile`), fingerprints, revisions, digests, and codes stay. Three
+things change:
+
+- **Configuration.** CPU profiles move out of the time ABI's configuration,
+  which carries them today, into a configuration of their own that every
+  microVM has.
+- **Effective CPUID.** The builder completes a profile with the topology
+  leaves, the APIC mode, Table 1, and the CPU time bits; today, it uses the
+  time ABI's identity leaves. It governs the same entries as before:
+  `0x40000000` through `0x4fffffff`, `0x15`, `0x16`, and the CPU time bits,
+  as [CPU and Topology](design/2.2-cpu-and-topology.md) lists them.
+- **MSR pinning.** The pinning in the backends' time ABI files moves with
+  the profiles.
+
+The prototype ran without CPU profiles, and it showed why they must stay:
+
+- The guest's timer setup followed the host CPU: the TSC-deadline timer
+  appeared on one host only, and the PIT on MSHV and WHP.
+- Intel KVM guests probed MSRs `0x4e` and `0x64e`, which OpenVMM rejects.
+- A WHP restore from an EPYC 9V74 host to an EPYC 7763 host failed on XSAVE
+  state.
+
+### 1.11 Design Decisions
+
+**Table 8.** Design decisions, settled on 2026-12-11.
+
+| ID | Decision | Choice | Alternatives not taken | Evidence |
+| --- | --- | --- | --- | --- |
+| D1 | Who presents the identity leaves | OpenVMM, on every backend, over the hypervisor's own MSRs and page | The hypervisor's leaves, checked against an allowlist; or a page and MSRs that OpenVMM serves itself, with no hypervisor enlightenments, which stays the contingency if phase 0 fails on MSHV | The KVM and WHP paths exist; phase 0 checks MSHV |
+| D2 | Privilege mask | `0xa60`, with P2 | `0xa70`, which grants the APIC MSRs and the VP assist page but leaves them unused | `0xa60` booted on 6 hosts with P2's warning |
+| D3 | The TSC at restore | Each TSC resumes from its capture value, and nothing advances it by `D` | Advance the TSC by `D` at the guest's boot rate, which needs the time ABI's synchronized set and its pairing with host time | TSC writes while time was frozen kept the page valid on all backends |
+| D4 | The invariant-TSC bit | Set, as today | Clear it, which costs 147–160 ms per secondary processor at boot | Measured on 11 hosts |
+| D5 | Monotonic time across downtime | Hidden, with the scheduler clock, as after a pause | Counted, as today, which keeps the LAPIC advance, stall suppression, and the downtime bound | None |
+| D6 | Explicit failure | Withhold the reference counter, reject TSC writes, and panic in the guest (P1), without the crash MSRs | Also grant the crash MSRs, so that OpenVMM sees the panic | P1 worked on MSHV and WHP |
+| D7 | Capture on MSHV and WHP | Freeze partition time, so all saved state shares one instant; a rollback resumes it as a pause | Keep time running and date each piece of saved state | Upstream OpenVMM freezes time when it stops for a save |
+| D8 | Transition | Staged: an opt-in OpenVMM mode, the NVX switch, then the deletion as soon as the switch is on `dev` | Keep both paths until the next chain release rebase; or one change that switches and deletes | None |
+| D9 | Name | Keep the name "time ABI" | Rename it, for example to the reference-time profile | None |
+| D10 | Boot time and the wall clock across downtime | Counted, as after a Linux suspend, through P4 | Hidden too, as after a pause | None |
+| D11 | Downtime checks | No policy bound: restore accepts any `D` and sends `max(D, 0)`; the guest adds it, and its repair fails only if boot time or the wall clock can't represent the sum | Keep refusing a negative `D` and one over 365 days | `D` no longer moves a clock that OpenVMM keeps |
+| D12 | The TSC rate after a restore at another rate | The destination's rate; restore reports its ratio to the boot rate | Refuse a restore beyond a bound; or scale the TSC to the boot rate where the hardware allows | The page keeps kernel clocks exact at any rate; only `udelay` and raw RDTSC see the ratio |
+| D13 | Versions and compatibility | No ABI or format version changes, and no backward compatibility: formats change in place, and old snapshots fail with `E_MANIFEST_TIME` | Bump the time ABI, manifest, packet, sample, and microVM ABI versions; or keep restoring old snapshots for a window | None |
+| D14 | `nvx` public API | Breaks within the 0.2.0 alpha series | Deprecated shims for one release | None |
+
+### 1.12 Alternatives Considered
+
+- **Keep the raw-TSC time ABI.** It works, but it keeps:
+  - the custom identity, MSR surface, and TSC orchestration on three
+    backends;
+  - the 250 ppm window;
+  - a contract that upstream OpenVMM is unlikely to take.
+- **Keep the raw TSC, but widen the restore window.** In the prototype,
+  hosts of one SKU agreed within 28 ppm, so the window matters only across
+  SKUs, whose rates differ by whole percents. Each way to widen it has a
+  cost:
+  - *Scale the TSC.* The hypervisor would run the guest TSC at the declared
+    rate on every host, which keeps every clock exact, `udelay` and
+    user-space TSC reads included. All four Azure KVM hosts expose hardware
+    TSC scaling, and WHP has a settable `ProcessorClockFrequency` partition
+    property. However, today's time ABI rules scaling out, its time samples
+    assume an unscaled TSC, and MSHV's support is unchecked. It also keeps
+    all of the raw-TSC machinery.
+  - *Adjust the tick length.* `adjtimex`'s `ADJ_TICK` would let the guest
+    correct up to ±10% rather than ±500 ppm. That covers only some SKU
+    pairs, and `CLOCK_MONOTONIC_RAW`, the scheduler clock, and `udelay` stay
+    off by the full ratio.
+  - *Accept the mismatch.* The guest's clocks would run fast or slow by the
+    ratio for the rest of the VM's life: the silent degradation that this
+    plan rules out.
+- **Serve the page from OpenVMM.** OpenVMM would serve the page and the
+  synthetic MSRs itself, with no hypervisor enlightenments. That is uniform
+  by construction, and OpenVMM sees every fallback read, but it keeps the
+  identity routing of today's time ABI and needs offset support in
+  `hv1_emulator`, which publishes a valid page only for zero-offset,
+  TSC-backed time. It is untested and stays the contingency for D1.
+- **Each backend's native leaves.** This needs the least code. However, the
+  guest-visible bits vary by host build, so an allowlist would refuse new
+  hosts.
+- **kvmclock on KVM and the page on MSHV and WHP.** The guest would have a
+  different clock on each backend, which breaks goal 1.
+- **The reference counter as a fallback.** That is the silent degradation
+  this plan rules out. With the reference counter granted, a guest TSC write
+  on WHP left the clock running on the MSR, unlogged, with clock reads 30 %
+  slower.
+- **Removing CPU profiles too.** The prototype's CPU leaks and the XSAVE
+  failure in [1.10](#110-cpu-profiles) rule it out.
+
+## Part 2: Implementation
+
+### 2.1 Starting Point
+
+An uncommitted prototype exists on a local OpenVMM branch. It contains:
+
+- environment switches that build a microVM without today's time ABI and
+  that set the minimal and strict privilege masks;
+- the KVM hypervisor-bit fix;
+- `KVM_CAP_HYPERV_ENFORCE_CPUID`;
+- a backend probe.
+
+A script applies P1 to Linux 7.3.7. Phase 0 starts from the prototype, but
+none of it lands as is.
+
+### 2.2 Delivery Strategy
+
+The work lands in four stages. Each stage leaves `dev` releasable.
+
+1. **Stage 1, additive.** OpenVMM gains the time ABI's reference-time mode
+   behind an opt-in flag, alongside today's raw-TSC mode. NVX's pin bumps
+   change no behavior, and CI can run both modes on one pin to compare them.
+2. **Stage 2, switch.** One NVX pull request switches the kernel, the guest
+   agents, the host, the scripts, CI, and the documentation at once. A
+   kernel with `CONFIG_HYPERV` and today's identity do not mix: the
+   kernel's writes of the guest OS ID and hypercall MSRs fault there. So the
+   kernel, the agents, and the host flag must change together.
+3. **Stage 3, deletion.** As soon as the switch is on `dev`, OpenVMM makes
+   reference time the only microVM time path and deletes the raw-TSC mode
+   (D8). NVX's pin bump drops the flag.
+4. **Stage 4, chain.** The next release rebase folds PR28's raw-TSC commits
+   together with their removal, so that PR28 carries the CPU profiles and
+   the time ABI on reference time. The KVM fixes go upstream separately.
+
+```mermaid
+flowchart LR
+  P0["0 Feasibility spike"] --> P1["1 CPU profiles out of the time ABI"]
+  P1 --> P2["2 Partition profile"]
+  P2 --> P3["3 Capture, restore, samples"]
+  P2 --> P4["4 TSC-write policy"]
+  P0 --> P5["5 NVX kernel"]
+  P2 --> P6["6 Guest agents and API"]
+  P3 --> P7["7 Host, scripts, CI"]
+  P3 --> P9["9 Validation and switch"]
+  P4 --> P9
+  P5 --> P9
+  P6 --> P9
+  P7 --> P9
+  P8["8 Documentation"] --> P9
+  P9 --> P10["10 Deletion"]
+```
+
+### 2.3 Work Breakdown
+
+Phases 0 through 4 make up stage 1, phases 5 through 9 make up stage 2, and
+phase 10 is stage 3.
+
+#### Phase 0: Feasibility Spike
+
+Using the prototype:
+
+1. Capture and restore a full microVM in the prototype's reference-time
+   mode on each backend, both on the same host and across two hosts of one
+   generation. Check that monotonic time and the LAPIC timers resume where
+   they stopped, and, with a P4 prototype, that boot time and the wall clock
+   count the downtime. Roll a capture back on each backend and check that
+   the guest sees a pause.
+2. Check whether MSHV applies CPUID intercept results to `0x40000000`
+   through `0x40000005` while its Hyper-V interface is on (D1).
+3. Check whether MSHV and WHP can intercept a guest `IA32_TSC` write and
+   fail it while their Hyper-V interface is on.
+4. Soak each backend for 24 hours with a warp probe across 8 processors.
+   Measure the cost of a `clock_gettime(CLOCK_MONOTONIC)` call through the
+   vDSO for the page and for the raw TSC.
+5. Confirm that a CPU profile removes the PIT broadcast device on MSHV and
+   WHP by setting ARAT.
+6. Stop a processor between the loads of a page read, restore it on
+   another host, and confirm that the reader retries. On MSHV and WHP, also
+   confirm that `ReferenceTscSequence` can be read and restored.
+7. Check whether the Azure KVM hosts run on Hyper-V with reenlightenment
+   rather than TSC scaling, which the KVM gap in [2.8](#28-risks) needs.
+
+**Exit:** a go or no-go decision, recorded in this plan with D1's path on
+MSHV. The decision requires a torn-read test that passes on every backend.
+
+#### Phase 1: CPU Profiles out of the Time ABI
+
+This phase is a refactor that changes no behavior:
+
+- The selected CPU profile moves out of `TimeAbiConfig` into a configuration
+  of its own.
+- The effective-CPUID builder (`virt::time_abi::cpuid` and `surface`) and
+  the CPU time bits (`identity::time_bits_cpuid_leaves`) move to the CPU
+  profile side.
+- Each backend's CPU-profile programming and MSR pinning move out of its
+  `time_abi.rs`.
+
+**Verification:** existing tests and microVM scenarios pass unchanged, and
+the effective-CPUID digests do not change, so existing snapshots still
+restore.
+
+**Exit:** the time ABI's configuration holds only clock settings.
+
+#### Phase 2: Partition Profile
+
+- **`virt`.** Defines the profile: the privileges, Table 1, and the MSR
+  policy. The partition capabilities come from the effective CPUID, so that
+  `hv1` and `hv1_reference_tsc_page` are true and the saved state holds
+  reference time and the page MSR. Today's time ABI hides the hypervisor
+  range from them, so that `hv1` stays false.
+- **`virt_kvm`.**
+  - Sets the hypervisor bit whenever the Hyper-V interface is on.
+  - Enables `KVM_CAP_HYPERV_ENFORCE_CPUID`.
+  - Programs Table 1.
+  - Checks `KVM_CLOCK_TSC_STABLE` at preflight.
+- **`virt_mshv`.** Builds the synthetic processor features symbolically
+  from the profile's privileges (bank `0xb83`) and registers Table 1 as
+  CPUID intercept results, or applies D1's fallback.
+- **`virt_whp`.** Builds the synthetic feature banks the same way and
+  presents Table 1 through its existing hypervisor-leaf exits.
+- **`openvmm_defs`, `openvmm_entry`, and `openvmm_core`.**
+  - Build a microVM with the Hyper-V interface and the profile behind an
+    opt-in flag, for example `--x-time-abi-reftime`.
+  - Reject any other Hyper-V configuration for a microVM.
+  - Provide a time-sample source for the new mode, which phase 3
+    completes.
+
+**Verification:**
+
+- Unit tests per backend cover the leaves, the masks, and preflight.
+- The backend probe becomes an OpenVMM test.
+- NVX's prototype kernel boots on each backend.
+
+**Exit:** a kernel with `CONFIG_HYPERV` boots on all three backends in the
+new mode and passes a script that runs the checks of
+[1.4](#14-guest-visible-contract).
+
+#### Phase 3: Capture, Restore, and Samples
+
+- **`openvmm_core` dispatch.** The time ABI's dispatch module,
+  `dispatch/time_abi.rs`, gains the reference-time mode, which implements:
+  - preflight;
+  - the capture anchor;
+  - the restore steps of [1.5](#15-lifecycle);
+  - the rollback, which on KVM is an in-place restore after the anchor and
+    leaves time alone before it;
+  - the time samples of [1.6](#16-time-samples-and-wall-clock).
+
+  It reuses `virt::time_abi::downtime` and `host`.
+- **Anchors.** The partition unit dates its freeze and its thaw with host
+  clock reads whenever it freezes or thaws time, and the KVM restore dates
+  `KVM_SET_CLOCK` the same way. On KVM, the capture anchor moves after the
+  processors' save. The VM-time cut and the state units' time advance go:
+  restore advances neither VM time nor the RTC.
+- **Page sequence.** On MSHV and WHP, the saved Hyper-V state gains the
+  page's `ReferenceTscSequence`, and the restore writes it back before it
+  sets reference time.
+- **LAPIC timers.** Only the downtime advance goes (`vp_set/time_abi.rs`
+  and `LapicRestoreClock`): restore still counts each timer down by the
+  restored time that has run when it sets the timer, and expires one whose
+  deadline has passed. On KVM, capture counts each saved count down to the
+  anchor at the capturing host's TSC rate, in place of the restore's
+  conversion at the declared rate, and `lapic_timer.rs` keeps its expiry
+  handling.
+- **KVM TSC.** The time ABI's write of one common `KVM_VCPU_TSC_OFFSET`
+  stays, with its read-back. It targets the capture TSC instead of a target
+  that the downtime advanced, and it needs no pairing with host time.
+- **`chipset_resources`.** `microvm_time.rs` changes the packet's
+  rate-deviation field and the sample's fields in place.
+- **`openvmm_helpers`.** The snapshot module's `publish.rs` and `time.rs`
+  change the time contract in place: they add `R_c` and drop the tolerance,
+  `Q`, and the downtime bound.
+- **Snapshot gate.** `dispatch/microvm.rs` accepts the reference-time mode
+  for a microVM snapshot.
+
+**Verification:**
+
+- Unit tests cover the restore arithmetic, the packet and sample encodings,
+  and the manifest. The arithmetic's cases include a KVM timer that expires
+  between its save and the anchor, a timer whose deadline passes during the
+  restore, and a negative `D`.
+- A KVM test hook restores with another guest TSC rate
+  (`KVM_SET_TSC_KHZ`), which exercises a rate change on one host.
+- Capture, rollback, and restore run on each backend. Rollbacks start from
+  a failure after the anchor on every backend and, on KVM, from failures in
+  the INIT and SIPI check and partway through the processors' save, before
+  the anchor.
+
+**Exit:** on all three backends, same-host and cross-host restores resume
+reference time within the restore latency of `R_c`.
+
+#### Phase 4: Guest TSC-Write Policy
+
+Each backend raises #GP on guest `IA32_TSC` writes:
+
+- KVM extends the time ABI's MSR filter to them.
+- MSHV adds an MSR intercept.
+- WHP uses the `TscMsrWrite` exit.
+
+**Verification:** on every backend, a guest write raises #GP and leaves
+reference time and the page unchanged.
+
+#### Phase 5: NVX Kernel
+
+- [config-microvm](../kernel/config-microvm), its debug configuration, and
+  [config-microvm.derived](../kernel/config-microvm.derived) set
+  `CONFIG_HYPERV=y` and leave `CONFIG_HYPERV_VMBUS` off.
+- P1 through P4 become patches `0006` through `0009`, and `0005` stays as a
+  guard.
+
+**Verification:**
+
+- `python3 scripts/nvx.py check-kernel-config` passes.
+- CI's guest determinism check passes.
+- Boot time is compared with the current kernel's.
+
+#### Phase 6: NVX Guest Agents and Public API
+
+- **`nvx/src/guest/time`.** This module changes:
+  - the checks: the identity leaves, the privileges, the clocksource and
+    tick devices, and the absence of the reference counter and the
+    TSC-deadline timer;
+  - the decoders, for the packet and sample fields that change in place,
+    and the packet decoder's 365-day downtime limit, which goes;
+  - the violation watcher, which must recognize P1's panic message and
+    unchecked MSR accesses;
+  - the wall-clock discipline, which loses the rate deviation;
+  - capture preparation, which no longer holds a frequency correction or
+    suppresses stall detection;
+  - the repair, which adds the downtime through P4 before it steps the wall
+    clock, and fails with status 195 if P4 refuses it;
+  - the test mode and the state file.
+- **Other guest modules.** `nvx/src/guest/time_probe`,
+  `nvx/src/guest/sys/x86.rs`, `nvx/src/guest/snapshot/repair.rs`, and
+  `nvx/src/guest/restore.rs` change too.
+- **Public API.** `TimeContract` drops `tsc_tolerance_ppm` and gains the
+  capture's reference time. It keeps `capture_tsc` and `tsc_frequency_hz`,
+  which now holds the guest's boot-time rate. The `guest::time` types
+  follow, without deprecated shims (D14).
+  `python3 scripts/public_api.py --update` updates `nvx/public-api/`.
+
+**Verification:** the commands of the
+[check-nvx action](../.github/actions/check-nvx/action.yml) pass.
+
+#### Phase 7: NVX Host, Scripts, and CI
+
+- **Host.** `nvx`:
+  - passes the opt-in flag until phase 10;
+  - decodes the manifest's changed time contract;
+  - records the snapshot key's time contract.
+
+  `nvx/src/host/restore.rs` and the clock parameters of
+  `nvx/src/host/config/mod.rs` change too.
+- **Time tooling and tests.** `scripts/nvx_tools/time_abi.py` and its tests,
+  and the `scripts/test_microvm_time_*.py` modules, change.
+- **MicroVM scenarios.** In `scripts/nvx_tools/microvm_tests.py`:
+  - `time-abi-conformance` checks the new contract.
+  - `restore-downtime` checks that monotonic time pauses and that boot time
+    and the wall clock count the downtime.
+  - `time-host-correction`, `snapshot-rollback`, `smp-lapic`, and
+    `cpu-profile-fallback` adapt.
+  - New negative scenarios cover a TSC write, a reference-counter read, and
+    an invalidated page.
+- **`doctor` checks.**
+  - H3, the OpenVMM time ABI preflight, checks the reference-time
+    capabilities instead of the TSC's.
+  - H4, the host TSC rate and clock correction, becomes host UTC against
+    reference time.
+  - H6, the guest warp probe, stays, on the page.
+- **OpenVMM flags.** `--x-time-abi-test-hook` and `--x-time-abi-verify` keep
+  their names (D9).
+  - `dest-rate-offset-ppm`, which shifts the destination's rate against the
+    declared one, goes. A KVM hook that restores at another guest TSC rate
+    (`KVM_SET_TSC_KHZ`) takes its place.
+  - `host-rate-offset-ppm`, which makes host UTC drift for
+    `time-host-correction`, stays, and so do the other hooks.
+- **CI.** The validate-runner action's host qualification changes.
+
+**Verification:** the gates that
+`python3 scripts/local_gates.py --base origin/dev` selects pass.
+
+#### Phase 8: Documentation
+
+- **Design.** `doc/design/3.2-clock-and-time.md` gets a full rewrite. These
+  other parts change:
+  - 1.2, the non-goals;
+  - 1.3;
+  - 1.5: the contracts row, restore compatibility, and the snapshot key;
+  - 2.1: the machine profile's invariants;
+  - 2.2 and 2.4;
+  - 3.1: the time samples;
+  - 5.1, 5.3, 5.4, and 5.5;
+  - 5.6: statuses 193 and 195.
+- **Other guides.** [Host qualification](ci.md#host-qualification) and the
+  usage guide change too.
+- **Roadmap.** The new OpenVMM commits get mapped, and PR28's page changes.
+
+#### Phase 9: Validation and the Switch
+
+This phase runs the validation of [2.6](#26-validation) and lands the switch
+pull request of [2.5](#25-nvx-switch-pull-request).
+
+#### Phase 10: Deletion
+
+- **OpenVMM.**
+  - Reference time becomes the only microVM time path, and the opt-in flag
+    goes.
+  - The raw-TSC mode goes: `virt::time_abi::{backend, identity, msr,
+    publish, rate, tsc}` and whatever remains of the backends'
+    `time_abi.rs` files.
+  - `downtime` and `host` stay in `virt::time_abi`.
+- **NVX.** A pin bump drops the flag.
+
+### 2.4 OpenVMM Commit Plan
+
+The commits go on `feature/microvm/dev`, in this order. U marks commits that
+can also go upstream.
+
+| # | Stage | Commit | U |
+| --- | --- | --- | --- |
+| 1 | 1 | `virt_kvm`: set the hypervisor CPUID bit when the Hyper-V interface is on | U |
+| 2 | 1 | `virt_kvm`: have KVM enforce the Hyper-V CPUID that OpenVMM programs | U |
+| 3 | 1 | `virt`, `cpu_profile`: carry the CPU profile outside the time ABI configuration | |
+| 4 | 1 | `virt`: define the time ABI's Hyper-V partition profile | |
+| 5 | 1 | `virt_kvm`: build time ABI partitions on Hyper-V reference time | |
+| 6 | 1 | `virt_mshv`: build time ABI partitions on Hyper-V reference time | |
+| 7 | 1 | `virt_whp`: build time ABI partitions on Hyper-V reference time | |
+| 8 | 1 | `virt_kvm`, `virt_mshv`, `virt_whp`: reject guest TSC writes under the profile | |
+| 9 | 1 | `chipset_resources`: carry reference time in the restore packet and time samples | |
+| 10 | 1 | `openvmm_helpers`: record reference time in the snapshot's time contract | |
+| 11 | 1 | `openvmm_core`: capture and restore reference time for microVMs | |
+| 12 | 1 | `openvmm_entry`: select reference time with `--x-time-abi-reftime` | |
+| 13 | 3 | `openvmm`: make reference time the only microVM time path | |
+| 14 | 3 | `virt`: remove the time ABI's raw-TSC mode | |
+
+Each pin promotion maps its commits in the
+[OpenVMM upstream roadmap](openvmm-upstream-roadmap/README.md), in a
+separate commit, as for any pin.
+
+### 2.5 NVX Switch Pull Request
+
+The stage 2 pull request carries phases 5 through 8, together with a pin
+that has commits 1 through 12.
+
+- It starts as a Draft, because it changes the workload, and becomes Ready
+  once the local gates pass.
+- It changes existing tests, so it gets the `tests-modified` label. Its
+  description explains each change under **Changes to existing tests**;
+  `python3 scripts/check_test_changes.py --base origin/dev` lists them.
+- Its release notes say three things:
+  - existing snapshots fail to restore and must be recaptured;
+  - the `nvx` API changed;
+  - no ABI or format version changed, so the benchmark series continue.
+
+### 2.6 Validation
+
+**Table 9.** Validation levels.
+
+| Level | What | Where |
+| --- | --- | --- |
+| Unit | Backend leaves, masks, MSR policy, and preflight; restore arithmetic; packet, sample, and manifest encodings; NVX decoders and checks; P4's injection | OpenVMM's package tests and NVX's `check-nvx` commands |
+| Backend | Page validity through freezing, setting reference time, save and restore, and TSC writes while frozen; #GP on the reference counter | The backend probe, on KVM, MSHV, and WHP hosts |
+| MicroVM | Every scenario on each backend, plus the new negative scenarios. Across a restore, monotonic time pauses, and boot time and the wall clock count the downtime. Across a rollback after the anchor, monotonic time and boot time pause, and the discipline corrects the wall clock. Across a KVM rollback before the anchor, every clock runs on | `python3 scripts/nvx.py test-microvm --backend BACKEND` |
+| Cross-host | A restore between two hosts of one generation on each backend; a rate change on one KVM host through `KVM_SET_TSC_KHZ` | CI runners |
+| Soak | 24 hours per backend, with a warp probe across processors and drift against host UTC | Remote hosts |
+| Performance | Cold start, restore latency, `clock_gettime` cost, and the benchmark suite | A same-host comparison of both modes on one pin |
+
+Cold start and restore no longer measure the guest TSC offset or pair a
+synchronized TSC set with host time, and restore no longer advances the
+LAPIC timers, VM time, or the RTC, so both should get faster. A vDSO clock
+read gains the page's sequence, scale, and offset reads around RDTSC, so
+phase 0 measures its cost before any baseline changes.
+
+### 2.7 Rollout and Compatibility
+
+- **Stage 1.** The pin bumps change no behavior.
+- **Stage 2.** No ABI or format version changes (D13): the time ABI, the
+  snapshot manifest and key, the restore packet, the time sample, and the
+  microVM ABI keep their versions while their content changes. Existing
+  snapshots fail to restore with `E_MANIFEST_TIME` and must be recaptured,
+  and nothing keeps older guests or APIs working. The public API of the
+  `nvx` crate breaks within its 0.2.0 alpha series (D14). The benchmark
+  series continue, so their history shows the switch's effect. The
+  [regression gate](benchmarks.md#ci-collection) fails a metric only when it
+  is more than 50% worse than the median of its last 10 points, and
+  lower-is-better millisecond metrics must also be more than 10 ms slower.
+- **Stage 3.** The deletion removes the flag, as soon as the switch is on
+  `dev`. Nothing that NVX releases changes.
+- **Hosts.** No host prerequisite is added. CI's KVM hosts emulate Hyper-V,
+  and MSHV and WHP provide their enlightenments natively. `doctor` H3 checks
+  both.
+
+### 2.8 Risks
+
+**Table 10.** Risks and their mitigations.
+
+| Risk | Effect | Mitigation |
+| --- | --- | --- |
+| MSHV ignores CPUID intercept results in the hypervisor range | The identity is not uniform on MSHV | Phase 0; then an allowlist on MSHV alone, or the OpenVMM-served page |
+| A restored page reuses a sequence number that an interrupted reader holds | One clock read silently combines old and new page values; in the tick handler, the error persists in kernel time | Restore `ReferenceTscSequence` on MSHV and WHP; KVM increments it from guest RAM; phase 0's torn-read test gates the design |
+| KVM loses its master clock, such as after a host clocksource change | KVM marks the page invalid, and the guest panics | The preflight check of `KVM_CLOCK_TSC_STABLE` and host qualification; the panic is the designed outcome |
+| A nested KVM host's TSC changes through Hyper-V reenlightenment | `kvm_hyperv_tsc_notifier()` updates KVM's master clock but not an already-set page, through Linux 7.3, so the page stays valid but stale. Today's raw-TSC time ABI has the same exposure | Qualify only hosts without reenlightenment (phase 0); send KVM a fix that requests a page update in the notifier, with a regression test |
+| Skew between processors' TSCs | Reference time differs across processors | `doctor` H5's skew bound, the exact common TSC at restore, and the soak's warp probe |
+| `udelay` after a restore at another TSC rate | Linux calibrates delays from the boot-time rate, so a delay scales with the rate ratio | The manifest keeps the guest's boot TSC rate, and restore reports the ratio (D12) |
+| Monotonic time hides downtime (D5) | Workload state that expires on `CLOCK_MONOTONIC`, such as a cache entry or a token lifetime, outlives a long downtime | Workloads that need elapsed time across a restore read `CLOCK_BOOTTIME` or the wall clock, which count it; the state file reports `D` |
+| P4 injects a wrong, a repeated, or an unrepresentable interval | Boot time and the wall clock jump or overflow | The repair injects the packet's downtime, which OpenVMM clamps at zero, once per restore generation; P4 refuses a second injection for one generation and an interval that either clock can't represent; the wall-clock step to host UTC then corrects the wall clock |
+| No version tells formats or peers apart (D13) | A mismatched snapshot, guest, or OpenVMM can't be refused by version | The manifest decoder requires `R_c`, so an old snapshot fails with `E_MANIFEST_TIME`; a mismatched guest fails its conformance checks and powers off with status 193 |
+| Out-of-tree kernel patches | Each kernel update must rebase them | Upstream P2 and P3; P1 and P4 stay NVX-only |
+| The cost of a vDSO clock read | Slower `clock_gettime` | Measure in phase 0; the page is the standard Hyper-V guest clock |
+| On MSHV and WHP, the page is an overlay that OpenVMM cannot read | OpenVMM cannot verify the page | The guest's checks and P1; KVM's page lies in guest RAM, where tests can read it |
+| A guest panic surfaces as a triple fault | Diagnosis relies on the console | `nvx` classifies the halt from the console (D6) |
+
+### 2.9 Open Questions
+
+Phase 0 answers the first four; phase 5 answers the last.
+
+1. Does MSHV apply CPUID intercept results to `0x40000000` through
+   `0x40000005` while its Hyper-V interface is on? (D1)
+2. Can MSHV and WHP fail a guest `IA32_TSC` write while their Hyper-V
+   interface is on?
+3. Do MSHV and WHP let OpenVMM read and restore `ReferenceTscSequence`, and
+   does the next page update move the sequence past the restored value?
+4. Do the Azure KVM hosts use Hyper-V reenlightenment, and will KVM take a
+   fix that updates the page in `kvm_hyperv_tsc_notifier()`?
+5. Which interface should P4 expose, such as a root-only file under
+   `/sys/kernel`, and how does it tie an injection to a restore
+   generation?
+
+### 2.10 Effort and Schedule
+
+**Table 11.** Effort by phase.
+
+| Phase | Work | Engineer-weeks |
+| --- | --- | --- |
+| 0 | Feasibility spike | 1 |
+| 1 | CPU profiles out of the time ABI | 0.5–1 |
+| 2 | Partition profile | 1–1.5 |
+| 3 | Capture, restore, and samples | 1.5–3 |
+| 4 | Guest TSC-write policy | 0.5–1 |
+| 5 | NVX kernel | 0.5–1.5 |
+| 6 | NVX guest agents and public API | 1.5–2.5 |
+| 7 | NVX host, scripts, and CI | 1.5–2.5 |
+| 8 | Documentation | 0.5–1 |
+| 9 | Validation and the switch | 1–2 |
+| 10 | Deletion | 0.5–1 |
+| | **Total** | **10–18** |
+
+The critical path runs through phases 0, 1, 2, 3, 9, and 10. With one
+engineer on OpenVMM (phases 1–4 and 10) and one on NVX (phases 5–8), the
+work takes about 7–10 calendar weeks. These sizes are top-down estimates;
+phase 0 should replace them with a bottom-up estimate.
+
+### 2.11 Definition of Done
+
+- NVX microVMs on KVM, MSHV, and WHP boot only on Hyper-V reference time,
+  and their guests pass the checks of [1.4](#14-guest-visible-contract).
+- OpenVMM no longer contains the time ABI's raw-TSC mode, and CPU profiles
+  work as before.
+- Every time scenario passes on all three backends, and so do the new
+  negative scenarios and a cross-host restore per backend.
+- Across a restore and a capture rolled back after its anchor, monotonic
+  time pauses on every backend, and across a restore, boot time and the
+  wall clock count the downtime. A KVM rollback before the anchor leaves
+  every clock running.
+- A guest cannot reach the reference counter or write the TSC, and an
+  invalid page stops the guest with P1's message on every backend.
+- A processor that a capture stops in the middle of a page read retries
+  after the restore on every backend, including after a cross-host restore.
+- The documentation, the roadmap, and the public API snapshots are updated,
+  and no ABI or format version changed.
+
+## Appendix A: Prototype Evidence
+
+The experiments ran on 2026-12-10 at OpenVMM pin `8276c7830`. The targets
+were:
+
+- local WHP and KVM under WSL 2, on an i9-12900H;
+- Azure CI runners with Xeon 8370C and 8573C and EPYC 7763 and 9V74
+  processors.
+
+The microVM runs used NVX's Linux 7.3.7 with `CONFIG_HYPERV` and P1.
+
+**Table 12.** Prototype results.
+
+| Experiment | Targets | Result |
+| --- | --- | --- |
+| Page validity for 10 seconds per target and mode | 26: 9 KVM, 8 MSHV, 9 WHP | No invalid page in about 81,000 samples and 1.6 × 10^10 page reads. The scale matched the frequency MSR to 0.000 ppm |
+| Restore into a fresh partition on another host | 10 pairs across the 3 backends | Reference time stayed exact across TSC rate changes of −17.7 %, +21.5 %, and +6.2 %. The page read the reference time that the restore had set, plus the time since thaw, within 0.15 ms. One WHP pair, 9V74 to 7763, was refused on XSAVE state: a CPU difference, not a time one |
+| Reference counter withheld | 26 | Reads raised #GP on every backend, and the page was unaffected |
+| OpenVMM writes a processor's TSC while time runs | 26 | KVM recomputed the page. MSHV and WHP invalidated it permanently |
+| OpenVMM writes a TSC or sets reference time while time is frozen | 26 | The page stayed valid and continuous. MSHV refused to set reference time while time ran |
+| MicroVM boot without today's time ABI, masks `0xa70` and `0xa60` | 11 | All 17 boots used the page as the only clocksource, marked the TSC unstable, brought up 2 processors, and never touched the reference counter |
+| Guest `IA32_TSC` write under `0xa70` | 11 | On MSHV and WHP (6 runs), P1's panic, then a triple fault. On KVM (5 runs), reference time jumped by `(2^44 - TSC) / F`, 6,028 to 7,649 s, with RCU stalls in 2 runs |
+| Mask `0xa60` | 6 | No host used the enlightened APIC, and the VP assist page write raised #GP (P2) |
+| Hypervisor CPUID bit on KVM | 8 Azure KVM hosts | The bit was clear on all 8. On the 4 that ran microVMs, the guests did not detect Hyper-V until OpenVMM set it |
+| PIT broadcast device | 11 | Present only on MSHV and WHP, whose CPUID leaf 6 lacks ARAT. Linux's AMD ARAT quirk runs after the PIT decision |
+| Secondary processor bring-up | 11 | 147–160 ms without `constant_tsc`; 1–3 ms with it |
+
+## Appendix B: Hyper-V Privileges
+
+**Table 13.** Privileges in CPUID `0x40000003` EAX.
+
+| Bit | Privilege | Time ABI (`0x8860`) | Profile (`0xa60`) |
+| --- | --- | --- | --- |
+| 0 | Access to the VP runtime MSR | No | No |
+| 1 | Access to the partition reference counter | No | No: a fallback read raises #GP |
+| 2 | Access to the SynIC MSRs | No | No |
+| 3 | Access to the synthetic timer MSRs | No | No |
+| 4 | Access to the APIC MSRs and the VP assist page | No | No (see D2) |
+| 5 | Access to the hypercall MSRs | Yes | Yes; Linux requires it |
+| 6 | Access to the VP index MSR | Yes | Yes; Linux requires it |
+| 9 | Access to the reference TSC page | No | Yes |
+| 11 | Access to the frequency MSRs | Yes | Yes |
+| 15 | Access to the invariant-TSC control | Yes | No |
+
+## Appendix C: Linux Code Paths
+
+**Table 14.** Linux 7.3 code that the profile relies on.
+
+| Function | File | Behavior that matters |
+| --- | --- | --- |
+| `ms_hyperv_platform()` | `arch/x86/kernel/cpu/mshyperv.c` | Detects Hyper-V only with the hypervisor bit, the signature, a highest leaf of at least `0x40000005`, and the hypercall and VP-index privileges |
+| `ms_hyperv_init_platform()` | `arch/x86/kernel/cpu/mshyperv.c` | Takes the TSC rate and LAPIC timer period from the frequency MSRs, registers the page clocksource, and marks the TSC unstable without the invariant-TSC control |
+| `hv_init_tsc_clocksource()` | `drivers/clocksource/hyperv_timer.c` | Registers the page at 10 MHz and makes it the scheduler clock without the invariant-TSC control |
+| `read_hv_clock_tsc()` and `read_hv_clock_tsc_cs_snapshot()` | `drivers/clocksource/hyperv_timer.c` | Fall back to `read_hv_clock_msr()`, the reference counter, when the page is invalid; P1 changes that helper |
+| `hv_cpu_init()` | `arch/x86/hyperv/hv_init.c` | Writes the VP assist page MSR unconditionally; P2 changes this |
+| `hv_stimer_setup_percpu_clockev()` | `arch/x86/hyperv/hv_init.c` | Logs "stimer setup failed" without direct-mode synthetic timers; P3 changes this |
+| `apic_needs_pit()` | `arch/x86/kernel/apic/apic.c` | Keeps the PIT without ARAT. The AMD quirk in `init_amd()` sets ARAT only in `arch_cpu_finalize_init()`, after `late_time_init()` |
+| `calibrate_delay_is_known()` | `arch/x86/kernel/tsc.c` | Reuses an online processor's delay calibration only with `constant_tsc`. Otherwise, each secondary processor calibrates its own |
+| `tsc_enable_sched_clock()` | `arch/x86/kernel/tsc.c` | Makes `udelay` use the TSC at the boot-time rate |
+| `vread_hvclock()` | `arch/x86/include/asm/vdso/gettimeofday.h` | Returns `U64_MAX` for an invalid page, which `arch_vdso_cycles_ok()` rejects, so the vDSO falls back to the system call |
+| `kvm_hv_setup_tsc_page()` | `arch/x86/kvm/hyperv.c` (host) | Increments the sequence that the page in guest RAM holds, and skips a page that is already set |
+| `kvm_hyperv_tsc_notifier()` | `arch/x86/kvm/x86.c` (host) | Updates KVM's master clock after Hyper-V reenlightenment without requesting a page update |
