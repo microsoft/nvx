@@ -234,11 +234,11 @@ fn the_fields_of_a_manifest_need_not_be_written_in_their_order() {
     let mut spec = ManifestSpec::template();
     let reversed = Proto::default()
         .varint(15, 1)
-        .text(14, "clone")
-        .text(13, "platform")
-        .text(12, "openvmm.SavedState")
-        .varint(11, 1)
-        .bytes(10, b"OPENVMM_SNAPSHOT_V2\0");
+        .text(14, "openvmm.SavedState")
+        .varint(13, 1)
+        .bytes(12, b"OPENVMM_SNAPSHOT_V1\0")
+        .text(11, "clone")
+        .text(10, "platform");
     spec.tier.clear();
     spec.restore_policy.clear();
     spec.root_type.clear();
@@ -270,7 +270,7 @@ fn the_saved_state_schema_is_recorded_for_openvmm_to_check() {
 #[test]
 fn other_versions_of_the_format_are_unsupported() {
     let unsupported = ErrorCode::FormatUnsupported;
-    for version in [0, 1, 3, 6, u32::MAX] {
+    for version in [0, 2, 3, 6, u32::MAX] {
         assert_refused(
             |spec| spec.version = version,
             unsupported,

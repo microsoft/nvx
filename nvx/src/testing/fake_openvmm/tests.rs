@@ -419,9 +419,9 @@ fn manifest(attachments: &[(&str, &str)]) -> Vec<u8> {
         attachment.extend(field(4, policy.as_bytes()));
         contract.extend(field(10, &attachment));
     }
-    let mut manifest = vec![0x08, 0x02];
+    let mut manifest = vec![0x08, 0x01];
     manifest.extend(field(9, &contract));
-    manifest.extend(field(10, b"OPENVMM_SNAPSHOT_V2\0"));
+    manifest.extend(field(12, b"OPENVMM_SNAPSHOT_V1\0"));
     manifest
 }
 
