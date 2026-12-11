@@ -21,6 +21,7 @@ _ELF_MAGIC = b"\x7fELF"
 _ELFCLASS64 = 2
 _ELFDATA2LSB = 1
 _EXECUTABLE_TYPES = {2: "EXEC", 3: "DYN"}
+_ELF_MACHINES = {62: "x86_64", 183: "aarch64"}
 _PT_DYNAMIC = 2
 _PT_INTERP = 3
 _PT_GNU_STACK = 0x6474E551
@@ -39,6 +40,7 @@ class ElfExecutable:
 
     path: Path
     size: int
+    machine: str
     elf_type: str
     interpreter: str | None
     needed: int
@@ -114,10 +116,11 @@ def _parse(path: Path, data: bytes) -> ElfExecutable:
                 if tag == _DT_NEEDED:
                     needed += 1
         elif segment_type == _PT_GNU_STACK:
-            executable_stack = bool(flags & _PF_X)
+            executable_stack |= bool(flags & _PF_X)
     return ElfExecutable(
         path=path,
         size=len(data),
+        machine=_ELF_MACHINES.get(header[2], f"unknown({header[2]})"),
         elf_type=elf_type,
         interpreter=interpreter,
         needed=needed,
@@ -126,9 +129,13 @@ def _parse(path: Path, data: bytes) -> ElfExecutable:
     )
 
 
-def check_static_executables(paths: Sequence[Path]) -> list[ElfExecutable]:
+def check_static_executables(
+    paths: Sequence[Path], *, expected_arch: str | None = None
+) -> list[ElfExecutable]:
     """Describe each executable, and fail unless every one is static with a
     non-executable stack."""
+    if expected_arch is not None and expected_arch not in _ELF_MACHINES.values():
+        raise ScriptError(f"unsupported expected ELF architecture: {expected_arch}")
     executables = [read_elf_executable(path) for path in paths]
     for executable in executables:
         print(executable.describe())
@@ -145,5 +152,14 @@ def check_static_executables(paths: Sequence[Path]) -> list[ElfExecutable]:
     if executable_stacks:
         raise ScriptError(
             "executables with an executable stack: " + ", ".join(executable_stacks)
+        )
+    wrong_arch = [
+        f"{executable.path} ({executable.machine})"
+        for executable in executables
+        if expected_arch is not None and executable.machine != expected_arch
+    ]
+    if wrong_arch:
+        raise ScriptError(
+            f"executables not for {expected_arch}: " + ", ".join(wrong_arch)
         )
     return executables

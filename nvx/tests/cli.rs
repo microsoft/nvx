@@ -2983,9 +2983,9 @@ fn an_unknown_snapshot_operation_names_its_argument() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         text(&output.stderr),
-        "usage: nvx snapshot [-h] {capture,restore} ...\n\
+        "usage: nvx snapshot [-h] {capture,restore,release} ...\n\
          nvx snapshot: error[argument-invalid]: argument snapshot_operation: invalid choice: \
-         \"bogus\" (choose from \"capture\", \"restore\")\n"
+         \"bogus\" (choose from \"capture\", \"restore\", \"release\")\n"
     );
     assert!(output.stdout.is_empty());
 }

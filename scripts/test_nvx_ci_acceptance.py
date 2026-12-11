@@ -378,7 +378,8 @@ class CiConfigurationTests(unittest.TestCase):
                 f"nvx-microvm-{kind}-{backend}"
                 for kind in ("tests", "guests", "debug")
                 for backend in backends
-            },
+            }
+            | set(ci.OPTIONAL_CI_STATIC_QUALIFICATION_JOBS[:2]),
         )
         for backend, label in backends.items():
             suite = jobs[f"nvx-microvm-tests-{backend}"]
@@ -506,7 +507,14 @@ class CiConfigurationTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     [step_name for step_name in suite_steps if step_name not in setup],
-                    [f"Run NVX microVM tests on {system}"],
+                    [
+                        *(
+                            ["Select KVM snapshot fixture storage"]
+                            if backend == "kvm"
+                            else []
+                        ),
+                        f"Run NVX microVM tests on {system}",
+                    ],
                 )
                 for step_name in (
                     f"Run public managed sandbox acceptance on {system}",
@@ -555,14 +563,18 @@ class CiConfigurationTests(unittest.TestCase):
                 for leg in legs
                 if leg["backend"] == "kvm"
             ),
-            [
-                "nvx-microvm-tests-kvm-debug",
-                "nvx-microvm-tests-kvm-guests",
-                *(
-                    f"nvx-microvm-tests-kvm-shard-{index}"
-                    for index in range(1, shards + 1)
-                ),
-            ],
+            sorted(
+                [
+                    "nvx-microvm-tests-kvm-debug",
+                    "nvx-microvm-tests-kvm-guests",
+                    "nvx-microvm-tests-kvm-guests-musl",
+                    *(
+                        f"nvx-microvm-tests-kvm-shard-{index}{suffix}"
+                        for index in range(1, shards + 1)
+                        for suffix in ("", "-musl")
+                    ),
+                ]
+            ),
         )
 
     def test_ci_runs_each_default_microvm_suite_in_its_shards(self):
@@ -1553,7 +1565,8 @@ Write-Output (Get-BenchmarkScratchDirectory)
             + kernel
             + part
             + shard
-            + "-${{ github.run_id }}-${{ github.run_attempt }}",
+            + "-${{ github.run_id }}-${{ github.run_attempt }}"
+            + "${{ inputs.artifact-suffix }}",
         )
         jobs = {
             job_name: job
@@ -1566,6 +1579,7 @@ Write-Output (Get-BenchmarkScratchDirectory)
             set(jobs),
             {
                 *ci.REQUIRED_CI_MICROVM_TEST_JOBS,
+                *ci.OPTIONAL_CI_STATIC_QUALIFICATION_JOBS[:2],
                 *ci.REQUIRED_CI_MICROVM_DEBUG_JOBS,
                 *ci.REQUIRED_CI_MICROVM_DEBUG_PUSH_JOBS,
             },
@@ -1591,6 +1605,10 @@ Write-Output (Get-BenchmarkScratchDirectory)
                         .replace(shard, f"-shard-{index}" if index else "")
                         .replace("${{ github.run_id }}", "39585909588")
                         .replace("${{ github.run_attempt }}", str(attempt))
+                        .replace(
+                            "${{ inputs.artifact-suffix }}",
+                            inputs.get("artifact-suffix", ""),
+                        )
                     )
                     with self.subTest(job=job_name, shard=index, attempt=attempt):
                         self.assertNotIn("${{", artifact)
@@ -1604,6 +1622,14 @@ Write-Output (Get-BenchmarkScratchDirectory)
                 "nvx-microvm-durations-Windows-whp-default-shard-1-39585909588-1",
                 "nvx-microvm-durations-Windows-whp-default-shard-2-39585909588-1",
                 "nvx-microvm-durations-Windows-whp-default-guests-39585909588-1",
+            },
+            artifacts,
+        )
+        self.assertLessEqual(
+            {
+                "nvx-microvm-durations-Linux-kvm-default-shard-1-39585909588-1-musl",
+                "nvx-microvm-durations-Linux-kvm-default-shard-2-39585909588-1-musl",
+                "nvx-microvm-durations-Linux-kvm-default-guests-39585909588-1-musl",
             },
             artifacts,
         )

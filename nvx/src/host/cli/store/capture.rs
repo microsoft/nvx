@@ -96,6 +96,7 @@ impl CapturePlan {
         self.context.capture.check()
     }
 
+    #[cfg(target_os = "linux")]
     pub(in crate::host::cli) fn check_instance(
         &self,
         transaction: StorageGenerationId,

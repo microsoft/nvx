@@ -62,6 +62,13 @@ REQUIRED_CI_RESULT_ENVIRONMENTS = {
     "package-whp": "PACKAGE_WHP_RESULT",
     "performance-gate": "PERFORMANCE_GATE_RESULT",
 }
+# Opt-in static qualification does not change the required CI result contract.
+OPTIONAL_CI_STATIC_QUALIFICATION_JOBS = (
+    "nvx-microvm-tests-kvm-musl",
+    "nvx-microvm-guests-kvm-musl",
+    "verify-static-runtime-x86_64",
+)
+
 REQUIRED_CI_BUILD_JOBS = (
     "build-openvmm-linux-gnu",
     "build-openvmm-linux-musl",
@@ -196,7 +203,7 @@ BENCHMARK_INPUT_PATHS = re.compile(
     r"scripts/nvx_tools/(?!(adversarial|adversarial_broker|adversarial_executor|"
     r"crate_release|create_linux_source_archive|managed_exec_tests|merge_queue|"
     r"microvm_durations|microvm_shards|microvm_tests|nightly_ci|openvmm_ci|"
-    r"openvmm_process|performance_history|"
+    r"openvmm_process|performance_history|static_runtime|"
     r"sandbox_lifecycle_tests|sandbox_proxy_tests|sandbox_ram_upper_tests|"
     r"shard_plans)\.py$|"
     r"microvm_shards\.json$|adversarial_cases/|"

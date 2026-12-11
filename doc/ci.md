@@ -854,6 +854,27 @@ Required handoffs
 between these jobs use same-run workflow artifacts; caches only skip
 rebuilding their inputs.
 
+Static x86-64 KVM qualification is additive and opt-in. Repository variable
+`NVX_STATIC_KVM_QUALIFICATION` must equal `true` to run
+`nvx-microvm-tests-kvm-musl` (shards 1 and 2) and
+`nvx-microvm-guests-kvm-musl`. They reuse `openvmm-linux-musl` and
+`nvx-linux-musl` with artifact suffix `-musl`, so the GNU lanes and their upload
+names are unchanged. Enable this only when the KVM pool is available. These
+jobs are outside the required result set; the existing MSHV-labeled musl
+builder is still required, with no builder decoupling or new MSHV lane.
+
+Hosted `verify-static-runtime-x86_64` checks EM_X86_64 and static linkage,
+then runs the executable's version command in the digest-pinned distroless
+static image with networking disabled. Only default-branch push or dispatch
+runs download the guest bindings and upload the external
+`static-runtime-qualification-x86_64` record, retained for 30 days; dispatch
+names no source package. PRs, merge groups and topic dispatches validate only.
+Disabled/skipped KVM jobs mean pending, not qualified; failed/cancelled jobs
+mean fail. An unavailable musl producer leaves dependent verification pending,
+never grounds to substitute another artifact or weaken a required check.
+These checks claim neither aarch64/MSHV qualification nor Consomme musl DNS
+coverage. See [Static runtime qualification](distribution.md#static-runtime-qualification).
+
 For a same-repository pull request, `guest-artifact-reuse` also waits for
 `artifacts` and `distro-artifacts`, and rehearses the
 [guest artifact reuse](#guest-artifact-reuse) of the push that merges it;
@@ -1047,6 +1068,16 @@ on WHP, so each backend has a partition of its own.
 [scenario duration reports](usage.md#scenario-duration-report) of CI runs, so
 that the shards of a backend take about as long as each other, whatever number
 of scenarios each runs.
+
+The cold rollback scenario positively checks zero-page skipping on a pristine
+disk-backed sparse RAM file, then owned zero clearing on retry. Memory-backed
+temporary storage remains a supported product context and correctly clears zero
+pages conservatively, but private-map faults allocate its file pages before that
+positive control. KVM default-suite jobs record the inherited temporary path,
+filesystem and ownership; only `tmpfs` or `ramfs` selects a fresh, owned disk
+directory under the job's temporary root. Ordinary-disk contexts are never
+rerouted. The harness retains its scratch cleanup and the job removes its
+temporary root.
 
 CI runs each shard in a job of its own. The default-suite job of each backend,
 `nvx-microvm-tests-<backend>`, is a matrix of its shards, which passes each leg

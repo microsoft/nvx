@@ -188,6 +188,12 @@ class CiConfigurationTests(unittest.TestCase):
         commands = {
             "setup-cross-os-cache": set[str](),
             "verify": set[str](),
+            "check-static-elf": set[str](),
+            "record-static-qualification": kernel_alpine
+            | {
+                KernelBuildConstants.CONFIG_NAME,
+                AlpineBuildConstants.PACKAGE_MANIFEST_NAME,
+            },
             "test-openvmm": kernel_alpine,
             # A sandbox boots the Alpine control initramfs under its layers.
             "sandbox": kernel_alpine,
@@ -256,6 +262,12 @@ class CiConfigurationTests(unittest.TestCase):
             # The conjunctions of atoms that the steps that read or download
             # guest artifacts use; anything else fails the test.
             for term in _expression_conjuncts(str(condition or "true")):
+                if _outer_parentheses_enclose(term):
+                    term = term[1:-1].strip()
+                if " || " in term:
+                    if not any(holds(part, context) for part in term.split(" || ")):
+                        return False
+                    continue
                 if term == "true":
                     continue
                 match = re.fullmatch(
@@ -345,6 +357,8 @@ class CiConfigurationTests(unittest.TestCase):
                             if "windows" in json.loads(leg.get("runner", "[]"))
                             else "Linux"
                         ),
+                        "github.event_name": "push",
+                        "github.ref": "refs/heads/dev",
                         **{f"matrix.{name}": value for name, value in leg.items()},
                     }
                     for leg in legs
@@ -374,6 +388,7 @@ class CiConfigurationTests(unittest.TestCase):
             consumers,
             {
                 *ci.REQUIRED_CI_MICROVM_TEST_JOBS,
+                *ci.OPTIONAL_CI_STATIC_QUALIFICATION_JOBS,
                 *ci.REQUIRED_CI_MICROVM_DEBUG_JOBS,
                 *ci.REQUIRED_CI_MICROVM_DEBUG_PUSH_JOBS,
                 *ci.REQUIRED_CI_PLATFORM_JOBS,
@@ -456,6 +471,59 @@ class CiConfigurationTests(unittest.TestCase):
         for expression in hashed:
             with self.subTest(expression=expression[:60]):
                 self.assertIn("'.dockerignore'", expression)
+
+    def test_static_runtime_qualification_wiring_is_opt_in(self):
+        github = BuildConstants.REPO_ROOT / ".github"
+        jobs = yaml.safe_load(
+            (github / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        )["jobs"]
+        for name in ci.OPTIONAL_CI_STATIC_QUALIFICATION_JOBS[:2]:
+            with self.subTest(job=name):
+                job = jobs[name]
+                self.assertIn("vars.NVX_STATIC_KVM_QUALIFICATION == 'true'", job["if"])
+                self.assertEqual(job["with"]["backend"], "kvm")
+                self.assertEqual(job["with"]["openvmm-artifact"], "openvmm-linux-musl")
+                self.assertEqual(job["with"]["artifact-suffix"], "-musl")
+                self.assertNotIn(name, ci.REQUIRED_CI_RESULT_ENVIRONMENTS)
+        hosted = jobs["verify-static-runtime-x86_64"]
+        self.assertEqual(hosted["runs-on"], "ubuntu-latest")
+        steps = {step["name"]: step for step in hosted["steps"]}
+        for name in (
+            "Download guest kernel",
+            "Download Alpine initramfs",
+            "Record static qualification",
+            "Upload static qualification",
+        ):
+            with self.subTest(step=name):
+                self.assertEqual(
+                    _expression_conjuncts(steps[name]["if"]),
+                    [
+                        "github.ref == 'refs/heads/dev'",
+                        "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')",
+                    ],
+                )
+        smoke = steps["Verify static runtime"]["run"]
+        self.assertIn("check-static-elf --arch x86_64", smoke)
+        self.assertIn("--network none", smoke)
+        self.assertIn(
+            "gcr.io/distroless/static-debian13:nonroot@sha256:18f4cc26c9ffa7f20a359298be7deadac5c607c8e03a02b8119f1a5fc2f82c99",
+            smoke,
+        )
+        upload = steps["Upload static qualification"]["with"]
+        self.assertEqual(upload["name"], "static-runtime-qualification-x86_64")
+        self.assertEqual(upload["retention-days"], 30)
+        action = yaml.safe_load(
+            (github / "actions" / "build-openvmm" / "action.yml").read_text(
+                encoding="utf-8"
+            )
+        )
+        check = next(
+            step
+            for step in action["runs"]["steps"]
+            if step["name"] == "Verify static OpenVMM ELF"
+        )
+        self.assertIn("check-static-elf", check["run"])
+        self.assertNotIn("--arch", check["run"])
 
     def test_ci_shares_openvmm_inputs_and_binary_artifacts(self):
         workflow = (

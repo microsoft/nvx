@@ -23,6 +23,11 @@ on:
         description: Base name of the nvx artifacts for the runner's OS
         required: true
         type: string
+      artifact-suffix:
+        description: Suffix distinguishing optional qualification artifacts
+        required: false
+        type: string
+        default: ""
       debug-kernel:
         description: >-
           Run the same-host restore scenarios on the CI debug kernel instead
@@ -188,6 +193,71 @@ jobs:
       # The runner signals only a step's shell when the job is cancelled, so
       # the Linux steps exec the test harness, which can then stop OpenVMM and
       # remove its scratch directories (doc/ci.md#cancellation).
+      - name: Select KVM snapshot fixture storage
+        if: runner.os != 'Windows' && inputs.backend == 'kvm' && !inputs.guests-and-sandboxes
+        shell: bash
+        env:
+          NVX_TEST_TEMP_ROOT: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          IFS= read -r -d '' temporary < <(python3 -c 'import sys, tempfile; sys.stdout.write(tempfile.gettempdir() + "\0")')
+          case "$temporary" in
+            *$'\n'*|*$'\r'*) echo "::error::Invalid temporary directory path"; exit 1 ;;
+          esac
+          IFS= read -r -d '' temporary < <(realpath -e -z -- "$temporary")
+          case "$temporary" in
+            *$'\n'*|*$'\r'*) echo "::error::Invalid temporary directory path"; exit 1 ;;
+          esac
+          filesystem=$(stat -f -c %T -- "$temporary")
+          printf 'Inherited KVM fixture temporary directory: %s (%s)\n' "$temporary" "$filesystem"
+          stat -c 'owner=%u mode=%a path=%n' -- "$temporary"
+          findmnt -T "$temporary" -n -o SOURCE,FSTYPE,OPTIONS
+          case "$filesystem" in
+            tmpfs|ramfs)
+              # Private-map faults allocate shmem pages before the fresh-overlay check.
+              case "$NVX_TEST_TEMP_ROOT" in
+                *$'\n'*|*$'\r'*) echo "::error::Invalid runner temporary directory path"; exit 1 ;;
+              esac
+              IFS= read -r -d '' runner_temp < <(realpath -e -z -- "$NVX_TEST_TEMP_ROOT")
+              case "$runner_temp" in
+                *$'\n'*|*$'\r'*) echo "::error::Invalid runner temporary directory path"; exit 1 ;;
+              esac
+              if [ ! -d "$runner_temp" ] || [ "$(stat -c %u -- "$runner_temp")" != "$(id -u)" ]; then
+                echo "::error::Runner temporary root must be an owned directory"
+                exit 1
+              fi
+              temporary=$(mktemp -d -- "$runner_temp/nvx-kvm-fixtures-XXXXXXXX")
+              if [ -L "$temporary" ]; then
+                echo "::error::KVM fixture directory must not be a symbolic link"
+                exit 1
+              fi
+              temporary=$(realpath -e -- "$temporary")
+              case "$temporary" in
+                *$'\n'*|*$'\r'*) echo "::error::Invalid fixture directory path"; exit 1 ;;
+              esac
+              filesystem=$(stat -f -c %T -- "$temporary")
+              printf 'Selected KVM fixture temporary directory: %s (%s)\n' "$temporary" "$filesystem"
+              stat -c 'owner=%u mode=%a path=%n' -- "$temporary"
+              findmnt -T "$temporary" -n -o SOURCE,FSTYPE,OPTIONS
+              if [ "${temporary%/*}" != "$runner_temp" ] ||
+                [ "$(stat -c %u -- "$temporary")" != "$(id -u)" ] ||
+                [ "$(stat -c %a -- "$temporary")" != 700 ]; then
+                echo "::error::KVM fixture directory must be directly under its owner with mode 0700"
+                exit 1
+              fi
+              case "$filesystem" in
+                tmpfs|ramfs|UNKNOWN*|unknown*)
+                  echo "::error::KVM snapshot fixtures require an owned disk temporary directory"
+                  exit 1
+                  ;;
+              esac
+              printf 'TMPDIR=%s\n' "$temporary" >> "$GITHUB_ENV"
+              ;;
+            *)
+              echo "Keeping inherited KVM fixture temporary storage unchanged"
+              ;;
+          esac
+
       - name: Run NVX microVM tests on Linux
         if: runner.os != 'Windows' && !inputs.guests-and-sandboxes
         shell: bash
@@ -1252,7 +1322,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nvx-microvm-tests-${{ inputs.backend }}${{ inputs.debug-kernel && '-debug' || '' }}${{ inputs.guests-and-sandboxes && '-guests' || '' }}${{ inputs.shard && format('-shard-{0}', inputs.shard) || '' }}
+          name: nvx-microvm-tests-${{ inputs.backend }}${{ inputs.debug-kernel && '-debug' || '' }}${{ inputs.guests-and-sandboxes && '-guests' || '' }}${{ inputs.shard && format('-shard-{0}', inputs.shard) || '' }}${{ inputs.artifact-suffix }}
           path: |
             build/test-results/public-exec-${{ inputs.backend }}
             build/test-results/microvm-${{ inputs.backend }}
@@ -1270,7 +1340,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nvx-microvm-durations-${{ runner.os }}-${{ inputs.backend }}-${{ inputs.debug-kernel && 'debug' || 'default' }}${{ inputs.guests-and-sandboxes && '-guests' || '' }}${{ inputs.shard && format('-shard-{0}', inputs.shard) || '' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: nvx-microvm-durations-${{ runner.os }}-${{ inputs.backend }}-${{ inputs.debug-kernel && 'debug' || 'default' }}${{ inputs.guests-and-sandboxes && '-guests' || '' }}${{ inputs.shard && format('-shard-{0}', inputs.shard) || '' }}-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.artifact-suffix }}
           path: build/test-results/*/scenario-durations.jsonl
           if-no-files-found: warn
           retention-days: 30

@@ -29,7 +29,7 @@ def _openvmm_run(
     *,
     status: str = "completed",
     head_sha: str = _OPENVMM_REVISION,
-    head_repository: str = "microsoft/openvmm",
+    head_repository: str = "nanvix/openvmm",
 ) -> dict[str, Any]:
     return {
         "id": run_id,
@@ -37,7 +37,7 @@ def _openvmm_run(
         "status": status,
         "head_sha": head_sha,
         "head_repository": {"full_name": head_repository},
-        "html_url": f"https://github.com/microsoft/openvmm/actions/runs/{run_id}",
+        "html_url": f"https://github.com/nanvix/openvmm/actions/runs/{run_id}",
     }
 
 
@@ -51,7 +51,7 @@ def _openvmm_job(
         "name": name,
         "status": status,
         "conclusion": conclusion,
-        "html_url": f"https://github.com/microsoft/openvmm/actions/runs/{run_id}/job/1",
+        "html_url": f"https://github.com/nanvix/openvmm/actions/runs/{run_id}/job/1",
     }
 
 
@@ -102,7 +102,7 @@ class _FakeOpenVMMCiApi:
         deadline: float | None = None,
     ) -> list[object]:
         assert deadline is None
-        if path == "/repos/microsoft/openvmm/actions/runs":
+        if path == "/repos/nanvix/openvmm/actions/runs":
             assert params == {"head_sha": _OPENVMM_REVISION}, params
             assert key == "workflow_runs", key
             self.look = min(self.look + 1, len(self.looks) - 1)
@@ -111,7 +111,7 @@ class _FakeOpenVMMCiApi:
             if isinstance(look, Exception):
                 raise look
             return list(look[0])
-        match = re.fullmatch(r"/repos/microsoft/openvmm/actions/runs/(\d+)/jobs", path)
+        match = re.fullmatch(r"/repos/nanvix/openvmm/actions/runs/(\d+)/jobs", path)
         assert match is not None, path
         assert params == {"filter": "latest"} and key == "jobs", (params, key)
         self.requests.append(f"jobs {match.group(1)}")
@@ -175,12 +175,13 @@ class OpenVMMCiTests(unittest.TestCase):
                 [
                     _openvmm_run(1, "openvmm-ci.yaml", status="in_progress"),
                     _openvmm_run(2),
-                    # Other workflows, a fork's copy of the gates, and a run
+                    # Other workflows, another repository's gates, and a run
                     # that GitHub lists for another head.
                     _openvmm_run(3, "openvmm-pr-release.yaml"),
                     _openvmm_run(4, "labeler.yml"),
                     _openvmm_run(5, head_repository="contributor/openvmm"),
                     _openvmm_run(6, head_sha="b" * 40),
+                    _openvmm_run(7, head_repository="microsoft/openvmm"),
                 ],
                 {
                     1: [_openvmm_job(1, "run vmm-tests [x64-linux-amd-kvm]")],
@@ -200,26 +201,26 @@ class OpenVMMCiTests(unittest.TestCase):
             runs,
             [
                 openvmm_ci.OpenVMMRun(
-                    url="https://github.com/microsoft/openvmm/actions/runs/1",
+                    url="https://github.com/nanvix/openvmm/actions/runs/1",
                     finished=False,
                     jobs=(
                         openvmm_ci.OpenVMMJob(
                             name="run vmm-tests [x64-linux-amd-kvm]",
                             status="completed",
                             conclusion="success",
-                            url="https://github.com/microsoft/openvmm/actions/runs/1/job/1",
+                            url="https://github.com/nanvix/openvmm/actions/runs/1/job/1",
                         ),
                     ),
                 ),
                 openvmm_ci.OpenVMMRun(
-                    url="https://github.com/microsoft/openvmm/actions/runs/2",
+                    url="https://github.com/nanvix/openvmm/actions/runs/2",
                     finished=True,
                     jobs=(
                         openvmm_ci.OpenVMMJob(
                             name="xtask fmt (windows)",
                             status="in_progress",
                             conclusion=None,
-                            url="https://github.com/microsoft/openvmm/actions/runs/2/job/1",
+                            url="https://github.com/nanvix/openvmm/actions/runs/2/job/1",
                         ),
                     ),
                 ),
@@ -407,7 +408,7 @@ class OpenVMMCiTests(unittest.TestCase):
         passed: _OpenVMMLook = ([_openvmm_run(7)], {7: _openvmm_gate_jobs(7)})
         # GitHub's message may hold a newline, which would end a warning.
         unavailable = common.ScriptError(
-            "GitHub GET /repos/microsoft/openvmm/actions/runs failed:\ntimed out"
+            "GitHub GET /repos/nanvix/openvmm/actions/runs failed:\ntimed out"
         )
         api = _FakeOpenVMMCiApi(unavailable, unavailable, passed)
         sleep, clock, sleeps = self._clock()
@@ -426,7 +427,7 @@ class OpenVMMCiTests(unittest.TestCase):
             warnings,
             [
                 f"::warning::could not read OpenVMM's CI of {_OPENVMM_REVISION}, so "
-                "the check looks again: GitHub GET /repos/microsoft/openvmm/actions/"
+                "the check looks again: GitHub GET /repos/nanvix/openvmm/actions/"
                 "runs failed:%0Atimed out"
             ]
             * 2,
@@ -512,7 +513,7 @@ class OpenVMMCiTests(unittest.TestCase):
                     )
                 self.assertIn(
                     "passed: unit tests [x64-linux]: "
-                    "https://github.com/microsoft/openvmm/actions/runs/7/job/1",
+                    "https://github.com/nanvix/openvmm/actions/runs/7/job/1",
                     lines,
                 )
                 text = summary.read_text(encoding="utf-8")

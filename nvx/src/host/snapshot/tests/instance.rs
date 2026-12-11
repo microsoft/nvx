@@ -5,6 +5,7 @@ use crate::host::snapshot::StoredSnapshot;
 use crate::host::vm;
 
 impl SnapshotFixture {
+    #[cfg(all(feature = "cli", target_os = "linux"))]
     pub(in crate::host) fn capture_manifest(&self, context: &CaptureContext) -> Vec<u8> {
         let mut spec = self.spec.clone();
         let DiskCapture::Live {
@@ -26,6 +27,7 @@ impl SnapshotFixture {
         spec.encode()
     }
 
+    #[cfg(all(feature = "cli", target_os = "linux"))]
     pub(in crate::host) fn preflight_state(
         &mut self,
         context: &CaptureContext,
@@ -54,6 +56,7 @@ impl SnapshotFixture {
         self.instance_metadata(context);
     }
 
+    #[cfg(all(feature = "cli", target_os = "linux"))]
     pub(in crate::host) fn instance_metadata(&mut self, context: &CaptureContext) -> SnapshotKey {
         let manifest = SnapshotManifest::parse(&self.spec.encode()).unwrap();
         self.key = SnapshotKey::from_capture(context, &manifest).unwrap();
@@ -62,6 +65,7 @@ impl SnapshotFixture {
         self.key.clone()
     }
 
+    #[cfg(all(feature = "cli", target_os = "linux"))]
     pub(in crate::host) fn edit_instance_manifest(
         &mut self,
         context: &CaptureContext,

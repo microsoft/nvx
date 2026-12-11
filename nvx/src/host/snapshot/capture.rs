@@ -38,6 +38,7 @@ pub(in crate::host) struct InstanceOutputIdentity {
 }
 
 /// The live command's non-cloneable output reservation.
+#[cfg(all(feature = "cli", target_os = "linux"))]
 pub(in crate::host) struct InstanceOutput(InstanceOutputIdentity);
 
 #[cfg(all(feature = "cli", target_os = "linux"))]

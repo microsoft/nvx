@@ -925,7 +925,12 @@ class CiConfigurationTests(unittest.TestCase):
         self.assertNotIn(
             repository_gate, _workflow_job(workflow, ci.REQUIRED_CI_OPENVMM_CI_JOB)
         )
-        self.assertNotIn("github.event_name == 'push' ||", workflow)
+        qualification = _workflow_job(workflow, "verify-static-runtime-x86_64")
+        self.assertNotIn(
+            "github.event_name == 'push' ||", workflow.replace(qualification, "", 1)
+        )
+        qualifier_job = yaml.safe_load(workflow)["jobs"]["verify-static-runtime-x86_64"]
+        self.assertNotIn("github.event_name", qualifier_job["if"])
         for job_name in ci.REQUIRED_CI_MICROVM_DEBUG_PUSH_JOBS:
             with self.subTest(job=job_name):
                 job = _workflow_job(workflow, job_name)
@@ -1070,7 +1075,38 @@ class CiConfigurationTests(unittest.TestCase):
         # the release, performance persistence, the four save-cache arguments,
         # and the two reuse arguments name the push event; ci.yml itself writes
         # no cache.
-        self.assertEqual(workflow.count("github.event_name == 'push'"), 8)
+        qualification = _workflow_job(workflow, "verify-static-runtime-x86_64")
+        self.assertEqual(
+            workflow.replace(qualification, "", 1).count("github.event_name == 'push'"),
+            8,
+        )
+        self.assertEqual(qualification.count("github.event_name == 'push'"), 4)
+        self.assertEqual(qualification.count("github.event_name == 'push' ||"), 4)
+        qualifier_job = yaml.safe_load(workflow)["jobs"]["verify-static-runtime-x86_64"]
+        producer_steps = (
+            "Download guest kernel",
+            "Download Alpine initramfs",
+            "Record static qualification",
+            "Upload static qualification",
+        )
+        steps = {step["name"]: step for step in qualifier_job["steps"]}
+        self.assertEqual(
+            {
+                step["name"]
+                for step in qualifier_job["steps"]
+                if "github.event_name" in str(step.get("if", ""))
+            },
+            set(producer_steps),
+        )
+        for name in producer_steps:
+            with self.subTest(step=name):
+                self.assertEqual(
+                    _expression_conjuncts(steps[name]["if"]),
+                    [
+                        "github.ref == 'refs/heads/dev'",
+                        "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')",
+                    ],
+                )
 
     def test_ci_checks_openvmm_ci_instead_of_running_openvmm_tests(self):
         workflow_text = (

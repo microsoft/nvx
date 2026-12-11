@@ -4,10 +4,12 @@ thread_local! {
     static FAILURE: RefCell<Option<(&'static str, &'static str, usize)>> = const { RefCell::new(None) };
 }
 
+#[cfg(all(feature = "cli", target_os = "linux"))]
 pub(in crate::host) struct FailSync {
     _trace: SyncTrace,
 }
 
+#[cfg(all(feature = "cli", target_os = "linux"))]
 impl FailSync {
     pub(in crate::host) fn at(phase: &'static str, ordinal: usize) -> Self {
         Self::operation(phase, "sync", ordinal)
@@ -24,6 +26,7 @@ impl FailSync {
     }
 }
 
+#[cfg(all(feature = "cli", target_os = "linux"))]
 impl Drop for FailSync {
     fn drop(&mut self) {
         FAILURE.with(|failure| *failure.borrow_mut() = None);

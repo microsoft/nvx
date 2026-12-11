@@ -1943,7 +1943,7 @@ provision it again:
 | `sandbox.lock` | The store's lock, which serializes the lifecycle transitions |
 | `exec.lock` | The exec lock, which an `exec` holds from before it finds the running VM until its workload ends, so that one `exec` at a time runs in the sandbox; it stays from the first `exec` until `deprovision` |
 | `launch.json` | The store's journal of a start in progress, or of one that was interrupted |
-| `runtime.json` | The store's runtime record of the running VM, which it reads strictly: the OpenVMM process, by its ID, its start time, and the host's boot, its control endpoint, `STATE/control.sock` or `//./pipe/openvmm-microvm-HEX` on Windows, and the [runtime identity](#runtime-identity) of its start |
+| `runtime.json` | The store's runtime record of the running VM, which it reads strictly: the OpenVMM process, by its ID, its start time, and the host's boot, its control endpoint, `STATE/control.sock` or `//./pipe/openvmm-microvm-HEX` on Windows, and the [runtime identity](#runtime-identity) of its start; `transaction` is null except for a consuming instance launch, whose storage transaction it names |
 | `control.capability` | The 32-byte capability of the running OpenVMM, with mode 0600 |
 | `control.sock` | The control endpoint on POSIX hosts |
 | `openvmm.log` | OpenVMM's output, which each start replaces |

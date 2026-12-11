@@ -39,10 +39,12 @@ use crate::host::platform;
 use crate::host::report::{self, Report};
 use crate::host::restore::ReadyListener;
 use crate::host::runtime::{Hypervisor, Runtime, RuntimeIdentity};
+#[cfg(all(feature = "cli", target_os = "linux"))]
+use crate::host::snapshot::StoredSnapshot;
 use crate::host::snapshot::{
     CaptureContext, HostTime, ScratchRestoreMode, Snapshot, SnapshotKey, SnapshotTier,
-    StorageGenerationId, StoredSnapshot, WORKLOAD_CAPTURE_DIR, WORKLOAD_OUTPUT_DIR,
-    WorkloadArtifactId, WorkloadUpper, mib_bytes,
+    StorageGenerationId, WORKLOAD_CAPTURE_DIR, WORKLOAD_OUTPUT_DIR, WorkloadArtifactId,
+    WorkloadUpper, mib_bytes,
 };
 use crate::host::spawn;
 #[cfg(feature = "cli")]
@@ -410,6 +412,7 @@ pub struct Prepared {
     /// The restored tier, absent for cold boots.
     restored_tier: Option<SnapshotTier>,
     /// Only the internal consuming preparation may bind a launch to an ownership transaction.
+    #[cfg(feature = "cli")]
     instance_transaction: Option<StorageGenerationId>,
 }
 
@@ -792,6 +795,15 @@ enum RestoreSource<'a> {
 }
 
 impl RestoreSource<'_> {
+    /// Returns only clone authority, never a transferred instance source.
+    fn as_clone(&self) -> Option<&Snapshot> {
+        match self {
+            Self::Clone(snapshot) => Some(snapshot),
+            #[cfg(all(feature = "cli", target_os = "linux"))]
+            Self::Instance(_) => None,
+        }
+    }
+
     /// The common immutable resource and family projection.
     fn key(&self) -> &SnapshotKey {
         match self {
@@ -820,7 +832,7 @@ fn prepare(
     recapture: Option<CapturePlan>,
 ) -> Result<Prepared> {
     if let Some(snapshot) = from {
-        if let RestoreSource::Clone(snapshot) = snapshot {
+        if let Some(snapshot) = snapshot.as_clone() {
             snapshot.require_clone()?;
         }
         if recapture
@@ -941,7 +953,7 @@ fn prepare(
                 unused_output(Path::new(endpoint))?;
             }
             // The private directory stays caller-stable; setup can fail after creating it.
-            if let RestoreSource::Clone(snapshot) = snapshot {
+            if let Some(snapshot) = snapshot.as_clone() {
                 created_view = true;
                 create_private_dir(&view)?;
                 snapshot.link_restore_view(&view, &mut created)?;
@@ -1059,6 +1071,7 @@ fn prepare(
             capture_context,
             ready,
             restored_tier: from.map(|snapshot| snapshot.key().tier()),
+            #[cfg(feature = "cli")]
             instance_transaction: None,
         }),
         Err(mut error) => {

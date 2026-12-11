@@ -34,7 +34,7 @@ pub(crate) use self::endpoint::{
 pub(crate) use self::identity::file_identity;
 #[cfg(feature = "cli")]
 pub(crate) use self::identity::{
-    Directory, file_id, is_deleted, opened_file_id, opened_file_identity,
+    Directory, file_id, is_deleted, opened_file_id, opened_file_identity, opened_file_link_count,
 };
 #[cfg(feature = "cli")]
 pub(crate) use self::interrupt::{interrupted, watch_interrupts};

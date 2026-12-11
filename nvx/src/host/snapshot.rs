@@ -38,6 +38,7 @@ mod capture;
 pub(super) mod eligibility;
 pub(super) mod key;
 pub(super) mod manifest;
+#[cfg(any(test, all(feature = "cli", target_os = "linux")))]
 pub(in crate::host) mod saved_state;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -60,6 +61,7 @@ use crate::host::{filesystem, platform, sandbox, seal};
 use crate::net::Ipv4Cidr;
 use crate::{Error, Result};
 
+#[cfg(feature = "cli")]
 pub(in crate::host) use self::capture::InstanceOutputIdentity;
 pub(super) use self::capture::check_snapshot;
 pub use self::capture::{
@@ -162,6 +164,7 @@ impl StoredSnapshot {
     }
 
     /// Inspects the transferred wrapper and its unpacked raw child, without clone authority.
+    #[cfg(all(feature = "cli", target_os = "linux"))]
     pub(in crate::host) fn open_instance(wrapper: &Path, raw: &Path) -> Result<Self> {
         check_directory(wrapper, &[KEY_FILE, DESCRIPTION_FILE])?;
         let opened = Self::read_parts(wrapper.to_owned(), raw, false)?;
@@ -228,11 +231,13 @@ impl StoredSnapshot {
     }
 
     /// The fixed captured address, without admitting network replacement.
+    #[cfg(feature = "cli")]
     pub(in crate::host) fn nic(&self) -> Option<NicConfig> {
         self.nic
     }
 
     /// The consuming path's configuration/runtime equivalence, not a clone-type conversion.
+    #[cfg(all(feature = "cli", target_os = "linux"))]
     pub(in crate::host) fn accepts_instance(
         &self,
         config: &VmConfig,
@@ -508,6 +513,7 @@ impl Snapshot {
     }
 
     /// Checks the captured backend without reading runtime artifacts.
+    #[cfg(feature = "cli")]
     pub(in crate::host) fn accepts_hypervisor(&self, hypervisor: Hypervisor) -> Result<()> {
         accepts_hypervisor(&self.key, hypervisor)
     }

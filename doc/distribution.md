@@ -149,6 +149,35 @@ gets no packages and no development release, so
 [`nvx download`](usage.md#download) installs the package of its nearest
 released first-parent ancestor.
 
+## Static runtime qualification
+
+`nvx-static-runtime-<commit12>-x86_64.qualification.json` is an external,
+commit-keyed record, not a member of the existing archives or a replacement for
+format-1 `openvmm.provenance.json`. Its format-1 object binds `nvx_commit`,
+`architecture: x86_64`, `backend: kvm`, and `producer` (repository, default
+branch, event, ref, run and attempt). `openvmm` holds the unchanged clean-gitlink
+provenance plus byte-derived ELF facts. `kernel` binds the kernel and config
+SHA-256 and the GPL-2.0-only notice; `initramfs` binds its bytes, package manifest
+and every helper's `source_sha256` and `binary_sha256`. The notice does not
+replace delivery of the matching complete corresponding kernel source.
+
+Trust the originating default-branch CI run, not the JSON assertions alone.
+Only default-branch pushes or dispatches emit records; dispatch has
+`source_package: null`, while a push names its existing linux-mshv archive.
+PRs, merge groups and topic dispatches validate only. `qualification.jobs`
+records the KVM suite and guest-job results: both succeed for `kvm: pass`,
+skipped/disabled is `pending`, and failure/cancellation is `fail`. Consumers
+refuse pending or failed records and verify the expected source and every
+artifact binding only at installation/qualification, never per provision,
+start or exec. The named artifact `static-runtime-qualification-x86_64` retains
+records for 30 days; consumers must retain matching binaries and source too.
+
+A pure-Go installer can mirror the ELF check with `debug/elf` and `f.Progs`:
+require EM_X86_64, no PT_INTERP and no DT_NEEDED, allowing static PIE's
+PT_DYNAMIC. Reject any PT_GNU_STACK with PF_X; absence is non-executable in
+both checkers. Consomme's musl DNS path is not exercised by these suites and
+remains a residual risk outside this qualification.
+
 ## The nvx crate
 
 [`nvx/`](../nvx/README.md) is also published on crates.io as the `nvx`

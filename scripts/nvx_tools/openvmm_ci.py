@@ -1,9 +1,9 @@
 """Evidence that OpenVMM's own CI passed the OpenVMM revision that NVX pins.
 
-NVX pins a revision of `feature/microvm/dev` in microsoft/openvmm, whose
-checkin gates test it: the OpenVMM PR workflow on each pull request into the
-branch that is ready for review, and the OpenVMM CI workflow on each push to
-it. NVX therefore runs none of OpenVMM's unit or VMM tests itself.
+NVX pins a revision in nanvix/openvmm. This check reads that repository's
+OpenVMM PR workflow on pull requests and OpenVMM CI workflow on pushes at
+the exact pinned revision. Missing checkin gate jobs do not pass the check.
+NVX runs none of OpenVMM's unit or VMM tests itself.
 ``nvx.py check-openvmm-ci`` instead requires the jobs of those gates that cover
 NVX's use of OpenVMM, the x86-64 Linux and Windows unit tests and the VMM tests
 on KVM, MSHV, and Windows, to have passed for the pinned revision in either
@@ -26,7 +26,7 @@ from typing import Protocol, cast
 from .common import ScriptError, git_output, github_token
 from .nightly_ci import GITHUB_API_URL, GitHubClient
 
-OPENVMM_REPOSITORY = "microsoft/openvmm"
+OPENVMM_REPOSITORY = "nanvix/openvmm"
 # The workflows that run OpenVMM's checkin gates, by their paths.
 OPENVMM_CI_WORKFLOWS = (
     ".github/workflows/openvmm-pr.yaml",

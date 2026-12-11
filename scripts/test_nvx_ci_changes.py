@@ -109,6 +109,7 @@ class CiConfigurationTests(unittest.TestCase):
             **dict.fromkeys(
                 (
                     *ci.REQUIRED_CI_MICROVM_TEST_JOBS,
+                    *ci.OPTIONAL_CI_STATIC_QUALIFICATION_JOBS[:2],
                     *ci.REQUIRED_CI_MICROVM_DEBUG_JOBS,
                     *ci.REQUIRED_CI_MICROVM_DEBUG_PUSH_JOBS,
                 ),
@@ -315,6 +316,11 @@ class CiConfigurationTests(unittest.TestCase):
             ),
             (
                 ("scripts/nvx_tools/microvm_durations.py",),
+                microvm_only,
+                microvm_and_benchmarks,
+            ),
+            (
+                ("scripts/nvx_tools/static_runtime.py",),
                 microvm_only,
                 microvm_and_benchmarks,
             ),
@@ -678,6 +684,7 @@ class CiConfigurationTests(unittest.TestCase):
                 ci.REQUIRED_CI_DISTRO_ARTIFACT_JOB,
                 ci.REQUIRED_CI_DEBUG_KERNEL_JOB,
                 *ci.REQUIRED_CI_BUILD_JOBS,
+                *ci.OPTIONAL_CI_STATIC_QUALIFICATION_JOBS,
             )
             | nvx_inputs
             | all_guest_inputs

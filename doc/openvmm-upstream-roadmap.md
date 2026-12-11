@@ -6,10 +6,16 @@
   The v9.0 reorganization moved the chain from `2df58398b634dc67ec0106cc35776953d69592d3`, the fork base of v8.1.
 - Mapped fork tip: `2fe7c87e1f25f41448dfb6859b1bc609455fc759`, position 126. The graph, PR summary, and exact mapping
   cover positions 001-126.
-- NVX's pinned OpenVMM revision: `78536a30a9252d24343fb8419017d20a6d5f8b6a`, position 394, the head
-  of `feature/microvm/release/v9.0`. Positions 001-394 reorganize the v8.1 line through its last NVX
-  pin, `8a41259cf5222fa61a0b3cf36b925e702b683bf3`, with its nine fixups folded into the commits that
-  they fix. The pin is 268 commits past the mapped tip. Positions 127-394 remain unassigned.
+- NVX's pinned OpenVMM revision: `f54097e7c0d8fcb0cceb07af7dc8ecb953a373f7`, position 426, proposed
+  by nanvix/openvmm#180. Its parent is the preceding NVX pin,
+  `6c9130136be49f80284514120d86daf55f284b5c`, position 425. Positions 395-425 were already included
+  in that dev pin; they are inherited history, not new source introduced by this promotion.
+  Positions 001-394 reorganize the v8.1 line through its last NVX pin,
+  `8a41259cf5222fa61a0b3cf36b925e702b683bf3`, with its nine fixups folded into the commits that
+  they fix. The historical `feature/microvm/release/v9.0` head is
+  `78536a30a9252d24343fb8419017d20a6d5f8b6a`, position 394.
+  The pin is 300 commits past the mapped tip. Positions 127-426 remain unassigned to upstream
+  roadmap PRs.
 - Upstream main: `c47844ce83f6b2e0f0270326568afdb2445e180e` (2026-11-30), 21 commits past the
   fork base; see [Upstream main past the fork base](#upstream-main-past-the-fork-base).
 
@@ -1962,7 +1968,9 @@ de11aa1b6
   -> microVM aggregate restores that refuse the synthetic root's node as the next node [392]
   -> directory listings that close a descriptor that fdopendir refuses [393]
   -> IA32_FEATURE_CONTROL written only where KVM runs on VMX [394]
-  -> 78536a30a (NVX pin)
+  -> inherited RAM-upper snapshot, recapture and private-overlay tail [395-425]
+  -> GNU/musl mount identity and HugeTLB comparisons (nanvix/openvmm#180) [426]
+  -> f54097e7c (NVX pin)
 ```
 
 For upstream review, PR01-PR03, PR05, PR06, and PR14 can be rebased independently onto current
@@ -1987,8 +1995,10 @@ see [The v6.0 reorganization](#the-v60-reorganization),
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past position 126 without merges, by 268 commits, none of which is
-assigned to a PR yet. Each of positions 127-181 combines the v2.4 commits that the table lists, as
+The NVX pin extends the chain past position 126 without merges, by 300 commits. None is assigned
+to an upstream roadmap PR. Positions 395-425 were already included in the preceding NVX dev pin,
+`6c9130136`; position 426 is the musl build fix proposed in nanvix/openvmm#180.
+Each of positions 127-181 combines the v2.4 commits that the table lists, as
 v3.0 positions 145-160 and 162-200 did, which developed one concept; "(part)" marks a v2.4 fixup
 that split across commits. Positions 182-186 followed the v3.0 reorganization, positions 187-200 are
 the ABI restart of the v4.0 reorganization, positions 201-206 followed it, positions 207-213
@@ -2291,6 +2301,48 @@ whose first 220 commits are those of `feature/microvm/release/v6.0`, and a v4.0 
 | 392 | `742fb42e3` | 398 | 398 | - | - | - | - | - | - | - | virtiofs: refuse a microVM aggregate state whose next node ID is 1 (microsoft/openvmm#5290) |
 | 393 | `f37798e56` | 399 | 399 | - | - | - | - | - | - | - | lxutil: close the descriptor when fdopendir fails in DirectoryEnumerator::new (microsoft/openvmm#5293) |
 | 394 | `78536a30a` | 402 | - | - | - | - | - | - | - | - | virt_kvm: set IA32_FEATURE_CONTROL only where KVM runs on VMX (microsoft/openvmm#5307) |
+| 395 | `e745ad299` | - | - | - | - | - | - | - | - | - | microvm: validate RAM-upper workload snapshot contracts |
+| 396 | `cec2e1091` | - | - | - | - | - | - | - | - | - | microvm: admit RAM-upper workload snapshot capture |
+| 397 | `7c6fdfe91` | - | - | - | - | - | - | - | - | - | microvm: restore RAM-upper workload snapshots without scratch |
+| 398 | `57304b29c` | - | - | - | - | - | - | - | - | - | microvm: align RAM-upper snapshot docs and tests |
+| 399 | `c27fa3ac8` | - | - | - | - | - | - | - | - | - | microvm: carry typed snapshot boundaries through worker channels |
+| 400 | `4e0e62ee5` | - | - | - | - | - | - | - | - | - | microvm: release restore acknowledgements without capture |
+| 401 | `455ac6cdf` | - | - | - | - | - | - | - | - | - | microvm: remove redundant snapshot boundary test assertions |
+| 402 | `5ef559d3c` | - | - | - | - | - | - | - | - | - | microvm: plan inherited recapture policy before restore side effects |
+| 403 | `1b6e94c60` | - | - | - | - | - | - | - | - | - | microvm: distinguish cold and restored capture memory |
+| 404 | `3f8ae15c9` | - | - | - | - | - | - | - | - | - | microvm: export private worker RAM through bounded memory reads |
+| 405 | `2cb7c22a2` | - | - | - | - | - | - | - | - | - | microvm: publish recaptures from quiesced worker RAM exports |
+| 406 | `74e9ca03a` | - | - | - | - | - | - | - | - | - | microvm: reject recapture shares and verify planning order |
+| 407 | `aee28c1ee` | - | - | - | - | - | - | - | - | - | microvm: report recapturable restores as capture operations |
+| 408 | `6b919997f` | - | - | - | - | - | - | - | - | - | microvm: retain disconnected console contracts across recapture |
+| 409 | `aaa525a45` | - | - | - | - | - | - | - | - | - | snapshot: add an explicit bounded pre-publication pause |
+| 410 | `60df8a093` | - | - | - | - | - | - | - | - | - | microvm: allow validated capture destinations on restores |
+| 411 | `3d9117afb` | - | - | - | - | - | - | - | - | - | microvm: cover live recapture listeners and clarify inherited policy |
+| 412 | `63c525bd2` | - | - | - | - | - | - | - | - | - | microvm: reduce portable recapture RAM export overhead |
+| 413 | `dbc8c6c45` | - | - | - | - | - | - | - | - | - | microvm: export restored RAM locally in the VM worker |
+| 414 | `2fe67ef4d` | - | - | - | - | - | - | - | - | - | snapshot: describe worker-local recapture memory export |
+| 415 | `9d6593e1b` | - | - | - | - | - | - | - | - | - | microvm: preserve fast exports across snapshot view changes |
+| 416 | `ff9dcd306` | - | - | - | - | - | - | - | - | - | membacking: disambiguate snapshot mappings across subvolumes |
+| 417 | `01d262713` | - | - | - | - | - | - | - | - | - | snapshot: add locked instance RAM claims and exact publication |
+| 418 | `623fc0107` | - | - | - | - | - | - | - | - | - | microvm: opt in to claimed shared RAM restores |
+| 419 | `b5e38bcf0` | - | - | - | - | - | - | - | - | - | snapshot: harden shared writeback and restore ownership |
+| 420 | `b60c221c4` | - | - | - | - | - | - | - | - | - | microvm: recapture directly claimed scratch in place |
+| 421 | `7b80e826b` | - | - | - | - | - | - | - | - | - | snapshot: clarify direct scratch portability and test exact I/O |
+| 422 | `1232b8ab2` | - | - | - | - | - | - | - | - | - | membacking: support private in-place RAM overlays |
+| 423 | `8277458d9` | - | - | - | - | - | - | - | - | - | microvm: add explicit in-place RAM capture provenance and RPC |
+| 424 | `f7f418174` | - | - | - | - | - | - | - | - | - | microvm: capture claimed and KVM cold RAM through private overlays |
+| 425 | `6c9130136` | - | - | - | - | - | - | - | - | - | snapshot: remove shared direct RAM publication and document private overlays |
+| 426 | `f54097e7c` | - | - | - | - | - | - | - | - | - | membacking: fix mount identity lookup for musl (nanvix/openvmm#180; unassigned) |
+
+Positions 395-425 are inherited from the preceding NVX dev pin and remain unassigned to upstream
+roadmap PRs. Position 426 changes lines introduced in that unassigned tail: the worker-local
+HugeTLB guard at 413, mount-ID lookup at 415, raw-name and unlink regression at 416, and private
+in-place HugeTLB guard at 422. It reuses the existing descriptor-based PAL mount-ID lookup and
+compares filesystem types losslessly across GNU and musl. It is not a fixup of a mapped PR; no
+existing position 001-126 mapping or fold is reassigned.
+
+Current upstream PR state, upstream-main applicability and standalone type-checking were not
+evaluated for positions 395-426. The historical upstream evidence below is unchanged.
 
 The remarks below retain the historical SHAs and review evidence of their original mappings.
 The remarks that say whether commits apply to upstream main record what was found on upstream main

@@ -61,6 +61,45 @@ class StaticElfTests(unittest.TestCase):
         self.assertEqual((pie.elf_type, pie.dynamic), ("DYN", True))
         self.assertTrue(pie.describe().endswith(" bytes, static-pie"))
 
+    def test_machine_decoding_and_expected_architecture(self):
+        for machine, architecture in (
+            (62, "x86_64"),
+            (183, "aarch64"),
+            (255, "unknown(255)"),
+        ):
+            with self.subTest(machine=machine):
+                data = bytearray(_elf_file())
+                struct.pack_into("<H", data, 18, machine)
+                path = self._write(str(machine), bytes(data))
+                self.assertEqual(elf.read_elf_executable(path).machine, architecture)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    if machine != 255:
+                        elf.check_static_executables([path], expected_arch=architecture)
+                    wrong = "aarch64" if machine == 62 else "x86_64"
+                    with self.assertRaisesRegex(common.ScriptError, "not for"):
+                        elf.check_static_executables([path], expected_arch=wrong)
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertEqual(
+                nvx.main(
+                    ["check-static-elf", "--arch", "aarch64", str(self.root / "62")]
+                ),
+                1,
+            )
+        self.assertIn("not for aarch64", errors.getvalue())
+
+    def test_any_executable_stack_header_is_rejected(self):
+        data = bytearray(_elf_file(((0x6474E551, b""),), stack_flags=6))
+        struct.pack_into("<I", data, 64 + 4, 7)
+        path = self._write("multiple-stacks", bytes(data))
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(common.ScriptError, "executable stack"),
+        ):
+            elf.check_static_executables([path], expected_arch="x86_64")
+
     def test_an_interpreter_or_a_needed_library_fails(self):
         dynamic = elf.read_elf_executable(
             self._write(
