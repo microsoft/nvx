@@ -7,10 +7,7 @@
 mod nvx_fixture {
     use super::*;
     use crate::snapshot::SnapshotManifest;
-    use crate::snapshot::format::SAVED_STATE_ROOT_TYPE;
-    use crate::snapshot::format::SAVED_STATE_SCHEMA_VERSION;
     use crate::snapshot::format::SNAPSHOT_CONFIG_INVARIANTS;
-    use crate::snapshot::format::SNAPSHOT_FORMAT_MAGIC;
     use crate::snapshot::format::SNAPSHOT_RESTORE_POLICY_CLONE;
     use crate::snapshot::format::SNAPSHOT_TIER_PLATFORM;
     use mesh::payload::Timestamp;
@@ -182,8 +179,9 @@ mod nvx_fixture {
             )
             .unwrap();
             validate_supported_microvm_contract(&contract).unwrap();
+            // The default gives the format's version, magic, saved-state schema and root type,
+            // and the zero snapshot ID of a microVM capture.
             let manifest = SnapshotManifest {
-                version: crate::snapshot::MANIFEST_VERSION,
                 created_at: Timestamp {
                     seconds: 1_761_300_000,
                     nanos: 123_456_789,
@@ -195,18 +193,16 @@ mod nvx_fixture {
                 architecture: "x86_64".to_owned(),
                 state_size_bytes: 65_536,
                 machine_contract: Some(contract),
-                format_magic: SNAPSHOT_FORMAT_MAGIC.to_vec(),
-                saved_state_schema_version: SAVED_STATE_SCHEMA_VERSION,
-                saved_state_root_type: SAVED_STATE_ROOT_TYPE.to_owned(),
                 snapshot_tier: SNAPSHOT_TIER_PLATFORM.to_owned(),
                 restore_policy: SNAPSHOT_RESTORE_POLICY_CLONE.to_owned(),
                 consumed_config_sections: SNAPSHOT_CONFIG_INVARIANTS,
+                ..Default::default()
             };
-            crate::snapshot::format::validate_manifest_header(&manifest).unwrap();
+            crate::snapshot::format::validate_header(&manifest).unwrap();
             crate::snapshot::format::validate_manifest_contents(&manifest).unwrap();
             let bytes = mesh::payload::encode(manifest);
-            let decoded: SnapshotManifest = mesh::payload::decode(&bytes).unwrap();
-            crate::snapshot::format::validate_manifest_header(&decoded).unwrap();
+            let decoded = crate::snapshot::format::decode_manifest(&bytes).unwrap();
+            crate::snapshot::format::validate_header(&decoded).unwrap();
             std::fs::write(directory.join(format!("{name}.bin")), bytes).unwrap();
             std::fs::write(
                 directory.join(format!("{name}.txt")),

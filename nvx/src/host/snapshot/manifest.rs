@@ -49,10 +49,10 @@ pub const MAX_MANIFEST_LEN: u64 = 1024 * 1024;
 /// the artifacts that it describes. It must match `MANIFEST_VERSION` in OpenVMM's
 /// `openvmm/openvmm_helpers/src/snapshot.rs`, which the ignored test `tests/openvmm_vectors.rs`
 /// checks.
-pub(super) const FORMAT_VERSION: u64 = 2;
+pub(super) const FORMAT_VERSION: u64 = 1;
 
-/// The magic that identifies a manifest of version 2 of OpenVMM's snapshot format.
-const FORMAT_MAGIC: &[u8] = b"OPENVMM_SNAPSHOT_V2\0";
+/// The magic that identifies a manifest of version 1 of OpenVMM's snapshot format.
+const FORMAT_MAGIC: &[u8] = b"OPENVMM_SNAPSHOT_V1\0";
 
 /// Version of OpenVMM's microVM ABI that this decoder reads: the machine, its devices, and their
 /// addresses, through which OpenVMM boots the guest and saves its state.
@@ -920,7 +920,7 @@ fn check_format(bytes: &[u8]) -> Result<(), Problem> {
         // A field that appears twice is refused once the manifest is decoded.
         match field.number {
             1 => version = field.uint64().ok(),
-            10 => magic = field.bytes().ok(),
+            12 => magic = field.bytes().ok(),
             _ => {}
         }
     }
@@ -989,19 +989,19 @@ struct RawManifest {
     state_size: u64,
     /// Field 9.
     contract: Option<RawContract>,
-    /// Field 11.
-    saved_state_schema_version: u32,
-    /// Field 12.
-    saved_state_root_type: String,
-    /// Field 13.
+    /// Field 10.
     tier: String,
-    /// Field 14.
+    /// Field 11.
     restore_policy: String,
+    /// Field 13.
+    saved_state_schema_version: u32,
+    /// Field 14.
+    saved_state_root_type: String,
     /// Field 15.
     consumed_sections: u32,
 }
 
-/// Decodes `openvmm.snapshot.SnapshotManifest`, whose version, field 1, and magic, field 10,
+/// Decodes `openvmm.snapshot.SnapshotManifest`, whose version, field 1, and magic, field 12,
 /// [`check_format`] checked.
 fn decode_manifest(data: &[u8]) -> Result<RawManifest, String> {
     let what = "it";
@@ -1025,13 +1025,13 @@ fn decode_manifest(data: &[u8]) -> Result<RawManifest, String> {
                 7 => raw.architecture = field.text().map_err(&wire)?.to_owned(),
                 8 => raw.state_size = field.uint64().map_err(&wire)?,
                 9 => raw.contract = Some(decode_contract(field.bytes().map_err(&wire)?)?),
-                10 => {
+                10 => raw.tier = field.text().map_err(&wire)?.to_owned(),
+                11 => raw.restore_policy = field.text().map_err(&wire)?.to_owned(),
+                12 => {
                     field.bytes().map_err(&wire)?;
                 }
-                11 => raw.saved_state_schema_version = field.uint32().map_err(&wire)?,
-                12 => raw.saved_state_root_type = field.text().map_err(&wire)?.to_owned(),
-                13 => raw.tier = field.text().map_err(&wire)?.to_owned(),
-                14 => raw.restore_policy = field.text().map_err(&wire)?.to_owned(),
+                13 => raw.saved_state_schema_version = field.uint32().map_err(&wire)?,
+                14 => raw.saved_state_root_type = field.text().map_err(&wire)?.to_owned(),
                 15 => raw.consumed_sections = field.uint32().map_err(&wire)?,
                 18 => {
                     let id = field.bytes().map_err(&wire)?;

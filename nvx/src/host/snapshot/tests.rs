@@ -601,8 +601,12 @@ pub(in crate::host) struct ManifestSpec {
     pub(in crate::host) architecture: String,
     /// Field 8.
     pub(in crate::host) state_size: u64,
-    /// Field 11.
+    /// Field 9.
     pub(in crate::host) contract: Option<ContractSpec>,
+    /// Field 10.
+    pub(in crate::host) tier: String,
+    /// Field 11.
+    pub(in crate::host) restore_policy: String,
     /// Field 12.
     pub(in crate::host) magic: Vec<u8>,
     /// Field 13.
@@ -610,10 +614,6 @@ pub(in crate::host) struct ManifestSpec {
     /// Field 14.
     pub(in crate::host) root_type: String,
     /// Field 15.
-    pub(in crate::host) tier: String,
-    /// Field 16.
-    pub(in crate::host) restore_policy: String,
-    /// Field 17.
     pub(in crate::host) consumed_sections: u32,
     /// Field 18: the snapshot ID, which a microVM capture leaves zero, if it is written.
     pub(in crate::host) snapshot_id: Option<Vec<u8>>,
@@ -819,7 +819,7 @@ impl ManifestSpec {
             }
         }
         Self {
-            version: 2,
+            version: 1,
             created_at: (1_761_300_000, 123_456_789),
             openvmm_version: "0.0.0".to_owned(),
             memory_size: 512 * MIB,
@@ -828,11 +828,11 @@ impl ManifestSpec {
             architecture: "x86_64".to_owned(),
             state_size: 65_536,
             contract: Some(contract),
-            magic: b"OPENVMM_SNAPSHOT_V2\0".to_vec(),
-            schema_version: 1,
-            root_type: "openvmm.SavedState".to_owned(),
             tier: "platform".to_owned(),
             restore_policy: "clone".to_owned(),
+            magic: b"OPENVMM_SNAPSHOT_V1\0".to_vec(),
+            schema_version: 1,
+            root_type: "openvmm.SavedState".to_owned(),
             consumed_sections: 1,
             snapshot_id: Some(vec![0; 16]),
         }
@@ -948,11 +948,11 @@ impl ManifestSpec {
             message = message.message(9, contract.encode());
         }
         message = message
-            .bytes(10, &self.magic)
-            .varint(11, self.schema_version.into())
-            .text(12, &self.root_type)
-            .text(13, &self.tier)
-            .text(14, &self.restore_policy)
+            .text(10, &self.tier)
+            .text(11, &self.restore_policy)
+            .bytes(12, &self.magic)
+            .varint(13, self.schema_version.into())
+            .text(14, &self.root_type)
             .varint(15, self.consumed_sections.into());
         // `mesh` writes the snapshot ID, a fixed-size value, even when it is zero.
         if let Some(snapshot_id) = &self.snapshot_id {

@@ -25,24 +25,25 @@ say when it changes.
 
 ## Scope
 
-- OpenVMM fork base: `661fac0b00c2cfc8365996592c94a496755b656e`, upstream main on 2026-12-08.
-  The v10.0 reorganization moved the chain from `adf1669546b223a394c11237b907bacbd154e4a6`, the fork base of v9.1.
-- Mapped fork tip: `8276c7830f4a3b0497b945172d29d3b03de48a6c`, position 266, the head of
-  `feature/microvm/release/v10.0`. The graph, PR summary, and exact mapping cover positions
-  001-266: the v10.0 mapping kept each commit in the PR of the v9.1 commit that it starts from, and
-  assigned positions 264-266, which followed the v9.1 mapped tip as v9.1 positions 426, 427, and
-  430, to PR32, PR31, and PR33; see [The v10.0 reorganization](releases/v10.0.md).
-- NVX's pinned OpenVMM revision: `8276c7830f4a3b0497b945172d29d3b03de48a6c`, position 266, the mapped tip.
-  Positions 001-266 reorganize the v9.1 line through its last NVX pin,
-  `3722322d038aed9cedbbbeb8cab7698445458798`, without the three commits that upstream landed and the five
-  whose changes upstream's design supersedes, and carry the changes of seven upstream pull requests,
-  six of them open and microsoft/openvmm#5404 merged past the fork base; see [Commits after the
-  mapped tip](chain.md#commits-after-the-mapped-tip). Eight more open upstream pull requests, opened
-  on 2026-12-07 and 2026-12-10, propose positions 003, 005, 042, 139, 176, and 180, or parts of
-  them, in forms adapted to upstream main, and another implementation of 045, while the chain keeps
-  its own versions; see [Open upstream pull requests](upstream.md#open-upstream-pull-requests).
-- Upstream main: `1ee207cad36904325f16e401cad66644b4381480` (2026-12-10), 20 commits past the fork
-  base; see [Upstream main past the fork base](upstream.md#upstream-main-past-the-fork-base).
+- OpenVMM fork base: `00acc9bee98c42b8fe1a8ade26c0dcdd15f548e0`, upstream main on 2026-12-10.
+  The v10.1 rebase moved the chain from `661fac0b00c2cfc8365996592c94a496755b656e`, the fork base of v10.0.
+- Mapped fork tip: `624300d9e5e97be9845bfb034cb900e9402ca993`, position 262, v10.0's mapped tip
+  rebased onto the fork base. The graph, PR summary, and exact mapping cover positions 001-262: the
+  v10.1 rebase kept each commit in the PR of its v10.0 commit; see [Conflicts of the v10.1
+  rebase](releases/v10.1.md).
+- NVX's pinned OpenVMM revision: `ebcca3a633e641d82df546d3a10a2378c3a6b869`, position 264, the head
+  of `feature/microvm/release/v10.1`, two commits past the mapped tip: the v10.1 rebase's fixups for
+  microsoft/openvmm#5455 and for OpenHCL's VPCI relay; see [Commits after the mapped
+  tip](chain.md#commits-after-the-mapped-tip).
+  Positions 001-262 rebase the v10.0 line through its last NVX pin,
+  `8276c7830f4a3b0497b945172d29d3b03de48a6c`, without the four commits that upstream landed past
+  the v10.0 fork base, and carry the changes of five open upstream pull requests. Seven more open
+  upstream pull requests, opened on 2026-12-07 and 2026-12-10, propose positions 003, 005, 038, 135,
+  and 172, or parts of them, in forms adapted to upstream main, and another implementation of 041,
+  while the chain keeps its own versions, and microsoft/openvmm#5479, the fork base, landed part of
+  position 176; see [Open upstream pull requests](upstream.md#open-upstream-pull-requests).
+- Upstream main: `00acc9bee98c42b8fe1a8ade26c0dcdd15f548e0` (2026-12-10), the fork base itself; see
+  [Upstream main past the fork base](upstream.md#upstream-main-past-the-fork-base).
 
 ## Legend
 
@@ -69,9 +70,8 @@ purple ones open upstream, amber ones the microVM profile, and red ones withdraw
 
 ```mermaid
 flowchart TB
-    LB["51 fork commits landed upstream,<br/>and 9 upstream PRs that partly<br/>supersede fork work, in the fork base"]
-    LP["S02's 012, S05's 029, and<br/>S09's 016-017, landed upstream<br/>past the fork base"]
-    M["Upstream main 1ee207cad"]
+    LB["55 fork commits landed upstream,<br/>and 9 upstream PRs that partly<br/>supersede fork work, in the fork base"]
+    M["Upstream main 00acc9bee,<br/>the fork base"]
 
     subgraph Open["Wave 0: open upstream pull requests"]
         direction LR
@@ -80,50 +80,50 @@ flowchart TB
 
     subgraph Main["Wave 1 on upstream main: critical"]
         direction LR
-        S03["S03 013<br/>unit inventory"]
+        S03["S03 012<br/>unit inventory"]
         S04["S04 005<br/>mapped-file flush,<br/>005 microsoft/openvmm#5484"]
-        S05["S05 028, 030<br/>snapshot publication,<br/>028 microsoft/openvmm#5417"]
-        S06["S06 037<br/>virtio device state"]
-        S07["S07 042-043<br/>TAP queue quiesce,<br/>042 microsoft/openvmm#5439<br/>and microsoft/openvmm#5440"]
-        S08["S08 045<br/>virtio-fs inode aliases,<br/>045 microsoft/openvmm#5442"]
-        S09["S09 139<br/>VM time,<br/>139 microsoft/openvmm#5483"]
-        S10["S10 168, 176, 180, 182<br/>VP state fixes,<br/>176 microsoft/openvmm#5478,<br/>180 microsoft/openvmm#5479"]
-        S11["S11 010, 214<br/>virtio-fs and FUSE bounds"]
+        S05["S05 025, 026<br/>snapshot publication,<br/>025 microsoft/openvmm#5417"]
+        S06["S06 033<br/>virtio device state"]
+        S07["S07 038-039<br/>TAP queue quiesce,<br/>038 microsoft/openvmm#5439<br/>and microsoft/openvmm#5440"]
+        S08["S08 041<br/>virtio-fs inode aliases,<br/>041 microsoft/openvmm#5442"]
+        S09["S09 135<br/>VM time,<br/>135 microsoft/openvmm#5483"]
+        S10["S10 164, 172, 176, 178<br/>VP state fixes,<br/>172 microsoft/openvmm#5478,<br/>176 partly landed as<br/>microsoft/openvmm#5479"]
+        S11["S11 010, 210<br/>virtio-fs and FUSE bounds"]
     end
 
     subgraph Stacked["Wave 1 stacked: critical"]
         direction LR
-        S12["S12 038<br/>gate through transports"]
-        S13["S13 004, 039-041<br/>console persistence"]
-        S14["S14 044, 161<br/>virtio-net persistence"]
-        S15["S15 033-036, 259<br/>private CoW restore"]
-        S16["S16 015<br/>time across downtime"]
-        S17["S17 018-019<br/>RTC and PIT state"]
-        S18["S18 014<br/>failed stops"]
-        S19["S19 162, 209<br/>start confirmation, split first"]
+        S12["S12 034<br/>gate through transports"]
+        S13["S13 004, 035-037<br/>console persistence"]
+        S14["S14 040, 157<br/>virtio-net persistence"]
+        S15["S15 029-032, 255<br/>private CoW restore"]
+        S16["S16 014<br/>time across downtime"]
+        S17["S17 015-016<br/>RTC and PIT state"]
+        S18["S18 013<br/>failed stops"]
+        S19["S19 158, 205<br/>start confirmation, split first"]
     end
 
     subgraph Fixes["Wave 2: fixes"]
         direction LR
         S20["S20 008<br/>MSHV RUN_VP"]
         S21["S21 PR31: 8 commits<br/>request checks"]
-        S22["S22 216<br/>SETATTR times"]
+        S22["S22 212<br/>SETATTR times"]
         S23["S23 PR31: 8 commits<br/>FUSE replies"]
         S24["S24 PR32: 11 commits<br/>chipset fixes"]
         S25["S25 PR33: 8 commits<br/>host fixes"]
-        S26["S26 254-255<br/>unit checks"]
-        S27["S27 155<br/>device memory"]
-        S28["S28 261<br/>VPCI revocation"]
-        S30["S30 210, PCI half<br/>INTx held until start"]
+        S26["S26 250-251<br/>unit checks"]
+        S27["S27 151<br/>device memory"]
+        S28["S28 257<br/>VPCI revocation"]
+        S30["S30 206, PCI half<br/>INTx held until start"]
     end
 
     subgraph Optional["Optional"]
         direction LR
         S31["S31 006<br/>descriptor table"]
         S32["S32 009<br/>MSHV BSP after RAM"]
-        S33["S33 031<br/>exact RAM handle"]
-        S34["S34 160<br/>stalled-unit log"]
-        S35["S35 263<br/>fault report"]
+        S33["S33 027<br/>exact RAM handle"]
+        S34["S34 156<br/>stalled-unit log"]
+        S35["S35 259<br/>fault report"]
     end
 
     F["Critical packs fan in"]
@@ -136,12 +136,11 @@ flowchart TB
         P22 --> P27["PR27"]
     end
 
-    WD["Withdrawn: 001-003,<br/>007, 046, 256"]
-    FO["Fork-only: 027 profiler,<br/>032 fault counters, PR26's 114,<br/>and other commits' profiling"]
-    TAIL["Fork-only tail<br/>115-117, 157-158"]
+    WD["Withdrawn: 001-003,<br/>007, 042, 252"]
+    FO["Fork-only: 024 profiler,<br/>028 fault counters, PR26's 110,<br/>and other commits' profiling"]
+    TAIL["Fork-only tail<br/>111-113, 153-154"]
 
     LB --> M
-    LP --> M
     M --> S01
     M --> S03
     M --> S04
@@ -201,7 +200,7 @@ flowchart TB
     classDef profile fill:#fef3c7,stroke:#d97706,color:#111827;
     classDef fork fill:#fee2e2,stroke:#dc2626,color:#111827;
 
-    class LB,LP,M,F optional;
+    class LB,M,F optional;
     class S01 open;
     class S03,S04,S05,S06,S07,S08,S09,S10,S11,S12,S13,S14,S15,S16,S17,S18,S19 critical;
     class S20,S21,S22,S23,S24,S25,S26,S27,S28,S30 fix;
@@ -212,10 +211,11 @@ flowchart TB
 
 ## PR summary
 
-Each count is of v10.0 commits, which include the fixups that the v3.0-v9.0 reorganizations folded
-into them, and each component's later fixes and features, which the v10.0 reorganization folded
-into the commit that introduced the component, with the v9.1 rebase's fixups and the fixups that
-followed it; see [The v10.0 reorganization](releases/v10.0.md),
+Each count is of v10.1 commits, which the v10.1 rebase replayed from v10.0 commits, which include
+the fixups that the v3.0-v9.0 reorganizations folded into them, and each component's later fixes
+and features, which the v10.0 reorganization folded into the commit that introduced the component,
+with the v9.1 rebase's fixups and the fixups that followed it; see [Conflicts of the v10.1
+rebase](releases/v10.1.md), [The v10.0 reorganization](releases/v10.0.md),
 [How positions 127-424 were assigned](prs/README.md#how-positions-127-424-were-assigned),
 [The v9.0 reorganization](releases/v9.0.md),
 [The v8.0 reorganization](releases/v8.0.md),
@@ -225,44 +225,44 @@ followed it; see [The v10.0 reorganization](releases/v10.0.md),
 [The v4.0 reorganization](releases/v4.0.md), and
 [The v3.0 reorganization](releases/v3.0.md). The last column names the packs of the [submission
 plan](plan.md) that take each PR's commits, with their tiers; "The microVM profile" marks commits
-that stay in the profile's stack, F what stays in the fork, a dash a PR that landed whole, and
-"landed past the fork base" the commits that upstream main landed after the fork base, which the
-next rebase drops; see [Landed upstream past the fork
+that stay in the profile's stack, F what stays in the fork, and a dash a PR that landed whole. The
+v10.1 rebase dropped the commits that upstream main landed after the v10.0 fork base, PR09's v10.0
+position 012, PR10's 016 and 017, and PR11's 029; see [Landed upstream past the fork
 base](plan.md#landed-upstream-past-the-fork-base).
 
 | PR | Class | Topic | Actual positions | Actual commit range(s) | Count | Recommended direct dependency | Packs of the submission plan |
 | --- | --- | --- | ---: | --- | ---: | --- | --- |
-| [PR01](prs/pr01.md) | U | Build and test infrastructure | 001-003 | `412b9cd29..c937a99cb` | 3 | Current upstream | W: 001-003 |
-| [PR02](prs/pr02.md) | U | Host primitives: mesh and sparse_mmap | 004-005 | `62e0f7655..f8dc6b46a` | 2 | Current upstream | T1: S04 (005), S13 (004); F: 005's ignored timing test |
-| [PR03](prs/pr03.md) | U | Host primitives: PAL on Unix | 006 | `6d24b6de3` | 1 | Current upstream | T3: S31 |
+| [PR01](prs/pr01.md) | U | Build and test infrastructure | 001-003 | `783f0f3cf..fc575c99e` | 3 | Current upstream | W: 001-003 |
+| [PR02](prs/pr02.md) | U | Host primitives: mesh and sparse_mmap | 004-005 | `d9954e845..addfa1330` | 2 | Current upstream | T1: S04 (005), S13 (004); F: 005's ignored timing test |
+| [PR03](prs/pr03.md) | U | Host primitives: PAL on Unix | 006 | `5abc82dfe` | 1 | Current upstream | T3: S31 |
 | [PR04](prs/pr04.md) | U | Host primitives: PAL and PAL async on Windows | - | all landed upstream | 0 | Current upstream | - |
-| [PR05](prs/pr05.md) | U | Hypervisor backend fixes | 007-009 | `5d4f41157..69bf753a7` | 3 | Current upstream | T2: S20 (008); T3: S32 (009); W: 007 |
-| [PR06](prs/pr06.md) | U | Device fixes and hardening | 010 | `2934f93f7` | 1 | Current upstream | T1: S11 |
+| [PR05](prs/pr05.md) | U | Hypervisor backend fixes | 007-009 | `2c4eb9fb4..233a7ce0c` | 3 | Current upstream | T2: S20 (008); T3: S32 (009); W: 007 |
+| [PR06](prs/pr06.md) | U | Device fixes and hardening | 010 | `f2b422856` | 1 | Current upstream | T1: S11 |
 | [PR07](prs/pr07.md) | U | Consomme resource bounding | - | all landed upstream | 0 | Current upstream | - |
 | [PR08](prs/pr08.md) | U | Preparatory refactors | - | all landed upstream | 0 | Current upstream | - |
-| [PR09](prs/pr09.md) | U | Fallible VM lifecycle | 011-014, 160 | `2c24e9e1e..d03741d1d`, `a25880b91` | 5 | PR33; adapt 255's lifecycle test to the fallible APIs in 011 and 014 | T1: S01 (011), S03 (013), S18 (014); T3: S34 (160); landed past the fork base: S02 (012) |
-| [PR10](prs/pr10.md) | U | Portable CPU and clock state | 015-026 | `f67aaa727..54fa99894` | 12 | PR09 | T1: S16 (015), S17 (018-019); landed past the fork base: S09's 016-017; 020-026 fold into PR28 |
-| [PR11](prs/pr11.md) | U | Snapshot publication protocol | 027-031 | `f8885021f..4fd2d3f0b` | 5 | PR10 | T1: S05 (028, 030); T3: S33 (031); F: 027 and the profiling spans of 030 and 031; landed past the fork base: S05's 029 |
-| [PR12](prs/pr12.md) | U | Immutable private-CoW restore | 032-036 | `ab4dd6aa2..a28330b91` | 5 | PR10 | T1: S15 (033-036); F: 032, the profiling spans of 034 and 035, and 035's use of 032's counters |
-| [PR13](prs/pr13.md) | U | Generic virtio persistence | 037-045, 161-162, 209 | `6a95530c2..5882963c3`, `3c82e96e3..8af813846`, `33b7dbf48` | 12 | PR11 + PR12 | T1: S06 (037), S07 (042-043), S08 (045), S12 (038), S13 (039-041), S14 (044, 161), S19 (162, 209) |
-| [PR14](prs/pr14.md) | U | Firmware-less direct boot, loader half | 046 | `9295c25d9` | 1 | Current upstream | W |
-| [PR15](prs/pr15.md) | P | microVM machine profile and minimal chipset | 047-055, 159 | `7477bd4a2..95b496de3`, `b742d5abd` | 10 | Foundation fan-in | The microVM profile |
-| [PR16](prs/pr16.md) | P | Fixed virtio-MMIO ABI and shared interrupt status | 056-058, 156, 210 | `4f294b333..372b59b2b`, `3de57ad04`, `70bda62e7` | 5 | PR15 | T2: S30 (210's PCI change); the rest with the microVM profile |
-| [PR17](prs/pr17.md) | P | microVM snapshot capture and authoritative restore | 059-069, 165 | `755939c2f..d56b82384`, `f46aaecea` | 12 | PR16 | The microVM profile; 064, 066-067, and 069 fold into PR28 |
-| [PR18](prs/pr18.md) | P | microVM host attachments and device persistence | 070-079, 140-141, 148 | `6e1a12bae..9c345d388`, `4f9653761..872a6bde8`, `32dcc2d28` | 13 | PR17 | The microVM profile |
-| [PR19](prs/pr19.md) | N/P | Sandbox block roles and snapshot tiers | 080-082, 143-144, 151 | `8ba74b76f..be2a3e78d`, `c2e97ce41..8bb271abe`, `47a5ebee5` | 6 | PR18; position 143's PR20-dependent test portions, which v9.1 230 added, move into 086, keeping the tuning checks and ordinary tuning coverage here | The microVM profile |
-| [PR20](prs/pr20.md) | P | Restore-time processor and memory activation | 083-089 | `ba89cf168..e18047596` | 7 | PR19 | The microVM profile |
-| [PR21](prs/pr21.md) | P/N | Network egress policy and published listeners | 090-095, 145, 149, 153 | `bd1f0b882..f09362799`, `b93ffd888`, `ba3c06c07`, `175503a5d` | 9 | PR20; core can start after PR13 | The microVM profile |
-| [PR22](prs/pr22.md) | P | Filesystem access policy and aggregate shares | 096-097, 142, 146-147, 154, 224 | `d4fedfa82..dc3c13519`, `8f1c09649`, `695946f75..b26b31807`, `3b72cfb04`, `0ebdf1827` | 7 | PR21 | The microVM profile |
-| [PR23](prs/pr23.md) | N | Authenticated control console | 098-107 | `bc6d7bb1e..7f7f8be4a` | 10 | PR22; protocol/broker can start after PR13 | The microVM profile |
-| [PR24](prs/pr24.md) | N | Managed workload and outcome reporting | 108-111 | `3bf375adc..355347384` | 4 | PR23 | The microVM profile |
-| [PR25](prs/pr25.md) | P | Management plane | 112-113, 163-164 | `d99b6f80e..1550cf0fa`, `af7b49ebc..257a35e0e` | 4 | PR24 | The microVM profile |
-| [PR26](prs/pr26.md) | F | Profiling benchmark | 114 | `c03e1c500` | 1 | PR25 in the current stack; do not submit upstream | F |
-| [PR27](prs/pr27.md) | U/P | Safe symlinks for writable microVM shares | 118-119 | `62d5c5a96..2488d59bb` | 2 | PR22; position 118 can land independently | The microVM profile |
-| [PR28](prs/pr28.md) | P | NVX time ABI and CPU profiles | 120-136, 257 | `0c6c3d4f6..b0afb53a5`, `1a7dcfd19` | 18 | PR25; fork-only PR26 sits between them in the current stack | The microVM profile |
-| [PR29](prs/pr29.md) | P | Pinned CPU profiles | 137 | `dd0736441` | 1 | PR28 | The microVM profile |
-| [PR30](prs/pr30.md) | U | VP state save and restore | 138, 166-169, 176-186, 188-208, 238-239, 241-244, 246-247, 252, 258 | `dbeabc4cf`, `66d782f56..4c5fb139e`, `e2dc670cb..031f5b140`, `52a453819..f3a8109cc`, `36e4a0036..3e9271c14`, `1b86f3191..8e83f0eb4`, `d9eed4070..2c5a77ab9`, `1d2be8a74`, `b057cea29` | 47 | PR29; positions 168, 176, 180, and 182 can land independently | T1: S10 (168, 176, 180, 182); the other 43 with the microVM profile |
-| [PR31](prs/pr31.md) | U | FUSE, virtio-fs, and lxutil fixes | 213-223, 225-231, 235-236, 248-251, 265 | `388b8d079..f2a9e324a`, `fb012285f..d448bb8dc`, `7b224c1aa..d20f4cddd`, `59ee754ce..08bee18fc`, `18d0e7d50` | 25 | PR13 in the current stack; positions 213-215, 226, 228, 230, 248, 250, and 251 can land independently. Keep the generic fixes and tests here; move 223/225's persistence tests into PR18's 077, 227/231's policy tests into PR22's 142, and 249's confinement tests into PR27's 118. Adapt 225's inode test to the infallible constructor, moving its fallible call into PR22's 224. Move 235's microVM test cases and alias preflight changes into PR18's 075, and its `validate_confined_object` call into PR27's 119 | T1: S11 (214); T2: S21 (213, 215, 226, 228, 230, 248, 250-251), S22 (216), S23 (217-222, 236, 265); the other 7 with the microVM profile |
-| [PR32](prs/pr32.md) | U | Chipset and device-model fixes | 170-175, 211-212, 232-234, 237, 264 | `08c1d958e..4ee8033a5`, `f7671db0b..3222dbed4`, `0adac3fdc..40fe7a9b0`, `26461ce2f`, `9819ef3f4` | 13 | Current upstream; the first test of 175, which needs PR15's 159, moves into PR15, and the tests of 171 and 172 meet a test of PR28's 127 only in their file | T2: S24 (all but 175, which goes with PR15, and 264, which backports microsoft/openvmm#4267) |
-| [PR33](prs/pr33.md) | U | Host and backend fixes | 139, 150, 152, 155, 187, 240, 245, 253-256, 259-263, 266 | `579616776`, `5e07bac6d`, `766fffd18`, `e9e09f881`, `d117c0ef3`, `fa34cc699`, `acc033bb1`, `4268a4404..078853745`, `89f8a568b..ad2204d09`, `8276c7830` | 17 | Current upstream; 254's change to a test of PR32's 212 moves into that commit. Adapt 255's lifecycle test to upstream's infallible start and stop APIs, moving their result handling into PR09's 011 and 014; 254-256, 259, and 261 otherwise meet chain commits only beside the lines that they change | T1: S09 (139), S15 (259); T2: S25 (150, 152, 187, 240, 245, 253, 260, 262), S26 (254-255), S27 (155), S28 (261); T3: S35 (263); W: 256; not placed yet: 266 |
-| [Fork tail](prs/fork-tail.md) | F | CI guards, NVX wire compatibility, and the KVP test | 115-117, 157-158 | `b31249269..0a2a21ca5`, `486ae79df..c79699a9d` | 5 | PR30; do not submit upstream | F |
+| [PR09](prs/pr09.md) | U | Fallible VM lifecycle | 011-013, 156 | `db30748da..bf707ce8c`, `44b4a2311` | 4 | PR33; adapt 251's lifecycle test to the fallible APIs in 011 and 013 | T1: S01 (011), S03 (012), S18 (013); T3: S34 (156) |
+| [PR10](prs/pr10.md) | U | Portable CPU and clock state | 014-023 | `fd3f13388..d6ff26111` | 10 | PR09 | T1: S16 (014), S17 (015-016); 017-023 fold into PR28 |
+| [PR11](prs/pr11.md) | U | Snapshot publication protocol | 024-027 | `aa486378e..8658c0a2d` | 4 | PR10 | T1: S05 (025, 026); T3: S33 (027); F: 024 and the profiling spans of 026 and 027 |
+| [PR12](prs/pr12.md) | U | Immutable private-CoW restore | 028-032 | `16455667d..823bc1a0a` | 5 | PR10 | T1: S15 (029-032); F: 028, the profiling spans of 030 and 031, and 031's use of 028's counters |
+| [PR13](prs/pr13.md) | U | Generic virtio persistence | 033-041, 157-158, 205 | `0d6ac051f..eb08bff07`, `39335c1e8..3557ccabb`, `79d1b81a5` | 12 | PR11 + PR12 | T1: S06 (033), S07 (038-039), S08 (041), S12 (034), S13 (035-037), S14 (040, 157), S19 (158, 205) |
+| [PR14](prs/pr14.md) | U | Firmware-less direct boot, loader half | 042 | `464757960` | 1 | Current upstream | W |
+| [PR15](prs/pr15.md) | P | microVM machine profile and minimal chipset | 043-051, 155 | `5ec013285..160901a1b`, `8fe2d332f` | 10 | Foundation fan-in | The microVM profile |
+| [PR16](prs/pr16.md) | P | Fixed virtio-MMIO ABI and shared interrupt status | 052-054, 152, 206 | `ec70fd13c..927cfcf30`, `9bf943910`, `433abe5d3` | 5 | PR15 | T2: S30 (206's PCI change); the rest with the microVM profile |
+| [PR17](prs/pr17.md) | P | microVM snapshot capture and authoritative restore | 055-065, 161 | `24917333f..11795a27f`, `c5fc83ef0` | 12 | PR16 | The microVM profile; 060, 062-063, and 065 fold into PR28 |
+| [PR18](prs/pr18.md) | P | microVM host attachments and device persistence | 066-075, 136-137, 144 | `b46430a10..3410a6ab5`, `d9321a6db..2f1168f52`, `77b374bcf` | 13 | PR17 | The microVM profile |
+| [PR19](prs/pr19.md) | N/P | Sandbox block roles and snapshot tiers | 076-078, 139-140, 147 | `c2e41ec45..f69b47aa0`, `74b344866..0c41af7a5`, `a2fb0a683` | 6 | PR18; position 139's PR20-dependent test portions, which v9.1 230 added, move into 082, keeping the tuning checks and ordinary tuning coverage here | The microVM profile |
+| [PR20](prs/pr20.md) | P | Restore-time processor and memory activation | 079-085 | `7fc9de1e6..d948ba29f` | 7 | PR19 | The microVM profile |
+| [PR21](prs/pr21.md) | P/N | Network egress policy and published listeners | 086-091, 141, 145, 149 | `014026b93..dc5e6f0da`, `814f411d8`, `acef2a6eb`, `f0d3a34e0` | 9 | PR20; core can start after PR13 | The microVM profile |
+| [PR22](prs/pr22.md) | P | Filesystem access policy and aggregate shares | 092-093, 138, 142-143, 150, 220 | `78113ef72..d82b9d106`, `55c4d43d1`, `416c43b61..b300b2a9c`, `8036a92f1`, `a10744187` | 7 | PR21 | The microVM profile |
+| [PR23](prs/pr23.md) | N | Authenticated control console | 094-103 | `aa5657d98..c9d8c0395` | 10 | PR22; protocol/broker can start after PR13 | The microVM profile |
+| [PR24](prs/pr24.md) | N | Managed workload and outcome reporting | 104-107 | `e90084c95..2fcb76794` | 4 | PR23 | The microVM profile |
+| [PR25](prs/pr25.md) | P | Management plane | 108-109, 159-160 | `d3c67f2aa..4e6d91488`, `d33484ca5..a18e95472` | 4 | PR24 | The microVM profile |
+| [PR26](prs/pr26.md) | F | Profiling benchmark | 110 | `26b053ac5` | 1 | PR25 in the current stack; do not submit upstream | F |
+| [PR27](prs/pr27.md) | U/P | Safe symlinks for writable microVM shares | 114-115 | `81af445fc..df3712ffb` | 2 | PR22; position 114 can land independently | The microVM profile |
+| [PR28](prs/pr28.md) | P | NVX time ABI and CPU profiles | 116-132, 253 | `1809e2d60..a1b7d96d8`, `1ce770ec5` | 18 | PR25; fork-only PR26 sits between them in the current stack | The microVM profile |
+| [PR29](prs/pr29.md) | P | Pinned CPU profiles | 133 | `3a4ceed18` | 1 | PR28 | The microVM profile |
+| [PR30](prs/pr30.md) | U | VP state save and restore | 134, 162-165, 172-182, 184-204, 234-235, 237-240, 242-243, 248, 254 | `1561aace6`, `fdc7a08b2..f3cd51701`, `1c48772d4..b690f63ab`, `a82ac0c86..7f925d389`, `14b7d7a2e..51e173ccc`, `81f24dad1..826387369`, `279c30f42..d144f5eea`, `950d08bd7`, `0761af002` | 47 | PR29; positions 164, 172, 176, and 178 can land independently | T1: S10 (164, 172, 176, 178); the other 43 with the microVM profile |
+| [PR31](prs/pr31.md) | U | FUSE, virtio-fs, and lxutil fixes | 209-219, 221-227, 231-232, 244-247, 261 | `8340043af..bf7d7ae5c`, `ecc91d47c..9c2b6a5d9`, `84e56c6f5..278befbe7`, `aac02401d..663c391bf`, `798842ea7` | 25 | PR13 in the current stack; positions 209-211, 222, 224, 226, 244, 246, and 247 can land independently. Keep the generic fixes and tests here; move 219/221's persistence tests into PR18's 073, 223/227's policy tests into PR22's 138, and 245's confinement tests into PR27's 114. Adapt 221's inode test to the infallible constructor, moving its fallible call into PR22's 220. Move 231's microVM test cases and alias preflight changes into PR18's 071, and its `validate_confined_object` call into PR27's 115 | T1: S11 (210); T2: S21 (209, 211, 222, 224, 226, 244, 246-247), S22 (212), S23 (213-218, 232, 261); the other 7 with the microVM profile |
+| [PR32](prs/pr32.md) | U | Chipset and device-model fixes | 166-171, 207-208, 228-230, 233, 260 | `2f4cd7f13..4ccad7dad`, `1c69297aa..568bb539b`, `c07f62646..a181153ca`, `9333f9c61`, `b70881735` | 13 | Current upstream; the first test of 171, which needs PR15's 155, moves into PR15, and the tests of 167 and 168 meet a test of PR28's 123 only in their file | T2: S24 (all but 171, which goes with PR15, and 260, which backports microsoft/openvmm#4267) |
+| [PR33](prs/pr33.md) | U | Host and backend fixes | 135, 146, 148, 151, 183, 236, 241, 249-252, 255-259, 262 | `07abd602a`, `82e751e92`, `1b9beeeb2`, `f15404618`, `8b3ef44ab`, `c5e1162bd`, `750b05e3f`, `e368e350d..8f871cf5b`, `3bc293cf7..4103673f1`, `624300d9e` | 17 | Current upstream; 250's change to a test of PR32's 208 moves into that commit. Adapt 251's lifecycle test to upstream's infallible start and stop APIs, moving their result handling into PR09's 011 and 013; 250-252, 255, and 257 otherwise meet chain commits only beside the lines that they change | T1: S09 (135), S15 (255); T2: S25 (146, 148, 183, 236, 241, 249, 256, 258), S26 (250-251), S27 (151), S28 (257); T3: S35 (259); W: 252; not placed yet: 262 |
+| [Fork tail](prs/fork-tail.md) | F | CI guards, NVX wire compatibility, and the KVP test | 111-113, 153-154 | `24f27e87e..7cd051a99`, `2b3dc2fbc..ea2afbf1c` | 5 | PR30; do not submit upstream | F |

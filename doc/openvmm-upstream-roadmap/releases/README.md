@@ -8,6 +8,29 @@ the next major version, also folds fixups into the commits that they fix; [Chain
 rebases](../../contribute.md#chain-rebases) describes the procedure. Each section below summarizes a
 release, newest first, and links to the page that lists its conflicts or says where each fix went.
 
+## v10.1 rebase
+
+The `feature/microvm/release/v10.1` rebase moved the 266-commit chain of `feature/microvm/dev`,
+through NVX's previous pin `8276c7830`, from `661fac0b0` onto `00acc9bee`, 21 upstream commits
+later. It dropped v10.0 positions 012, 016, 017, and 029, whose changes upstream merged past the
+v10.0 fork base as microsoft/openvmm#5404, microsoft/openvmm#5477, and microsoft/openvmm#5435 and
+microsoft/openvmm#5438; [Landed upstream](../upstream.md#landed-upstream) lists them. It took
+upstream's snapshot manifest format whole, so the chain's manifest is upstream's version 1, whose
+free fields hold the microVM's, where v10.0 restarted it at version 2 with field numbers of its own,
+and OpenVMM refuses v10.0's snapshots. It re-expressed position 176, v10.0 180, on
+microsoft/openvmm#5479, the new base, which lands its refusal of a restored XSAVE component outside
+the partition's capabilities, and resolved conflicts at 26 positions, most of them with
+microsoft/openvmm#5435 and microsoft/openvmm#5438 in the snapshot code and with
+microsoft/openvmm#5479 in `virt_kvm`. It regenerated position 112's workflows, adapted positions 110
+and 145, which build on v10.0 029's manifest without a conflict, to upstream's format, and added two
+fixups at its tip: position 263, for microsoft/openvmm#5455, and position 264, which has OpenHCL's
+VPCI relay offer a relayed bus's channel only once the bus's unit has started, since a guest that
+opened the channel first aborted OpenHCL in OpenVMM CI's Windows VMM tests of the release; [Conflicts
+of the v10.1 rebase](v10.1.md) lists them. The chain has 264 commits, each of them signed. Each
+commit that a conflict, an adaptation, or a fixup changed passes the format, build, and lint checks
+on x86_64 Linux and Windows, those from position 058 on with position 263's change, since
+microsoft/openvmm#5455 breaks the build of `openvmm_core` there until that fixup.
+
 ## v10.0 reorganization
 
 The `feature/microvm/release/v10.0` reorganization moved the 430-commit chain of

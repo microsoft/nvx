@@ -760,19 +760,20 @@ export again.
 ## Snapshots of an earlier OpenVMM
 
 OpenVMM's v4 microVM restarted the versions of its contracts: microVM ABI 1,
-boot layout 1, time ABI 1, restore packet 1, and snapshot manifest 2, whose
-version 1 is upstream OpenVMM's. It reads no snapshot of an earlier OpenVMM,
-whose manifest it refuses with `E_SNAPSHOT_VERSION` by its version, or by its
-missing format magic for the earliest manifests of version 2, before it
-decodes the rest: capture such a snapshot again, as [Upgrades](#upgrades) says
-of every snapshot of other artifacts.
+boot layout 1, time ABI 1, and restore packet 1. Its snapshot manifest is
+upstream OpenVMM's version 1, with upstream's format magic and field numbers,
+in whose free fields the microVM keeps its machine contract, capture tier,
+restore policy, and consumed configuration; until its v10.1 rebase, it wrote
+manifests of versions 2 to 6 of its own. It reads no snapshot of an earlier
+OpenVMM, whose manifest it refuses with `E_SNAPSHOT_VERSION` by its version,
+or by its missing format magic for upstream OpenVMM's earlier manifests of
+version 1, before it decodes the rest: capture such a snapshot again, as
+[Upgrades](#upgrades) says of every snapshot of other artifacts.
 
-Manifest version 2 has since gained the snapshot ID of upstream OpenVMM's
-SaveVM, in field 18, without a new version: no field moved or changed its
-type, so no snapshot needs a recapture for it. A manifest without the field,
-such as one that OpenVMM wrote before it had the field, has no ID, as the zero
-ID of a microVM capture says, and OpenVMM refuses a manifest whose field 18 is
-not an ID of 16 bytes as malformed, as `nvx` refuses a template's.
+A manifest holds the snapshot ID of upstream OpenVMM's SaveVM in field 18. A
+manifest without the field has no ID, as the zero ID of a microVM capture
+says, and OpenVMM refuses a manifest whose field 18 is not an ID of 16 bytes
+as malformed, as `nvx` refuses a template's.
 
 The machine is the one that the earlier OpenVMM called microVM ABI 3: no
 virtio device offers `VIRTIO_F_ACCESS_PLATFORM`, no console offers its size

@@ -17,12 +17,16 @@ dependency.
 
 ## Exact commit-to-PR mapping
 
-Each entry names its position, its commit, and its subject, and then the v9.1 positions of the
-commits that it starts from, the notes of the v9.1 mapping's entry for the first of them, and the
-v9.1 positions of the other commits that it folds; "(part)" marks a commit that split across
-commits. The notes that the v10.0 reorganization wrote, for the commits that carry an open upstream
-pull request's change, that it re-expressed on upstream's designs, or that it inserted, count in
-v10.0 and name a v9.1 position as such. The notes copied from the v9.1 mapping, and the Remarks of
+Each entry names its position, its commit, and its subject, and then its v10.0 position, where the
+v10.1 rebase moved it, the v9.1 positions of the commits that it starts from, the notes of the v9.1
+mapping's entry for the first of them, and the v9.1 positions of the other commits that it folds;
+"(part)" marks a commit that split across commits. A v10.0 position counts in
+`feature/microvm/release/v10.0`, at `8276c7830`. The v10.1 rebase dropped v10.0 positions 012, 016,
+017, and 029, so v10.0 positions 001-011 keep their numbers, and 013-015 are 012-014, 018-028 are
+015-025, and 030-266 are 026-262. The notes that the v10.0 reorganization wrote, for the commits
+that carry an open upstream pull request's change, that it re-expressed on upstream's designs, or
+that it inserted, count in v10.0 and name a v9.1 position as such, and those that the v10.1 rebase
+wrote count in v10.1. The notes copied from the v9.1 mapping, and the Remarks of
 the PR pages, count in v9.1, as written before the v10.0 reorganization; [Where the v9.1 commits
 went](../releases/v10.0.md#where-the-v91-commits-went) and the entries translate them. A v9.1
 position counts in `feature/microvm/dev` at `3722322d0`, whose first 424 commits are those of
@@ -78,8 +82,9 @@ counts in `feature/microvm/dev` at `fe61f9cbf`, whose first 269 commits are thos
 `feature/microvm/release/v4.0`. Landed entries name the commits and positions of the branch that the
 rebase started from, `microvm/v2.1`, `feature/microvm/release/v2.2`, `feature/microvm/release/v2.3`,
 `feature/microvm/release/v2.4`, `feature/microvm/release/v3.0`, `feature/microvm/dev` at
-`e1ca353eb`, `feature/microvm/dev` at `5ca20ee08`, or, for the v10.0 reorganization,
-`feature/microvm/dev` at `3722322d0`, and the counts exclude them. Partial upstream overlap is
+`e1ca353eb`, `feature/microvm/dev` at `5ca20ee08`, for the v10.0 reorganization,
+`feature/microvm/dev` at `3722322d0`, or, for the v10.1 rebase, `feature/microvm/release/v10.0`,
+and the counts exclude them. Partial upstream overlap is
 called out without striking the remaining fork work, **not upstream** names an upstream pull request
 that carried a commit and was closed without merging, **open upstream** an open one that carries its
 change, and **landed upstream past the fork base** an upstream commit newer than the fork base that

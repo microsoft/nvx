@@ -1,7 +1,7 @@
 # Template manifests
 
 Each directory holds the `manifest.bin` of a template's capture, as OpenVMM
-writes it: one `openvmm.snapshot.SnapshotManifest` of version 2 of OpenVMM's
+writes it: one `openvmm.snapshot.SnapshotManifest` of version 1 of OpenVMM's
 snapshot format, in the protobuf wire format of its `mesh`. The tests of
 `nvx::host::snapshot` read them with `SnapshotManifest::read`, so that the
 reader is checked against bytes that OpenVMM's own code wrote, rather than
@@ -23,7 +23,7 @@ contract, of time ABI version 1, and of the CPU profile `intel.icelake-sp.v1`.
 [`generate.rs`](generate.rs) builds each manifest as a capture does, with
 `microvm_machine_contract` of OpenVMM's `openvmm_helpers`, checks it with
 OpenVMM's own validation, and encodes it with `mesh`. It wrote these files at
-OpenVMM commit `eda13d80a85e49c16ed0500a9d4ae762ca810304`.
+OpenVMM commit `ecbe4a15786f6d40afab12213b11006975408f85`.
 
 To write them again, as when a new version of the snapshot format, the time
 ABI, or the microVM ABI retires these, append `generate.rs` to
