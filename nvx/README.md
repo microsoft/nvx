@@ -1784,6 +1784,11 @@ next cold boot removes the VM directory that one that was terminated left.
   the layered root that only [`sandbox`](#sandbox) boots, which needs the
   root's boot tokens, and a cold boot renders none, so that every launch with
   it would fail in the guest.
+- `--cpu-profile` with an empty value, which names no profile, is a usage
+  error that lists the built-in IDs, as for `sandbox`, before `run` launches
+  anything and with `--dry-run` too, and before `snapshot capture` creates its
+  store. Both leave any other ID that no built-in profile has to OpenVMM, which
+  refuses it at their one cold boot with `E_PROFILE_UNKNOWN`.
 - After OpenVMM exits with a status other than 0 from a cold boot, on a host
   whose CPU no built-in CPU profile serves, it prints guidance to standard
   error: what `--cpu-profile auto` does on that CPU, and, on an Intel or AMD

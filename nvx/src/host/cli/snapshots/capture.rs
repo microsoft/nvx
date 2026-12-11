@@ -11,6 +11,7 @@ use std::time::Instant;
 use super::{Name, Store};
 use crate::ErrorCode;
 use crate::host::cli::args::{Parser, Receiver, Spec, Syntax, choice, integer};
+use crate::host::cli::cpu_profile::cold_boot_request;
 use crate::host::cli::deadline::{Deadline, RETRY_INTERVAL};
 use crate::host::cli::run::processors;
 use crate::host::cli::sandbox::{
@@ -94,7 +95,7 @@ pub(in crate::host::cli) struct Options {
     name: Option<Name>,
     /// The selected backend.
     hypervisor: &'static str,
-    /// The requested CPU profile.
+    /// The requested CPU profile, which [`cold_boot_request`] accepts.
     cpu_profile: Option<String>,
     /// Boot processors and optional capacity.
     processors: u32,
@@ -143,7 +144,7 @@ impl Receiver for Options {
             }
             "--store-dir" => self.store_dir = value.to_owned(),
             "--hypervisor" => self.hypervisor = choice(value, &HYPERVISORS)?,
-            "--cpu-profile" => self.cpu_profile = Some(value.to_owned()),
+            "--cpu-profile" => self.cpu_profile = Some(cold_boot_request(value)?),
             "--processors" | "--processor-capacity" => {
                 let count = processors(value)?;
                 if name == "--processors" {

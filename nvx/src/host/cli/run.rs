@@ -297,7 +297,7 @@ pub(crate) struct Options {
     pub(crate) memory_mib: Option<u64>,
     /// `--processors`, [`DEFAULT_PROCESSOR_COUNT`] by default.
     pub(crate) processors: u32,
-    /// `--cpu-profile`.
+    /// `--cpu-profile`, if given, which [`cpu_profile::cold_boot_request`] accepts.
     pub(crate) cpu_profile: Option<String>,
     /// The `--mount` options, as given.
     pub(crate) mounts: Vec<String>,
@@ -385,7 +385,7 @@ impl Receiver for Options {
             "--machine" => self.machine = choice(&text(), &MACHINES)?,
             "--memory-mib" => self.memory_mib = Some(memory(&text())?),
             "--processors" => self.processors = processors(&text())?,
-            "--cpu-profile" => self.cpu_profile = Some(text()),
+            "--cpu-profile" => self.cpu_profile = Some(cpu_profile::cold_boot_request(&text())?),
             "--mount" => self.mounts.push(text()),
             "--mount-deny" => self.policy_paths.push((PolicyKind::Denied, text())),
             "--mount-allow" => self.policy_paths.push((PolicyKind::Allowed, text())),

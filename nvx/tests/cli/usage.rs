@@ -833,6 +833,41 @@ fn cpu_profiles_that_no_built_in_profile_has_are_usage_errors() {
     }
 }
 
+/// `run` and `snapshot capture` refuse an empty `--cpu-profile`, which names no CPU profile, as
+/// `sandbox` does: as a usage error that names the option and lists the built-in IDs, before they
+/// create or launch anything, such as a capture's store. They leave a nonempty ID that no
+/// built-in profile has to OpenVMM, which refuses it at their one cold boot.
+#[test]
+fn empty_cpu_profiles_are_usage_errors_of_run_and_snapshot_capture() {
+    let root = Root::new();
+    let before = root.snapshot();
+    for arguments in [
+        &["run", "--cpu-profile", "", "--dry-run"][..],
+        &["run", "--cpu-profile=", "--dry-run"],
+        &[
+            "snapshot",
+            "capture",
+            "--store-dir",
+            "{root/store}",
+            "--cpu-profile",
+            "",
+            "baseline",
+        ],
+    ] {
+        root.nvx(arguments).assert_usage_error(
+            "argument-invalid",
+            &[
+                "--cpu-profile",
+                "CPU profile \"\"",
+                "\"auto\"",
+                "\"host\"",
+                "intel.skylake-sp.v1",
+            ],
+        );
+        assert_eq!(root.snapshot(), before, "{arguments:?}");
+    }
+}
+
 /// A command line that asks a parser for its help, and options that the help describes.
 struct Help {
     /// The name of the case.
