@@ -37,7 +37,10 @@ say when it changes.
   `3722322d038aed9cedbbbeb8cab7698445458798`, without the three commits that upstream landed and the five
   whose changes upstream's design supersedes, and carry the changes of seven upstream pull requests,
   six of them open and microsoft/openvmm#5404 merged past the fork base; see [Commits after the
-  mapped tip](chain.md#commits-after-the-mapped-tip).
+  mapped tip](chain.md#commits-after-the-mapped-tip). Eight more open upstream pull requests, opened
+  on 2026-12-07 and 2026-12-10, propose positions 003, 005, 042, 139, 176, and 180, or parts of
+  them, in forms adapted to upstream main, and another implementation of 045, while the chain keeps
+  its own versions; see [Open upstream pull requests](upstream.md#open-upstream-pull-requests).
 - Upstream main: `1ee207cad36904325f16e401cad66644b4381480` (2026-12-10), 20 commits past the fork
   base; see [Upstream main past the fork base](upstream.md#upstream-main-past-the-fork-base).
 
@@ -78,13 +81,13 @@ flowchart TB
     subgraph Main["Wave 1 on upstream main: critical"]
         direction LR
         S03["S03 013<br/>unit inventory"]
-        S04["S04 005<br/>mapped-file flush"]
+        S04["S04 005<br/>mapped-file flush,<br/>005 microsoft/openvmm#5484"]
         S05["S05 028, 030<br/>snapshot publication,<br/>028 microsoft/openvmm#5417"]
         S06["S06 037<br/>virtio device state"]
-        S07["S07 042-043<br/>TAP queue quiesce"]
-        S08["S08 045<br/>virtio-fs inode aliases"]
-        S09["S09 139<br/>VM time"]
-        S10["S10 168, 176, 180, 182<br/>VP state fixes"]
+        S07["S07 042-043<br/>TAP queue quiesce,<br/>042 microsoft/openvmm#5439<br/>and microsoft/openvmm#5440"]
+        S08["S08 045<br/>virtio-fs inode aliases,<br/>045 microsoft/openvmm#5442"]
+        S09["S09 139<br/>VM time,<br/>139 microsoft/openvmm#5483"]
+        S10["S10 168, 176, 180, 182<br/>VP state fixes,<br/>176 microsoft/openvmm#5478,<br/>180 microsoft/openvmm#5479"]
         S11["S11 010, 214<br/>virtio-fs and FUSE bounds"]
     end
 

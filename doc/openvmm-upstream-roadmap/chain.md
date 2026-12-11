@@ -34,9 +34,10 @@ The physical branch is one first-parent chain:
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
 the microVM. By roadmap PR, PR01-PR03, PR05, PR06, PR14, PR32, and PR33 can be rebased
 independently onto current upstream main; most of the commits of PR01-PR03, PR05, and PR06 were in
-upstream pull requests until 2026-12-02, when those were closed, and PR01's 003, PR05's 007, PR14's
-046, and PR33's 256 are in open upstream pull requests again since 2026-12-07; see [Open
-upstream pull requests](upstream.md#open-upstream-pull-requests). PR04, PR07, and PR08 have landed,
+upstream pull requests until 2026-12-02, when those were closed. Since 2026-12-07, PR01's 003,
+PR05's 007, PR13's 042 and 045, PR14's 046, and PR33's 256 are in open upstream pull requests, and
+since 2026-12-10, PR02's 005, PR30's 176 and 180, and PR33's 139; see [Open upstream pull
+requests](upstream.md#open-upstream-pull-requests). PR04, PR07, and PR08 have landed,
 and so have PR13's network queue quiesce contract and FUSE session state, as microsoft/openvmm#5436
 and microsoft/openvmm#5441, and, past the fork base, PR09's 012, PR10's 016 and 017, and PR11's 029,
 as microsoft/openvmm#5404, microsoft/openvmm#5477, and microsoft/openvmm#5435 and

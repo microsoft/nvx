@@ -236,27 +236,45 @@ Upstream also landed parts of commits that remain in the chain:
 
 ## Open upstream pull requests
 
-As of 2026-12-10, six open pull requests to upstream main carry the changes of chain commits, all of
-them opened by the chain's author and none with an approving review. microsoft/openvmm#4872, which
-its author reopened on 2026-12-04, carries position 011's rollback of a partial start, with review
-changes, and makes `VmRpc::Resume` failable, as v9.1 position 012 did; position 011 carries its
-change at `705be3d3f`. On 2026-12-04, its builds, Clippy, and unit tests passed on every target, and
-its VMM tests on every target but AMD SNP, a job that failed on upstream main too; on 2026-11-05,
-before it was closed, a maintainer commented that it looked good apart from a needed rebase. Since
-microsoft/openvmm#5404 merged, it conflicts with upstream main where each declares its module of
-`state_unit`, so its rebase keeps both declarations, as position 012 does. Five more, which their
-author marked ready for review on 2026-12-09, propose more of the chain for upstream main:
-microsoft/openvmm#5417, opened on 2026-12-04, the durable staged publication of snapshots and the
-long paths of `pal`, whose change at `ca0dc03d5` position 028 carries, and, opened on 2026-12-07,
-microsoft/openvmm#5446, microsoft/openvmm#5444, and microsoft/openvmm#5445, whose changes at
-`9344b8480`, `67a4482b6`, and `3b8ffb58b` positions 007, 046, and 256 carry, and
-microsoft/openvmm#5443, which proposes position 003 for upstream main while the chain keeps the
-fork's version. On 2026-12-09, microsoft/openvmm#5417 was rebased onto microsoft/openvmm#5435 as
-`923ff065e`, with a commit that moves the snapshot's file-system operations into `pal`, as a
-maintainer asked, and it now conflicts with microsoft/openvmm#5438. The [submission
-plan](plan.md#wave-0-open-upstream-pull-requests) stacks the chain's other lifecycle commits on
-microsoft/openvmm#4872, and lists the open upstream pull requests of other authors that overlap the
-chain.
+As of 2026-12-10, 13 open pull requests to upstream main propose the changes of chain commits, all
+of them opened by the chain's author, and none with an approving review that day.
+microsoft/openvmm#4872, which its author reopened on 2026-12-04, carries position 011's rollback of
+a partial start, with review changes, and makes `VmRpc::Resume` failable, as v9.1 position 012 did;
+position 011 carries its change at `705be3d3f`. On 2026-12-04, its builds, Clippy, and unit tests
+passed on every target, and its VMM tests on every target but AMD SNP, a job that failed on
+upstream main too; on 2026-11-05, before it was closed, a maintainer commented that it looked good
+apart from a needed rebase. Since microsoft/openvmm#5404 merged, it conflicts with upstream main
+where each declares its module of `state_unit`, so its rebase keeps both declarations, as position
+012 does. Eight more, which their author marked ready for review on 2026-12-09, propose more of the
+chain for upstream main: microsoft/openvmm#5417, opened on 2026-12-04, the durable staged
+publication of snapshots and the long paths of `pal`, whose change at `ca0dc03d5` position 028
+carries, and, opened on 2026-12-07, microsoft/openvmm#5446, microsoft/openvmm#5444, and
+microsoft/openvmm#5445, whose changes at `9344b8480`, `67a4482b6`, and `3b8ffb58b` positions 007,
+046, and 256 carry, microsoft/openvmm#5443, which proposes position 003 for upstream main while the
+chain keeps the fork's version, microsoft/openvmm#5439 and microsoft/openvmm#5440, stacked on it,
+which adapt position 042's retention of the transmits that TAP cannot take yet, with GDMA's
+handling of the sends that TAP refuses, and 042's queue quiesce, and microsoft/openvmm#5442,
+another implementation of position 045's tracking of inode aliases, with tests. On 2026-12-09,
+microsoft/openvmm#5417 was rebased onto microsoft/openvmm#5435 as `923ff065e`, with a commit that
+moves the snapshot's file-system operations into `pal`, as a maintainer asked, and it now conflicts
+with microsoft/openvmm#5438. microsoft/openvmm#5440 still carries its own copy of
+microsoft/openvmm#5436's contract and Consomme's quiesce, so it conflicts with upstream main, where
+microsoft/openvmm#5436 merged.
+
+Four more, opened on 2026-12-10, extract chain commits for upstream main and adapt them to it: the
+draft microsoft/openvmm#5478, position 176's saturation of the XSAVE lengths that overflow, with its
+tests adapted to upstream's helpers and more tests of its bounds; microsoft/openvmm#5479, which a
+maintainer approved on 2026-12-11, position 180's refusal of a restored XSAVE area whose components
+lie outside the partition's capabilities, without 180's checks of the area's lengths and layout;
+microsoft/openvmm#5483, position 139's mapping of VM times beyond the host clock, without its reset
+of the resumed instant and its part in the time advance across downtime; and
+microsoft/openvmm#5484, position 005's bounded flush of file-backed ranges, adapted to the review of
+the closed microsoft/openvmm#4558, with a recovery of `trycopy` from in-page I/O errors, and without
+005's ignored timing test. None of these four, nor microsoft/openvmm#5439, microsoft/openvmm#5440,
+and microsoft/openvmm#5442, has the patch ID of a chain commit, so the chain keeps its own versions.
+The [submission plan](plan.md#wave-0-open-upstream-pull-requests) stacks the chain's other
+lifecycle commits on microsoft/openvmm#4872, and lists the open upstream pull requests of other
+authors that overlap the chain.
 
 On 2026-12-08, upstream merged microsoft/openvmm#5436 and microsoft/openvmm#5441, which the chain's
 author opened on 2026-12-07, and which land v9.1 positions 042, 044, and 047 in revised forms; see
@@ -301,7 +319,7 @@ fallible unit start, device start, and VM resume of v3.0 positions 026-028, were
 microsoft/nvx#1232: position 011 now only rolls back a partial start, v3.0 position 027 is retired,
 and position 012's resume stays fallible; see [The v4.0 reorganization](releases/v4.0.md) and [The
 device restore contract](device-restore-contract.md). Of PR10-PR13 and PR15-PR33, only PR10, PR11,
-PR13, and PR33 have had upstream pull requests since, those above.
+PR13, PR30, and PR33 have had upstream pull requests since, those above.
 
 On 2026-11-04, microsoft/nvx#1260 withdrew v4.0 position 021 from PR09, since the deadline of the
 snapshot quiesce added no safety: microsoft/openvmm#4625, which proposed its bounded quiesce
