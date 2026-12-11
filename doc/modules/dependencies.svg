@@ -12,12 +12,12 @@
 <!-- nvx::guest&#45;&gt;nvx::protocol -->
 <g id="edge1" class="edge">
 <title>nvx::guest&#45;&gt;nvx::protocol</title>
-<g id="a_edge1"><a xlink:title="nvx::guest uses nvx::protocol: 2 pairs of modules">
+<g id="a_edge1"><a xlink:title="nvx::guest uses nvx::protocol: 3 pairs of modules">
 <path fill="none" stroke="#0d9488" d="M269.34,-123.1C287.55,-118.35 308.87,-112.8 327.14,-108.04"/>
 <polygon fill="#0d9488" stroke="#0d9488" points="328.01,-110.16 333.72,-106.32 326.86,-105.76 328.01,-110.16"/>
 </a>
 </g>
-<text text-anchor="middle" x="307" y="-116" font-family="Liberation Sans,Arial,Helvetica,sans-serif" font-size="10.00" fill="#52677d">2</text>
+<text text-anchor="middle" x="307" y="-116" font-family="Liberation Sans,Arial,Helvetica,sans-serif" font-size="10.00" fill="#52677d">3</text>
 </g>
 <!-- nvx::guest_restore&#45;&gt;nvx::protocol -->
 <g id="edge2" class="edge">
