@@ -2,6 +2,7 @@
 
 use std::net::Ipv4Addr;
 
+use super::lowering::PORT_NUMBER_RANGE;
 use super::rule::parse_port;
 use crate::error::{Error, Result};
 
@@ -99,7 +100,7 @@ impl NetworkProxy {
             .filter(|port| port.bytes().all(|byte| byte.is_ascii_digit()))
             .and_then(parse_port);
         let Some(port) = port else {
-            return refused("the port must be between 1 and 65535");
+            return refused(&format!("the port must be {PORT_NUMBER_RANGE}"));
         };
         Ok(Self::new(port).with_scheme(scheme))
     }
@@ -119,7 +120,7 @@ impl NetworkProxy {
             return refused("expected IPV4:TCP-PORT".to_owned());
         };
         let Some(port) = parse_port(port) else {
-            return refused("the port must be between 1 and 65535".to_owned());
+            return refused(format!("the port must be {PORT_NUMBER_RANGE}"));
         };
         if address != gateway {
             return refused(format!(

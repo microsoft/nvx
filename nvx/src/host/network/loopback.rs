@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use super::address::Family;
 use super::arguments::guest_subnet;
-use super::lowering::Rule;
+use super::lowering::{PORT_NUMBER_RANGE, Rule};
 #[cfg(feature = "cli")]
 use super::rule::parse_port;
 use super::{Access, MAX_LOOPBACK_FORWARDS, NetworkPolicy};
@@ -102,7 +102,7 @@ impl LoopbackForward {
         };
         let (Some(host_port), Some(guest_port)) = (parse_port(host_port), parse_port(guest_port))
         else {
-            return refused("ports must be between 1 and 65535");
+            return refused(&format!("ports must be {PORT_NUMBER_RANGE}"));
         };
         Ok(Self {
             protocol,
@@ -134,9 +134,9 @@ pub(super) fn check_loopback_forwards(
     let mut targets = HashSet::new();
     for forward in forwards {
         if forward.host_port == 0 || forward.guest_port == 0 {
-            return unsupported(
-                "host-loopback forward ports must be between 1 and 65535".to_owned(),
-            );
+            return unsupported(format!(
+                "host-loopback forward ports must be {PORT_NUMBER_RANGE}"
+            ));
         }
         if !bindings.insert((forward.protocol, forward.host_port)) {
             return unsupported(format!(

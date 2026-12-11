@@ -1,6 +1,8 @@
 //! The allow and deny decision, the egress rules of a network posture and their native form, and
 //! the parsing of the rules of an action into the rules that the lowering takes.
 
+#[cfg(feature = "cli")]
+use super::lowering::PORT_NUMBER_RANGE;
 use super::lowering::{self, PortValue, Rule, RuleProtocol};
 #[cfg(feature = "cli")]
 use crate::error::Error;
@@ -164,7 +166,7 @@ impl EgressRule {
             Some(ports) => match ports.split_once('-') {
                 None => match parse_port(ports) {
                     Some(port) => Some((port, port)),
-                    None => return refused("ports must be between 1 and 65535"),
+                    None => return refused(&format!("ports must be {PORT_NUMBER_RANGE}")),
                 },
                 Some((first, last))
                     if first.is_empty() || last.is_empty() || last.contains('-') =>
@@ -176,7 +178,7 @@ impl EgressRule {
                     (Some(_), Some(_)) => {
                         return refused("the port range ends below its first port");
                     }
-                    _ => return refused("ports must be between 1 and 65535"),
+                    _ => return refused(&format!("ports must be {PORT_NUMBER_RANGE}")),
                 },
             },
         };
