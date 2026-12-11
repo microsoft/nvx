@@ -1186,6 +1186,200 @@ fn restore_finish_requires_readable_state_and_a_writable_restore_record() {
     );
 }
 
+/// Private processor lists and stall-detector settings for capture preparation.
+fn preparation_files() -> [sys::TmpfsMount<'static>; 4] {
+    let kernel = sys::TmpfsMount::mount(c"nvx-test", c"/sys/kernel", c"mode=0755").unwrap();
+    let devices = sys::TmpfsMount::mount(c"nvx-test", c"/sys/devices", c"mode=0755").unwrap();
+    let settings = sys::TmpfsMount::mount(c"nvx-test", c"/proc/sys/kernel", c"mode=0755").unwrap();
+    let modules = sys::TmpfsMount::mount(c"nvx-test", c"/sys/module", c"mode=0755").unwrap();
+    fs::create_dir_all("/sys/devices/system/cpu").unwrap();
+    fs::write("/sys/devices/system/cpu/possible", b"0\n").unwrap();
+    fs::write("/sys/devices/system/cpu/online", b"0\n").unwrap();
+    fs::create_dir_all("/sys/module/rcupdate/parameters").unwrap();
+    for (path, value) in [
+        (kernel::RCU_STALL_SUPPRESS, b"0\n".as_slice()),
+        (kernel::RCU_STALL_COUNT, b"0\n".as_slice()),
+        (kernel::SOFT_WATCHDOG, b"1\n".as_slice()),
+        (kernel::HUNG_TASK_TIMEOUT, b"120\n".as_slice()),
+    ] {
+        fs::write(path.to_str().unwrap(), value).unwrap();
+    }
+    fs::write("/proc/self/comm", system::DAEMON_NAME.to_bytes()).unwrap();
+    fs::write("/run/nvx/time/daemon.pid", std::process::id().to_string()).unwrap();
+    let mut state = TimeState::default();
+    state.generation = 7;
+    state.tsc_hz = FakeOps::TSC_HZ;
+    state.lapic_hz = 100_000_000;
+    state.check_mut(Phase::Boot).unwrap().status = Some(CheckStatus::Ok);
+    state_store(&state).unwrap();
+    [kernel, devices, settings, modules]
+}
+
+/// Successful clocksource and timer checks for one online processor.
+fn preparation_ops() -> FakeOps {
+    let mut ops = FakeOps::new([]);
+    for (path, text) in [
+        (kernel::CURRENT_CLOCKSOURCE, b"tsc\n".as_slice()),
+        (kernel::AVAILABLE_CLOCKSOURCES, b"tsc\n".as_slice()),
+        (
+            kernel::TIMER_LIST,
+            b"Tick Device: mode: 1\nPer CPU device: 0\nClock Event Device: lapic\n\
+              mode: 3\nevent_handler: hrtimer_interrupt\n"
+                .as_slice(),
+        ),
+    ] {
+        ops.files.insert(path.to_owned(), Ok(text.to_vec()));
+    }
+    ops
+}
+
+#[test]
+fn pre_capture_saves_settings_records_checks_and_rejects_a_second_preparation() {
+    isolated_time_test(
+        "guest::time::api::tests::pre_capture_saves_settings_records_checks_and_rejects_a_second_preparation",
+        || {
+            let _files = preparation_files();
+            let mut ops = preparation_ops();
+            // Parsing blank timer-list lines makes the measured CPU time exceed a
+            // millisecond, distinguishing microseconds from a nanosecond remainder.
+            let timer_list = ops
+                .files
+                .get_mut(kernel::TIMER_LIST)
+                .unwrap()
+                .as_mut()
+                .unwrap();
+            timer_list.resize(timer_list.len() + 4 * 1024 * 1024, b'\n');
+            let runtime = Runtime::new(&ops, false).strict();
+            let elapsed_start = clock_ns(sys::Clock::Monotonic);
+            let cpu_start = cpu_time_ns();
+            pre_capture(&runtime).unwrap();
+            let cpu_max_us = (cpu_time_ns() - cpu_start) / NSEC_PER_USEC;
+            let elapsed_max_us = (clock_ns(sys::Clock::Monotonic) - elapsed_start) / NSEC_PER_USEC;
+            assert_eq!(runtime.generation(), 7);
+            assert_eq!(sys::read_number::<i64>(kernel::RCU_STALL_SUPPRESS), Ok(1));
+            assert_eq!(sys::read_number::<i64>(kernel::SOFT_WATCHDOG), Ok(0));
+            assert_eq!(sys::read_number::<i64>(kernel::HUNG_TASK_TIMEOUT), Ok(0));
+            let saved = fs::read("/run/nvx/time-suppression").unwrap();
+            for (path, value) in [
+                (kernel::RCU_STALL_SUPPRESS, 0),
+                (kernel::SOFT_WATCHDOG, 1),
+                (kernel::HUNG_TASK_TIMEOUT, 120),
+            ] {
+                let line = format!("{}={value}\n", path.to_str().unwrap());
+                assert!(
+                    saved
+                        .windows(line.len())
+                        .any(|bytes| bytes == line.as_bytes())
+                );
+            }
+            let state = state_load().unwrap();
+            let check = state.check(Phase::Capture).unwrap();
+            assert_eq!(check.status, Some(CheckStatus::Ok));
+            assert_eq!((check.generation, check.cpus, check.failures), (7, 1, None));
+            assert!(
+                (1_000..=elapsed_max_us).contains(&check.elapsed_us),
+                "elapsed_us: {} outside 1000..={elapsed_max_us}",
+                check.elapsed_us
+            );
+            assert!(
+                (1_000..=cpu_max_us).contains(&check.cpu_us),
+                "cpu_us: {} outside 1000..={cpu_max_us}",
+                check.cpu_us
+            );
+            assert!(matches!(
+                pre_capture(&runtime),
+                Err(PreCaptureError::Pending)
+            ));
+            assert_eq!(fs::read("/run/nvx/time-suppression").unwrap(), saved);
+            system::suppression_restore(false).unwrap();
+            assert_eq!(sys::read_number::<i64>(kernel::RCU_STALL_SUPPRESS), Ok(0));
+            assert_eq!(sys::read_number::<i64>(kernel::SOFT_WATCHDOG), Ok(1));
+            assert_eq!(sys::read_number::<i64>(kernel::HUNG_TASK_TIMEOUT), Ok(120));
+            assert!(ops.console.lock().unwrap().is_empty());
+        },
+    );
+}
+
+#[test]
+fn pre_capture_failed_checks_leave_the_detectors_enabled() {
+    isolated_time_test(
+        "guest::time::api::tests::pre_capture_failed_checks_leave_the_detectors_enabled",
+        || {
+            let _files = preparation_files();
+            for missing_cpus in [false, true] {
+                let mut ops = preparation_ops();
+                if missing_cpus {
+                    fs::remove_file("/sys/devices/system/cpu/online").unwrap();
+                } else {
+                    ops.files.insert(
+                        kernel::CURRENT_CLOCKSOURCE.to_owned(),
+                        Ok(b"hpet\n".to_vec()),
+                    );
+                }
+                let runtime = Runtime::new(&ops, false).strict();
+                let error = pre_capture(&runtime).unwrap_err();
+                let PreCaptureError::CaptureChecks(TimeError::Violation(violation)) = error else {
+                    panic!("{error:?}");
+                };
+                assert_eq!(violation.code(), "G_CONFORMANCE_C6");
+                assert!(!Path::new("/run/nvx/time-suppression").exists());
+                assert_eq!(sys::read_number::<i64>(kernel::RCU_STALL_SUPPRESS), Ok(0));
+                assert_eq!(sys::read_number::<i64>(kernel::SOFT_WATCHDOG), Ok(1));
+                assert_eq!(sys::read_number::<i64>(kernel::HUNG_TASK_TIMEOUT), Ok(120));
+                assert_eq!(ops.power.load(Ordering::Relaxed), 0);
+            }
+        },
+    );
+}
+
+#[test]
+fn pre_capture_stops_waiting_for_pending_boot_checks_at_its_deadline() {
+    isolated_time_test(
+        "guest::time::api::tests::pre_capture_stops_waiting_for_pending_boot_checks_at_its_deadline",
+        || {
+            let _files = preparation_files();
+            let mut state = state_load().unwrap();
+            state.check_mut(Phase::Boot).unwrap().status = Some(CheckStatus::Pending);
+            state_store(&state).unwrap();
+            let ops = FakeOps::new([]);
+            let mut runtime = Runtime::new(&ops, false).strict();
+            runtime.deadline = Some(Instant::now() + std::time::Duration::from_millis(30));
+            let error = pre_capture(&runtime).unwrap_err();
+            assert!(matches!(
+                error,
+                PreCaptureError::BootChecks(TimeError::Deadline)
+            ));
+            assert!(Instant::now() >= runtime.deadline.unwrap());
+            assert!(!Path::new("/run/nvx/time-suppression").exists());
+            assert_eq!(sys::read_number::<i64>(kernel::RCU_STALL_SUPPRESS), Ok(0));
+            assert!(ops.console.lock().unwrap().is_empty());
+        },
+    );
+}
+
+#[test]
+fn pre_capture_reports_a_missing_required_detector_without_saving_suppression() {
+    isolated_time_test(
+        "guest::time::api::tests::pre_capture_reports_a_missing_required_detector_without_saving_suppression",
+        || {
+            let _files = preparation_files();
+            fs::remove_file(Path::new(kernel::RCU_STALL_SUPPRESS.to_str().unwrap())).unwrap();
+            let ops = preparation_ops();
+            let runtime = Runtime::new(&ops, false).strict();
+            let error = pre_capture(&runtime).unwrap_err();
+            assert!(matches!(error, PreCaptureError::Suppression(Errno::ENOENT)));
+            assert!(!error.holds_suppression());
+            assert!(!Path::new("/run/nvx/time-suppression").exists());
+            assert_eq!(sys::read_number::<i64>(kernel::SOFT_WATCHDOG), Ok(1));
+            assert_eq!(sys::read_number::<i64>(kernel::HUNG_TASK_TIMEOUT), Ok(120));
+            assert_ne!(
+                state_load().unwrap().check(Phase::Capture).unwrap().status,
+                Some(CheckStatus::Ok)
+            );
+        },
+    );
+}
+
 /// Returns whether a file below `directory` holds `secret`, as bytes or in hexadecimal.
 fn holds(directory: &Path, secret: &[u8]) -> bool {
     let hex = crate::hex::hex(secret);
