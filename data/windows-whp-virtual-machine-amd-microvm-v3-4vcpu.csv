@@ -37,3 +37,15 @@ windows-whp-virtual-machine-amd,3,4,c0955d57d4abeb8b12541aec1fd4375e404047b2,she
 windows-whp-virtual-machine-amd,3,4,d93f12653d05842eca1c82945a85e23cf4342b36,shell_snapshot_restore_512_mib,ms,lower,111.7
 windows-whp-virtual-machine-amd,3,4,9ae175051941ebb65fb74290ff247644db7d3628,shell_snapshot_restore_512_mib,ms,lower,118
 windows-whp-virtual-machine-amd,3,4,1244f523104703a554abc22ad927313c5f65f2d6,shell_snapshot_restore_512_mib,ms,lower,115.5
+windows-whp-virtual-machine-amd,3,4,930cd3c4a97f21d7a71df49b7c5ea6b958db6838,shell_snapshot_restore_512_mib,ms,lower,111
+windows-whp-virtual-machine-amd,3,4,e5eee1abf1a9ce8e42305ac09d05fda208f5fe1a,shell_snapshot_restore_512_mib,ms,lower,110.8
+windows-whp-virtual-machine-amd,3,4,801b5785e429f031b50a99f630202ac0c66738c0,shell_snapshot_restore_512_mib,ms,lower,109.9
+windows-whp-virtual-machine-amd,3,4,9db8f2a06067cbf5a443d37711400a36649df24c,shell_snapshot_restore_512_mib,ms,lower,108
+windows-whp-virtual-machine-amd,3,4,ef3cd2f777dc3ab29a86a0f3c67241cf08d55b0c,shell_snapshot_restore_512_mib,ms,lower,113.3
+windows-whp-virtual-machine-amd,3,4,01636ad5f4cea2d1af2b9b3ad24a01b0ea8b8e63,shell_snapshot_restore_512_mib,ms,lower,118.3
+windows-whp-virtual-machine-amd,3,4,41578833ff2b9c9aa9f1d8f221aaf1a830e99d37,shell_snapshot_restore_512_mib,ms,lower,106.4
+windows-whp-virtual-machine-amd,3,4,c68affbbf9b2817188eef028a21c69b6116a3b58,shell_snapshot_restore_512_mib,ms,lower,114.9
+windows-whp-virtual-machine-amd,3,4,61efe8dcc7afef7e290454df316a1597c87bd18a,shell_snapshot_restore_512_mib,ms,lower,108.7
+windows-whp-virtual-machine-amd,3,4,9b2bb8d9b5eda0776bac572dec02ac6bc3a92608,shell_snapshot_restore_512_mib,ms,lower,103.1
+windows-whp-virtual-machine-amd,3,4,2909eb567e3319e296b1234ed7c0d2e178abba78,shell_snapshot_restore_512_mib,ms,lower,108.7
+windows-whp-virtual-machine-amd,3,4,a290f636f5dd2ec34ca5680c9c091184336d97fe,shell_snapshot_restore_512_mib,ms,lower,109.7
