@@ -2129,6 +2129,14 @@ intended changes of behavior.
   it, where every cold boot of a sandbox had 1 processor. The other
   operations, and `snapshot restore`, whose snapshot fixes the processors that
   each restore has online, refuse it.
+- `sandbox start`, `exec`, `stop`, and `deprovision` refuse `--layer`,
+  `--scratch`, `--hostname`, `--workload-user`, `--memory-mib`,
+  `--hypervisor`, and `--cmdline` with
+  `OPTION is only valid for sandbox run or provision`, as they refuse
+  `--upper`, where `nvx.py` and earlier releases of `nvx` accepted and ignored
+  them: a provisioned sandbox starts with the image, scratch image, hostname,
+  workload identity, memory, hypervisor, and kernel command line that its
+  `provision` recorded.
 
 ### Test hooks
 
