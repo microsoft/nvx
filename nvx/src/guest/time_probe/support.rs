@@ -107,17 +107,12 @@ impl<'a> Arguments<'a> {
     /// [`value`](Self::value) reads nothing when it returns `None`, so the last argument read is
     /// the option itself when no call took a value for it.
     pub(super) fn invalid(&self, err: &mut dyn Write) -> CommandError {
-        sys::report(
+        command_failure(
+            CommandError::Usage,
+            self.command,
+            &[b"invalid option or value: ", self.last],
             err,
-            &[
-                b"nvx-time-probe ",
-                self.command,
-                b": invalid option or value: ",
-                self.last,
-                b"\n",
-            ],
-        );
-        CommandError::Usage
+        )
     }
 }
 
@@ -144,24 +139,23 @@ pub(super) fn check_cpus_allowed(
     err: &mut dyn Write,
 ) -> Result<(), CommandError> {
     let allowed = sys::current_affinity().map_err(|error| {
-        sys::report(
+        command_failure(
+            CommandError::Usage,
+            command,
+            &[b"sched_getaffinity: ", error.desc().as_bytes()],
             err,
-            &[
-                b"nvx-time-probe ",
-                command,
-                b": sched_getaffinity: ",
-                error.desc().as_bytes(),
-                b"\n",
-            ],
-        );
-        CommandError::Usage
+        )
     })?;
     match cpus.iter().find(|&&cpu| !allowed.contains(cpu)) {
         None => Ok(()),
         Some(cpu) => {
-            let detail = format!(": cpu {cpu} is not in the affinity mask (offline or excluded)\n");
-            sys::report(err, &[b"nvx-time-probe ", command, detail.as_bytes()]);
-            Err(CommandError::Usage)
+            let detail = format!("cpu {cpu} is not in the affinity mask (offline or excluded)");
+            Err(command_failure(
+                CommandError::Usage,
+                command,
+                &[detail.as_bytes()],
+                err,
+            ))
         }
     }
 }
@@ -169,11 +163,22 @@ pub(super) fn check_cpus_allowed(
 /// Prints `nvx-time-probe COMMAND: ` followed by `detail` and a newline, and returns the setup
 /// status, for a measurement that could not run.
 pub(super) fn setup_failure(command: &[u8], detail: &[&[u8]], err: &mut dyn Write) -> CommandError {
+    command_failure(CommandError::Setup, command, detail, err)
+}
+
+/// Prints `nvx-time-probe COMMAND: ` followed by `detail` and a newline, in one write, and
+/// returns `status`.
+fn command_failure(
+    status: CommandError,
+    command: &[u8],
+    detail: &[&[u8]],
+    err: &mut dyn Write,
+) -> CommandError {
     let mut parts: Vec<&[u8]> = vec![b"nvx-time-probe ", command, b": "];
     parts.extend_from_slice(detail);
     parts.push(b"\n");
     sys::report(err, &parts);
-    CommandError::Setup
+    status
 }
 
 /// Parses a CPU list, such as `0-3,6`, that names each CPU below `MAX_CPUS` at most once, into
