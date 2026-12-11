@@ -760,14 +760,15 @@ percent of the VM's memory, 50 when the caller has no other
 `VmConfig::check` checks the whole value without reading the host, and fails
 with an `nvx::Error` of kind `Unsupported` that names the first refusal, such
 as a processor count other than 1, 2, 4, or 8, which OpenVMM's microVM would
-refuse at every launch, or a caller's boot token whose name NVX reserves: the
-root's and the view's tokens, `nvx_maps`, and every name beginning `virtfs_`,
-as both Linux and the guest's init read them. Outside a capture, it also
-refuses a caller's token that OpenVMM's machine profile owns and supplies
-itself, as OpenVMM reads it, split at ASCII whitespace, such as `console=`,
-`earlycon=`, `nr_cpus=`, a `virtnet_*` bootstrap token, or the control
-console's `nvx_control_tty=`, which OpenVMM would refuse at every launch;
-`Boot::command_line` lists them.
+refuse at every launch, memory of more than 17592186044415 MiB, whose bytes
+OpenVMM could not count in 64 bits, or a caller's boot token whose name NVX
+reserves: the root's and the view's tokens, `nvx_maps`, and every name
+beginning `virtfs_`, as both Linux and the guest's init read them. Outside a
+capture, it also refuses a caller's token that OpenVMM's machine profile owns
+and supplies itself, as OpenVMM reads it, split at ASCII whitespace, such as
+`console=`, `earlycon=`, `nr_cpus=`, a `virtnet_*` bootstrap token, or the
+control console's `nvx_control_tty=`, which OpenVMM would refuse at every
+launch; `Boot::command_line` lists them.
 Outside a capture too, it refuses a caller's clock parameter that OpenVMM's
 time ABI refuses at every cold boot, `tsc_early_khz` or `lapic_timer_hz`, with
 or without a value, read as Linux and the time ABI read the command line, a
@@ -798,12 +799,14 @@ boots with and that a restore may grow it to, each a `Capacity`; the
 fresh capture of a blockless VM attaches, which each restore replaces with its
 own; and the caller's `Invariants`, at most 64 settings that NVX keeps without
 interpreting them. `CaptureConfig::check` checks it without reading the host,
-and `CaptureConfig::identity` returns the `CaptureIdentity` that names the
-snapshots of a capture of a `VmConfig` on a `Runtime`: a SHA-256 digest of what
-tells captures apart, from the values alone. The module's private `identity`
-submodule holds that identity and the digest that makes it, and its private
-`invariants` submodule holds `Invariants`, with the check of a setting's name
-and value that the snapshot key applies too.
+refusing, among others, a memory capacity of more than 17592186044415 MiB, as
+`VmConfig::check` refuses such memory, and `CaptureConfig::identity` returns
+the `CaptureIdentity` that names the snapshots of a capture of a `VmConfig` on
+a `Runtime`: a SHA-256 digest of what tells captures apart, from the values
+alone. The module's private `identity` submodule holds that identity and the
+digest that makes it, and its private `invariants` submodule holds
+`Invariants`, with the check of a setting's name and value that the snapshot
+key applies too.
 
 ### `nvx::host::restore`
 

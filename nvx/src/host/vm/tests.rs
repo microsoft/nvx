@@ -846,18 +846,17 @@ fn prepared_record_dns_uses_the_effective_nics_ipv6_gateway() {
 
 #[test]
 fn prepared_record_refuses_roots_or_memory_that_the_schema_cannot_represent() {
-    for (config, message) in [
-        (cold_config(), "a layered root"),
-        (
-            VmConfig {
-                memory_mib: u64::MAX,
-                ..layered_config()
-            },
-            "byte count",
-        ),
+    // `create` refuses memory whose bytes overflow, so only a prepared launch's own configuration
+    // can hold it.
+    for (config, memory_mib, message) in [
+        (cold_config(), None, "a layered root"),
+        (layered_config(), Some(u64::MAX), "byte count"),
     ] {
         let (_directory, vm) = vm_dir();
-        let prepared = create(&cold_runtime(), &config, None, &vm).unwrap();
+        let mut prepared = create(&cold_runtime(), &config, None, &vm).unwrap();
+        if let Some(memory_mib) = memory_mib {
+            prepared.configuration.memory_mib = memory_mib;
+        }
         let error = prepared
             .guest_restore_record(TransactionId::from_bytes([0x66; 16]))
             .unwrap_err();

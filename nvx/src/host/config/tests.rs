@@ -340,6 +340,80 @@ fn a_vm_takes_only_the_processor_counts_of_openvmms_microvm() {
     }
 }
 
+/// The most MiB whose count of bytes fits in 64 bits, as OpenVMM reads a size of RAM.
+const MOST_MEMORY_MIB: u64 = u64::MAX / (1024 * 1024);
+
+// OpenVMM reads `--memory` as a count of bytes in 64 bits and refuses at every launch a size of
+// MiB whose bytes overflow it, so a VM of more memory is refused before a launch renders it.
+#[test]
+fn a_vm_takes_only_the_memory_whose_bytes_openvmm_counts() {
+    let render = |config: &VmConfig| {
+        config.openvmm_arguments(
+            &runtime(),
+            "/control",
+            Path::new("/report"),
+            Some("/console"),
+        )
+    };
+    let config = cold(VmConfig {
+        memory_mib: MOST_MEMORY_MIB,
+        ..blockless()
+    });
+    config.check().unwrap();
+    config.check_command_line().unwrap();
+    assert_eq!(
+        values(&render(&config).unwrap(), "--memory"),
+        [OsStr::new(&format!("{MOST_MEMORY_MIB}M"))]
+    );
+    for memory_mib in [MOST_MEMORY_MIB + 1, u64::MAX] {
+        let config = cold(VmConfig {
+            memory_mib,
+            ..blockless()
+        });
+        for result in [
+            config.check(),
+            config.check_command_line(),
+            render(&config).map(|_| ()),
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.kind(),
+                ErrorKind::Unsupported,
+                "{memory_mib}: {error}"
+            );
+            assert!(error.to_string().contains("VmConfig.memory_mib"), "{error}");
+        }
+    }
+}
+
+// OpenVMM reads `--memory-capacity` as `--memory` reads its size, so a capture reserves no more
+// memory than a VM takes.
+#[test]
+fn a_capture_reserves_only_the_memory_whose_bytes_openvmm_counts() {
+    let with = |capacity: u64| CaptureConfig {
+        memory: Capacity {
+            boot: 256,
+            capacity,
+        },
+        ..capture()
+    };
+    let most = MOST_MEMORY_MIB / MEMORY_BLOCK_MIB * MEMORY_BLOCK_MIB;
+    with(most).check().unwrap();
+    for capacity in [
+        most + MEMORY_BLOCK_MIB,
+        u64::MAX / MEMORY_BLOCK_MIB * MEMORY_BLOCK_MIB,
+    ] {
+        let error = with(capacity).check().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{capacity}: {error}");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("memory capacity of {capacity} MiB exceeds")),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn an_export_passes_the_check_of_the_targets_that_its_root_reserves() {
     // A blockless root runs the guest's own system from /usr, which a layered root's image holds.
