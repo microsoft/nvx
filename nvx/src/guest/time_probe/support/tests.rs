@@ -74,6 +74,17 @@ fn setup_failures_print_the_command_and_the_setup_status() {
 }
 
 #[test]
+fn cpus_outside_the_affinity_mask_are_usage_errors() {
+    let mut err = Vec::new();
+    let status = check_cpus_allowed(b"warp", &[MAX_CPUS], &mut err);
+    assert_eq!(status, Err(CommandError::Usage));
+    assert_eq!(
+        err,
+        b"nvx-time-probe warp: cpu 1024 is not in the affinity mask (offline or excluded)\n"
+    );
+}
+
+#[test]
 fn kernel_numbers_are_read_in_the_kernels_form() {
     assert_eq!(parse_kernel_decimal(b" 2194.843"), Some(2194.843));
     assert_eq!(parse_kernel_decimal(b"    3.000000"), Some(3.0));
