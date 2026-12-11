@@ -108,6 +108,9 @@ where
     u16::try_from(value).ok().filter(|&port| port != 0)
 }
 
+/// The port numbers that [`port_number`] accepts, as the refusals of other values spell them.
+pub(super) const PORT_NUMBER_RANGE: &str = "between 1 and 65535";
+
 /// A rule of one action, as the compiler lowers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Rule {
@@ -192,7 +195,7 @@ pub(super) fn group_destinations(
 fn port(value: PortValue, description: &str) -> Result<u16> {
     match value {
         PortValue::Integer(port) => port_number(port)
-            .ok_or_else(|| invalid(format!("{description} must be between 1 and 65535"))),
+            .ok_or_else(|| invalid(format!("{description} must be {PORT_NUMBER_RANGE}"))),
     }
 }
 

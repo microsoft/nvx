@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use super::address::{Family, Interval, Network};
 use super::loopback::check_loopback_forwards;
-use super::lowering::{self, NativeProtocol, Rule};
+use super::lowering::{self, NativeProtocol, PORT_NUMBER_RANGE, Rule};
 use super::rule::parse_rules;
 use super::{
     Access, DNS_PORT, HostLoopback, MAX_HOST_LOOPBACK_PREFIX, NetworkPolicy, NetworkProxy,
@@ -237,7 +237,7 @@ fn proxy_arguments(
 fn check_proxy_only(policy: &NetworkPolicy, proxy: &NetworkProxy) -> Result<()> {
     let refused = |message: String| Err(Error::unsupported(message));
     if proxy.port == 0 {
-        return refused("a network proxy needs a port between 1 and 65535".to_owned());
+        return refused(format!("a network proxy needs a port {PORT_NUMBER_RANGE}"));
     }
     // OpenVMM's DNS service at the gateway takes the guest's TCP connections to this port before
     // the proxy's relay does: the proxy would receive nothing, and the guest would reach the

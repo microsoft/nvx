@@ -56,6 +56,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use self::json::ReadError;
+use super::lowering::PORT_NUMBER_RANGE;
 use super::{Access, Destination, EgressRule, EgressRules, NetworkPolicy, PortSelector, Protocol};
 use crate::error::{Error, Result};
 use crate::host::platform;
@@ -243,7 +244,7 @@ fn array<'a>(value: &'a Value, description: &str) -> Result<&'a [Value]> {
 /// Returns the value of a field that should be a port number.
 fn port_value(value: &Value, description: &str) -> Result<u16> {
     let not_integer = || Error::unsupported(format!("{description} must be an integer"));
-    let out_of_range = || Error::unsupported(format!("{description} must be between 1 and 65535"));
+    let out_of_range = || Error::unsupported(format!("{description} must be {PORT_NUMBER_RANGE}"));
     let Value::Number(number) = value else {
         return Err(not_integer());
     };
