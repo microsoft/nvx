@@ -1,6 +1,6 @@
-//! The checks that `nvx sandbox` and `nvx run` make of their options and inputs before
-//! anything changes: each refusal exits with status 1, names what it refuses, leaves the root as it
-//! was, with no state directory, and launches no OpenVMM.
+//! The checks that `nvx sandbox`, `nvx run`, and `nvx snapshot capture` make of their options and
+//! inputs before anything changes: each refusal exits with status 1, names what it refuses, leaves
+//! the root as it was, with no state directory or snapshot store, and launches no OpenVMM.
 
 use crate::harness::{
     Content, FOREIGN_HYPERVISOR, FOREIGN_HYPERVISOR_REFUSAL, Hosts, LAYER, Outcome, Root, SCRATCH,
@@ -1749,6 +1749,59 @@ fn run_refusals() -> Vec<Refusal> {
     ]
 }
 
+/// Returns `nvx snapshot capture` of the snapshot `baseline` into the root's `store` with
+/// `options`.
+fn capture(options: &[&str]) -> Vec<String> {
+    [
+        "snapshot",
+        "capture",
+        "baseline",
+        "--store-dir",
+        "{root/store}",
+    ]
+    .iter()
+    .chain(options)
+    .map(|argument| (*argument).to_owned())
+    .collect()
+}
+
+/// Returns the refusals of `nvx snapshot capture`, which it makes before it creates its store.
+fn capture_refusals() -> Vec<Refusal> {
+    vec![
+        refusal(
+            "snapshot capture: processor capacity below the boot processors",
+            "unsupported",
+            capture(&["--processors", "4", "--processor-capacity", "2"]),
+            &["--processor-capacity 2", "--processors 4"],
+        ),
+        refusal(
+            "snapshot capture: memory capacity below the boot memory",
+            "unsupported",
+            capture(&["--memory-mib", "512", "--memory-capacity-mib", "256"]),
+            &["--memory-capacity-mib 256", "--memory-mib 512"],
+        ),
+        refusal(
+            "snapshot capture: memory capacity off 128 MiB",
+            "unsupported",
+            capture(&["--memory-capacity-mib", "300"]),
+            &["--memory-capacity-mib 300", "128 MiB"],
+        ),
+        // The memory capacity defaults to the boot memory, which a capture refuses as itself.
+        refusal(
+            "snapshot capture: boot memory off 128 MiB, as its default capacity",
+            "unsupported",
+            capture(&["--memory-mib", "200"]),
+            &["--memory-mib 200", "128 MiB"],
+        ),
+        refusal(
+            "snapshot capture: boot memory off 128 MiB below a capacity",
+            "unsupported",
+            capture(&["--memory-mib", "200", "--memory-capacity-mib", "256"]),
+            &["--memory-mib 200", "128 MiB"],
+        ),
+    ]
+}
+
 #[test]
 fn unbalanced_disk_paths_fail_before_launch_or_provision() {
     let root = Root::new();
@@ -1807,6 +1860,7 @@ fn validation_errors_exit_1_before_any_side_effect() {
     let cases: Vec<Refusal> = sandbox_refusals()
         .into_iter()
         .chain(run_refusals())
+        .chain(capture_refusals())
         .filter(|case| case.hosts.include_this_host())
         .collect();
     in_parallel(&cases, |case| {

@@ -440,9 +440,12 @@ The VM boots with `nvx_sandbox=1` and no workload or layered root. Its sparse
 placeholder image is at most `--image-capacity-mib` (1024 by default), and its
 dormant scratch is `--scratch-mib` (64 by default). `--processors` (1) and
 `--memory-mib` (256) select boot resources; `--processor-capacity` and
-`--memory-capacity-mib` may reserve larger capacities. RAM capacity must be a
-multiple of 128 MiB. `--cpu-profile` selects the OpenVMM profile, as for
-[`run`](#run): an empty value is a usage error, before the store is created.
+`--memory-capacity-mib` may reserve larger capacities, which default to the
+boot resources. Boot memory and RAM capacity must be multiples of 128 MiB, and
+each capacity at least its boot resource: other values fail with
+`unsupported`, naming the options, before the store is created. `--cpu-profile`
+selects the OpenVMM profile, as for [`run`](#run): an empty value is a usage
+error, before the store is created.
 
 The VM has no NIC unless `--net IPV4/PREFIX` gives it one, at that static
 address, as for [`run`](#run): the NIC has the complete deny-all policy, without
