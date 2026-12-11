@@ -23,14 +23,20 @@ use crate::host::runtime::{Hypervisor, SHA256_LEN};
 pub use crate::host::sandbox::geometry::BlockGeometry;
 use crate::net::GUEST_PREFIX_LENGTHS;
 
+mod block;
+mod cpu_profile;
 mod network;
 mod resources;
+mod time;
 
+use block::{RawBlock, check_blocks, decode_block};
+use cpu_profile::{RawCpuProfile, check_cpu_profile, decode_cpu_profile};
 use network::{RawNetwork, check_network, decode_network};
 use resources::{
     check_order, decode_attachment, decode_device, decode_expansion_range, decode_memory_range,
     decode_topology,
 };
+use time::{RawTime, check_time, decode_time};
 
 /// Name of the manifest in a snapshot's directory.
 pub const MANIFEST_NAME: &str = "manifest.bin";
@@ -1207,145 +1213,6 @@ fn decode_contract(data: &[u8]) -> Result<RawContract, String> {
     Ok(raw)
 }
 
-/// A sandbox block of the machine contract, as its fields encode it.
-#[derive(Default)]
-struct RawBlock {
-    /// Field 1.
-    role: String,
-    /// Field 2.
-    read_only: bool,
-    /// Fields 3, 7, and 8.
-    geometry: (u64, u32, u32),
-    /// Field 4.
-    identity_kind: String,
-    /// Field 5.
-    identity: Vec<u8>,
-    /// Field 6.
-    artifact: String,
-    /// Field 9.
-    restore_mode: String,
-}
-
-/// Decodes `openvmm.snapshot.SnapshotMicrovmSandboxBlock`.
-fn decode_block(data: &[u8]) -> Result<RawBlock, String> {
-    let what = "its sandbox block";
-    let wire = field_error(what);
-    let mut raw = RawBlock::default();
-    decode(data, what, &[1, 2, 3, 4, 5, 6, 7, 8, 9], &[], |field| {
-        match field.number {
-            1 => raw.role = field.text().map_err(&wire)?.to_owned(),
-            2 => raw.read_only = field.boolean().map_err(&wire)?,
-            3 => raw.geometry.0 = field.uint64().map_err(&wire)?,
-            4 => raw.identity_kind = field.text().map_err(&wire)?.to_owned(),
-            5 => raw.identity = field.bytes().map_err(&wire)?.to_vec(),
-            6 => raw.artifact = field.text().map_err(&wire)?.to_owned(),
-            7 => raw.geometry.1 = field.uint32().map_err(&wire)?,
-            8 => raw.geometry.2 = field.uint32().map_err(&wire)?,
-            9 => raw.restore_mode = field.text().map_err(&wire)?.to_owned(),
-            _ => unreachable!("the message refuses unknown fields"),
-        }
-        Ok(())
-    })?;
-    Ok(raw)
-}
-
-/// The time contract, as its fields encode it.
-#[derive(Default)]
-struct RawTime {
-    /// Field 1.
-    abi_version: u32,
-    /// Field 2.
-    tsc_hz: u64,
-    /// Field 3.
-    tolerance_ppm: u32,
-    /// Field 4.
-    apic_hz: u64,
-    /// Field 5.
-    capture_tsc: u64,
-    /// Field 6.
-    capture_utc_ns: u64,
-    /// Field 7.
-    capture_monotonic_ns: u64,
-    /// Field 8.
-    host_clock: String,
-    /// Field 9.
-    host_id: Vec<u8>,
-    /// Field 10.
-    boot_id: Vec<u8>,
-    /// Field 11.
-    lineage: u32,
-    /// Field 12.
-    cut_to_anchor_ns: Option<u64>,
-}
-
-/// Decodes `openvmm.snapshot.SnapshotTimeContract`.
-fn decode_time(data: &[u8]) -> Result<RawTime, String> {
-    let what = "its time contract";
-    let wire = field_error(what);
-    let mut raw = RawTime::default();
-    decode(
-        data,
-        what,
-        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
-        &[],
-        |field| {
-            match field.number {
-                1 => raw.abi_version = field.uint32().map_err(&wire)?,
-                2 => raw.tsc_hz = field.uint64().map_err(&wire)?,
-                3 => raw.tolerance_ppm = field.uint32().map_err(&wire)?,
-                4 => raw.apic_hz = field.uint64().map_err(&wire)?,
-                5 => raw.capture_tsc = field.uint64().map_err(&wire)?,
-                6 => raw.capture_utc_ns = field.uint64().map_err(&wire)?,
-                7 => raw.capture_monotonic_ns = field.uint64().map_err(&wire)?,
-                8 => raw.host_clock = field.text().map_err(&wire)?.to_owned(),
-                9 => raw.host_id = field.bytes().map_err(&wire)?.to_vec(),
-                10 => raw.boot_id = field.bytes().map_err(&wire)?.to_vec(),
-                11 => raw.lineage = field.uint32().map_err(&wire)?,
-                12 => raw.cut_to_anchor_ns = Some(field.uint64().map_err(&wire)?),
-                _ => unreachable!("the message refuses unknown fields"),
-            }
-            Ok(())
-        },
-    )?;
-    Ok(raw)
-}
-
-/// The CPU profile record, as its fields encode it.
-#[derive(Default)]
-struct RawCpuProfile {
-    /// Field 1.
-    id: String,
-    /// Field 2.
-    digest: Vec<u8>,
-    /// Field 4.
-    effective_cpuid: Vec<u8>,
-}
-
-/// Decodes `openvmm.snapshot.SnapshotCpuProfile`. Its canonical document, field 3, which its
-/// digest names, and the capturing host's CPU signature, field 6, which is diagnostic, are not
-/// kept.
-fn decode_cpu_profile(data: &[u8]) -> Result<RawCpuProfile, String> {
-    let what = "its CPU profile";
-    let wire = field_error(what);
-    let mut raw = RawCpuProfile::default();
-    decode(data, what, &[1, 2, 3, 4, 6], &[], |field| {
-        match field.number {
-            1 => raw.id = field.text().map_err(&wire)?.to_owned(),
-            2 => raw.digest = field.bytes().map_err(&wire)?.to_vec(),
-            3 => {
-                field.bytes().map_err(&wire)?;
-            }
-            4 => raw.effective_cpuid = field.bytes().map_err(&wire)?.to_vec(),
-            6 => {
-                field.uint32().map_err(&wire)?;
-            }
-            _ => unreachable!("the message refuses unknown fields"),
-        }
-        Ok(())
-    })?;
-    Ok(raw)
-}
-
 /// Checks the decoded machine contract `raw` of a manifest that records `vp_count` processors and
 /// `memory_size` bytes of RAM, and returns the machine and the time contract.
 fn check_contract(
@@ -1432,97 +1299,6 @@ fn check_contract(
         return Err(invalid(problem));
     }
     Ok((machine, time))
-}
-
-/// Checks the decoded time contract `raw`, and returns it.
-fn check_time(raw: Option<RawTime>) -> Result<TimeContract, Problem> {
-    let Some(raw) = raw else {
-        return Err(invalid("has no time contract"));
-    };
-    if raw.abi_version != TIME_ABI_VERSION {
-        return Err(Problem::Format(format!(
-            "has a time contract of time ABI version {}",
-            raw.abi_version
-        )));
-    }
-    let host_clock = HostClock::parse(&raw.host_clock).ok_or_else(|| {
-        invalid(format!(
-            "has a time contract of the unknown host clock {:?}",
-            raw.host_clock
-        ))
-    })?;
-    let identity = |bytes: &[u8], what: &str| {
-        <[u8; HOST_IDENTITY_LEN]>::try_from(bytes).map_err(|_| {
-            invalid(format!(
-                "has a time contract whose {what} is {} bytes, not {HOST_IDENTITY_LEN}",
-                bytes.len()
-            ))
-        })
-    };
-    Ok(TimeContract {
-        tsc_frequency_hz: raw.tsc_hz,
-        tsc_tolerance_ppm: raw.tolerance_ppm,
-        apic_frequency_hz: raw.apic_hz,
-        capture_tsc: raw.capture_tsc,
-        capture_utc_ns: raw.capture_utc_ns,
-        capture_monotonic_ns: raw.capture_monotonic_ns,
-        host_clock,
-        host_id: identity(&raw.host_id, "host identity")?,
-        boot_id: BootId::from_bytes(identity(&raw.boot_id, "boot identity")?),
-        lineage: raw.lineage,
-        cut_to_anchor_ns: raw.cut_to_anchor_ns,
-    })
-}
-
-/// Checks the decoded CPU profile record `raw`, and returns the profile.
-fn check_cpu_profile(raw: Option<RawCpuProfile>) -> Result<CpuProfile, Problem> {
-    let Some(raw) = raw else {
-        return Err(invalid("has no CPU profile"));
-    };
-    let (vendor, generation, revision) = parse_profile_id(&raw.id).ok_or_else(|| {
-        invalid(format!(
-            "has the CPU profile {:?}, which is not VENDOR.GENERATION.vREVISION",
-            raw.id
-        ))
-    })?;
-    let digest = <[u8; SHA256_LEN]>::try_from(raw.digest.as_slice())
-        .map_err(|_| invalid("has a CPU profile whose digest is not 32 bytes"))?;
-    Ok(CpuProfile {
-        vendor,
-        generation,
-        revision,
-        digest,
-        effective_cpuid: raw.effective_cpuid,
-    })
-}
-
-/// Checks the decoded sandbox blocks `raw`: a template's read-only `distro`, whose identity is
-/// unbound, then its fresh scratch. Returns their geometries, which [`Machine::problem`] checks.
-fn check_blocks(raw: Vec<RawBlock>) -> Result<(BlockGeometry, BlockGeometry), Problem> {
-    let not_template = || {
-        invalid(
-            "is not a template's: its sandbox blocks are not a read-only distro whose identity is \
-             unbound and a fresh scratch",
-        )
-    };
-    let [distro, scratch]: [RawBlock; 2] = raw.try_into().map_err(|_| not_template())?;
-    let is = |block: &RawBlock, role: &str, read_only: bool, identity_kind: &str| {
-        block.role == role
-            && block.read_only == read_only
-            && block.identity_kind == identity_kind
-            && block.identity.is_empty()
-            && block.artifact.is_empty()
-            && block.restore_mode.is_empty()
-    };
-    if !is(&distro, "distro", true, "unbound") || !is(&scratch, "scratch", false, "fresh") {
-        return Err(not_template());
-    }
-    let geometry = |block: &RawBlock| BlockGeometry {
-        length: block.geometry.0,
-        logical_block_size: block.geometry.1,
-        physical_block_size: block.geometry.2,
-    };
-    Ok((geometry(&distro), geometry(&scratch)))
 }
 
 #[cfg(test)]
