@@ -16,7 +16,7 @@ say when it changes.
 | --- | --- |
 | [Scope](#scope) | The fork base, the mapped tip, NVX's pin, and upstream main, with their positions |
 | [Legend](#legend), [submission graph](#pr-dependency-and-submission-graph), and [PR summary](#pr-summary) | The classes of PRs, the order in which the packs go up, and each PR's positions, commits, dependency, and packs |
-| [Submission plan](plan.md) | The tiers of criticality, each pack's positions, base, and checks, the commits withdrawn from the upstream plan, the commits that stay in the fork, and the open upstream pull requests that overlap the chain |
+| [Submission plan](plan.md) | The tiers of criticality, each pack's positions, base, and checks, the packs that upstream landed past the fork base, the commits withdrawn from the upstream plan, the commits that stay in the fork, and the open upstream pull requests that overlap the chain |
 | [The microVM chain](chain.md) | The actual branch DAG and the commits after the mapped tip |
 | [Roadmap PRs](prs/README.md) | A page for each PR, how to read the mapping's entries, how positions 127-424 were assigned, and the remarks that span PRs |
 | [Upstream status](upstream.md) | The commits that landed upstream, the open upstream pull requests, and upstream main past the fork base |
@@ -35,10 +35,14 @@ say when it changes.
 - NVX's pinned OpenVMM revision: `8276c7830f4a3b0497b945172d29d3b03de48a6c`, position 266, the mapped tip.
   Positions 001-266 reorganize the v9.1 line through its last NVX pin,
   `3722322d038aed9cedbbbeb8cab7698445458798`, without the three commits that upstream landed and the five
-  whose changes upstream's design supersedes, and carry the changes of seven open upstream pull
-  requests; see [Commits after the mapped tip](chain.md#commits-after-the-mapped-tip).
-- Upstream main: `661fac0b00c2cfc8365996592c94a496755b656e` (2026-12-08), the fork base; see [Upstream
-  main past the fork base](upstream.md#upstream-main-past-the-fork-base).
+  whose changes upstream's design supersedes, and carry the changes of seven upstream pull requests,
+  six of them open and microsoft/openvmm#5404 merged past the fork base; see [Commits after the
+  mapped tip](chain.md#commits-after-the-mapped-tip). Eight more open upstream pull requests, opened
+  on 2026-12-07 and 2026-12-10, propose positions 003, 005, 042, 139, 176, and 180, or parts of
+  them, in forms adapted to upstream main, and another implementation of 045, while the chain keeps
+  its own versions; see [Open upstream pull requests](upstream.md#open-upstream-pull-requests).
+- Upstream main: `1ee207cad36904325f16e401cad66644b4381480` (2026-12-10), 20 commits past the fork
+  base; see [Upstream main past the fork base](upstream.md#upstream-main-past-the-fork-base).
 
 ## Legend
 
@@ -66,24 +70,24 @@ purple ones open upstream, amber ones the microVM profile, and red ones withdraw
 ```mermaid
 flowchart TB
     LB["51 fork commits landed upstream,<br/>and 9 upstream PRs that partly<br/>supersede fork work, in the fork base"]
-    M["Upstream main 661fac0b0"]
+    LP["S02's 012, S05's 029, and<br/>S09's 016-017, landed upstream<br/>past the fork base"]
+    M["Upstream main 1ee207cad"]
 
     subgraph Open["Wave 0: open upstream pull requests"]
         direction LR
         S01["S01 microsoft/openvmm#4872<br/>011: start rollback,<br/>failable resume"]
-        S02["S02 microsoft/openvmm#5404<br/>012: input gate"]
     end
 
     subgraph Main["Wave 1 on upstream main: critical"]
         direction LR
         S03["S03 013<br/>unit inventory"]
-        S04["S04 005<br/>mapped-file flush"]
-        S05["S05 028-030<br/>snapshot publication,<br/>028 microsoft/openvmm#5417"]
+        S04["S04 005<br/>mapped-file flush,<br/>005 microsoft/openvmm#5484"]
+        S05["S05 028, 030<br/>snapshot publication,<br/>028 microsoft/openvmm#5417"]
         S06["S06 037<br/>virtio device state"]
-        S07["S07 042-043<br/>TAP queue quiesce"]
-        S08["S08 045<br/>virtio-fs inode aliases"]
-        S09["S09 016-017, 139<br/>VM time"]
-        S10["S10 168, 176, 180, 182<br/>VP state fixes"]
+        S07["S07 042-043<br/>TAP queue quiesce,<br/>042 microsoft/openvmm#5439<br/>and microsoft/openvmm#5440"]
+        S08["S08 045<br/>virtio-fs inode aliases,<br/>045 microsoft/openvmm#5442"]
+        S09["S09 139<br/>VM time,<br/>139 microsoft/openvmm#5483"]
+        S10["S10 168, 176, 180, 182<br/>VP state fixes,<br/>176 microsoft/openvmm#5478,<br/>180 microsoft/openvmm#5479"]
         S11["S11 010, 214<br/>virtio-fs and FUSE bounds"]
     end
 
@@ -137,8 +141,8 @@ flowchart TB
     TAIL["Fork-only tail<br/>115-117, 157-158"]
 
     LB --> M
+    LP --> M
     M --> S01
-    M --> S02
     M --> S03
     M --> S04
     M --> S05
@@ -156,7 +160,6 @@ flowchart TB
     M --> S27
     M --> S30
     M --> S31
-    S02 --> S12
     S06 --> S12
     S12 --> S13
     S13 --> S14
@@ -165,14 +168,11 @@ flowchart TB
     S03 --> S15
     S05 --> S15
     S01 --> S16
-    S02 --> S16
     S03 --> S16
     S09 --> S16
     S18 --> S16
-    S09 --> S17
     S16 --> S17
     S01 --> S18
-    S02 --> S18
     S12 --> S19
     S14 --> S19
     S16 --> S19
@@ -182,7 +182,6 @@ flowchart TB
     S20 --> S32
     S05 --> S33
     S01 --> S34
-    S02 --> S34
     S25 --> S35
     S04 --> F
     S08 --> F
@@ -202,8 +201,8 @@ flowchart TB
     classDef profile fill:#fef3c7,stroke:#d97706,color:#111827;
     classDef fork fill:#fee2e2,stroke:#dc2626,color:#111827;
 
-    class LB,M,F optional;
-    class S01,S02 open;
+    class LB,LP,M,F optional;
+    class S01 open;
     class S03,S04,S05,S06,S07,S08,S09,S10,S11,S12,S13,S14,S15,S16,S17,S18,S19 critical;
     class S20,S21,S22,S23,S24,S25,S26,S27,S28,S30 fix;
     class S31,S32,S33,S34,S35 optional;
@@ -226,7 +225,10 @@ followed it; see [The v10.0 reorganization](releases/v10.0.md),
 [The v4.0 reorganization](releases/v4.0.md), and
 [The v3.0 reorganization](releases/v3.0.md). The last column names the packs of the [submission
 plan](plan.md) that take each PR's commits, with their tiers; "The microVM profile" marks commits
-that stay in the profile's stack, F what stays in the fork, and a dash a PR that landed whole.
+that stay in the profile's stack, F what stays in the fork, a dash a PR that landed whole, and
+"landed past the fork base" the commits that upstream main landed after the fork base, which the
+next rebase drops; see [Landed upstream past the fork
+base](plan.md#landed-upstream-past-the-fork-base).
 
 | PR | Class | Topic | Actual positions | Actual commit range(s) | Count | Recommended direct dependency | Packs of the submission plan |
 | --- | --- | --- | ---: | --- | ---: | --- | --- |
@@ -238,9 +240,9 @@ that stay in the profile's stack, F what stays in the fork, and a dash a PR that
 | [PR06](prs/pr06.md) | U | Device fixes and hardening | 010 | `2934f93f7` | 1 | Current upstream | T1: S11 |
 | [PR07](prs/pr07.md) | U | Consomme resource bounding | - | all landed upstream | 0 | Current upstream | - |
 | [PR08](prs/pr08.md) | U | Preparatory refactors | - | all landed upstream | 0 | Current upstream | - |
-| [PR09](prs/pr09.md) | U | Fallible VM lifecycle | 011-014, 160 | `2c24e9e1e..d03741d1d`, `a25880b91` | 5 | PR33; adapt 255's lifecycle test to the fallible APIs in 011 and 014 | T1: S01 (011), S02 (012), S03 (013), S18 (014); T3: S34 (160) |
-| [PR10](prs/pr10.md) | U | Portable CPU and clock state | 015-026 | `f67aaa727..54fa99894` | 12 | PR09 | T1: S09 (016-017), S16 (015), S17 (018-019); 020-026 fold into PR28 |
-| [PR11](prs/pr11.md) | U | Snapshot publication protocol | 027-031 | `f8885021f..4fd2d3f0b` | 5 | PR10 | T1: S05 (028-030); T3: S33 (031); F: 027 and the profiling spans of 030 and 031 |
+| [PR09](prs/pr09.md) | U | Fallible VM lifecycle | 011-014, 160 | `2c24e9e1e..d03741d1d`, `a25880b91` | 5 | PR33; adapt 255's lifecycle test to the fallible APIs in 011 and 014 | T1: S01 (011), S03 (013), S18 (014); T3: S34 (160); landed past the fork base: S02 (012) |
+| [PR10](prs/pr10.md) | U | Portable CPU and clock state | 015-026 | `f67aaa727..54fa99894` | 12 | PR09 | T1: S16 (015), S17 (018-019); landed past the fork base: S09's 016-017; 020-026 fold into PR28 |
+| [PR11](prs/pr11.md) | U | Snapshot publication protocol | 027-031 | `f8885021f..4fd2d3f0b` | 5 | PR10 | T1: S05 (028, 030); T3: S33 (031); F: 027 and the profiling spans of 030 and 031; landed past the fork base: S05's 029 |
 | [PR12](prs/pr12.md) | U | Immutable private-CoW restore | 032-036 | `ab4dd6aa2..a28330b91` | 5 | PR10 | T1: S15 (033-036); F: 032, the profiling spans of 034 and 035, and 035's use of 032's counters |
 | [PR13](prs/pr13.md) | U | Generic virtio persistence | 037-045, 161-162, 209 | `6a95530c2..5882963c3`, `3c82e96e3..8af813846`, `33b7dbf48` | 12 | PR11 + PR12 | T1: S06 (037), S07 (042-043), S08 (045), S12 (038), S13 (039-041), S14 (044, 161), S19 (162, 209) |
 | [PR14](prs/pr14.md) | U | Firmware-less direct boot, loader half | 046 | `9295c25d9` | 1 | Current upstream | W |

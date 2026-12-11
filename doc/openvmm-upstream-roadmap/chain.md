@@ -34,12 +34,16 @@ The physical branch is one first-parent chain:
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
 the microVM. By roadmap PR, PR01-PR03, PR05, PR06, PR14, PR32, and PR33 can be rebased
 independently onto current upstream main; most of the commits of PR01-PR03, PR05, and PR06 were in
-upstream pull requests until 2026-12-02, when those were closed, and PR01's 003, PR05's 007, PR14's
-046, and PR33's 256 are in open upstream pull requests again since 2026-12-07; see [Open
-upstream pull requests](upstream.md#open-upstream-pull-requests). PR04, PR07, and PR08 have landed,
+upstream pull requests until 2026-12-02, when those were closed. Since 2026-12-07, PR01's 003,
+PR05's 007, PR13's 042 and 045, PR14's 046, and PR33's 256 are in open upstream pull requests, and
+since 2026-12-10, PR02's 005, PR30's 176 and 180, and PR33's 139; see [Open upstream pull
+requests](upstream.md#open-upstream-pull-requests). PR04, PR07, and PR08 have landed,
 and so have PR13's network queue quiesce contract and FUSE session state, as microsoft/openvmm#5436
-and microsoft/openvmm#5441. PR09-PR13 form the generic dependency chain shown above, whose 011, 012,
-and 028 carry the changes of the open microsoft/openvmm#4872, microsoft/openvmm#5404, and
+and microsoft/openvmm#5441, and, past the fork base, PR09's 012, PR10's 016 and 017, and PR11's 029,
+as microsoft/openvmm#5404, microsoft/openvmm#5477, and microsoft/openvmm#5435 and
+microsoft/openvmm#5438, so the next rebase drops them; see [Upstream main past the fork
+base](upstream.md#upstream-main-past-the-fork-base). PR09-PR13 form the generic dependency chain
+shown above, whose 011 and 028 carry the changes of the open microsoft/openvmm#4872 and
 microsoft/openvmm#5417. PR33 precedes PR09 so that PR09 can adapt position 255's lifecycle test
 to its fallible start and stop APIs. PR31's fixes of upstream's FUSE, virtio-fs, and lxutil code
 follow PR13, whose FUSE session tests several of them extend. The recommended product queue then
@@ -53,16 +57,16 @@ CPU profile follows PR28, and PR30's VP state fixes follow PR29, though position
 remains outside the upstream queue. The v6.0 reorganization folded the PR20 and PR12 fixups into
 the commits that they fix, the v7.0 reorganization folded the fixups of PR09, PR10, PR13, and
 PR18-PR20, of two later commits, and of the v6.1 rebase, and moved the two periodic timer commits
-that PR10's RTC commit builds on into PR10, as positions 016 and 017, which can go upstream on their
-own in that order, the v8.0 reorganization folded the fixups of PR13 and PR18 and of the v7.1 and
-v7.2 rebases, the v9.0 reorganization folded the fixups of PR18, PR20, and PR25, of the v8.1
-rebase, and of position 392, and the v10.0 reorganization folded the v9.1 rebase's fixups, the
-fixups that followed it, and each component's later fixes and features into the commits that
-introduced the component, carries the changes of the open upstream pull requests that replace chain
-commits, and re-expressed the commits that build on what upstream landed on upstream's designs; see
-[The v6.0 reorganization](releases/v6.0.md), [The v7.0 reorganization](releases/v7.0.md), [The v8.0
-reorganization](releases/v8.0.md), [The v9.0 reorganization](releases/v9.0.md), and [The v10.0
-reorganization](releases/v10.0.md).
+that PR10's RTC commit builds on into PR10, as positions 016 and 017, which upstream has since
+landed together as microsoft/openvmm#5477, the v8.0 reorganization folded the fixups of PR13 and
+PR18 and of the v7.1 and v7.2 rebases, the v9.0 reorganization folded the fixups of PR18, PR20, and
+PR25, of the v8.1 rebase, and of position 392, and the v10.0 reorganization folded the v9.1 rebase's
+fixups, the fixups that followed it, and each component's later fixes and features into the commits
+that introduced the component, carries the changes of the open upstream pull requests that replace
+chain commits, and re-expressed the commits that build on what upstream landed on upstream's
+designs; see [The v6.0 reorganization](releases/v6.0.md), [The v7.0
+reorganization](releases/v7.0.md), [The v8.0 reorganization](releases/v8.0.md), [The v9.0
+reorganization](releases/v9.0.md), and [The v10.0 reorganization](releases/v10.0.md).
 
 ## Commits after the mapped tip
 
