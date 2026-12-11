@@ -364,6 +364,7 @@ enum Cause {
 pub(crate) enum KillTarget {
     Program,
     ProcessGroup,
+    Cgroup,
 }
 
 /// A failed child setup operation.
@@ -510,6 +511,8 @@ pub(crate) struct Exec {
     leader: ProcessId,
     /// Pins the original group even after PID 1 collects the leader and its number is reused.
     group: FileDescriptor,
+    /// When limited, ends the entire leaf, not just the leader's process group.
+    cgroup_kill: Option<FileDescriptor>,
     launch: Option<LaunchReport>,
     input: Option<FileDescriptor>,
     outputs: [Option<FileDescriptor>; 2],
@@ -561,6 +564,19 @@ impl Exec {
         let (stderr, writer) = sys::create_pipe()?;
         stderr.set_nonblocking()?;
         spec.set_stream(2, writer);
+        let cgroup_kill = request
+            .cgroup
+            .as_ref()
+            .map(|directory| {
+                sys::open_beneath(
+                    directory,
+                    c"cgroup.kill",
+                    OpenFlags::O_WRONLY | OpenFlags::O_CLOEXEC,
+                    Mode::empty(),
+                    false,
+                )
+            })
+            .transpose()?;
         let started = sys::PreparedChild::new(spec)?
             .spawn(request.cgroup.as_ref().map(FileDescriptor::borrowed))?;
         Self::from_started(
@@ -569,6 +585,7 @@ impl Exec {
             input,
             [Some(stdout), Some(stderr)],
             request.timeout,
+            cgroup_kill,
         )
     }
 
@@ -579,8 +596,20 @@ impl Exec {
         input: Option<FileDescriptor>,
         outputs: [Option<FileDescriptor>; 2],
         timeout: Option<Duration>,
+        cgroup_kill: Option<FileDescriptor>,
     ) -> Result<Self, StartFailure> {
         let group = match sys::open_pidfd(leader).and_then(|group| {
+            if cgroup_kill.is_some() {
+                // A page fault in child setup may already need the OOM killer. The
+                // parent can remove the inherited exemption without waiting for the
+                // child to run. The sole collector cannot reuse its PID here.
+                let path =
+                    sys::c_string(format!("/proc/{}/oom_score_adj", leader.raw()).as_bytes())?;
+                match sys::write_number(&path, 0) {
+                    Ok(()) | Err(Errno::ESRCH) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             report.set_nonblocking()?;
             Ok(group)
         }) {
@@ -600,6 +629,7 @@ impl Exec {
         Ok(Self {
             leader,
             group,
+            cgroup_kill,
             launch: Some(LaunchReport {
                 reader: report,
                 bytes: [0; sys::REPORT_LENGTH],
@@ -772,7 +802,14 @@ impl Exec {
     pub(crate) fn kill_failure(&mut self) -> Option<Event<'static>> {
         self.failures
             .iter_mut()
-            .zip([KillTarget::Program, KillTarget::ProcessGroup])
+            .zip([
+                KillTarget::Program,
+                if self.cgroup_kill.is_some() {
+                    KillTarget::Cgroup
+                } else {
+                    KillTarget::ProcessGroup
+                },
+            ])
             .find_map(|(error, target)| error.take().map(|error| Event::KillFailed(target, error)))
     }
 
@@ -799,6 +836,14 @@ impl Exec {
     }
 
     fn kill_group(&mut self) {
+        if let Some(kill) = &self.cgroup_kill {
+            match kill.pwrite(b"1", 0) {
+                Ok(1) => {}
+                Ok(_) => self.failures[1] = Some(Errno::EIO.into()),
+                Err(error) => self.failures[1] = Some(error.into()),
+            }
+            return;
+        }
         match sys::kill_through_pidfd(self.group.borrowed(), true) {
             Ok(()) | Err(Errno::ESRCH) => {}
             Err(error) => self.failures[1] = Some(error.into()),

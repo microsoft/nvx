@@ -63,7 +63,8 @@ use crate::{ErrorCode, ErrorKind};
 /// The exit categories that `exec` accepts, `MANAGED_EXIT_CATEGORIES`, but the output limit,
 /// which version 2 of NVXC does not have. A cancellation, whose end this session never waits
 /// for, is not among them.
-pub(super) const EXIT_CATEGORIES: [&str; 4] = ["exit", "timeout", "signal", "failed"];
+pub(super) const EXIT_CATEGORIES: [&str; 5] =
+    ["exit", "timeout", "signal", "failed", "out-of-memory"];
 /// The longest that one wait of a transport blocks before it checks for Ctrl-C.
 const POLL_SLICE: Duration = Duration::from_millis(250);
 
@@ -317,6 +318,8 @@ pub(super) struct ExecRequest {
     pub(super) inherit_default_environment: bool,
     /// `--isolate`.
     pub(super) isolate: bool,
+    /// Limits that the guest must enforce for this request.
+    pub(super) limits: crate::host::agent::ResourceLimits,
 }
 
 /// How a workload ended: `ManagedExecResult`, whose output already went to the standard streams.
@@ -641,6 +644,7 @@ impl Session {
             timeout: (request.timeout_ms != 0)
                 .then(|| Duration::from_millis(request.timeout_ms.into())),
             isolate: request.isolate,
+            limits: request.limits,
         }
     }
 
@@ -857,6 +861,7 @@ fn exit_category(outcome: Outcome) -> Result<&'static str> {
         Outcome::Exit => Ok("exit"),
         Outcome::Timeout => Ok("timeout"),
         Outcome::Signal => Ok("signal"),
+        Outcome::OutOfMemory => Ok("out-of-memory"),
         Outcome::Failed => Ok("failed"),
         Outcome::Cancelled => Err(Exit::error(
             ErrorCode::Protocol,

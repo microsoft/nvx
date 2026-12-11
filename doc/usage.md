@@ -309,7 +309,7 @@ nvx/target/release/nvx sandbox
     [--wait SECONDS]
     [--exec-timeout-ms MILLISECONDS]
     [--cwd GUEST_PATH]
-    [--isolate]
+    [--isolate] [--memory-max BYTES] [--pids-max N]
     [--environment KEY=VALUE]...
     [--environment-file PATH]
     [--inherit-default-environment]
@@ -379,6 +379,8 @@ abbreviated either.
 | `--exec-timeout-ms MILLISECONDS` | `0` | Set the guest's timeout of the workload of `run` or `exec` to an ASCII decimal integer from 0 to 4294967295, without signs, whitespace, or underscores; zero disables the workload deadline. This is separate from the finite host `--timeout` control deadline. |
 | `--cwd GUEST_PATH` | `/` | Set an absolute working directory inside the workload root for `run` or `exec`. It is resolved after the workload identity and root are applied; missing, inaccessible, or non-directory paths fail the workload launch. Default and layered environments point `PWD` at this directory; an exact replacement environment controls `PWD` itself. |
 | `--isolate` | off | Run this `run` or `exec` workload as PID 1 in new PID, UTS, and mount namespaces with its own `/proc`. It retains the VM root, mappings, and initial hostname. If isolation is unavailable, the workload does not start. |
+| `--memory-max BYTES` | unset | Bound this execution's memory in a new cgroup. A cgroup OOM kills the entire execution (`out-of-memory`, status 137). Use a positive number of bytes; Linux enforces whole pages. |
+| `--pids-max N` | unset | Bound the execution to `N` tasks, including the leader and all threads. Independent of memory and namespace isolation; if a requested limit cannot be applied, no workload starts. |
 | `--environment KEY=VALUE` | omitted | Set the exact environment of the workload of `run` or `exec`. Repeat for multiple entries. Empty values, spaces, additional equals signs, and UTF-8 are preserved. Inline values are visible in the invoking host process arguments; use `--environment-file` for sensitive values. |
 | `--environment-file PATH` | omitted | Read the exact environment of the workload of `run` or `exec` from a strict UTF-8 JSON array of `KEY=VALUE` strings, limited to 1 MiB of input. `PATH` may also be a FIFO or a terminal, such as `/dev/stdin`; on Linux, Ctrl-C ends the wait for its input. Invalid JSON, non-finite numbers, and unpaired surrogate escapes are refused. An empty array requests an empty environment. This option is mutually exclusive with `--environment`; omitting both preserves guest defaults. |
 | `--inherit-default-environment` | off | Layer the environment of the workload of `run` or `exec` from `--environment` or `--environment-file` over the guest default environment instead of replacing it; an entry replaces the default variable of the same name. Without either option the workload already receives the defaults, so the flag has no effect. |
@@ -496,7 +498,7 @@ nvx/target/release/nvx snapshot restore baseline \
 `snapshot restore` provisions a managed sandbox in `--state-dir` with the
 options of [`sandbox provision`](#sandbox), but for those that only an
 execution or a cold boot takes, `--cwd`, `--environment`, `--environment-file`,
-`--inherit-default-environment`, `--isolate`, `--exec-timeout-ms`, `--wait`,
+`--inherit-default-environment`, `--isolate`, `--memory-max`, `--pids-max`, `--exec-timeout-ms`, `--wait`,
 `--outcome-report`, `--cmdline`, `--dry-run`, `--net`, `--processors`, and
 `--cpu-profile`, then starts it from the named snapshot of `--store-dir`. The
 sandbox's configuration records the snapshot, its store, and the sandbox's

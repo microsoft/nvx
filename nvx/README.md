@@ -1383,8 +1383,9 @@ underscores, or Unicode digits, and is in `1..4294967294`. A layer UUID is
 canonical lowercase hyphenated text; braces, a prefix, uppercase, and
 unhyphenated forms are refused.
 
-The CLI's sandbox configuration records hold no resource limits: the VM is the
-limit of a sandbox's workload. See [Specification tests](#specification-tests).
+The CLI's sandbox configuration records hold no resource limits. `sandbox run`
+and `exec` can set `--memory-max` and `--pids-max` for one workload; without
+them the VM is its limit. See [Specification tests](#specification-tests).
 
 Managed exec environment files and distro manifests are strict UTF-8 JSON,
 read with `serde_json`; non-finite numbers, numbers beyond the range of a
@@ -2292,8 +2293,9 @@ tells.
 `nvx-managed-agent` opens its control terminal and runs direct workloads through
 nvx-init's plain-process core: each child resets its priority, drops its
 credentials and capabilities, and enters its working directory before exec.
-Each execution ends its process group, including on normal completion, without
-cgroups, resource limits, or a privilege-dropping helper. A request with
+Each execution ends its process group, including on normal completion.
+Setting a memory or task limit in `Workload::limits` instead starts it in
+a limited cgroup that is killed and removed when it ends. A request with
 `Workload::isolate` starts the workload as PID 1 with private PID, UTS, and
 mount namespaces and a private `/proc`; plain requests still share the guest
 namespaces. It applies its

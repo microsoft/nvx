@@ -212,6 +212,8 @@ pub(crate) enum Outcome {
     Timeout,
     /// A cancellation ended the workload.
     Cancelled,
+    /// The execution's memory cgroup recorded an out-of-memory kill.
+    OutOfMemory,
     /// The guest agent could not supervise the workload.
     Failed,
 }
@@ -225,6 +227,7 @@ impl Outcome {
             Self::Signal => "signal",
             Self::Timeout => "timeout",
             Self::Cancelled => "cancelled",
+            Self::OutOfMemory => "out-of-memory",
             Self::Failed => "failed",
         }
     }
@@ -241,6 +244,7 @@ impl Outcome {
             Self::Signal,
             Self::Timeout,
             Self::Cancelled,
+            Self::OutOfMemory,
             Self::Failed,
         ]
         .into_iter()

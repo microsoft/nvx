@@ -19,6 +19,7 @@ fn execution(environment: Option<Vec<Vec<u8>>>) -> GuestExecPayload {
         cwd: None,
         inherit_default_env: environment.is_some(),
         isolate: false,
+        limits: Default::default(),
         environment,
     }
 }

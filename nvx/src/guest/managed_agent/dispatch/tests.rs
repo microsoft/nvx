@@ -222,6 +222,7 @@ fn read_outer(host: &mut UnixStream) -> (OuterHeader, Vec<u8>) {
     (header, payload)
 }
 
+mod retirement;
 mod runtime;
 mod streams;
 
@@ -290,6 +291,7 @@ fn exec_payload(cwd: Option<&str>) -> Vec<u8> {
         cwd,
         environment: WorkloadEnvironment::Default,
         isolate: false,
+        limits: Default::default(),
     })
     .unwrap()
 }
@@ -978,6 +980,7 @@ fn workload_payload(argv: &[&str], cwd: Option<&str>) -> Result<Vec<u8>, Protoco
         cwd,
         environment: WorkloadEnvironment::Default,
         isolate: false,
+        limits: Default::default(),
     })
 }
 
@@ -1378,6 +1381,7 @@ fn direct_endings_do_not_wait_for_an_escaped_descendant_to_close_output() -> Tes
             cwd: None,
             environment: WorkloadEnvironment::Default,
             isolate: false,
+            limits: Default::default(),
         })?;
         harness.send(request_id, APP_EXEC, &payload);
         let leader = harness.next_response();
@@ -1435,6 +1439,7 @@ fn a_workload_status_that_the_agent_cannot_collect_still_ends_its_request() -> T
         cwd: None,
         environment: WorkloadEnvironment::Default,
         isolate: false,
+        limits: Default::default(),
     })?;
     assert_eq!(
         harness.request_all(42, APP_EXEC, &payload),
@@ -1456,6 +1461,7 @@ fn a_workload_status_that_the_agent_cannot_collect_still_ends_its_request() -> T
         cwd: None,
         environment: WorkloadEnvironment::Default,
         isolate: false,
+        limits: Default::default(),
     })?;
     harness.send(43, APP_EXEC, &payload);
     assert_eq!(
@@ -1589,6 +1595,7 @@ fn a_lost_status_keeps_its_outcome_through_a_later_cancellation_or_timeout() -> 
             cwd: None,
             environment: WorkloadEnvironment::Default,
             isolate: false,
+            limits: Default::default(),
         })?;
         let sent = std::time::Instant::now();
         harness.send(request_id, APP_EXEC, &payload);
@@ -1833,6 +1840,7 @@ fn direct_core_applies_inherited_exact_and_layered_environments() -> TestResult 
         cwd: Some("/tmp/../tmp"),
         environment: WorkloadEnvironment::Replaced(&environment),
         isolate: false,
+        limits: Default::default(),
     })?;
     assert_eq!(
         stdout_from(harness.request_all(43, APP_EXEC, &replaced), 43, 0),
@@ -1844,6 +1852,7 @@ fn direct_core_applies_inherited_exact_and_layered_environments() -> TestResult 
         cwd: None,
         environment: WorkloadEnvironment::Replaced(&[]),
         isolate: false,
+        limits: Default::default(),
     })?;
     assert_eq!(
         stdout_from(harness.request_all(44, APP_EXEC, &empty), 44, 0),
@@ -1856,6 +1865,7 @@ fn direct_core_applies_inherited_exact_and_layered_environments() -> TestResult 
         cwd: Some("/tmp/../tmp"),
         environment: WorkloadEnvironment::Layered(&entries),
         isolate: false,
+        limits: Default::default(),
     })?;
     assert_eq!(
         stdout_from(harness.request_all(45, APP_EXEC, &layered), 45, 0),
@@ -1885,6 +1895,7 @@ fn direct_core_accepts_large_exact_environments() -> TestResult {
         cwd: None,
         environment: WorkloadEnvironment::Replaced(&entries),
         isolate: false,
+        limits: Default::default(),
     })?;
     let output = stdout_from(harness.request_all(42, APP_EXEC, &payload), 42, 0);
     assert_eq!(output, format!("{}\n", entries.join("\n")).into_bytes());
@@ -1979,6 +1990,7 @@ fn a_running_workload_refuses_other_requests_and_ends_when_cancelled_or_late() -
         cwd: None,
         environment: WorkloadEnvironment::Default,
         isolate: false,
+        limits: Default::default(),
     })?;
     assert_eq!(
         harness.request_all(44, APP_EXEC, &late),

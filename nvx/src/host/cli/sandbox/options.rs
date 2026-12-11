@@ -70,6 +70,8 @@ options:
   --exec-timeout-ms EXEC_TIMEOUT_MS
                         guest workload timeout in milliseconds; zero disables
                         it
+  --memory-max BYTES    limit the execution's memory in sandbox run or exec
+  --pids-max N          limit the execution's tasks, including its leader
   --isolate             run the workload of run or exec as PID 1 in new PID,
                         UTS, and mount namespaces with a private /proc
   --cwd CWD             absolute guest working directory of the workload of run
@@ -181,7 +183,7 @@ pub(in crate::host::cli) fn mount_owner(value: &str) -> std::result::Result<Moun
 
 /// The options of `nvx sandbox`, which parse with the defaults of the former
 /// `nvx.py sandbox`.
-pub(in crate::host::cli) const OPTIONS: [Spec; 40] = [
+pub(in crate::host::cli) const OPTIONS: [Spec; 42] = [
     Spec::one("--layer"),
     Spec::one("--layer-format"),
     Spec::one("--scratch"),
@@ -198,6 +200,8 @@ pub(in crate::host::cli) const OPTIONS: [Spec; 40] = [
     Spec::one("--wait"),
     Spec::one("--exec-timeout-ms"),
     Spec::flag("--isolate"),
+    Spec::one("--memory-max"),
+    Spec::one("--pids-max"),
     Spec::one("--cwd"),
     Spec::one("--environment"),
     Spec::one("--environment-file"),
@@ -262,6 +266,8 @@ pub(crate) struct Options {
     pub(crate) exec_timeout_ms: u32,
     /// `--isolate`.
     pub(crate) isolate: bool,
+    /// `--memory-max` and `--pids-max`.
+    pub(crate) limits: crate::host::agent::ResourceLimits,
     /// `--cwd`.
     pub(crate) cwd: Option<String>,
     /// The `--environment` options.
@@ -312,6 +318,7 @@ impl Default for Options {
             wait: DEFAULT_WAIT_SECONDS,
             exec_timeout_ms: 0,
             isolate: false,
+            limits: Default::default(),
             cwd: None,
             environment: Vec::new(),
             environment_file: None,
@@ -378,6 +385,18 @@ impl Receiver for Options {
             "--wait" => self.wait = seconds(&text())?,
             "--exec-timeout-ms" => self.exec_timeout_ms = integer(&text(), 0..=u32::MAX)?,
             "--isolate" => self.isolate = true,
+            "--memory-max" => {
+                self.limits.memory_max = Some(integer(
+                    &text(),
+                    std::num::NonZeroU64::MIN..=std::num::NonZeroU64::MAX,
+                )?);
+            }
+            "--pids-max" => {
+                self.limits.pids_max = Some(integer(
+                    &text(),
+                    std::num::NonZeroU32::MIN..=std::num::NonZeroU32::MAX,
+                )?);
+            }
             "--cwd" => self.cwd = Some(text()),
             "--environment" => self.environment.push(text()),
             "--environment-file" => self.environment_file = Some(text()),

@@ -1274,6 +1274,7 @@ fn timed(script: &str, timeout_ms: u32) -> Vec<u8> {
         cwd: None,
         environment: crate::protocol::WorkloadEnvironment::Default,
         isolate: false,
+        limits: Default::default(),
     })
     .unwrap()
 }

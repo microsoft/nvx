@@ -91,6 +91,7 @@ fn every_outcome_and_a_rejection_end_the_execution() {
         (v2::Outcome::Signal, Outcome::Signal),
         (v2::Outcome::Timeout, Outcome::Timeout),
         (v2::Outcome::Cancelled, Outcome::Cancelled),
+        (v2::Outcome::OutOfMemory, Outcome::OutOfMemory),
         (v2::Outcome::Failed, Outcome::Failed),
     ] {
         let (session, _) = responding(Box::new(move |_, id| {

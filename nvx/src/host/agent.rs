@@ -37,6 +37,7 @@ mod workload;
 pub use super::artifacts::compatibility::{
     BOOT_CONTRACT_VERSION, CONTROL_SESSION_PROTOCOL_VERSION, compatibility,
 };
+pub use crate::protocol::exec::ResourceLimits;
 pub use boot::boot_command_line;
 pub use execution::{ExecEvent, Execution, Outcome};
 pub use workload::{Environment, Workload};

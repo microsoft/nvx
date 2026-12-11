@@ -109,6 +109,7 @@ fn control_session_broker_and_real_agent_loop_back() {
         cwd: None,
         environment: WorkloadEnvironment::Default,
         isolate: false,
+        limits: Default::default(),
     };
     let (stdout, stderr, exit) = run_exec(
         &mut session,

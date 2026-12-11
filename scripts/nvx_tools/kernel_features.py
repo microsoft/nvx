@@ -436,7 +436,8 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
         rationale=(
             "The guest launcher can create PID, UTS, and mount namespaces for "
             "one workload when its EXEC request asks for isolation. A plain "
-            "request shares the guest namespaces; neither creates a cgroup "
+            "request shares the guest namespaces. Either mode creates a memory "
+            "or process-count cgroup only when the execution requests limits "
             "(doc/design/4.3-isolation-and-resource-model.md). Root programs "
             "in a guest, such as an nvx run shell, can use the memory, "
             "process-count, and block "
@@ -449,7 +450,7 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
             "other namespace and cgroup controller types stay off."
         ),
         consumers=(
-            "the guest launcher's namespace isolation",
+            "the guest launcher's namespace isolation and per-execution limits",
             "root programs in a guest, such as an nvx run shell",
             "generic sandbox workloads",
         ),

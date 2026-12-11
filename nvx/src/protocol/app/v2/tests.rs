@@ -14,7 +14,7 @@ const ID: u64 = 0x0102_0304_0506_0708;
 
 /// A frame of each kind, and one of each outcome of an execution, with the code of its kind, its
 /// status and its payload, as the protocol defines them, independently of the codec.
-const FRAMES: [(Frame<'static>, u8, i32, &[u8]); 22] = [
+const FRAMES: [(Frame<'static>, u8, i32, &[u8]); 23] = [
     (Frame::Ping, 0x01, 0, b""),
     (Frame::Exec(b"workload"), 0x02, 0, b"workload"),
     (Frame::Stop, 0x03, 0, b""),
@@ -31,6 +31,7 @@ const FRAMES: [(Frame<'static>, u8, i32, &[u8]); 22] = [
     (exit(137, Outcome::Signal), 0x84, 137, b"signal"),
     (exit(124, Outcome::Timeout), 0x84, 124, b"timeout"),
     (exit(137, Outcome::Cancelled), 0x84, 137, b"cancelled"),
+    (exit(137, Outcome::OutOfMemory), 0x84, 137, b"out-of-memory"),
     (exit(125, Outcome::Failed), 0x84, 125, b"failed"),
     (Frame::Stopped, 0x85, 0, b""),
     (Frame::StdinAck(0x0001_0000), 0x86, 0, &[0, 0, 1, 0]),
@@ -246,6 +247,7 @@ fn exec_requests_carry_their_workload_unchanged() {
         cwd: Some("/work"),
         environment: WorkloadEnvironment::Layered(&environment),
         isolate: false,
+        limits: Default::default(),
     };
     let payload = encode_exec_payload(&workload).unwrap();
     let bytes = Frame::Exec(&payload).encode(ID).unwrap();

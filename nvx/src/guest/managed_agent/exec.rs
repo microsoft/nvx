@@ -10,6 +10,7 @@ use crate::protocol::{
 };
 
 use super::AgentConfig;
+use super::cgroup::ExecutionCgroup;
 use super::diagnostics::with_description;
 use super::launch;
 use super::seam::System;
@@ -57,15 +58,27 @@ pub(crate) fn run(
         }
     }
     session.collect(|_, _| {})?;
-    let mut workload = match launch(system, session, config, execution) {
+    let leaf = match system.prepare_cgroup(execution.limits) {
+        Ok(leaf) => leaf,
+        Err(error) => {
+            super::diagnostics::error(system, "exec-cgroup", error as i32);
+            return session.send_error(request_id, 125, LAUNCH_FAILED);
+        }
+    };
+    let mut workload = match launch(system, session, config, execution, leaf.as_deref()) {
         Ok(launched) => launched,
         Err(LaunchError::Start(failure)) => {
+            session.retire(leaf)?;
             settle_start(system, session, &failure)?;
             return session.send_error(request_id, 125, LAUNCH_FAILED);
         }
-        Err(LaunchError::Other) => return session.send_error(request_id, 125, LAUNCH_FAILED),
+        Err(LaunchError::Other) => {
+            session.retire(leaf)?;
+            return session.send_error(request_id, 125, LAUNCH_FAILED);
+        }
     };
     let started = Instant::now();
+    let mut next_oom_check = started;
     let mut state = RunState::default();
     let mut buffer = [0u8; OUTPUT_CHUNK_BYTES];
     session.stream(true);
@@ -135,6 +148,22 @@ pub(crate) fn run(
             state.timed_out = true;
             workload.terminate();
         }
+        if let Some(leaf) = &leaf {
+            // A killed task blocked in the kernel can retain its output pipes.
+            // Do not wait for EOF to discover a group OOM, or read the counter
+            // once per output chunk when a workload is streaming.
+            if !state.ending()
+                && execution.limits.memory_max.is_some()
+                && Instant::now() >= next_oom_check
+            {
+                state.oom = leaf.oom_killed()?;
+                next_oom_check =
+                    Instant::now() + Duration::from_millis(u64::from(POLL_INTERVAL_MS));
+            }
+            if state.ending() {
+                break;
+            }
+        }
     }
     let outcome = if state.ending() {
         if !state.session_lost {
@@ -147,6 +176,10 @@ pub(crate) fn run(
         state.finish(system, session, request_id, &mut workload, &mut buffer)?
     };
     session.stream(false);
+    drop(workload);
+    let oom = session.retire(leaf).inspect_err(|error| {
+        super::diagnostics::error(system, "exec-cgroup-finish", *error as i32);
+    })?;
 
     let launch_report = state.launch.take().unwrap_or(Ok(None));
     if state.session_lost {
@@ -190,6 +223,8 @@ pub(crate) fn run(
         )
     } else if state.timed_out {
         session.send_app(APP_EXIT, request_id, 124, b"timeout")
+    } else if oom {
+        session.send_app(APP_EXIT, request_id, 137, b"out-of-memory")
     } else {
         match outcome {
             Some(status) => match (status.code(), status.signal()) {
@@ -302,9 +337,10 @@ impl Workload {
                         Event::Launch(report.map(|failure| failure.map(LaunchFailure::Direct)))
                     }
                     init::Event::ReadFailed => Event::ReadFailed,
-                    init::Event::KillFailed(init::KillTarget::ProcessGroup, error) => {
-                        Event::DirectKillFailed(error)
-                    }
+                    init::Event::KillFailed(
+                        init::KillTarget::ProcessGroup | init::KillTarget::Cgroup,
+                        error,
+                    ) => Event::DirectKillFailed(error),
                     init::Event::Ended(status) => Event::Ended(status),
                     _ => Event::Other,
                 })
@@ -359,9 +395,10 @@ impl Workload {
     fn kill_failure(&mut self) -> Option<Event<'static>> {
         match self {
             Self::Direct(workload) => workload.kill_failure().map(|event| match event {
-                init::Event::KillFailed(init::KillTarget::ProcessGroup, error) => {
-                    Event::DirectKillFailed(error)
-                }
+                init::Event::KillFailed(
+                    init::KillTarget::ProcessGroup | init::KillTarget::Cgroup,
+                    error,
+                ) => Event::DirectKillFailed(error),
                 _ => Event::Other,
             }),
         }
@@ -390,6 +427,10 @@ fn settle_start(
     }
     if let Some(process) = failure.process {
         session.watch(process.raw().unsigned_abs());
+        if session.retiring() {
+            // The session keeps collecting these killed tasks while it serves control.
+            return Ok(());
+        }
         loop {
             let mut settled = false;
             session.collect(|id, status| {
@@ -488,6 +529,8 @@ struct RunState {
     cancelled: bool,
     /// Whether the workload's timeout passed while it ran.
     timed_out: bool,
+    /// A group OOM already observed while output descriptors were still open.
+    oom: bool,
     /// Whether a reset detached the workload's session, after which its output is discarded.
     session_lost: bool,
     /// Whether the agent cannot collect the workload's status, as when another collector took
@@ -502,7 +545,7 @@ struct RunState {
 impl RunState {
     /// Whether the agent ended the workload, fixing its outcome or abandoning its session.
     fn ending(&self) -> bool {
-        self.cancelled || self.timed_out || self.session_lost
+        self.cancelled || self.timed_out || self.session_lost || self.oom
     }
 
     /// Returns whether the workload may still be running: its status is neither known nor lost.
@@ -656,8 +699,13 @@ fn launch(
     session: &Session,
     config: &AgentConfig,
     execution: &GuestExecPayload,
+    leaf: Option<&dyn ExecutionCgroup>,
 ) -> Result<Workload, LaunchError> {
     let mut request = launch::direct_request(config, execution)?;
+    request.cgroup = leaf
+        .map(ExecutionCgroup::directory)
+        .transpose()
+        .map_err(|error| LaunchError::Start(error.into()))?;
     request.input = true;
     let workload = system.start_direct(request).map_err(LaunchError::Start)?;
     session.watch(workload.id());

@@ -105,6 +105,8 @@ pub(crate) struct SandboxOptions {
     pub(crate) inherit_default_environment: bool,
     /// `--isolate`.
     pub(crate) isolate: bool,
+    /// Whether the execution requests a cgroup resource limit.
+    pub(crate) limited: bool,
     /// Whether any network policy option was given: `--net`, `--network-profile`,
     /// `--network-egress`, `--network-ingress`, `--network-egress-policy-file`,
     /// `--host-loopback`, `--network-proxy`, `--network-egress-allow`,
@@ -162,7 +164,8 @@ impl SandboxOptions {
                 || !self.environment.is_empty()
                 || self.environment_file.is_some()
                 || self.inherit_default_environment
-                || self.isolate)
+                || self.isolate
+                || self.limited)
         {
             return Err(refused(
                 "managed execution options are only valid for sandbox run or exec",

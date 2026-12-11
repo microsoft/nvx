@@ -36,6 +36,7 @@ fn defaults(operation: SandboxOperation) -> SandboxOptions {
         environment_file: None,
         inherit_default_environment: false,
         isolate: false,
+        limited: false,
         network_options: false,
         net: false,
         network_profile: false,

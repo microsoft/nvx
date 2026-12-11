@@ -204,6 +204,19 @@ fn sandbox_refusals() -> Vec<Refusal> {
             exec_options,
         ),
         refusal(
+            "resource limits outside run or exec",
+            "unsupported",
+            [
+                "sandbox",
+                "provision",
+                "--memory-max",
+                "33554432",
+                "--pids-max",
+                "8",
+            ],
+            exec_options,
+        ),
+        refusal(
             "relative working directory of run",
             "unsupported",
             sandbox_run(&["--cwd", "tmp"]),

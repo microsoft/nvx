@@ -5,10 +5,12 @@
 //! an extension field (`u16`). A legacy payload, whose extension is zero, continues with the
 //! arguments. An extended payload, whose extension is [`EXEC_EXTENDED`], continues with its flags
 //! (`u16`), the number of environment entries (`u16`), and the length of the working directory
-//! (`u32`), followed by the arguments, the working directory, and the environment entries. Each
+//! (`u32`), followed by any flagged memory (`u64`) and process (`u32`) limits, in that order,
+//! then the arguments, the working directory, and the environment entries. Each
 //! argument and entry is its length (`u32`) followed by its bytes.
 
 use std::collections::BTreeSet;
+use std::num::{NonZeroU32, NonZeroU64};
 
 #[cfg(feature = "agent")]
 use super::{APP_HEADER_LEN, OUTER_MAX_PAYLOAD};
@@ -40,6 +42,28 @@ pub(crate) const EXEC_ENVIRONMENT_PRESENT: u16 = 1 << 1;
 pub(crate) const EXEC_INHERIT_DEFAULT_ENV: u16 = 1 << 2;
 /// Flag requesting new PID, UTS, and mount namespaces and a private procfs.
 pub(crate) const EXEC_ISOLATE: u16 = 1 << 3;
+/// The extended header carries a positive memory limit in bytes.
+const EXEC_MEMORY_MAX: u16 = 1 << 4;
+/// The extended header carries a positive task limit.
+const EXEC_PIDS_MAX: u16 = 1 << 5;
+
+/// Optional cgroup v2 limits for one execution, independent of namespace isolation.
+/// With neither limit the guest does not create a cgroup.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(
+    not(feature = "agent"),
+    allow(
+        unreachable_pub,
+        reason = "only the host agent re-exports its resource limits"
+    )
+)]
+pub struct ResourceLimits {
+    /// Maximum memory in bytes (`memory.max`), rounded down to whole guest pages by Linux.
+    pub memory_max: Option<NonZeroU64>,
+    /// Maximum number of tasks, including the workload itself and its threads (`pids.max`).
+    pub pids_max: Option<NonZeroU32>,
+}
 
 /// The environment that the guest agent gives a workload.
 #[cfg(feature = "agent")]
@@ -69,6 +93,8 @@ pub(crate) struct Workload<'a> {
     pub(crate) environment: WorkloadEnvironment<'a>,
     /// Whether the guest must launch the workload in its own namespaces.
     pub(crate) isolate: bool,
+    /// The workload's optional memory and task limits.
+    pub(crate) limits: ResourceLimits,
 }
 
 /// Encodes the payload of an `EXEC` request.
@@ -117,6 +143,12 @@ pub(crate) fn encode_exec_payload(workload: &Workload<'_>) -> Result<Vec<u8>, Pr
     if workload.isolate {
         flags |= EXEC_ISOLATE;
     }
+    if workload.limits.memory_max.is_some() {
+        flags |= EXEC_MEMORY_MAX;
+    }
+    if workload.limits.pids_max.is_some() {
+        flags |= EXEC_PIDS_MAX;
+    }
     let count = u16::try_from(argv.len()).unwrap_or(u16::MAX);
     let mut payload = Vec::new();
     payload.extend_from_slice(&workload.timeout_ms.to_le_bytes());
@@ -130,6 +162,12 @@ pub(crate) fn encode_exec_payload(workload: &Workload<'_>) -> Result<Vec<u8>, Pr
         payload.extend_from_slice(&flags.to_le_bytes());
         payload.extend_from_slice(&environment_count.to_le_bytes());
         payload.extend_from_slice(&cwd_len.to_le_bytes());
+        if let Some(bytes) = workload.limits.memory_max {
+            payload.extend_from_slice(&bytes.get().to_le_bytes());
+        }
+        if let Some(tasks) = workload.limits.pids_max {
+            payload.extend_from_slice(&tasks.get().to_le_bytes());
+        }
     }
     for argument in argv {
         let bytes = argument.as_bytes();
@@ -196,6 +234,8 @@ pub(crate) struct ExecPayload {
     pub(crate) inherit_default_env: bool,
     /// Whether the workload requires its own PID, UTS, and mount namespaces.
     pub(crate) isolate: bool,
+    /// The memory and task limits requested in the extended header.
+    pub(crate) limits: ResourceLimits,
 }
 
 /// An `EXEC` payload as the guest agent reads it, without imposing UTF-8 on guest byte strings.
@@ -218,6 +258,8 @@ pub(crate) struct GuestExecPayload {
     pub(crate) inherit_default_env: bool,
     /// Whether the workload requires its own PID, UTS, and mount namespaces.
     pub(crate) isolate: bool,
+    /// The limits the guest must apply before the workload starts.
+    pub(crate) limits: ResourceLimits,
 }
 
 /// The layout of an `EXEC` payload's fixed header, which the module comment describes: the offsets
@@ -307,7 +349,9 @@ fn decode_exec_header(payload: &[u8], max_cwd: usize) -> Result<ExecHeader, Prot
             let known = EXEC_CWD_PRESENT
                 | EXEC_ENVIRONMENT_PRESENT
                 | EXEC_INHERIT_DEFAULT_ENV
-                | EXEC_ISOLATE;
+                | EXEC_ISOLATE
+                | EXEC_MEMORY_MAX
+                | EXEC_PIDS_MAX;
             let cwd_valid = if flags & EXEC_CWD_PRESENT == 0 {
                 cwd_len == 0
             } else {
@@ -349,6 +393,8 @@ struct DecodedExec<S> {
     timeout_ms: u32,
     /// Flags of an extended payload; zero for a legacy one.
     flags: u16,
+    /// The resource limits decoded before the variable-length arguments.
+    limits: ResourceLimits,
     /// The absolute program, followed by its arguments.
     argv: Vec<S>,
     /// Absolute guest directory to start the program in; `None` selects `/`.
@@ -381,6 +427,22 @@ fn decode_exec<S: ExecString>(
         cwd_len,
         mut offset,
     } = decode_exec_header(payload, max_cwd)?;
+    let mut limits = ResourceLimits::default();
+    if flags & EXEC_MEMORY_MAX != 0 {
+        let bytes = payload.get(offset..offset + 8).ok_or_else(truncated)?;
+        limits.memory_max = Some(
+            NonZeroU64::new(u64::from_le_bytes(bytes.try_into().expect("eight bytes")))
+                .ok_or_else(|| violation("memory.max must be positive"))?,
+        );
+        offset += 8;
+    }
+    if flags & EXEC_PIDS_MAX != 0 {
+        limits.pids_max = Some(
+            NonZeroU32::new(u32_at(payload, offset).ok_or_else(truncated)?)
+                .ok_or_else(|| violation("pids.max must be positive"))?,
+        );
+        offset += 4;
+    }
     let mut argv = Vec::with_capacity(count);
     for _ in 0..count {
         argv.push(prefixed_string::<S>(payload, &mut offset, "arguments")?);
@@ -426,6 +488,7 @@ fn decode_exec<S: ExecString>(
     Ok(DecodedExec {
         timeout_ms,
         flags,
+        limits,
         argv,
         cwd,
         environment: (flags & EXEC_ENVIRONMENT_PRESENT != 0).then_some(environment),
@@ -446,6 +509,7 @@ pub(crate) fn decode_exec_payload(payload: &[u8]) -> Result<ExecPayload, Protoco
     let DecodedExec {
         timeout_ms,
         flags,
+        limits,
         argv,
         cwd,
         environment,
@@ -458,6 +522,7 @@ pub(crate) fn decode_exec_payload(payload: &[u8]) -> Result<ExecPayload, Protoco
         inherit_default_env: flags & EXEC_ENVIRONMENT_PRESENT == 0
             || flags & EXEC_INHERIT_DEFAULT_ENV != 0,
         isolate: flags & EXEC_ISOLATE != 0,
+        limits,
     })
 }
 
@@ -475,6 +540,7 @@ pub(crate) fn decode_guest_exec_payload(payload: &[u8]) -> Result<GuestExecPaylo
     let DecodedExec {
         timeout_ms,
         flags,
+        limits,
         argv,
         cwd,
         environment,
@@ -486,6 +552,7 @@ pub(crate) fn decode_guest_exec_payload(payload: &[u8]) -> Result<GuestExecPaylo
         environment,
         inherit_default_env: flags & EXEC_INHERIT_DEFAULT_ENV != 0,
         isolate: flags & EXEC_ISOLATE != 0,
+        limits,
     })
 }
 

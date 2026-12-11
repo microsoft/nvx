@@ -253,6 +253,7 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
         environment_file: options.environment_file.clone(),
         inherit_default_environment: options.inherit_default_environment,
         isolate: options.isolate,
+        limited: options.limits != Default::default(),
         network_options: options.network.any(),
         net: options.network.net.is_some(),
         network_profile: options.network.network_profile.is_some(),
@@ -359,6 +360,7 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
         environment,
         inherit_default_environment: options.inherit_default_environment,
         isolate: options.isolate,
+        limits: options.limits,
     };
     match (operation, launch) {
         (SandboxOperation::Provision, Some((layer, scratch, export, binding, network))) => {

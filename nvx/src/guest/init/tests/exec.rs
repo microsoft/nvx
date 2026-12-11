@@ -224,6 +224,7 @@ fn pipe_execution(stdout: &[u8], stderr: &[u8]) -> Exec {
             Mode::empty(),
         )
         .unwrap(),
+        cgroup_kill: None,
         launch: Some(report),
         input: None,
         outputs: [output(stdout), output(stderr)],
@@ -377,6 +378,7 @@ fn privileged_exec_is_born_in_the_requested_cgroup_with_or_without_namespaces() 
             let group = root.path().join(&name);
             fs::create_dir(&group).unwrap();
             let parent_group = fs::read_to_string("/proc/self/cgroup").unwrap();
+            sys::write_number(kernel::OOM_SCORE_ADJUSTMENT, -1000).unwrap();
             for isolate in [false, true] {
                 fs::write(group.join("cgroup.freeze"), "1").unwrap();
                 let mut values = request("printf '%s\\n' \"$$\"; exec cat /proc/self/cgroup");
@@ -388,6 +390,12 @@ fn privileged_exec_is_born_in_the_requested_cgroup_with_or_without_namespaces() 
                 ));
                 let mut execution = Exec::start(values).unwrap();
                 let pid = execution.id();
+                assert_eq!(
+                    fs::read_to_string(format!("/proc/{pid}/oom_score_adj")).unwrap(),
+                    "0\n",
+                    "the frozen child must not need to run to lose its OOM exemption"
+                );
+                assert_eq!(sys::read_number(kernel::OOM_SCORE_ADJUSTMENT), Ok(-1000));
                 assert_eq!(
                     fs::read_to_string(group.join("cgroup.procs")).unwrap(),
                     format!("{pid}\n")
@@ -475,9 +483,16 @@ fn failed_start_collector_checks(simulated: bool) {
             )
             .unwrap();
             (
-                Exec::from_started(started.process, started.report, None, [None, None], None)
-                    .err()
-                    .unwrap(),
+                Exec::from_started(
+                    started.process,
+                    started.report,
+                    None,
+                    [None, None],
+                    None,
+                    None,
+                )
+                .err()
+                .unwrap(),
                 Errno::EBADF,
             )
         } else {
@@ -595,9 +610,16 @@ fn a_failed_start_preserves_its_first_errno_and_the_cleanup_failure() {
         )
         .unwrap();
         sys::tests::deny_system_call(nix::libc::SYS_kill);
-        let failure = Exec::from_started(started.process, started.report, None, [None, None], None)
-            .err()
-            .unwrap();
+        let failure = Exec::from_started(
+            started.process,
+            started.report,
+            None,
+            [None, None],
+            None,
+            None,
+        )
+        .err()
+        .unwrap();
         assert!(failure.is_pending().unwrap());
         let StartFailure {
             error,
@@ -672,9 +694,10 @@ fn privileged_cleanup_keeps_group_failure_when_the_leader_is_already_gone() {
             }
             assert!(descendant.is_unreaped().unwrap());
             sys::tests::deny_group_kill();
-            let failure = Exec::from_started(leader, started.report, None, [None, None], None)
-                .err()
-                .unwrap();
+            let failure =
+                Exec::from_started(leader, started.report, None, [None, None], None, None)
+                    .err()
+                    .unwrap();
             sys::kill_process(descendant).unwrap();
             assert_eq!(failure.process, Some(leader));
             assert_eq!(failure.error.raw_os_error(), Some(Errno::ESRCH as i32));
