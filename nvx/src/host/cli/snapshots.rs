@@ -450,6 +450,25 @@ impl LockedSnapshot<'_> {
         }
         for name in SNAPSHOT_ARTIFACTS {
             let path = view.join(name);
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(io_error(ErrorCode::Io, &error, &path)),
+            };
+            if !metadata.file_type().is_file() || filesystem::is_reparse_point(&metadata) {
+                return Err(foreign(&path));
+            }
+            let source = self.dir.join(OPENVMM_DIR).join(name);
+            let source_id = platform::file_id(&source)
+                .map_err(|error| io_error(ErrorCode::Io, &error, &source))?;
+            let view_id =
+                platform::file_id(&path).map_err(|error| io_error(ErrorCode::Io, &error, &path))?;
+            if source_id != view_id {
+                return Err(foreign(&path));
+            }
+        }
+        for name in SNAPSHOT_ARTIFACTS {
+            let path = view.join(name);
             match fs::remove_file(&path) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => {
                     return Err(io_error(ErrorCode::Io, &error, &path));

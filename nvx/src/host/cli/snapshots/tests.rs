@@ -555,3 +555,26 @@ fn removing_a_view_takes_only_the_snapshots_links_and_keeps_the_snapshot() {
     assert_eq!(error.code(), Some(ErrorCode::Unsupported), "{error:?}");
     held.open().unwrap();
 }
+
+#[test]
+fn removing_a_view_refuses_a_regular_file_in_place_of_a_snapshot_link() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, vm) = restored_view(root.path());
+    let view = vm.path().join(OPENVMM_DIR);
+    let foreign = view.join(SNAPSHOT_ARTIFACTS[SNAPSHOT_ARTIFACTS.len() - 1]);
+    fs::remove_file(&foreign).unwrap();
+    fs::write(&foreign, b"foreign").unwrap();
+
+    let held = store.lock(&name("first"), Deadline::after(0.0)).unwrap();
+    let error = held.remove_view(&vm).unwrap_err();
+    assert_eq!(error.code(), Some(ErrorCode::ForeignFiles), "{error:?}");
+    assert_eq!(fs::read(&foreign).unwrap(), b"foreign");
+    for name in SNAPSHOT_ARTIFACTS {
+        assert!(
+            view.join(name).is_file(),
+            "{name} should remain in the view"
+        );
+    }
+    assert!(view.is_dir());
+    held.open().unwrap();
+}
