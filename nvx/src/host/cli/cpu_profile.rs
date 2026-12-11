@@ -14,7 +14,9 @@
 //! A cold boot takes `--cpu-profile auto`, `host`, or the ID of a pinned profile: OpenVMM refuses
 //! any other ID with `E_PROFILE_UNKNOWN`, whatever the host, since a host profile has no ID by
 //! which a cold boot selects it. [`request_problem`] refuses those IDs, so that `sandbox
-//! provision` records no profile that every start of its sandbox would fail on.
+//! provision` records no profile that every start of its sandbox would fail on. `nvx run` and
+//! `snapshot capture`, which record nothing, leave such an ID to OpenVMM at their one cold boot,
+//! and refuse with [`cold_boot_request`] only an empty value, which never reaches OpenVMM.
 //!
 //! On an Intel or AMD CPU that no built-in profile serves, `--cpu-profile auto`, the default, falls
 //! back to a profile derived from the host, which OpenVMM warns about, and on another vendor's
@@ -145,6 +147,16 @@ pub(super) fn request_problem(profile: &str) -> Option<String> {
          VENDOR.GENERATION.vREVISION, of a built-in profile: {}",
         ids.join(", ")
     ))
+}
+
+/// Returns the `--cpu-profile` of `nvx run` or `snapshot capture`, `value`, or why it is none: an
+/// empty value names no profile, so it fails as [`request_problem`] says, before the command
+/// creates or launches anything. Any other value goes to OpenVMM, as the [module](self) describes.
+pub(super) fn cold_boot_request(value: &str) -> Result<String, String> {
+    if value.is_empty() {
+        return Err(request_problem(value).expect("no built-in profile has an empty ID"));
+    }
+    Ok(value.to_owned())
 }
 
 /// Returns the generations of the built-in profiles in `catalog` as the guidance lists them, such
