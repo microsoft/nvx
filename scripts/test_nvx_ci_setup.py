@@ -1435,6 +1435,144 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
             "      - .github/actions/setup-agent-environment/action.yml\n", source
         )
 
+    def test_agentic_smoke_is_manual_staged_and_read_only(self):
+        github = BuildConstants.REPO_ROOT / ".github"
+        source = (github / "workflows" / "agentic-smoke.md").read_text(encoding="utf-8")
+        definition = yaml.safe_load(source.split("---", 2)[1])
+        triggers = definition[True]
+        self.assertEqual(set(triggers), {"workflow_dispatch", "admission"})
+        self.assertFalse(triggers["admission"])
+        self.assertIsNone(triggers["workflow_dispatch"])
+        self.assertEqual(
+            definition["if"],
+            "github.repository == 'microsoft/nvx' && github.ref == 'refs/heads/dev'",
+        )
+        self.assertEqual(
+            definition["permissions"],
+            {"contents": "read", "copilot-requests": "write"},
+        )
+        self.assertEqual(definition["network"], {})
+        self.assertEqual(
+            definition["tools"],
+            {
+                "github": False,
+                "bash": ["cat /tmp/gh-aw/agent/nvx-preflight.txt"],
+            },
+        )
+        self.assertEqual(
+            definition["safe-outputs"],
+            {
+                "staged": True,
+                "report-issues": False,
+                "report-failure-as-issue": False,
+                "threat-detection": {"max-ai-credits": 1},
+                "create-issue": {"max": 1},
+            },
+        )
+        self.assertLessEqual(definition["max-turns"], 5)
+        self.assertLessEqual(definition["max-ai-credits"], 1)
+        self.assertLessEqual(definition["timeout-minutes"], 10)
+        self.assertFalse(definition["concurrency"]["cancel-in-progress"])
+        setup, preflight = definition["steps"]
+        self.assertEqual(setup["uses"], "./.github/actions/setup-agent-environment")
+        for check in (
+            "git remote get-url origin",
+            "git fetch --no-tags origin dev",
+            "python3 scripts/nvx.py verify",
+            "git -C openvmm rev-parse HEAD",
+            "git rev-parse HEAD:openvmm",
+            "test -r /dev/kvm",
+            "test -w /dev/kvm",
+            "GITHUB_STEP_SUMMARY",
+        ):
+            self.assertIn(check, preflight["run"])
+
+        compiled = yaml.safe_load(
+            (github / "workflows" / "agentic-smoke.lock.yml").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(set(compiled[True]), {"workflow_dispatch"})
+        self.assertEqual(compiled["permissions"], {})
+        jobs = compiled["jobs"]
+        self.assertEqual(
+            jobs["agent"]["permissions"],
+            {"contents": "read", "copilot-requests": "write"},
+        )
+        self.assertEqual(jobs["safe_outputs"]["permissions"], {"issues": "read"})
+        for name, job in jobs.items():
+            with self.subTest(job=name):
+                for permission, level in job.get("permissions", {}).items():
+                    if level == "write":
+                        self.assertTrue(
+                            (
+                                permission == "id-token"
+                                and name in {"activation", "conclusion"}
+                            )
+                            or (
+                                permission == "copilot-requests"
+                                and name in {"agent", "detection"}
+                            )
+                        )
+                self.assertNotIn("environment", job)
+        agent_steps = jobs["agent"]["steps"]
+        checkout = next(
+            step
+            for step in agent_steps
+            if step.get("uses", "").startswith("actions/checkout@")
+        )
+        self.assertFalse(checkout["with"]["persist-credentials"])
+        prepare_index = next(
+            i for i, step in enumerate(agent_steps) if step.get("uses") == setup["uses"]
+        )
+        self.assertLess(agent_steps.index(checkout), prepare_index)
+        self.assertIn("NVX-SMOKE-AUTH-OK", source)
+        self.assertNotIn("secrets.", source)
+        self.assertNotIn("CARGO_REGISTRY_TOKEN", source)
+
+    def test_agentic_smoke_rejects_incomplete_setup_before_preflight(self):
+        source = (
+            BuildConstants.REPO_ROOT / ".github" / "workflows" / "agentic-smoke.md"
+        ).read_text(encoding="utf-8")
+        definition = yaml.safe_load(source.split("---", 2)[1])
+        script = definition["steps"][1]["run"]
+        guard, separator, _ = script.partition('test "$(git remote get-url origin)"')
+        self.assertTrue(separator)
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("requires bash")
+        for status, failed, success in (
+            ("complete", "", True),
+            ("incomplete", "rust,nextest", False),
+            (None, None, False),
+        ):
+            with self.subTest(status=status):
+                environment = {
+                    key: value
+                    for key, value in os.environ.items()
+                    if key not in {"NVX_COPILOT_SETUP", "NVX_COPILOT_SETUP_FAILED"}
+                }
+                if status is not None:
+                    environment["NVX_COPILOT_SETUP"] = status
+                if failed is not None:
+                    environment["NVX_COPILOT_SETUP_FAILED"] = failed
+                result = subprocess.run(
+                    [bash, "-c", guard + "printf 'PREFLIGHT-REACHED\\n'\n"],
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                if success:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("PREFLIGHT-REACHED", result.stdout)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("PREFLIGHT-REACHED", result.stdout)
+                    self.assertIn(f"status={status or 'unset'}", result.stderr)
+                    self.assertIn(f"failed={failed or 'unavailable'}", result.stderr)
+
     def test_agent_setup_collects_caller_and_internal_failures(self):
         action = (
             BuildConstants.REPO_ROOT

@@ -2515,10 +2515,12 @@ the next nightly run publishes that number.
 crates.io trusted publishing issues the token of the publish step for the
 OpenID Connect token of a `ci.yml` job in the `crates-io` environment, which
 only `dev` may deploy to, so the repository stores no registry token.
-`Publish nvx crate` alone requests an OpenID Connect token and deploys to the
-environment, and only its publish step sees the registry token, which the
+`Publish nvx crate` alone deploys to that environment, and only its publish
+step sees the registry token, which the
 [authentication action](https://github.com/rust-lang/crates-io-auth-action)
-revokes when the job ends. To set publication up, once:
+revokes when the job ends. The agentic smoke workflow's generated preparation
+and conclusion jobs may also request identity tokens, but do not use that
+environment or receive registry credentials. To set publication up, once:
 
 1. A crate owner adds a trusted publisher in the settings of the `nvx` crate
    on crates.io: GitHub, owner `microsoft`, repository `nvx`, workflow
@@ -2722,6 +2724,51 @@ the resulting SHA pins and release comments under
 [Action references](#action-references).
 The existing permission and action-pin tests apply to generated workflows
 without exemptions.
+
+### Manual staged smoke test
+
+[`agentic-smoke.md`](../.github/workflows/agentic-smoke.md) and its
+[compiled workflow](../.github/workflows/agentic-smoke.lock.yml) exercise the
+shared agent setup, repository preflight, organization-billed Copilot inference,
+the gh-aw firewall, and an issue preview without creating an actual issue.
+There is no schedule or
+pull-request trigger. Execution is restricted to `microsoft/nvx` on `dev`, one
+run at a time.
+
+The permission test permits `id-token: write` only for `ci.yml:crate-release`
+and the smoke workflow's generated `activation` and `conclusion` jobs.
+It still reserves all deployment environments for the crate-release job.
+Neither the AI agent nor the safe-output job receives identity-token permission.
+The agent and threat detector use `copilot-requests: write` for confirmed
+organization-billed inference; no `COPILOT_GITHUB_TOKEN` secret needs
+provisioning. No job in this workflow receives repository-write permission.
+
+Run manually from the Actions page.
+
+Preflight requires shared setup to report completion; otherwise it fails
+with the setup status and failed step IDs. It checks the origin, fetches
+`dev`, runs `nvx.py verify`, verifies the
+checked-out OpenVMM pin, and checks runner access to `/dev/kvm`; it does not
+boot a VM. Shared setup runs on the host outside gh-aw's firewall. The agent's
+direct network allowlist is empty; inference uses gh-aw's managed proxy.
+The only authored shell tool reads the preflight result. The agent has five
+turns, one AI credit, and ten minutes of execution; its job has sixty minutes
+to include environment preparation. Threat detection has a separate one-credit
+budget and a ten-minute job timeout.
+
+Acceptance requires both the `NVX-SMOKE-PREFLIGHT-OK` summary and a staged
+issue preview titled `NVX agentic smoke preview` containing that preflight
+result and `NVX-SMOKE-AUTH-OK`. Check the generated safe-output job's summary
+and firewall logs, not just the workflow's green status: a noop or incomplete
+response does not satisfy the smoke test. Threat detection remains enabled;
+automatic issue reporting is disabled. The preview creates no issue, pull
+request, branch, code change, or package release. Actions logs, summaries,
+diagnostic artifacts, and billed inference usage remain.
+
+The workflow is not dispatched by compilation or unit tests.
+This does not test correctness of future
+agent changes or how agent-created pull requests start CI. Pause the smoke
+workflow with `gh workflow disable agentic-smoke.lock.yml`.
 
 ## Compilation cache
 
