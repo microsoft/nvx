@@ -370,6 +370,12 @@ impl ControlSession {
                 category: outcome,
                 status,
             },
+            // BUSY carries no status on the wire. Restore the Linux guest's EBUSY, not a
+            // host OS error, when presenting it as an exec refusal.
+            Frame::Busy => ExecEvent::Rejected {
+                status: 16,
+                category: protocol::BUSY.to_owned(),
+            },
             Frame::Error { status, category } => ExecEvent::Rejected {
                 status,
                 category: error_category(category),

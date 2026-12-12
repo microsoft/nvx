@@ -906,6 +906,28 @@ fn exec_rejects_unknown_exit_category() {
 }
 
 #[test]
+fn exec_busy_refuses_the_request_without_ending_the_session() {
+    let (mut session, worker) = session_with(|guest| {
+        let (kind, id, _) = guest.request();
+        assert_eq!(kind, EXEC);
+        guest.send(id, Frame::Busy);
+        let (kind, id, _) = guest.request();
+        assert_eq!(kind, EXEC);
+        guest.send(id, exit(0, Outcome::Exit));
+    });
+    let workload = request(&["/bin/true"]);
+    assert_eq!(
+        failure(session.run(&workload, 5.0)),
+        (
+            ErrorCode::ExecRefused,
+            "managed guest rejected exec (status=16, category=busy)".to_owned()
+        )
+    );
+    assert_eq!(session.run(&workload, 5.0).unwrap().returncode, 0);
+    worker.join().unwrap();
+}
+
+#[test]
 fn exec_refusal_keeps_status_category_and_diagnostic() {
     let diagnostic =
         b"nvx-managed-agent: cannot enter working directory /missing: No such file or directory\n";

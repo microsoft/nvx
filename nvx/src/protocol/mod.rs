@@ -95,12 +95,6 @@ pub(crate) use app::APP_HEADER_LEN;
 #[cfg(all(feature = "guest", target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use app::AppFrame;
 #[cfg(any(
-    feature = "agent",
-    feature = "testing",
-    all(feature = "guest", target_os = "linux", target_arch = "x86_64")
-))]
-pub(crate) use app::MAPPING_FAILED;
-#[cfg(any(
     feature = "cli",
     feature = "testing",
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
@@ -130,10 +124,16 @@ pub(crate) use app::{
     APP_STOP, APP_STOPPED,
 };
 #[cfg(any(
+    feature = "agent",
     feature = "testing",
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]
-pub(crate) use app::{BUSY, CWD_FAILED, INVALID_REQUEST, LAUNCH_FAILED, MAPPINGS_INCOMPLETE};
+pub(crate) use app::{BUSY, MAPPING_FAILED};
+#[cfg(any(
+    feature = "testing",
+    all(feature = "guest", target_os = "linux", target_arch = "x86_64")
+))]
+pub(crate) use app::{CWD_FAILED, INVALID_REQUEST, LAUNCH_FAILED, MAPPINGS_INCOMPLETE};
 #[cfg(all(feature = "guest", target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use app::{decode_activation_record, decode_capture_payload};
 pub use boot::{MAPS_TOKEN, parse_host_mapping_count};

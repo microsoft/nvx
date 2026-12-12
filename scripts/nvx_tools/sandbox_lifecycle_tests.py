@@ -869,11 +869,31 @@ class LifecycleAcceptance:
         )
         read_exec_outcome(report, category="out-of-memory", status_code=137)
         self.copy_evidence(report, "oom-outcome.json")
-        self.exec(
-            "/bin/sh",
-            "--arg=-c",
-            f"--arg=test ! -e {survived} && test ! -e /sys/fs/cgroup/nvx-exec",
-        )
+        # EXIT can precede cgroup removal. Only a BUSY refusal means the
+        # probe did not run; a nonzero exit from the probe is a failure.
+        busy = Refusal("exec-refused", ("(status=16, category=busy)",))
+        deadline = time.monotonic() + self.timeout
+        while True:
+            result = self.exec(
+                "/bin/sh",
+                "--arg=-c",
+                f"--arg=test ! -e {survived} && test ! -e /sys/fs/cgroup/nvx-exec",
+                expected=None,
+            )
+            if not (
+                result.returncode == 1
+                and not result.stdout
+                and len(result.stderr.splitlines()) == 1
+                and busy.matches(result.stderr)
+            ):
+                self.require_output(result, b"", "the post-OOM cleanup probe")
+                return
+            time.sleep(max(0.0, min(0.05, deadline - time.monotonic())))
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"the guest is still busy after {self.timeout:g}s: "
+                    f"{bounded_text(result.stderr)!r}"
+                )
 
     def check_bounded_results(self) -> None:
         # The host receives all of the workload's output, and the outcome

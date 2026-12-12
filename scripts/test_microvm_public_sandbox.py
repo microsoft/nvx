@@ -361,6 +361,14 @@ class _FakeSandboxCli:
                     f"{argument}\n" for argument in arguments[3:]
                 ).encode()
         elif entrypoint == "/bin/sh" and arguments[1].startswith("test ! -e "):
+            if "/sys/fs/cgroup/nvx-exec" in arguments[1] and (
+                "oom-busy-once" in self.faults or "oom-stays-busy" in self.faults
+            ):
+                self.faults.discard("oom-busy-once")
+                return self._error(
+                    "exec-refused",
+                    "managed guest rejected exec (status=16, category=busy)",
+                )
             returncode = int(
                 any(
                     check.removeprefix("test ! -e ") in files
@@ -799,6 +807,17 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
             b"NVX-UBUNTU-SANDBOX-ENTRY-OK", evidence["sandbox-lifecycle-probe.log"]
         )
 
+    def test_cleanup_probe_can_run_after_the_guest_releases_the_oom_cgroup(self):
+        fake = _FakeSandboxCli("oom-busy-once")
+        with tempfile.TemporaryDirectory() as temporary:
+            output = self._run(Path(temporary), fake)
+            checks = json.loads((output / "sandbox-lifecycle-checks.json").read_bytes())
+        probes = [c for c in checks if "/sys/fs/cgroup/nvx-exec" in c["argv"][-1]]
+        self.assertEqual(
+            [(c["returncode"], c["error_code"]) for c in probes],
+            [(1, "exec-refused"), (0, None)],
+        )
+
     def test_acceptance_detects_lifecycle_regressions(self):
         regressions = {
             "run-starts-workload": "run returned 0, expected 1",
@@ -818,7 +837,8 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
             "duplicate-start": "start returned 0, expected 1",
             "exec-loses-state": "the state-reading request returned status 1",
             "probe-fails": "exec returned 1, expected 0",
-            "oom-spares-shell": "exec returned 1, expected 0",
+            "oom-spares-shell": "the post-OOM cleanup probe returned status 1",
+            "oom-stays-busy": "still busy",
             "capped-output": "exec returned 125, expected 0",
             "short-output": "the streamed output forwarded 2064384 stdout",
             "overwrite-report": "exec returned 0, expected 1",
