@@ -1473,7 +1473,13 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
         self.assertLessEqual(definition["max-ai-credits"], 1)
         self.assertLessEqual(definition["timeout-minutes"], 10)
         self.assertFalse(definition["concurrency"]["cancel-in-progress"])
-        setup, preflight = definition["steps"]
+        self.assertEqual(definition["imports"], ["shared/environment.md"])
+        environment = yaml.safe_load(
+            (github / "workflows" / "shared" / "environment.md")
+            .read_text(encoding="utf-8")
+            .split("---", 2)[1]
+        )
+        setup, preflight = environment["steps"]
         self.assertEqual(setup["uses"], "./.github/actions/setup-agent-environment")
         for check in (
             "git remote get-url origin",
@@ -1516,6 +1522,7 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
                         )
                 self.assertNotIn("environment", job)
         agent_steps = jobs["agent"]["steps"]
+        self.assertEqual(jobs["agent"]["timeout-minutes"], 60)
         checkout = next(
             step
             for step in agent_steps
@@ -1526,13 +1533,24 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
             i for i, step in enumerate(agent_steps) if step.get("uses") == setup["uses"]
         )
         self.assertLess(agent_steps.index(checkout), prepare_index)
+        preflight_index = next(
+            i
+            for i, step in enumerate(agent_steps)
+            if step.get("name") == preflight["name"]
+        )
+        self.assertLess(prepare_index, preflight_index)
+        self.assertEqual(agent_steps[preflight_index]["run"], preflight["run"])
         self.assertIn("NVX-SMOKE-AUTH-OK", source)
         self.assertNotIn("secrets.", source)
         self.assertNotIn("CARGO_REGISTRY_TOKEN", source)
 
     def test_agentic_smoke_rejects_incomplete_setup_before_preflight(self):
         source = (
-            BuildConstants.REPO_ROOT / ".github" / "workflows" / "agentic-smoke.md"
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "workflows"
+            / "shared"
+            / "environment.md"
         ).read_text(encoding="utf-8")
         definition = yaml.safe_load(source.split("---", 2)[1])
         script = definition["steps"][1]["run"]
@@ -1572,6 +1590,73 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
                     self.assertNotIn("PREFLIGHT-REACHED", result.stdout)
                     self.assertIn(f"status={status or 'unset'}", result.stderr)
                     self.assertIn(f"failed={failed or 'unavailable'}", result.stderr)
+
+    def test_agentic_output_imports_require_explicit_scope(self):
+        shared = BuildConstants.REPO_ROOT / ".github" / "workflows" / "shared"
+        definitions = {
+            name: yaml.safe_load(
+                (shared / f"{name}.md").read_text(encoding="utf-8").split("---", 2)[1]
+            )
+            for name in ("issues", "assignment", "pull-requests")
+        }
+        for name, definition in definitions.items():
+            with self.subTest(import_name=name):
+                self.assertNotIn(True, definition)
+                self.assertNotIn("permissions", definition)
+                for parameter in definition["import-schema"].values():
+                    self.assertTrue(parameter["required"])
+                self.assertFalse(
+                    {
+                        "merge-pull-request",
+                        "submit-pull-request-review",
+                        "push-to-pull-request-branch",
+                    }
+                    & set(definition["safe-outputs"])
+                )
+        issues = definitions["issues"]["safe-outputs"]
+        self.assertEqual(
+            issues["create-issue"]["labels"], issues["create-issue"]["allowed-labels"]
+        )
+        self.assertNotIn("set-issue-type", issues)
+        self.assertTrue(issues["create-issue"]["deduplicate-by-title"])
+        assignment = definitions["assignment"]["safe-outputs"]["assign-to-user"]
+        self.assertIn("allowed", assignment)
+        self.assertIn("required-labels", assignment)
+        self.assertEqual(assignment["max"], 1)
+        pr = definitions["pull-requests"]["safe-outputs"]["create-pull-request"]
+        self.assertFalse(pr["draft"])
+        self.assertFalse(pr["auto-merge"])
+        self.assertFalse(pr["fallback-as-issue"])
+        self.assertEqual(pr["protected-files"], "blocked")
+        self.assertEqual(pr["base-branch"], "dev")
+        self.assertEqual(pr["allowed-base-branches"], ["dev"])
+        self.assertIn("allowed-files", pr)
+        self.assertLessEqual(pr["max-patch-files"], 20)
+        self.assertLessEqual(pr["max-patch-size"], 128)
+        self.assertTrue(pr["signed-commits"])
+        self.assertEqual(pr["github-token-for-extra-empty-commit"], "none")
+
+    def test_agentic_workflows_declare_bounded_budgets_and_serial_execution(self):
+        workflows = BuildConstants.REPO_ROOT / ".github" / "workflows"
+        groups: set[str] = set()
+        for path in sorted(workflows.glob("*.md")):
+            with self.subTest(workflow=path.name):
+                definition = yaml.safe_load(
+                    path.read_text(encoding="utf-8").split("---", 2)[1]
+                )
+                for field, limit in (
+                    ("timeout-minutes", 30),
+                    ("max-turns", 50),
+                    ("max-ai-credits", 5),
+                ):
+                    self.assertIsInstance(definition[field], int)
+                    self.assertGreater(definition[field], 0)
+                    self.assertLessEqual(definition[field], limit)
+                concurrency = definition["concurrency"]
+                self.assertFalse(concurrency["cancel-in-progress"])
+                self.assertEqual(concurrency["group"], path.stem)
+                self.assertNotIn(concurrency["group"], groups)
+                groups.add(concurrency["group"])
 
     def test_agent_setup_collects_caller_and_internal_failures(self):
         action = (

@@ -40,6 +40,7 @@ nvx/
 |   |-- skills/                  Copilot skills for NVX's own workflows
 |   |-- specula/                 Incremental formal verification integration
 |   |-- workflows/               GitHub Actions workflows
+|   |   |-- shared/              gh-aw imports for runner setup, maintenance rules, and optional safe outputs
 |   |   |-- agentic-smoke.md      Manual gh-aw smoke source; previews outputs without repository writes
 |   |   |-- agentic-smoke.lock.yml Compiled agentic smoke workflow
 |   |   |-- adversarial.yml      Trusted scheduled/manual adversarial campaigns

@@ -14,6 +14,7 @@ exercised without provisioning a host.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -25,6 +26,8 @@ import unittest
 from dataclasses import dataclass
 from pathlib import Path
 from unittest import mock
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).parent))
 import check_agentic_workflows  # noqa: E402
@@ -513,6 +516,10 @@ class AgenticWorkflowTests(unittest.TestCase):
             )
             patcher.start()
             self.addCleanup(patcher.stop)
+        for name in ("check_output_scopes", "check_shared_consumer"):
+            patcher = mock.patch.object(check_agentic_workflows, name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def capture(self, args: list[str], *, cwd: Path) -> CommandResult:
         self.assertEqual(cwd, self.root)
@@ -608,6 +615,133 @@ class AgenticWorkflowTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ScriptError, "must match gh_aw.version"):
                 check_agentic_workflows.check(self.root)
+
+
+class AgenticOutputScopeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.workflows = self.root / check_agentic_workflows.WORKFLOWS
+        shared = self.workflows / "shared"
+        shutil.copytree(
+            REPO_ROOT / check_agentic_workflows.WORKFLOWS / "shared", shared
+        )
+        self.source = self.workflows / "consumer.md"
+        (shared / "instructions.md").write_text(
+            "Prompt-only import without frontmatter.\n", encoding="utf-8"
+        )
+        (shared / "nested.md").write_text(
+            "---\nimports:\n"
+            "  - shared/instructions.md\n"
+            "  - uses: shared/issues.md\n    with:\n      labels: []\n"
+            "  - uses: shared/assignment.md\n    with:\n      labels: []\n      users: []\n"
+            "  - uses: shared/pull-requests.md\n    with:\n      allowed-files: []\n"
+            "---\n",
+            encoding="utf-8",
+        )
+        self.source.write_text(
+            "---\nimports:\n  - shared/nested.md\n---\n", encoding="utf-8"
+        )
+        self.config: dict[str, dict[str, object]] = {
+            "create_issue": {
+                "labels": ["code-quality"],
+                "allowed_labels": ["code-quality"],
+            },
+            "assign_to_user": {
+                "allowed": ["example-maintainer"],
+                "required_labels": ["code-quality"],
+            },
+            "create_pull_request": {"allowed_files": ["nvx/src/**"]},
+        }
+
+    def write_lock(self) -> None:
+        self.source.with_suffix(".lock.yml").write_text(
+            yaml.safe_dump(
+                {
+                    "jobs": {
+                        "agent": {
+                            "steps": [
+                                {
+                                    "env": {
+                                        "GH_AW_SAFE_OUTPUTS_CONFIG": json.dumps(
+                                            self.config
+                                        )
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def test_expanded_nested_scopes_reject_empty_missing_or_blank_values(self) -> None:
+        for output, fields in (
+            ("create_issue", ("labels", "allowed_labels")),
+            ("assign_to_user", ("allowed", "required_labels")),
+            ("create_pull_request", ("allowed_files",)),
+        ):
+            for field in fields:
+                original = self.config[output][field]
+                for value in ([], [""], ["  "], None):
+                    with self.subTest(output=output, field=field, value=value):
+                        if value is None:
+                            del self.config[output][field]
+                        else:
+                            self.config[output][field] = value
+                        self.write_lock()
+                        with self.assertRaisesRegex(
+                            ScriptError, "nonempty string list"
+                        ):
+                            check_agentic_workflows.check_output_scopes(
+                                self.root, self.source
+                            )
+                        self.config[output][field] = original
+
+    def test_missing_compiled_shared_output_is_rejected(self) -> None:
+        del self.config["create_pull_request"]
+        self.write_lock()
+        with self.assertRaisesRegex(ScriptError, "compiled shared outputs missing"):
+            check_agentic_workflows.check_output_scopes(self.root, self.source)
+
+    def test_handler_configuration_is_checked_and_malformed_json_is_rejected(
+        self,
+    ) -> None:
+        for key in (
+            "GH_AW_SAFE_OUTPUTS_CONFIG",
+            "GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG",
+        ):
+            for value, error in (
+                ("{", "invalid"),
+                ("[]", "expected an object"),
+                ('{"assign_to_user": null}', "expected an object"),
+                ('{"assign_to_user": {"allowed": []}}', "nonempty string list"),
+            ):
+                with self.subTest(key=key, value=value):
+                    self.source.with_suffix(".lock.yml").write_text(
+                        yaml.safe_dump(
+                            {
+                                "jobs": {
+                                    "safe_outputs": {"steps": [{"env": {key: value}}]}
+                                }
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    with self.assertRaisesRegex(ScriptError, error):
+                        check_agentic_workflows.check_output_scopes(
+                            self.root, self.source
+                        )
+
+    def test_nonempty_expanded_scopes_and_unlabelled_smoke_preview(self) -> None:
+        self.write_lock()
+        check_agentic_workflows.check_output_scopes(self.root, self.source)
+        self.source.write_text("---\nimports: []\n---\n", encoding="utf-8")
+        self.config = {"create_issue": {"max": 1}}
+        self.write_lock()
+        check_agentic_workflows.check_output_scopes(self.root, self.source)
 
 
 class ToolManifestTests(unittest.TestCase):
