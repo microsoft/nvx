@@ -618,8 +618,9 @@ class ProcessorTests(unittest.TestCase):
             + _warp_probe_output(1)
             + _restore_status_output("kvm", 1),
         )
-        # The cold boot takes the test hook, and its log keeps the time ABI's
-        # warning and declared rates beside the capture's records.
+        # The cold boot takes the test hook, and its log keeps the CPU
+        # profile's warning and the time ABI's declared rates beside the
+        # capture's records.
         capture = capture_snapshot.call_args
         self.assertEqual(
             capture.args[0],
@@ -640,15 +641,18 @@ class ProcessorTests(unittest.TestCase):
         self.assertEqual(
             capture.kwargs["log_filter"],
             f"{benchmark.CAPTURE_LOG_FILTER},"
+            "openvmm_core::worker::dispatch::cpu_profile=info,"
             "openvmm_core::worker::dispatch::time_abi=info",
         )
-        # The restore takes auto, without the hook.
+        # The restore takes auto, without the hook, and its log keeps the CPU
+        # profile's fallback warning, which it must not log.
         restore = measure_once.call_args
         self.assertNotIn("--x-time-abi-test-hook", restore.args[0])
         self.assertNotIn("--cpu-profile", restore.args[0])
         self.assertEqual(
             restore.kwargs["environment"]["OPENVMM_LOG"],
-            microvm_tests.TIME_ABI_RESTORE_LOG_FILTER,
+            f"{microvm_tests.TIME_ABI_RESTORE_LOG_FILTER},"
+            "openvmm_core::worker::dispatch::cpu_profile=info",
         )
         self.assertTrue(restore.kwargs["guest_exit_prequeued"])
         self.assertEqual(
