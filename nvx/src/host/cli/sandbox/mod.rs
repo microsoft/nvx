@@ -255,6 +255,14 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
             "--processors is only valid for sandbox run or provision",
         ));
     }
+    // A provisioned sandbox starts with the image, scratch, hostname, workload identity, memory,
+    // hypervisor, and kernel command line that its provision recorded.
+    if let Some(option) = options.launch_option.filter(|_| !operation.launches()) {
+        return Err(Exit::error(
+            ErrorCode::Unsupported,
+            format!("{option} is only valid for sandbox run or provision"),
+        ));
+    }
     // A sandbox runs on the hypervisor that its run or provision names, which every start of one
     // that this host's operating system cannot run would fail on.
     if operation.launches() {

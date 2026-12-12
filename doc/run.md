@@ -1869,6 +1869,13 @@ boots its guest; a sandbox provisioned without it boots with 1. A sandbox that
 online. `start` takes no `--processors` of its own, so changing a sandbox's
 processors means deprovisioning it and provisioning it again.
 
+Likewise, each `start` launches the image, scratch image, hostname, workload
+identity, guest memory, hypervisor, and kernel command line that `provision`
+recorded. `start`, `exec`, `stop`, and `deprovision` refuse `--layer`,
+`--scratch`, `--hostname`, `--workload-user`, `--memory-mib`, `--hypervisor`,
+and `--cmdline` with `error[unsupported]`, rather than ignore them, so changing
+any of them means deprovisioning the sandbox and provisioning it again.
+
 Lifecycle transitions fail closed: `start` rejects a sandbox that is already
 running; `exec` and `stop` require a live OpenVMM process; and `deprovision`
 refuses to remove a running sandbox or unknown files. The state directory is

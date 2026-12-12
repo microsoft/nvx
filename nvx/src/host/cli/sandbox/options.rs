@@ -225,6 +225,18 @@ pub(in crate::host::cli) const OPTIONS: [Spec; 42] = [
     Spec::flag("--dry-run"),
 ];
 
+/// The options that configure the VM that a run or provision launches, which a provisioned
+/// sandbox takes from its provision's record instead.
+const LAUNCH_OPTIONS: [&str; 7] = [
+    "--layer",
+    "--scratch",
+    "--hostname",
+    "--workload-user",
+    "--memory-mib",
+    "--hypervisor",
+    "--cmdline",
+];
+
 /// The parsed options of `nvx sandbox`: the namespace of the former `nvx.py sandbox`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Options {
@@ -293,6 +305,8 @@ pub(crate) struct Options {
     pub(crate) cmdline: String,
     /// `--dry-run`.
     pub(crate) dry_run: bool,
+    /// The first of [`LAUNCH_OPTIONS`] given, if any, which only run and provision take.
+    pub(crate) launch_option: Option<&'static str>,
 }
 
 impl Default for Options {
@@ -329,6 +343,7 @@ impl Default for Options {
             outcome_report: None,
             cmdline: String::new(),
             dry_run: false,
+            launch_option: None,
         }
     }
 }
@@ -336,6 +351,9 @@ impl Default for Options {
 impl Receiver for Options {
     fn take(&mut self, name: &'static str, value: Option<&str>) -> std::result::Result<(), String> {
         let text = || value.unwrap_or_default().to_owned();
+        if self.launch_option.is_none() && LAUNCH_OPTIONS.contains(&name) {
+            self.launch_option = Some(name);
+        }
         match name {
             "sandbox_operation" => {
                 let operation = choice(value.unwrap_or("run"), &OPERATIONS)?;

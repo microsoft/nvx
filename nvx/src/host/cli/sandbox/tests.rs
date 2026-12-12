@@ -237,6 +237,40 @@ fn the_processors_are_a_microvm_count_for_run_and_provision() {
     }
 }
 
+/// The image, workload, memory, hypervisor, and kernel command line options configure only a
+/// launch, `run` or `provision`: a provisioned sandbox starts as its provision recorded, so the
+/// other operations refuse each of them, given with any value, rather than ignore it.
+#[test]
+fn launch_options_are_only_valid_for_run_and_provision() {
+    for operation in ["start", "exec", "stop", "deprovision"] {
+        for (flag, value) in [
+            (
+                "--layer",
+                "distro,distro.erofs,11111111-1111-1111-1111-111111111111",
+            ),
+            ("--scratch", "scratch.ext4"),
+            ("--hostname", "worker"),
+            ("--workload-user", "1000:1000"),
+            ("--memory-mib", "512"),
+            ("--hypervisor", "auto"),
+            ("--cmdline", "quiet"),
+        ] {
+            let (options, _) = parse(&[operation, flag, value].map(str::to_owned)).unwrap();
+            let error = run(None, options).unwrap_err();
+            assert_eq!(
+                error.code(),
+                Some(ErrorCode::Unsupported),
+                "{operation} {flag}"
+            );
+            assert_eq!(
+                error.message(),
+                Some(format!("{flag} is only valid for sandbox run or provision").as_str()),
+                "{operation} {flag}"
+            );
+        }
+    }
+}
+
 /// Provision records the bindings that explicit verification of the distro layer and the binding
 /// of the scratch image make, which each start checks, and records no binding of a scratch image
 /// for an upper in RAM.
