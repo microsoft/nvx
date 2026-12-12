@@ -81,6 +81,28 @@ fn every_export_reads_back_from_its_tokens_among_others() {
     }
 }
 
+#[cfg(feature = "cli")]
+#[test]
+fn every_export_renders_the_tokens_that_it_reads_back() {
+    assert_eq!(
+        export("microvm", ExportMode::ReadOnly).tokens(),
+        [
+            "virtfs_dir=/run/nvx/hostfs/root",
+            "virtfs_tag=microvm",
+            "virtfs_mode=ro",
+            "virtfs_aggregate=1",
+        ]
+    );
+    for mode in ExportMode::ALL {
+        for tag in ["microvm", "fs0", "A-b_9"] {
+            let expected = export(tag, mode);
+            let rendered = expected.tokens().join(" ");
+            assert_eq!(rendered, tokens(tag, mode));
+            assert_eq!(parse(&rendered), Ok(Some(expected)), "{rendered}");
+        }
+    }
+}
+
 #[test]
 fn every_reader_parses_the_recorded_command_lines_alike() {
     let fixture: Value = serde_json::from_str(FIXTURE).unwrap();

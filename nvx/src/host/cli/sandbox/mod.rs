@@ -40,7 +40,7 @@ use crate::host::sandbox::distro::{DistroBinding, DistroFormat};
 use crate::host::sandbox::layer::SandboxLayer;
 use crate::host::sandbox::mount::{MOUNT_TAG, plan_mounts, validate_mounts};
 use crate::host::sandbox::options::{SandboxOperation, SandboxOptions, sandbox_mounts};
-use crate::protocol::export::{EXPORT_DIRECTORY, ExportMode};
+use crate::protocol::export::{ExportMode, HostExport};
 use crate::protocol::root::RootUpper;
 
 use self::lifecycle::ProvisionConfig;
@@ -142,18 +142,20 @@ pub(crate) fn error_with_cause(error: crate::Error) -> Exit {
 }
 
 /// Returns the bootstrap tokens that OpenVMM appends to a VM's kernel command line for `plan`,
-/// its export at [`EXPORT_DIRECTORY`], as [`HostExport`](crate::protocol::export::HostExport)
-/// reads them: they take part of the line's budget.
+/// its export at [`EXPORT_DIRECTORY`](crate::protocol::export::EXPORT_DIRECTORY), each after a
+/// space, as [`HostExport::tokens`] renders them and [`HostExport::parse`] reads them: they take
+/// part of the line's budget.
 pub(crate) fn export_tokens(plan: &ExportPlan) -> String {
     let mode = if plan.children.iter().any(|child| child.writable) {
         ExportMode::ReadWrite
     } else {
         ExportMode::ReadOnly
     };
-    format!(
-        " virtfs_dir={EXPORT_DIRECTORY} virtfs_tag={MOUNT_TAG} virtfs_mode={mode} \
-         virtfs_aggregate=1"
-    )
+    let export = HostExport {
+        tag: MOUNT_TAG.to_owned(),
+        mode,
+    };
+    export.tokens().map(|token| format!(" {token}")).concat()
 }
 
 /// Prints the OpenVMM command of a launch in the foreground, as `run` and `sandbox run` print it:

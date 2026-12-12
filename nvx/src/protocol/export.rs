@@ -99,6 +99,20 @@ pub struct HostExport {
 }
 
 impl HostExport {
+    /// Returns the export's boot tokens, in the order in which OpenVMM appends them:
+    /// `virtfs_dir=` [`EXPORT_DIRECTORY`], `virtfs_tag=` the tag, `virtfs_mode=` the mode, and
+    /// `virtfs_aggregate=1`. [`parse`](Self::parse) reads them back as the export when its tag is
+    /// a nonempty name of letters, digits, `_`, and `-`.
+    #[cfg(feature = "cli")]
+    pub(crate) fn tokens(&self) -> [String; 4] {
+        [
+            format!("{DIRECTORY}={EXPORT_DIRECTORY}"),
+            format!("{TAG}={}", self.tag),
+            format!("{MODE}={}", self.mode),
+            format!("{AGGREGATE}={AGGREGATE_VALUE}"),
+        ]
+    }
+
     /// Reads the host export from the boot tokens of a kernel command line, such as the guest's
     /// `/proc/cmdline`, or returns `None` if the command line has none of them, as that of a guest
     /// that the host maps no paths into has none.
