@@ -651,3 +651,11 @@ windows-whp-virtual-machine,3,4,61efe8dcc7afef7e290454df316a1597c87bd18a,shell_s
 windows-whp-virtual-machine,3,4,9b2bb8d9b5eda0776bac572dec02ac6bc3a92608,shell_snapshot_restore_512_mib,ms,lower,164.5
 windows-whp-virtual-machine,3,4,2909eb567e3319e296b1234ed7c0d2e178abba78,shell_snapshot_restore_512_mib,ms,lower,144
 windows-whp-virtual-machine,3,4,a290f636f5dd2ec34ca5680c9c091184336d97fe,shell_snapshot_restore_512_mib,ms,lower,145.6
+windows-whp-virtual-machine,3,4,f906fec3d47b9e03d9920019cd3358c98238ad2a,shell_snapshot_restore_512_mib,ms,lower,152.2
+windows-whp-virtual-machine,3,4,e92ecf571df6a6cb153c64736fc933a52abbb249,shell_snapshot_restore_512_mib,ms,lower,151.5
+windows-whp-virtual-machine,3,4,8373381d505ccc360b3df84e63279d30fe02afb5,shell_snapshot_restore_512_mib,ms,lower,152.1
+windows-whp-virtual-machine,3,4,63534e220e2da2fec7c19c4d862856a54f54cca7,shell_snapshot_restore_512_mib,ms,lower,152.3
+windows-whp-virtual-machine,3,4,43f0ea293492983da986648f1be87bfc24a2b81a,shell_snapshot_restore_512_mib,ms,lower,153.2
+windows-whp-virtual-machine,3,4,93413f34418ac8569cc9c42466a31e8c270ee798,shell_snapshot_restore_512_mib,ms,lower,155.2
+windows-whp-virtual-machine,3,4,e4854584a9a4cedf2b86f969d36baabfae4fc0d9,shell_snapshot_restore_512_mib,ms,lower,149.4
+windows-whp-virtual-machine,3,4,deb565a4809c19d065809d7cbd944044532c81fa,shell_snapshot_restore_512_mib,ms,lower,149.2

@@ -651,3 +651,11 @@ linux-mshv-virtual-machine,3,8,61efe8dcc7afef7e290454df316a1597c87bd18a,shell_sn
 linux-mshv-virtual-machine,3,8,9b2bb8d9b5eda0776bac572dec02ac6bc3a92608,shell_snapshot_restore_512_mib,ms,lower,56.8
 linux-mshv-virtual-machine,3,8,2909eb567e3319e296b1234ed7c0d2e178abba78,shell_snapshot_restore_512_mib,ms,lower,56.5
 linux-mshv-virtual-machine,3,8,a290f636f5dd2ec34ca5680c9c091184336d97fe,shell_snapshot_restore_512_mib,ms,lower,57.9
+linux-mshv-virtual-machine,3,8,f906fec3d47b9e03d9920019cd3358c98238ad2a,shell_snapshot_restore_512_mib,ms,lower,56.2
+linux-mshv-virtual-machine,3,8,e92ecf571df6a6cb153c64736fc933a52abbb249,shell_snapshot_restore_512_mib,ms,lower,56.9
+linux-mshv-virtual-machine,3,8,8373381d505ccc360b3df84e63279d30fe02afb5,shell_snapshot_restore_512_mib,ms,lower,57.8
+linux-mshv-virtual-machine,3,8,63534e220e2da2fec7c19c4d862856a54f54cca7,shell_snapshot_restore_512_mib,ms,lower,57.5
+linux-mshv-virtual-machine,3,8,43f0ea293492983da986648f1be87bfc24a2b81a,shell_snapshot_restore_512_mib,ms,lower,61.6
+linux-mshv-virtual-machine,3,8,93413f34418ac8569cc9c42466a31e8c270ee798,shell_snapshot_restore_512_mib,ms,lower,58.4
+linux-mshv-virtual-machine,3,8,e4854584a9a4cedf2b86f969d36baabfae4fc0d9,shell_snapshot_restore_512_mib,ms,lower,54.9
+linux-mshv-virtual-machine,3,8,deb565a4809c19d065809d7cbd944044532c81fa,shell_snapshot_restore_512_mib,ms,lower,56.3
