@@ -748,10 +748,11 @@ rather than emitting a `--memory-capacity` option that OpenVMM refuses.
 
 A root is `Blockless`, the guest's own system from its initramfs, or `Layered`,
 a `LayeredRoot`: the path of an image and its `RootImage`, EROFS or a GPT disk,
-with the identity that the guest expects, an optional bound of a GPT disk's
-first partition, the `OverlayMode`, and the `UpperConfig` of the overlay's
-upper, a scratch image with its `Journal` policy, or RAM up to a cap of 1 to 90
-percent of the VM's memory, 50 when the caller has no other
+with the identity that the guest expects, never a GPT disk's nil GUID, an
+optional bound of a GPT disk's first partition, the `OverlayMode`, and the
+`UpperConfig` of the overlay's upper, a scratch image with its `Journal`
+policy, or RAM up to a cap of 1 to 90 percent of the VM's memory, 50 when the
+caller has no other
 (`UpperConfig::DEFAULT_MAX_MEMORY_PERCENT`). A `NetworkConfig` holds the
 `NetworkPolicy` that OpenVMM enforces and the NIC's address, an
 `nvx::net::Ipv4Cidr`, if the caller names one: without one, a cold boot takes

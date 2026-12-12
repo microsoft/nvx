@@ -166,7 +166,8 @@ pub enum RootConfig {
 pub struct LayeredRoot {
     /// The image, which OpenVMM opens by its path.
     pub image: PathBuf,
-    /// The image's format, and the identity that the guest expects of the image, if any.
+    /// The image's format, and the identity that the guest expects of the image, if any, which
+    /// for a GPT disk is never the nil GUID.
     pub format: RootImage,
     /// The most bytes that the first partition of a GPT disk may hold, if bounded: at least 1. An
     /// EROFS image has none.
@@ -798,8 +799,9 @@ impl VmConfig {
     /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported), naming the first
     /// refusal in the order of the fields: a processor count other than 1, 2, 4, or 8, which
     /// OpenVMM's microVM would refuse at every launch; no memory, or more than 17592186044415 MiB,
-    /// whose bytes OpenVMM could not count in 64 bits; a layered root without an image path, with
-    /// a bound of an EROFS image's first partition or a bound of 0, with a scratch upper
+    /// whose bytes OpenVMM could not count in 64 bits; a layered root without an image path,
+    /// expecting the nil GUID of a GPT disk, which the guest refuses on every disk, with a bound
+    /// of an EROFS image's first partition or a bound of 0, with a scratch upper
     /// without a path, or with a RAM upper whose cap is not 1 to 90 percent; a hostname that is
     /// empty, longer than [`MAX_HOSTNAME_BYTES`], or holds a NUL; an export that
     /// [`ExportPlan::check`] refuses for the root, whose error is the source; a boot's capture
@@ -1000,6 +1002,14 @@ impl LayeredRoot {
     fn check(&self) -> Result<()> {
         if self.image.as_os_str().is_empty() {
             return Err(Error::unsupported("the layered root names no image"));
+        }
+        if self.format.format == ImageFormat::Gpt
+            && self.format.identity.is_some_and(|guid| guid.is_nil())
+        {
+            return Err(Error::unsupported(
+                "the layered root expects the nil GUID of a GPT disk, but the guest refuses a \
+                 disk whose GUID is nil, and any other disk",
+            ));
         }
         match (self.format.format, self.gpt_first_partition_bound) {
             (ImageFormat::Erofs, Some(_)) => {
