@@ -717,7 +717,7 @@ class FieldParsingTests(unittest.TestCase):
                 "-C",
                 str(submodule),
                 "show",
-                f"{pin}:openvmm/openvmm_core/src/worker/dispatch/time_abi.rs",
+                f"{pin}:openvmm/openvmm_core/src/worker/dispatch/cpu_profile.rs",
             ],
             capture_output=True,
             encoding="utf-8",
