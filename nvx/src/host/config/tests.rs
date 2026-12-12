@@ -295,6 +295,26 @@ fn each_refusal_names_what_it_refuses() {
     }
 }
 
+// The guest refuses a GPT disk whose header holds the nil GUID, and one whose GUID is not the GUID
+// that it expects, so it would refuse every disk of a root that expects the nil GUID, at every boot
+// and restore. An EROFS image's UUID may be nil, as `mkfs.erofs -U clear` writes it.
+#[test]
+fn a_gpt_root_refuses_the_nil_disk_guid_that_the_guest_refuses_on_every_disk() {
+    let root = |format| layered(LayeredRoot { format, ..erofs() });
+    for format in [
+        RootImage::gpt(None),
+        RootImage::gpt(Some(Uuid::from_bytes([7; 16]))),
+        RootImage::erofs(Some(Uuid::NIL)),
+    ] {
+        root(format).check().unwrap();
+    }
+    let error = root(RootImage::gpt(Some(Uuid::NIL)))
+        .check()
+        .expect_err("a GPT root that expects the nil disk GUID passed the check");
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+    assert!(error.to_string().contains("nil"), "{error}");
+}
+
 // OpenVMM's microVM takes 1, 2, 4, or 8 processors and refuses any other count at every launch,
 // so a VM of another count is refused before a launch renders it.
 #[test]
