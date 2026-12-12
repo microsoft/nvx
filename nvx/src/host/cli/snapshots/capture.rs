@@ -25,7 +25,7 @@ use crate::host::cli::store::{
 use crate::host::cli::{Exit, Result, check_interrupt, io_error, output};
 use crate::host::config::{
     BlockGeometry, Boot, Capacity, CaptureConfig, ConsoleAttachment, DiskCapture, Invariants,
-    NetworkConfig, RootConfig, VmConfig,
+    MEMORY_BLOCK_MIB, NetworkConfig, RootConfig, VmConfig,
 };
 use crate::host::network::{Access, NetworkPolicy};
 use crate::host::paths;
@@ -58,10 +58,12 @@ options:
   --cpu-profile ID      OpenVMM CPU profile (default: auto)
   --processors COUNT   boot processors: 1, 2, 4 or 8 (default: 1)
   --processor-capacity COUNT
-                        processor capacity (default: boot processors)
-  --memory-mib MIB      boot RAM (default: 256)
+                        processor capacity, at least the boot processors
+                        (default: boot processors)
+  --memory-mib MIB      boot RAM, a multiple of 128 (default: 256)
   --memory-capacity-mib MIB
-                        RAM capacity, a multiple of 128 (default: boot RAM)
+                        RAM capacity, a multiple of 128 of at least boot RAM
+                        (default: boot RAM)
   --image-capacity-mib MIB
                         longest restore image (default: 1024)
   --scratch-mib MIB     dormant scratch length (default: 64)
@@ -185,9 +187,11 @@ pub(in crate::host::cli) fn parse(arguments: &[String]) -> Result<(Options, Vec<
 
 /// Uses the identified artifacts, never an unlabelled OpenVMM override or a downloaded substitute.
 /// Refuses a `--hypervisor` that this host's operating system cannot run, as
-/// [`check_hypervisor`] does, before it creates the store.
+/// [`check_hypervisor`] does, and resources that no capture takes, as [`check_resources`] does,
+/// before it creates the store.
 pub(in crate::host::cli) fn run(root: Option<&str>, options: Options) -> Result {
     check_hypervisor(options.hypervisor)?;
+    check_resources(&options)?;
     {
         let store = create_store(&options)?;
         let deadline = Deadline::after(f64::from(options.timeout));
@@ -211,6 +215,44 @@ pub(in crate::host::cli) fn run(root: Option<&str>, options: Options) -> Result 
         Ok(vm::spawn(prepared)?.process)
     })?;
     output::print_stdout("Snapshot captured").map_err(Exit::from_os_error)
+}
+
+/// Refuses, as [`ErrorCode::Unsupported`] in terms of the options, the resources that
+/// [`CaptureConfig::check`] and a fresh capture's kernel command line would refuse in
+/// `vm::create`, after the store exists: a processor capacity below the boot processors, boot
+/// memory or a memory capacity that is not a multiple of [`MEMORY_BLOCK_MIB`], and a memory
+/// capacity below the boot memory. The memory capacity defaults to the boot memory, so
+/// `--memory-mib` alone answers for a default one.
+fn check_resources(options: &Options) -> Result {
+    let refused = |message: String| Err(Exit::error(ErrorCode::Unsupported, message));
+    if let Some(capacity) = options.processor_capacity
+        && capacity < options.processors
+    {
+        return refused(format!(
+            "--processor-capacity {capacity} is below --processors {}",
+            options.processors
+        ));
+    }
+    if !options.memory_mib.is_multiple_of(MEMORY_BLOCK_MIB) {
+        return refused(format!(
+            "--memory-mib {} is not a multiple of {MEMORY_BLOCK_MIB} MiB",
+            options.memory_mib
+        ));
+    }
+    if let Some(capacity) = options.memory_capacity_mib {
+        if !capacity.is_multiple_of(MEMORY_BLOCK_MIB) {
+            return refused(format!(
+                "--memory-capacity-mib {capacity} is not a multiple of {MEMORY_BLOCK_MIB} MiB"
+            ));
+        }
+        if capacity < options.memory_mib {
+            return refused(format!(
+                "--memory-capacity-mib {capacity} is below --memory-mib {}",
+                options.memory_mib
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Creates the store that `--store-dir` names, or opens it if it exists, where the option resolves
