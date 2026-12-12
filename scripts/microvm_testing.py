@@ -115,9 +115,9 @@ FAKE_PUBLIC_RUN = [os.fspath(FAKE_NVX), "--root", os.fspath(nvx_cli.ROOT), "run"
 
 
 # OpenVMM's warning of a cold boot whose --cpu-profile auto falls back to a
-# host profile (openvmm_core's time_abi host_profile_warning), on stderr.
+# host profile (openvmm_core's cpu_profile host_profile_warning), on stderr.
 FALLBACK_WARNING = (
-    "   0.012345s  WARN openvmm_core::worker::dispatch::time_abi: "
+    "   0.012345s  WARN openvmm_core::worker::dispatch::cpu_profile: "
     "NVX-CPU-PROFILE-FALLBACK: no built-in CPU profile serves this host's CPU, "
     "GenuineIntel 6/106/6 (Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz), so "
     f"--cpu-profile auto fell back to intel.host.v1 (sha256:{'cd' * 32}), a "

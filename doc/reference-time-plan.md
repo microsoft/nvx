@@ -3,7 +3,9 @@
 **Design plan.** Status: proposed. The design decisions were settled on
 2026-12-11 ([1.11](#111-design-decisions)). The feasibility spike has run
 its first checks, on WHP and KVM on one workstation; the rest remain
-([phase 0](#phase-0-feasibility-spike)). Last updated: 2026-12-11.
+([phase 0](#phase-0-feasibility-spike)). Phase 1, which changes no
+behavior, is done ([phase 1](#phase-1-cpu-profiles-out-of-the-time-abi)).
+Last updated: 2026-12-12.
 
 This plan moves the [time ABI](design/3.2-clock-and-time.md) from a raw
 invariant TSC, behind a hypervisor identity that OpenVMM serves itself, to
@@ -730,12 +732,13 @@ An uncommitted prototype exists on a local OpenVMM branch. It contains:
 A script applies P1 to Linux 7.3.7. Phase 0 starts from the prototype, but
 none of it lands as is.
 
-Phase 0 ported the prototype to the current pin, `ebcca3a63`, on which it
+Phase 0 ported the prototype to `ebcca3a63`, the pin when it ran, on which it
 applies unchanged, and extended its probe. The OpenVMM files that this plan
 sizes and names are the same there as at `8276c7830`, the pin before the
 microVM v10.1 rebase, from which the sizes came, except for the snapshot
 module of `openvmm_helpers`, whose time contract code did not change. The
-sizes therefore hold.
+sizes therefore hold. Phase 1 then moved the CPU profile code out of the
+time ABI's files.
 
 ### 2.2 Delivery Strategy
 
@@ -872,6 +875,28 @@ the effective-CPUID digests do not change, so existing snapshots still
 restore.
 
 **Exit:** the time ABI's configuration holds only clock settings.
+
+**Status.** Done at pin `1b7095a40`, which microsoft/openvmm#5501 proposes
+on `ebcca3a63`, in two commits. The first gives the CPU profile a
+configuration, `virt::cpu_profile::CpuProfileConfig`, and a backend
+interface, `CpuProfileBackend`, of its own. The effective-CPUID builder,
+the supported surface, the CPU time bits, and AMD's pinned configuration
+MSRs move to `virt::cpu_profile`, and each backend's CPUID programming,
+processor features, and pinned MSRs move to a `cpu_profile.rs` of its own.
+The time ABI's configuration keeps only its identity MSRs. The second
+commit moves the worker's CPU profile code to `dispatch/cpu_profile.rs`, so
+that code's log events, among them auto's fallback warning, have that
+module's target, which NVX's log filters now name.
+
+The builder takes the time ABI's hypervisor leaves as an input, in the
+order in which it added them before, so the digests did not change: on WHP
+and on KVM under WSL 2, OpenVMM at the new pin restored snapshots that
+`ebcca3a63` captured with 1 and 4 processors, and the reverse. The unit
+tests of `virt`, `cpu_profile`, `openvmm_core`, and the three backends
+pass, with the WHP and KVM hardware tests, and so do the guest-boot,
+cpu-profile-fallback, smp, snapshot-core, and time-abi-conformance
+scenarios on WHP and KVM. MSHV was not available: its hardware tests were
+only compiled, and NVX CI runs the scenarios on it.
 
 #### Phase 2: Partition Profile
 
@@ -1097,9 +1122,9 @@ can also go upstream.
 
 | # | Stage | Commit | U |
 | --- | --- | --- | --- |
-| 1 | 1 | `virt_kvm`: set the hypervisor CPUID bit when the Hyper-V interface is on | U |
-| 2 | 1 | `virt_kvm`: have KVM enforce the Hyper-V CPUID that OpenVMM programs | U |
-| 3 | 1 | `virt`, `cpu_profile`: carry the CPU profile outside the time ABI configuration | |
+| 1 | 1 | `openvmm`: carry the CPU profile outside the time ABI configuration, and `openvmm_core`: move the worker's CPU profile code to its own module (phase 1, `906da6085` and `1b7095a40`) | |
+| 2 | 1 | `virt_kvm`: set the hypervisor CPUID bit when the Hyper-V interface is on | U |
+| 3 | 1 | `virt_kvm`: have KVM enforce the Hyper-V CPUID that OpenVMM programs | U |
 | 4 | 1 | `virt`: define the time ABI's Hyper-V partition profile | |
 | 5 | 1 | `virt_kvm`: build time ABI partitions on Hyper-V reference time | |
 | 6 | 1 | `virt_mshv`: build time ABI partitions on Hyper-V reference time | |

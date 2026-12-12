@@ -540,7 +540,7 @@ class FieldParsingTests(unittest.TestCase):
     def test_parses_the_cpu_profile_fallback_warning(self):
         digest = "ab" * 32
         warning = (
-            "   0.012345s  WARN openvmm_core::worker::dispatch::time_abi: "
+            "   0.012345s  WARN openvmm_core::worker::dispatch::cpu_profile: "
             "NVX-CPU-PROFILE-FALLBACK: no built-in CPU profile serves this host's "
             "CPU, GenuineIntel 6/143/8 (Intel(R) Xeon(R) Platinum 8480C), so "
             f"--cpu-profile auto fell back to intel.host.v1 (sha256:{digest}), a "
@@ -717,7 +717,7 @@ class FieldParsingTests(unittest.TestCase):
                 "-C",
                 str(submodule),
                 "show",
-                f"{pin}:openvmm/openvmm_core/src/worker/dispatch/time_abi.rs",
+                f"{pin}:openvmm/openvmm_core/src/worker/dispatch/cpu_profile.rs",
             ],
             capture_output=True,
             encoding="utf-8",

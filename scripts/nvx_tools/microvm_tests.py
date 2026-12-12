@@ -642,10 +642,18 @@ TIME_ABI_RESTORE_LOG_FILTER = "off,openvmm_core::worker::dispatch::time_abi=info
 # one that no built-in CPU profile serves, so that it falls back to a host
 # profile on CI's runners, which built-in profiles serve.
 CPU_PROFILE_FALLBACK_HOOK = ("--x-time-abi-test-hook", "host-cpu-unknown")
-# The fallback capture's OpenVMM log: the capture's records, and the time ABI's
-# fallback warning and declared rates, which name the CPU profile.
+# The fallback capture's OpenVMM log: the capture's records, the CPU profile's
+# fallback warning, and the time ABI's declared rates, which name the CPU
+# profile.
 CPU_PROFILE_FALLBACK_LOG_FILTER = (
-    f"{CAPTURE_LOG_FILTER},openvmm_core::worker::dispatch::time_abi=info"
+    f"{CAPTURE_LOG_FILTER},openvmm_core::worker::dispatch::cpu_profile=info,"
+    "openvmm_core::worker::dispatch::time_abi=info"
+)
+# The fallback restore's OpenVMM log: the time ABI's restore records, and the
+# CPU profile's fallback warning, which the restore must not log again. Both
+# are written before the restored VPs run.
+CPU_PROFILE_FALLBACK_RESTORE_LOG_FILTER = (
+    f"{TIME_ABI_RESTORE_LOG_FILTER},openvmm_core::worker::dispatch::cpu_profile=info"
 )
 # The CPU profile of each partition, in the time ABI's declared rates record.
 DECLARED_CPU_PROFILE = re.compile(
@@ -7902,7 +7910,7 @@ def run_cpu_profile_fallback(
             processors=1,
         )
         environment = _restore_environment()
-        environment["OPENVMM_LOG"] = TIME_ABI_RESTORE_LOG_FILTER
+        environment["OPENVMM_LOG"] = CPU_PROFILE_FALLBACK_RESTORE_LOG_FILTER
         output = _measure_restore(
             restore_command,
             context=context,
