@@ -369,6 +369,10 @@ class _FakeSandboxCli:
                     "exec-refused",
                     "managed guest rejected exec (status=16, category=busy)",
                 )
+            if "/sys/fs/cgroup/nvx-exec" in arguments[1] and (
+                "oom-probe-late" in self.faults
+            ):
+                time.sleep(float(values["--timeout"]) + 0.05)
             returncode = int(
                 any(
                     check.removeprefix("test ! -e ") in files
@@ -817,6 +821,10 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
             [(c["returncode"], c["error_code"]) for c in probes],
             [(1, "exec-refused"), (0, None)],
         )
+        # The retry gets only what remains of the scenario's timeout.
+        budgets = [float(c["argv"][c["argv"].index("--timeout") + 1]) for c in probes]
+        self.assertEqual(budgets[0], 2)
+        self.assertLess(budgets[1], budgets[0])
 
     def test_acceptance_detects_lifecycle_regressions(self):
         regressions = {
@@ -839,6 +847,7 @@ class PublicSandboxLifecycleTests(unittest.TestCase):
             "probe-fails": "exec returned 1, expected 0",
             "oom-spares-shell": "the post-OOM cleanup probe returned status 1",
             "oom-stays-busy": "still busy",
+            "oom-probe-late": "the post-OOM cleanup probe ended after the 2s timeout",
             "capped-output": "exec returned 125, expected 0",
             "short-output": "the streamed output forwarded 2064384 stdout",
             "overwrite-report": "exec returned 0, expected 1",

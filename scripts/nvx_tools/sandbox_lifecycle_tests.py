@@ -450,18 +450,22 @@ class LifecycleAcceptance:
         *arguments: str,
         state: Path | None,
         root: Path | None = None,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess[bytes]:
         """Runs one public operation with `nvx sandbox`, under the artifact
-        root `root`, or else under this checkout."""
+        root `root`, or else under this checkout, within `timeout` seconds,
+        or else the scenario's timeout."""
+        if timeout is None:
+            timeout = self.timeout
         command = nvx_cli.command_line(("sandbox", operation), root=root)
         if state is not None:
             command.extend(("--state-dir", str(state)))
-        command.extend(("--timeout", str(self.timeout), *arguments))
+        command.extend(("--timeout", str(timeout), *arguments))
         return subprocess.run(
             command,
             cwd=BuildConstants.REPO_ROOT,
             capture_output=True,
-            timeout=2 * self.timeout + 30,
+            timeout=2 * timeout + 30,
         )
 
     def record(
@@ -494,15 +498,18 @@ class LifecycleAcceptance:
         expected: int | None = 0,
         refusal: Refusal | None = None,
         root: Path | None = None,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess[bytes]:
         """Runs one public operation and records only its bounded observations.
 
         It requires status `expected` unless that is None, and the error of
         `refusal` on standard error when given. With `root`, the operation runs
-        under that artifact root.
+        under that artifact root; with `timeout`, within that many seconds.
         """
         provisioned = state is not None and (state / CONFIG).is_file()
-        result = self.run_cli(operation, *arguments, state=state, root=root)
+        result = self.run_cli(
+            operation, *arguments, state=state, root=root, timeout=timeout
+        )
         if state is not None:
             if operation == "exec" and provisioned:
                 self.exec_locks.add(state)
@@ -527,6 +534,7 @@ class LifecycleAcceptance:
         *arguments: str,
         expected: int | None = 0,
         refusal: Refusal | None = None,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess[bytes]:
         return self.invoke(
             "exec",
@@ -536,6 +544,7 @@ class LifecycleAcceptance:
             state=self.state,
             expected=expected,
             refusal=refusal,
+            timeout=timeout,
         )
 
     def require_entries(
@@ -870,30 +879,42 @@ class LifecycleAcceptance:
         read_exec_outcome(report, category="out-of-memory", status_code=137)
         self.copy_evidence(report, "oom-outcome.json")
         # EXIT can precede cgroup removal. Only a BUSY refusal means the
-        # probe did not run; a nonzero exit from the probe is a failure.
+        # probe did not run; a nonzero exit from the probe is a failure. Each
+        # attempt gets only what remains of the scenario's timeout.
         busy = Refusal("exec-refused", ("(status=16, category=busy)",))
         deadline = time.monotonic() + self.timeout
+        remaining = self.timeout
         while True:
             result = self.exec(
                 "/bin/sh",
                 "--arg=-c",
                 f"--arg=test ! -e {survived} && test ! -e /sys/fs/cgroup/nvx-exec",
                 expected=None,
+                timeout=remaining,
             )
-            if not (
+            refused = (
                 result.returncode == 1
                 and not result.stdout
                 and len(result.stderr.splitlines()) == 1
                 and busy.matches(result.stderr)
-            ):
+            )
+            if not refused:
                 self.require_output(result, b"", "the post-OOM cleanup probe")
-                return
-            time.sleep(max(0.0, min(0.05, deadline - time.monotonic())))
-            if time.monotonic() >= deadline:
+            if refused:
+                time.sleep(max(0.0, min(0.05, deadline - time.monotonic())))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                what = (
+                    "the guest is still busy"
+                    if refused
+                    else "the post-OOM cleanup probe ended"
+                )
                 raise RuntimeError(
-                    f"the guest is still busy after {self.timeout:g}s: "
+                    f"{what} after the {self.timeout:g}s timeout: "
                     f"{bounded_text(result.stderr)!r}"
                 )
+            if not refused:
+                return
 
     def check_bounded_results(self) -> None:
         # The host receives all of the workload's output, and the outcome
