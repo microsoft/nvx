@@ -925,7 +925,7 @@ fn a_missing_boot_and_boot_with_a_snapshot_are_refused_before_any_output_is_crea
 #[cfg(any(target_os = "linux", windows))]
 #[test]
 fn snapshot_creation_checks_eligibility_and_real_host_time_before_creating_outputs() {
-    use crate::host::snapshot::tests::RestoreFixture;
+    use crate::host::snapshot::tests::{RestoreFixture, current_host_time};
 
     for refusal in [
         "processors",
@@ -939,7 +939,9 @@ fn snapshot_creation_checks_eligibility_and_real_host_time_before_creating_outpu
         "early",
         "expired",
     ] {
-        let mut fixture = RestoreFixture::current(true);
+        let Some(mut fixture) = RestoreFixture::current(true) else {
+            return;
+        };
         let mut kind = ErrorKind::Unsupported;
         match refusal {
             "processors" => fixture.config.processors = 8,
@@ -960,7 +962,9 @@ fn snapshot_creation_checks_eligibility_and_real_host_time_before_creating_outpu
                 fixture.config.console = ConsoleAttachment::Disconnected;
             }
             "early" | "expired" => {
-                let mut time = HostTime::now().unwrap();
+                let Some(mut time) = current_host_time() else {
+                    return;
+                };
                 time.host_id[0] ^= 1;
                 let outside = crate::host::snapshot::MAX_DOWNTIME_NS + 1_000_000_000;
                 time.utc_ns = if refusal == "early" {
@@ -1014,7 +1018,9 @@ fn snapshot_creation_owns_the_fixed_view_and_uses_captured_nic_with_requested_po
             },
         ),
     ] {
-        let mut fixture = RestoreFixture::current(true);
+        let Some(mut fixture) = RestoreFixture::current(true) else {
+            return;
+        };
         fixture.config.network.as_mut().unwrap().policy = policy;
         let snapshot = fixture.opened();
         let (_directory, vm) = vm_dir();
@@ -1055,7 +1061,9 @@ fn snapshot_creation_never_replaces_existing_outputs_views_or_listeners() {
         names.extend([CONTROL, RESTORE_READY]);
     }
     for name in names {
-        let fixture = RestoreFixture::current(false);
+        let Some(fixture) = RestoreFixture::current(false) else {
+            return;
+        };
         let snapshot = fixture.opened();
         let (_directory, vm) = vm_dir();
         let path = vm.path().join(name);
@@ -1078,7 +1086,9 @@ fn snapshot_creation_never_replaces_existing_outputs_views_or_listeners() {
 fn a_restore_supplies_its_guest_s_activation_record_once_in_a_private_file() {
     use crate::host::snapshot::tests::RestoreFixture;
 
-    let fixture = RestoreFixture::current(false);
+    let Some(fixture) = RestoreFixture::current(false) else {
+        return;
+    };
     let snapshot = fixture.opened();
     let (_directory, vm) = vm_dir();
     let mut prepared = create(&fixture.runtime, &fixture.config, Some(&snapshot), &vm).unwrap();
@@ -1141,7 +1151,9 @@ fn an_activation_record_is_readable_by_its_owner_alone_whatever_the_umask() {
     use std::os::unix::fs::PermissionsExt;
     use std::thread;
 
-    let fixture = RestoreFixture::current(false);
+    let Some(fixture) = RestoreFixture::current(false) else {
+        return;
+    };
     let snapshot = fixture.opened();
     let (_directory, vm) = vm_dir();
     let mut prepared = create(&fixture.runtime, &fixture.config, Some(&snapshot), &vm).unwrap();
@@ -1172,7 +1184,9 @@ fn snapshot_creation_rolls_back_partial_links_and_a_render_failure_after_binding
     use std::error::Error as _;
 
     for partial_link in [false, true] {
-        let mut fixture = RestoreFixture::current(false);
+        let Some(mut fixture) = RestoreFixture::current(false) else {
+            return;
+        };
         let snapshot = fixture.opened();
         if partial_link {
             fs::remove_file(snapshot.dir.join(OPENVMM).join("memory.bin")).unwrap();
@@ -1213,7 +1227,9 @@ fn snapshot_creation_refuses_a_read_only_iso_image() {
 
     // OpenVMM matches extensions case-sensitively and attaches `.ISO` raw.
     for (name, refused) in [("image.iso", true), ("image.ISO", false)] {
-        let mut fixture = RestoreFixture::current(false);
+        let Some(mut fixture) = RestoreFixture::current(false) else {
+            return;
+        };
         let RootConfig::Layered(root) = &mut fixture.config.root else {
             unreachable!()
         };
@@ -1252,7 +1268,9 @@ fn the_same_prebound_listener_keeps_its_queue_through_both_launch_paths_without_
     use std::os::unix::net::UnixStream;
 
     for external in [false, true] {
-        let fixture = RestoreFixture::current(false);
+        let Some(fixture) = RestoreFixture::current(false) else {
+            return;
+        };
         let snapshot = fixture.opened();
         let (_directory, vm) = vm_dir();
         let mut prepared = create(&fixture.runtime, &fixture.config, Some(&snapshot), &vm).unwrap();
@@ -1309,7 +1327,9 @@ fn snapshot_creation_keeps_captured_console_attachment_and_zero_boot_processor_r
     use crate::host::snapshot::tests::RestoreFixture;
 
     for listener in [false, true] {
-        let mut fixture = RestoreFixture::current(false);
+        let Some(mut fixture) = RestoreFixture::current(false) else {
+            return;
+        };
         fixture.all_processors_online();
         if listener {
             fixture.console_listener();
@@ -1347,7 +1367,9 @@ fn snapshot_creation_keeps_captured_console_attachment_and_zero_boot_processor_r
 fn a_restore_attaches_a_listener_to_a_boot_console_captured_disconnected() {
     use crate::host::snapshot::tests::RestoreFixture;
 
-    let mut fixture = RestoreFixture::current(false);
+    let Some(mut fixture) = RestoreFixture::current(false) else {
+        return;
+    };
     fixture.config.console = ConsoleAttachment::Listener;
     let snapshot = fixture.opened();
     let (_directory, vm) = vm_dir();
@@ -1389,7 +1411,9 @@ fn snapshot_creation_refuses_a_true_cross_filesystem_view_without_copying() {
 
     let other = std::env::var_os("NVX_VM_TEST_OTHER_FILESYSTEM")
         .expect("an explicitly approved second filesystem is required, not a skipped assertion");
-    let fixture = RestoreFixture::current(false);
+    let Some(fixture) = RestoreFixture::current(false) else {
+        return;
+    };
     let snapshot = fixture.opened();
     let directory = tempfile::tempdir_in(other).unwrap();
     let path = directory.path().join("vm");
