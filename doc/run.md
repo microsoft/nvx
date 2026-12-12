@@ -1107,7 +1107,9 @@ those limits, it checks that a 1 MiB allocation succeeds and the pids
 controller stops the workload at `PIDS_MAX` tasks, itself included. On
 nvx-init it also checks the leaf's exact limits and group OOM setting.
 The lifecycle scenario separately exceeds a memory limit inside the VM,
-checks the `out-of-memory` report and verifies that the leaf is gone.
+checks the `out-of-memory` report and verifies that the leaf is gone. While
+the guest refuses the cleanup probe as `busy`, the scenario waits up to its
+timeout for admission; once the probe runs, it must pass on its first execution.
 With
 `--arg TARGET --arg ro|rw`, it also checks a live share at
 `TARGET` as described below, including symbolic links in an `rw` share; the

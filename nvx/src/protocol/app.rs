@@ -153,8 +153,9 @@ pub(crate) const UNSUPPORTED_OPERATION: &[u8] = b"unsupported-operation";
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]
 pub(crate) const INVALID_REQUEST: &str = "invalid-request";
-/// Error category with which a guest agent refuses a request while a workload runs.
+/// Error category with which a guest agent refuses a request while a workload runs or retires.
 #[cfg(any(
+    feature = "agent",
     feature = "testing",
     all(feature = "guest", target_os = "linux", target_arch = "x86_64")
 ))]

@@ -116,7 +116,7 @@ each code, which callers of the `nvx` library see in its place.
 | `scratch-claimed` | 1 | Another sandbox claims the scratch image. |
 | `exited` | 1 | OpenVMM exited, as when a start or a capture fails, whose message names the category and status of OpenVMM's outcome report when it has one, and, for an OpenVMM that failed on its own, ends with the end of OpenVMM's log. |
 | `still-running` | 1 | A stop could not confirm the VM process's exit, so the caller keeps its verified process. The message says that a process that its forced termination reached is stuck exiting. |
-| `exec-refused` | 1 | The guest agent refused the workload, as for a working directory that it cannot use. |
+| `exec-refused` | 1 | The guest agent refused the workload, for example because it could not use the working directory or was still releasing the previous execution's cgroup (`category=busy`, status 16). |
 | `endpoint-closed` | 1 | OpenVMM closed the control endpoint, as it does when the VM shuts down. |
 | `protocol` | 1 | The control session failed otherwise, as when the guest breaks the protocol or the session is reset. |
 | `timed-out` | 1 | Another deadline passed, such as that of a `stop` or of a control request. |
