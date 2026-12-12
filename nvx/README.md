@@ -1836,7 +1836,24 @@ before them.
   the jobs of `nvx` that keep their processes' children; the next run removes
   the VM directory that a terminated run left once no process has its log
   open for reading or writing. Checking the log does not block a concurrent
-  run from deleting it.
+  run from deleting it. On Linux, `--json-status-fd FD` and `--block-fd FD`
+  let the process that starts the run supervise it through descriptors that
+  it passes, which the run duplicates close-on-exec before it opens anything
+  else, so that neither reaches OpenVMM. The run writes JSON records to the
+  first, one per line, instead of `>> COMMAND`:
+  `{"event":"ready","openvmm":{"pid":PID,"start_time":TICKS}}` once the VM
+  is ready, and then one record of how it ended, `exited` with the workload's
+  `category` and `status_code`, `failed` with the error's `code` and
+  `message`, or `interrupted`, for whose room it waits at most 10 seconds,
+  after Ctrl-C too, warning if it cannot write it. Each record takes at most
+  4096 bytes, `PIPE_BUF`, which a pipe takes in one write: a longer error's
+  `message` is its beginning, followed by `…`. The descriptor must be a pipe
+  or a socket, which the run writes without blocking, but for a pipe that it
+  cannot open anew; a stream socket can hold part of a last record that the
+  run gave up on, a line without its newline, which is no record. It runs the
+  workload only once the second holds a byte, within `--timeout` seconds, and
+  stops the VM and fails with `workload-withheld` if the descriptor ends
+  without one. See [Supervised runs](../doc/run.md#supervised-runs).
 - `provision` records the sandbox in its state directory. On Linux, it first
   refuses a state directory in which OpenVMM could not take the sockets of the
   sandbox's starts, which each `start` would refuse: one whose resolved path
@@ -2295,6 +2312,7 @@ has.
 | `scratch-claimed` | `TimedOut` | Another sandbox claims the scratch image |
 | `exec-refused` | `Protocol` | The guest agent refused the workload, as for a working directory that it cannot use |
 | `endpoint-closed` | `Protocol` | OpenVMM closed the control endpoint, as it does when the VM shuts down |
+| `workload-withheld` | `Other` | The supervisor of a `sandbox run` withheld its workload: the descriptor of `--block-fd` ended before it held a byte, so the run stopped the VM without running the workload |
 
 ## Guest binaries
 

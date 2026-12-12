@@ -12,6 +12,8 @@
 
 #[cfg(all(feature = "cli", target_os = "linux"))]
 mod fs;
+#[cfg(all(feature = "cli", target_os = "linux"))]
+mod inherited;
 #[cfg(feature = "cli")]
 mod interrupt;
 #[cfg(target_os = "linux")]
@@ -25,9 +27,13 @@ pub(crate) use nix::errno::Errno;
 #[cfg(all(feature = "cli", target_os = "linux"))]
 pub(crate) use fs::rename_no_replace;
 #[cfg(all(feature = "cli", target_os = "linux"))]
-pub(crate) use interrupt::read_interruptibly;
+pub(crate) use inherited::{
+    DescriptorAccess, duplicate_inherited, inherited_open_for, reopen_nonblocking,
+};
 #[cfg(feature = "cli")]
 pub(crate) use interrupt::{interrupted, watch_interrupts, write_interruptibly};
+#[cfg(all(feature = "cli", target_os = "linux"))]
+pub(crate) use interrupt::{read_interruptibly, write_until};
 #[cfg(all(feature = "cli", target_os = "linux"))]
 pub(crate) use process::inherit_only;
 #[cfg(target_os = "linux")]

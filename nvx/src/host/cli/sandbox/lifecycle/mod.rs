@@ -56,8 +56,8 @@ pub(crate) use self::outcome::{
 };
 #[cfg(windows)]
 pub(crate) use self::start::remove_abandoned_vm_directories;
+pub(crate) use self::start::{RunWorkload, exec_workload, exited_during_startup, run, start};
 use self::start::{check_record, check_restore};
-pub(crate) use self::start::{exec_workload, exited_during_startup, run, start};
 pub(crate) use self::stop::{deprovision, stop, wait_for_exit};
 
 /// The launch configuration, the CLI's own record beside those of the store.

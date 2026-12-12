@@ -7,7 +7,8 @@
 //!   temporary VM directory, prints its OpenVMM command as `>> COMMAND`, executes the workload
 //!   once over NVXC, as `exec` would, with `exec`'s options and its streams, stops the VM, and
 //!   exits with the workload's status. A dry run prints the command and launches nothing. See
-//!   [`lifecycle::run`].
+//!   [`lifecycle::run`]. On Linux, the process that starts a run may supervise it through
+//!   `--json-status-fd` and `--block-fd`, as [`supervision`] describes.
 //! - `provision`, `start`, `exec`, `stop`, and `deprovision` manage a persistent sandbox in its
 //!   `--state-dir`; see [`lifecycle`].
 //!
@@ -19,13 +20,14 @@ mod lifecycle;
 mod lock;
 mod options;
 mod state;
+mod supervision;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::artifacts::{Located, OPENVMM_VARIABLE, locate};
 use super::download::{self, Hold};
-use super::session::ExecRequest;
+use super::session::{ExecRequest, ExecResult};
 use super::shell::format_command;
 use super::{Exit, Result, io_error, output, warn};
 use crate::ErrorCode;
@@ -55,6 +57,7 @@ pub(super) use self::options::{
 pub(crate) use self::options::{Options, path_string};
 pub(super) use self::state::Source;
 use self::state::{NetworkRecord, RecordedDistro, check_images, check_workload};
+use self::supervision::Supervision;
 
 /// The artifacts of a sandbox, found when an operation first needs them.
 pub(crate) struct Artifacts<'a> {
@@ -172,16 +175,26 @@ pub(super) fn print_openvmm_command(openvmm: &Path, arguments: &[OsString]) -> R
     Ok(command)
 }
 
-/// Runs the operation of `options`, as `command_sandbox` did.
+/// Runs the operation of `options`, as `command_sandbox` did, under the supervision that its
+/// `--json-status-fd` and `--block-fd` ask for, if any, which records how the run ended, as
+/// [`Supervision`] says. A run or an exec ends with its workload's status.
 pub(super) fn run(root: Option<&str>, options: Options) -> Result {
-    run_from(root, options, None)
+    let supervision = Supervision::open(&options)?;
+    let ended = run_from(root, options, None, supervision.as_ref());
+    if let Some(supervision) = &supervision {
+        supervision.finish(&ended);
+    }
+    match ended? {
+        Some(result) => Err(Exit::Status(result.returncode)),
+        None => Ok(()),
+    }
 }
 
 /// Provisions the sandbox of `options`, whose operation is `provision`, with `source`, the named
 /// snapshot that each of its starts restores, then starts it, as `snapshot restore` does.
 pub(super) fn restore(root: Option<&str>, options: Options, source: Source) -> Result {
     let (state_dir, timeout) = (options.state_dir.clone(), options.timeout);
-    run_from(root, options, Some(&source))?;
+    run_from(root, options, Some(&source), None)?;
     lifecycle::start(
         state_dir
             .as_deref()
@@ -206,7 +219,7 @@ pub(super) fn restore_once(root: Option<&str>, options: Options, source: Source)
         options.state_dir.clone().unwrap_or_default(),
         options.timeout,
     );
-    run_from(root, options, Some(&source))?;
+    run_from(root, options, Some(&source), None)?;
     let artifacts = Artifacts { root };
     let restored = lifecycle::start(&state_dir, &artifacts, timeout, true)
         .and_then(|()| lifecycle::stop(&state_dir, &artifacts, timeout));
@@ -230,8 +243,15 @@ pub(super) fn restore_once(root: Option<&str>, options: Options, source: Source)
     }
 }
 
-/// Runs the operation of `options`, recording `source` with the sandbox that it provisions.
-fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Result {
+/// Runs the operation of `options`, recording `source` with the sandbox that it provisions, and
+/// running the workload of a run under `supervision`, if any, and returns the result of the
+/// workload that a run or an exec ran, whose output already went to the standard streams.
+fn run_from(
+    root: Option<&str>,
+    options: Options,
+    source: Option<&Source>,
+    supervision: Option<&Supervision>,
+) -> Result<Option<ExecResult>> {
     let operation = options.operation;
     if !operation.launches()
         && (options.layer_format.is_some() || options.ram_upper_percent.is_some())
@@ -427,9 +447,10 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
                 source,
                 options.timeout,
             )
+            .map(|()| None)
         }
         (SandboxOperation::Start, _) => {
-            lifecycle::start(state_dir("start")?, &artifacts, options.timeout, false)
+            lifecycle::start(state_dir("start")?, &artifacts, options.timeout, false).map(|()| None)
         }
         (SandboxOperation::Exec, _) => {
             let state_dir = state_dir("exec")?;
@@ -450,13 +471,14 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
                 lifecycle::write_exec_outcome(report, &result)
                     .inspect_err(|_| output::end_stderr_line(result.stderr_end.as_slice()))?;
             }
-            Err(Exit::Status(result.returncode))
+            Ok(Some(result))
         }
         (SandboxOperation::Stop, _) => {
-            lifecycle::stop(state_dir("stop")?, &artifacts, options.timeout)
+            lifecycle::stop(state_dir("stop")?, &artifacts, options.timeout).map(|()| None)
         }
         (SandboxOperation::Deprovision, _) => {
             lifecycle::deprovision(state_dir("deprovision")?, &artifacts, options.timeout)
+                .map(|()| None)
         }
         (SandboxOperation::Run, Some((layer, scratch, export, binding, network))) => {
             if options.state_dir.is_some() {
@@ -468,19 +490,18 @@ fn run_from(root: Option<&str>, options: Options, source: Option<&Source>) -> Re
             // A run launches the layer at the path that a provision would record.
             let distro = RecordedDistro::new(&layer, binding)?;
             let held = early.transpose()?.unwrap_or_else(Hold::none);
-            let Some(result) = lifecycle::run(
+            lifecycle::run(
                 &distro,
                 scratch.as_deref(),
                 &recorded(&options, export.as_ref(), network.as_ref()),
                 &artifacts,
                 &options,
-                &request,
+                lifecycle::RunWorkload {
+                    request: &request,
+                    supervision,
+                },
                 held,
-            )?
-            else {
-                return Ok(());
-            };
-            Err(Exit::Status(result.returncode))
+            )
         }
         (SandboxOperation::Run | SandboxOperation::Provision, None) => {
             unreachable!("run and provision build their launch")
