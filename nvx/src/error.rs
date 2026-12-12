@@ -159,6 +159,13 @@ pub(crate) enum ErrorCode {
     ExecRefused,
     /// `endpoint-closed`: OpenVMM closed the control endpoint, as it does when the VM shuts down.
     EndpointClosed,
+    /// `workload-withheld`: the supervisor of a run withheld its workload: the descriptor of
+    /// `--block-fd` ended before it held a byte, so the run stopped the VM without running it.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "only Linux hosts supervise runs")
+    )]
+    WorkloadWithheld,
 }
 
 impl ErrorCode {
@@ -192,6 +199,7 @@ impl ErrorCode {
             Self::ScratchClaimed => "scratch-claimed",
             Self::ExecRefused => "exec-refused",
             Self::EndpointClosed => "endpoint-closed",
+            Self::WorkloadWithheld => "workload-withheld",
         }
     }
 
@@ -216,7 +224,8 @@ impl ErrorCode {
             | Self::SandboxRunning
             | Self::VmmIndeterminate
             | Self::ForeignFiles
-            | Self::OutcomeReportExists => ErrorKind::Other,
+            | Self::OutcomeReportExists
+            | Self::WorkloadWithheld => ErrorKind::Other,
         }
     }
 }

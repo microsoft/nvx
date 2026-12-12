@@ -32,8 +32,8 @@ use crate::host::cli::sandbox::state::{
     Config, RecordedDistro, RecordedScratch, Source, read_config, serialize_launch,
 };
 use crate::host::cli::sandbox::{
-    Artifacts, Options, check_hypervisor, error_with_cause, export_tokens, print_openvmm_command,
-    refuse_own_files,
+    Artifacts, Options, Supervision, check_hypervisor, error_with_cause, export_tokens,
+    print_openvmm_command, refuse_own_files,
 };
 use crate::host::cli::session::{ExecRequest, ExecResult, Session, closes};
 use crate::host::cli::snapshots::Store;
@@ -706,6 +706,15 @@ pub(crate) fn exec_workload(
     session.exec(request, response_timeout)
 }
 
+/// The workload that a run executes once its VM is ready: its execution, which its supervision,
+/// if any, releases.
+pub(crate) struct RunWorkload<'a> {
+    /// The execution of the workload.
+    pub(crate) request: &'a ExecRequest,
+    /// The supervision of the run, as `--json-status-fd` and `--block-fd` ask for it, if any.
+    pub(crate) supervision: Option<&'a Supervision>,
+}
+
 /// Runs one workload in a VM of its own and stops the VM, as `sandbox run` does, and returns how
 /// the workload ended, or nothing for a dry run, which launches nothing.
 ///
@@ -715,31 +724,40 @@ pub(crate) fn exec_workload(
 /// `options`: the run serializes that configuration and reads it back as `start` does, then
 /// launches it as `start` does, but in a temporary VM directory rather than a state directory.
 /// Before it downloads or launches anything, it refuses what `start` refuses of the configuration
-/// and `exec` of `request`, after a missing artifact; it then refuses the shares that `start`
-/// refuses, with its VM directory in place of a state directory, and those of the OpenVMM that it
-/// runs, and prints the OpenVMM command as `>> COMMAND`.
+/// and `exec` of the request of `workload`, after a missing artifact; it then refuses the shares
+/// that `start` refuses, with its VM directory in place of a state directory, and those of the
+/// OpenVMM that it runs, and prints the OpenVMM command as `>> COMMAND`, unless its supervision
+/// reports the run's status instead.
 ///
-/// Once nvx-init is ready and has mapped the shares, the run executes `request` over NVXC, asks
-/// nvx-init to stop the VM, and waits up to `--timeout` seconds for the VM to exit before it
-/// forces it down, as `stop` does: it terminates OpenVMM and waits up to `--timeout` seconds, and
-/// at least [`KILL_TIMEOUT`], for it to exit, a wait that Ctrl-C ends. After Ctrl-C, it forces the
-/// VM down at once, and waits [`KILL_TIMEOUT`] for it. A VM that exits before it is ready fails the
-/// run as it fails `start`. Once the VM has exited, the run forwards OpenVMM's outcome report to
-/// `--outcome-report`, if given, and removes the VM directory. A VM whose exit it cannot confirm
-/// fails the run with `still-running`, after the workload's own failure, if any: the run then
-/// removes the VM directory only if it terminated the VM, which runs no code of its own any
-/// longer, even while it is stuck exiting. On Windows, the VM ends with the run, whatever ends
-/// the run, as the job that owns a one-shot run's OpenVMM ensures. It holds `held`, the lock of
-/// the downloads, until the VM is ready or has failed to be.
+/// Once nvx-init is ready and has mapped the shares, the run releases the workload through its
+/// supervision, if any, as [`Supervision::release`] does, which may withhold it, then executes the
+/// request over NVXC, asks nvx-init to stop the VM, and waits up to `--timeout` seconds for the VM
+/// to exit before it forces it down, as `stop` does: it terminates OpenVMM and waits up to
+/// `--timeout` seconds, and at least [`KILL_TIMEOUT`], for it to exit, a wait that Ctrl-C ends.
+/// After Ctrl-C, it forces the VM down at once, and waits [`KILL_TIMEOUT`] for it. A VM that exits
+/// before it is ready fails the run as it fails `start`. Once the VM has exited, the run forwards
+/// OpenVMM's outcome report to `--outcome-report`, if given, and removes the VM directory. A VM
+/// whose exit it cannot confirm fails the run with `still-running`, after the workload's own
+/// failure, if any: the run then removes the VM directory only if it terminated the VM, which runs
+/// no code of its own any longer, even while it is stuck exiting. On Windows, the VM ends with the
+/// run, whatever ends the run, as the job that owns a one-shot run's OpenVMM ensures. It holds
+/// `held`, the lock of the downloads, until the VM is ready or has failed to be. The result of
+/// the workload that it returns names the end of standard error that the workload's output left
+/// only while no diagnostic of the run has ended that line since, so that what the caller prints
+/// next starts a line of its own as the run's diagnostics do.
 pub(crate) fn run(
     distro: &RecordedDistro,
     scratch: Option<&Path>,
     provision: &ProvisionConfig<'_>,
     artifacts: &Artifacts<'_>,
     options: &Options,
-    request: &ExecRequest,
+    workload: RunWorkload<'_>,
     held: Hold,
 ) -> Result<Option<ExecResult>> {
+    let RunWorkload {
+        request,
+        supervision,
+    } = workload;
     let recorded = record(distro, scratch, provision).and_then(|config| {
         // As `start` does, refuse the user's own nvx_* tokens, and the command line that the
         // launch would refuse, such as one that holds double quotes.
@@ -824,7 +842,11 @@ pub(crate) fn run(
         let mut prepared = vm::create(&runtime, &vm_config, None, &dir)
             .map_err(error_with_cause)?
             .for_foreground();
-        print_openvmm_command(&runtime.openvmm, prepared.arguments())?;
+        // A supervised run reports its status on a descriptor of its own instead, which leaves
+        // standard output to the workload.
+        if !supervision.is_some_and(Supervision::reports_status) {
+            print_openvmm_command(&runtime.openvmm, prepared.arguments())?;
+        }
         let Some((_, scratch)) = &images else {
             return Ok(None);
         };
@@ -855,12 +877,19 @@ pub(crate) fn run(
         });
         drop(hold);
         let started = ready.is_ok();
-        let executed = ready.and_then(|()| {
-            session
-                .as_mut()
-                .expect("a ready VM has a session")
-                .exec(request, timeout)
-        });
+        // A supervised run executes the workload once its supervisor releases it.
+        let executed = ready
+            .and_then(|()| {
+                supervision.map_or(Ok(()), |supervision| {
+                    supervision.release(launched.process.reference(), timeout)
+                })
+            })
+            .and_then(|()| {
+                session
+                    .as_mut()
+                    .expect("a ready VM has a session")
+                    .exec(request, timeout)
+            });
         open_line.set(executed.as_ref().ok().and_then(|result| result.stderr_end));
         // A failure that came before Ctrl-C is the workload's own; one that came after it may be
         // Ctrl-C's, as when the terminal's Ctrl-C also ends OpenVMM, which closes its endpoint.
@@ -957,7 +986,12 @@ pub(crate) fn run(
     if result.is_err() {
         end_line();
     }
-    result
+    result.map(|executed| {
+        executed.map(|executed| ExecResult {
+            stderr_end: open_line.take(),
+            ..executed
+        })
+    })
 }
 
 /// Forces down the VM of a run, whose verified process is `process`, once the run's grace has

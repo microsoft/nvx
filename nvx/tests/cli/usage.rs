@@ -73,6 +73,24 @@ const USAGE_ERRORS: &[UsageError] = &[
         fragments: &["--exec-timeout-ms", "between 0 and 4294967295"],
     },
     UsageError {
+        name: "status descriptor of a standard stream",
+        arguments: &["sandbox", "--json-status-fd", "2"],
+        code: "argument-invalid",
+        fragments: &["--json-status-fd", "between 3 and 2147483647", "\"2\""],
+    },
+    UsageError {
+        name: "block descriptor not a number",
+        arguments: &["sandbox", "--block-fd", "x"],
+        code: "argument-invalid",
+        fragments: &["--block-fd", "\"x\""],
+    },
+    UsageError {
+        name: "block descriptor beyond 31 bits",
+        arguments: &["sandbox", "--block-fd", "2147483648"],
+        code: "argument-invalid",
+        fragments: &["--block-fd", "between 3 and 2147483647"],
+    },
+    UsageError {
         name: "memory not an integer",
         arguments: &["sandbox", "--memory-mib", "x"],
         code: "argument-invalid",

@@ -330,7 +330,8 @@ pub(super) struct ExecResult {
     /// One of [`EXIT_CATEGORIES`].
     pub(super) category: &'static str,
     /// The last byte that the workload wrote to standard error, if any, which tells whether it
-    /// left a line open there.
+    /// left a line open there. A run returns none once a diagnostic of its own has ended that
+    /// line.
     pub(super) stderr_end: Option<u8>,
 }
 

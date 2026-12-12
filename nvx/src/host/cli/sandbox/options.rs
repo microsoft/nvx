@@ -138,6 +138,12 @@ options:
   --outcome-report OUTCOME_REPORT
                         write a bounded local JSON outcome report for run or
                         exec
+  --json-status-fd FD   write JSON status records of run to the inherited
+                        descriptor FD, one per line, instead of the OpenVMM
+                        command (Linux only)
+  --block-fd FD         run the workload of run only once the inherited
+                        descriptor FD holds a byte; its end withholds the
+                        workload (Linux only)
   --cmdline CMDLINE
   --dry-run             print the OpenVMM command of run without launching it",
 };
@@ -178,9 +184,15 @@ pub(in crate::host::cli) fn mount_owner(value: &str) -> std::result::Result<Moun
         .ok_or_else(|| invalid_choice(value, &MOUNT_OWNERS.map(MountOwner::as_str)))
 }
 
+/// Returns the descriptor that `value`, the value of `--json-status-fd` or `--block-fd`, names:
+/// one above the standard streams, which a run never takes from its caller.
+fn descriptor(value: &str) -> std::result::Result<i32, String> {
+    integer(value, 3..=i32::MAX)
+}
+
 /// The options of `nvx sandbox`, which parse with the defaults of the former
 /// `nvx.py sandbox`.
-pub(in crate::host::cli) const OPTIONS: [Spec; 42] = [
+pub(in crate::host::cli) const OPTIONS: [Spec; 44] = [
     Spec::one("--layer"),
     Spec::one("--layer-format"),
     Spec::one("--scratch"),
@@ -221,6 +233,8 @@ pub(in crate::host::cli) const OPTIONS: [Spec; 42] = [
     Spec::one("--network-proxy"),
     Spec::one("--host-loopback-forward"),
     Spec::one("--outcome-report"),
+    Spec::one("--json-status-fd"),
+    Spec::one("--block-fd"),
     Spec::one("--cmdline"),
     Spec::flag("--dry-run"),
 ];
@@ -301,6 +315,10 @@ pub(crate) struct Options {
     pub(crate) network: NetworkOptions,
     /// `--outcome-report`, as given.
     pub(crate) outcome_report: Option<String>,
+    /// `--json-status-fd`, if given: an inherited descriptor above the standard streams.
+    pub(crate) json_status_fd: Option<i32>,
+    /// `--block-fd`, if given: an inherited descriptor above the standard streams.
+    pub(crate) block_fd: Option<i32>,
     /// `--cmdline`, empty by default.
     pub(crate) cmdline: String,
     /// `--dry-run`.
@@ -341,6 +359,8 @@ impl Default for Options {
             mount_owner: None,
             network: NetworkOptions::default(),
             outcome_report: None,
+            json_status_fd: None,
+            block_fd: None,
             cmdline: String::new(),
             dry_run: false,
             launch_option: None,
@@ -439,6 +459,8 @@ impl Receiver for Options {
             }
             "--mount-owner" => self.mount_owner = Some(mount_owner(&text())?),
             "--outcome-report" => self.outcome_report = Some(text()),
+            "--json-status-fd" => self.json_status_fd = Some(descriptor(&text())?),
+            "--block-fd" => self.block_fd = Some(descriptor(&text())?),
             "--cmdline" => self.cmdline = text(),
             "--dry-run" => self.dry_run = true,
             _ => return self.network.take(name, &text()),

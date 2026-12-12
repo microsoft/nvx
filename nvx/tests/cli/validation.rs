@@ -152,6 +152,48 @@ fn sandbox_refusals() -> Vec<Refusal> {
             ["sandbox", "provision", "--dry-run"],
             &["--dry-run", "sandbox run"],
         ),
+        // A supervisor supervises the workload of a run, which a dry run never runs, on Linux
+        // alone, before the run opens anything that could take the number of its descriptors.
+        refusal(
+            "status descriptor outside run",
+            "unsupported",
+            ["sandbox", "exec", "--json-status-fd", "3"],
+            &["--json-status-fd is only valid for sandbox run"],
+        ),
+        refusal(
+            "block descriptor of a dry run",
+            "unsupported",
+            sandbox_run(&["--dry-run", "--block-fd", "3"]),
+            &["--block-fd is not valid for a dry run"],
+        ),
+        refusal(
+            "supervision on Windows",
+            "unsupported",
+            sandbox_run(&["--block-fd", "3"]),
+            &["--block-fd requires a Linux host"],
+        )
+        .on(Hosts::Windows),
+        refusal(
+            "one descriptor for status and block",
+            "unsupported",
+            sandbox_run(&["--json-status-fd", "5", "--block-fd", "5"]),
+            &["--json-status-fd and --block-fd must name different descriptors"],
+        )
+        .on(Hosts::Posix),
+        refusal(
+            "status descriptor not open",
+            "unsupported",
+            sandbox_run(&["--json-status-fd", "2147483647"]),
+            &["--json-status-fd 2147483647 is not a descriptor open for writing"],
+        )
+        .on(Hosts::Posix),
+        refusal(
+            "block descriptor not open",
+            "unsupported",
+            sandbox_run(&["--block-fd", "2147483647"]),
+            &["--block-fd 2147483647 is not a descriptor open for reading"],
+        )
+        .on(Hosts::Posix),
         refusal(
             "environment and environment file",
             "unsupported",

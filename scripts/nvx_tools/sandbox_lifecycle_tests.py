@@ -2,7 +2,9 @@
 
 The scenario runs `nvx sandbox` as subprocesses against the real kernel, the
 Alpine control initramfs, the Ubuntu EROFS layer, and ext4 scratch copies. It
-checks identity admission, fail-closed lifecycle transitions, that overlapping
+checks identity admission, the runs that a supervisor releases or withholds
+through `--block-fd` once `--json-status-fd` reports their ready VM, on Linux,
+fail-closed lifecycle transitions, that overlapping
 starts launch one VM, warm-guest state across exec requests and restarts, the
 guest security profile, bounded output and outcome reports,
 that the CLI of artifacts of another runtime identity drives no VM that these
@@ -18,6 +20,7 @@ import contextlib
 import hashlib
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -73,6 +76,12 @@ MANAGED_REFUSAL = {
     "category": REFUSAL_CATEGORY,
     "status_code": 125,
 }
+# The workload of the supervised runs, whose output and status show that it ran.
+SUPERVISED_WORKLOAD = "echo supervised; exit 7"
+SUPERVISED_OUTPUT = b"supervised\n"
+SUPERVISED_STATUS = 7
+# How long a released run waits before it checks that its workload has not run.
+SUPERVISED_HOLD = 0.5
 
 
 @dataclass(frozen=True)
@@ -236,6 +245,67 @@ def terminate_process(pid: int) -> None:
         os.kill(pid, signal.SIGTERM)
     else:
         os.kill(pid, signal.SIGKILL)
+
+
+def process_start_time(pid: int) -> int:
+    """Returns the start time of the Linux process pid: the `starttime` field
+    of /proc/PID/stat, in clock ticks since boot."""
+    stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    # The fields after the name, which parentheses enclose, start with the third.
+    return int(stat.rpartition(")")[2].split()[22 - 3])
+
+
+def ready_openvmm(record: dict[str, Any] | None) -> tuple[int, int] | None:
+    """Returns the process ID and the start time of the OpenVMM process that
+    `record` names, if it is the ready record of a supervised run, exactly:
+    `{"event": "ready", "openvmm": {"pid": PID, "start_time": TICKS}}`."""
+    if record is None or set(record) != {"event", "openvmm"}:
+        return None
+    openvmm: object = record["openvmm"]
+    if record["event"] != "ready" or not isinstance(openvmm, dict):
+        return None
+    fields = cast(dict[str, object], openvmm)
+    pid, start_time = fields.get("pid"), fields.get("start_time")
+    if (
+        set(fields) != {"pid", "start_time"}
+        or not isinstance(pid, int)
+        or not isinstance(start_time, int)
+    ):
+        return None
+    return pid, start_time
+
+
+class StatusRecords:
+    """The JSON records that a supervised run writes to the pipe of its
+    `--json-status-fd`, one object per line, each read by a deadline."""
+
+    def __init__(self, descriptor: int) -> None:
+        self.descriptor = descriptor
+        self.pending = b""
+
+    def next(self, deadline: float) -> dict[str, Any] | None:
+        """Returns the next record, or None once the run closed the pipe."""
+        while b"\n" not in self.pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("the supervised run wrote no status record in time")
+            readable, _, _ = select.select([self.descriptor], [], [], remaining)
+            if not readable:
+                continue
+            data = os.read(self.descriptor, 4096)
+            if not data:
+                if self.pending:
+                    raise RuntimeError(
+                        "the supervised run left a status record without its line "
+                        f"end: {bounded_text(self.pending)!r}"
+                    )
+                return None
+            self.pending += data
+        line, _, self.pending = self.pending.partition(b"\n")
+        record: object = json.loads(line)
+        if not isinstance(record, dict):
+            raise RuntimeError(f"a status record is not an object: {line!r}")
+        return cast(dict[str, Any], record)
 
 
 def openvmm_threads_remain(runtime: dict[str, Any]) -> bool:
@@ -599,6 +669,7 @@ class LifecycleAcceptance:
     def run(self) -> None:
         layer_digest = sha256_file(self.artifacts.distro)
         self.check_identity_admission()
+        self.check_supervised_runs()
         self.check_unprovisioned()
         self.provision()
         runtime = self.start(description="first start")
@@ -690,6 +761,143 @@ class LifecycleAcceptance:
         self.invoke("deprovision", state=self.identity_state)
         if self.identity_state.exists():
             raise RuntimeError("deprovision kept the refused sandbox's state")
+
+    def check_supervised_runs(self) -> None:
+        """A supervisor that passes `sandbox run` the ends of pipes as
+        `--json-status-fd` and `--block-fd`, which Linux hosts alone take,
+        learns the OpenVMM process of the run's VM once the VM is ready, before
+        the workload runs. A byte on the block pipe releases the workload, how
+        it ended is the last record, and a block pipe that ends without a byte
+        withholds it: the run stops its VM and fails with workload-withheld."""
+        if self.backend == "whp":
+            return
+        for release in (True, False):
+            self.run_supervised(release=release)
+        self.require_processes((), "after the supervised runs")
+
+    def run_supervised(self, *, release: bool) -> None:
+        """Runs the supervised workload, which the supervisor releases once the
+        run reports its ready VM if `release`, and otherwise withholds."""
+        scratch = self.root / f"supervised-{'released' if release else 'withheld'}.ext4"
+        shutil.copyfile(self.artifacts.scratch_template, scratch)
+        status_read, status_write = os.pipe()
+        block_read, block_write = os.pipe()
+        command = nvx_cli.command_line(("sandbox", "run"))
+        command.extend(
+            (
+                "--timeout",
+                str(self.timeout),
+                *self.launch_options(scratch),
+                "--entrypoint",
+                "/bin/sh",
+                "--arg=-c",
+                "--arg",
+                SUPERVISED_WORKLOAD,
+                "--json-status-fd",
+                str(status_write),
+                "--block-fd",
+                str(block_read),
+            )
+        )
+        deadline = time.monotonic() + 2 * self.timeout + 30
+        try:
+            process = subprocess.Popen(
+                command,
+                cwd=BuildConstants.REPO_ROOT,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                pass_fds=(status_write, block_read),
+            )
+        except BaseException:
+            os.close(status_read)
+            os.close(block_write)
+            raise
+        finally:
+            # The run alone holds its ends, so that its end of each pipe ends it.
+            os.close(status_write)
+            os.close(block_read)
+        records = StatusRecords(status_read)
+        try:
+            ready = records.next(deadline)
+            named = ready_openvmm(ready)
+            if named is None:
+                raise RuntimeError(
+                    f"the supervised run did not report its VM: {ready!r}"
+                )
+            pid, start_time = named
+            if pid not in openvmm_processes(self.root.name):
+                raise RuntimeError(
+                    f"the ready record names no OpenVMM of the run: {ready!r}"
+                )
+            if process_start_time(pid) != start_time:
+                raise RuntimeError(
+                    f"the ready record names OpenVMM {pid} with another start time: "
+                    f"{ready!r}"
+                )
+            # Neither the OpenVMM command nor the workload's output comes before
+            # the release.
+            time.sleep(SUPERVISED_HOLD)
+            assert process.stdout is not None
+            if select.select([process.stdout], [], [], 0)[0]:
+                raise RuntimeError("the supervised run wrote output before its release")
+            if release:
+                os.write(block_write, b"\0")
+            os.close(block_write)
+            block_write = -1
+            stdout, stderr = process.communicate(
+                timeout=max(1.0, deadline - time.monotonic())
+            )
+            ended: list[dict[str, Any]] = []
+            while (record := records.next(deadline)) is not None:
+                ended.append(record)
+        finally:
+            if block_write != -1:
+                os.close(block_write)
+            os.close(status_read)
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+        result = subprocess.CompletedProcess(
+            command, process.returncode, stdout, stderr
+        )
+        self.record(
+            "run", result, state=None, expected=SUPERVISED_STATUS if release else 1
+        )
+        reported = nvx_cli.reported_error(stderr)
+        if release:
+            failed = (
+                result.returncode != SUPERVISED_STATUS
+                or stdout != SUPERVISED_OUTPUT
+                or ended
+                != [
+                    {
+                        "event": "exited",
+                        "category": "exit",
+                        "status_code": SUPERVISED_STATUS,
+                    }
+                ]
+            )
+        else:
+            failed = (
+                result.returncode != 1
+                or stdout
+                or reported is None
+                or reported.code != "workload-withheld"
+                or ended
+                != [
+                    {
+                        "event": "failed",
+                        "code": reported.code,
+                        "message": reported.message,
+                    }
+                ]
+            )
+        if failed:
+            raise RuntimeError(
+                f"the {'released' if release else 'withheld'} supervised run returned "
+                f"{result.returncode} with the records {ended!r}; "
+                f"stdout={bounded_text(stdout)!r}; stderr={bounded_text(stderr)!r}"
+            )
 
     def check_unprovisioned(self) -> None:
         for operation in ("start", "exec", "stop", "deprovision"):

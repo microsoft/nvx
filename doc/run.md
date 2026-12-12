@@ -1019,7 +1019,9 @@ nvx/target/release/nvx sandbox \
 
 `sandbox run`, the default operation, keeps no state. It launches the VM that
 a `provision` and a `start` of its options would launch, in a fresh temporary
-VM directory, and prints its OpenVMM command as `>> COMMAND`. Once nvx-init is
+VM directory, and prints its OpenVMM command as `>> COMMAND`, unless it reports
+its status to the process that started it instead, as
+[Supervised runs](#supervised-runs) describes. Once nvx-init is
 ready and has mapped the shares, the run executes its workload once over the
 control session, as [`sandbox exec`](#managed-lifecycle) does, with the same
 `--isolate`, `--memory-max`, `--pids-max`, `--cwd`, `--environment`, `--environment-file`,
@@ -1188,6 +1190,90 @@ non-root `UID:GID` selected at VM creation (`65534:65534` by default). The
 guest verifies that exactly one matching user, its primary group, and its
 absolute home directory exist in the assembled root; otherwise the workload is
 never started.
+
+### Supervised runs
+
+On Linux, the process that starts `sandbox run`, such as a firewall that admits
+the workload's traffic only once it knows the OpenVMM process of the VM, can
+supervise the run through descriptors that it passes the run, above the
+standard streams. The run duplicates them close-on-exec before it opens
+anything else, so that neither reaches OpenVMM, and never closes them:
+
+- With `--json-status-fd FD`, a pipe or a socket open for writing, the run
+  writes JSON records to `FD`, one object per line, and prints no `>> COMMAND`
+  line, so that its standard output is the workload's alone. Once nvx-init is
+  ready and has mapped the shares, before the workload runs, it writes
+  `{"event":"ready","openvmm":{"pid":PID,"start_time":TICKS}}`, which names
+  the OpenVMM process of the VM by its process ID and its start time, the
+  `starttime` field of `/proc/PID/stat`, in clock ticks since boot, which
+  together tell it apart from any process that later reuses the ID. It then
+  writes one last record of how the run ended:
+  `{"event":"exited","category":CATEGORY,"status_code":STATUS}`, with the
+  workload's exit category, `exit`, `timeout`, `signal`, `failed`, or
+  `out-of-memory`, and its status, with which the run exits;
+  `{"event":"failed","code":CODE,"message":MESSAGE}`, with the
+  [error code](usage.md#error-codes) and the message that the run reports as
+  `error[CODE]: MESSAGE`; or `{"event":"interrupted"}` after Ctrl-C. Each
+  record ends with a newline and takes at most 4096 bytes, `PIPE_BUF`, which a
+  pipe takes in one write, whole, so that a supervisor never reads part of one
+  from a pipe: the message of a `failed` record that would take more is the
+  beginning of the message on standard error, followed by `…`. A run that
+  fails before its VM is ready writes only that last record. The run waits at
+  most 10 seconds for room for its last record, after Ctrl-C too, as when the
+  reader of the descriptor stopped reading, and warns on standard error if it
+  cannot write it. A stream socket can take part of that record before the run
+  gives up on it, which leaves a last line without its newline: a supervisor
+  takes such a line for no record. Ctrl-C that arrives before any of that
+  record is written makes it `{"event":"interrupted"}`, since the run then
+  exits with status 130. The run's writes to `FD` do not block, so that Ctrl-C
+  and that deadline end its waits for room, and leave the flags of the
+  descriptor's open file description, which other processes may share, as
+  they are. The run writes to a pipe, once it has room for a record, through a
+  non-blocking description of its own, which it opens anew through
+  `/proc/self/fd`, so that a write that another writer of the pipe left
+  without room waits for room again; a pipe that Linux does not open anew,
+  such as one that another user created, it writes through its duplicate,
+  whose write such a writer can hold until the reader reads. It sends to a
+  socket, such as an end of the socket pairs that Node's `child_process`
+  passes as pipes, with `MSG_DONTWAIT`, which takes what fits. It refuses
+  other descriptors, such as files and terminals, whose writes could block.
+- With `--block-fd FD`, open for reading, the run reads one byte from `FD` once
+  the VM is ready, after the `ready` record, and only then runs the workload.
+  A descriptor that ends without a byte withholds the workload: the run asks
+  nvx-init to stop the VM, as after any other failure, and fails with
+  `workload-withheld`. A byte that does not arrive within `--timeout` seconds
+  fails the run with `timed-out`, and Ctrl-C ends the wait.
+
+Usage errors, such as a descriptor of a standard stream, and refusals of these
+options write no record: those of another operation than `run`, of a dry run,
+of a host other than Linux, of the same descriptor for both options, of a
+descriptor that is not open for its access, and of a `--json-status-fd` that is
+neither a pipe nor a socket. A supervisor in Python, for example, passes both
+descriptors and releases the workload once the VM is ready:
+
+```python
+import json
+import os
+import subprocess
+
+status_read, status_write = os.pipe()
+block_read, block_write = os.pipe()
+run = subprocess.Popen(
+    ["nvx/target/release/nvx", "sandbox", "run", *options,
+     "--json-status-fd", str(status_write), "--block-fd", str(block_read)],
+    pass_fds=(status_write, block_read),
+)
+os.close(status_write)
+os.close(block_read)
+with os.fdopen(status_read) as records:
+    record = json.loads(records.readline())
+    if record["event"] == "ready":
+        # Admit the traffic of record["openvmm"]["pid"] here.
+        os.write(block_write, b"\0")
+        record = json.loads(records.readline())
+os.close(block_write)
+status = run.wait()
+```
 
 ### Overlay upper
 

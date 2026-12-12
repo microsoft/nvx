@@ -15,7 +15,8 @@ use super::hypervisor::Hypervisor;
 
 #[cfg(feature = "cli")]
 pub(crate) use crate::host::sys::{
-    interrupted, read_interruptibly, watch_interrupts, write_interruptibly,
+    DescriptorAccess, duplicate_inherited, inherited_open_for, interrupted, read_interruptibly,
+    reopen_nonblocking, wait_readable, watch_interrupts, write_interruptibly, write_until,
 };
 
 pub(crate) use self::endpoint::{ReadyListener, connect_endpoint, listen_ready};
