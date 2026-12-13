@@ -31,11 +31,13 @@ say when it changes.
   rebased onto the fork base. The graph, PR summary, and exact mapping cover positions 001-262: the
   v10.1 rebase kept each commit in the PR of its v10.0 commit; see [Conflicts of the v10.1
   rebase](releases/v10.1.md).
-- NVX's pinned OpenVMM revision: `1b7095a40047fc74a7caeb221620e5b64d7afc0c`, position 266, four
-  commits past the mapped tip. microsoft/openvmm#5501 proposes positions 265 and 266, which carry
-  the CPU profile outside the time ABI's configuration and are unassigned, on `ebcca3a63`, position
-  264, the head of `feature/microvm/dev` and of `feature/microvm/release/v10.1`, whose positions 263
-  and 264 are the v10.1 rebase's fixups for microsoft/openvmm#5455 and for OpenHCL's VPCI relay; see
+- NVX's pinned OpenVMM revision: `a3e4afb6dec1c655b39c510dd3211fa64044f09c`, position 273, eleven
+  commits past the mapped tip. microsoft/openvmm#5505 proposes positions 267-273, which add the
+  time ABI's reference-time mode behind an opt-in and are unassigned, on `1b7095a40`, position 266,
+  the head of `feature/microvm/dev`, to which microsoft/openvmm#5501 landed positions 265 and 266,
+  which carry the CPU profile outside the time ABI's configuration and are unassigned too, on
+  `ebcca3a63`, position 264, the head of `feature/microvm/release/v10.1`, whose positions 263 and
+  264 are the v10.1 rebase's fixups for microsoft/openvmm#5455 and for OpenHCL's VPCI relay; see
   [Commits after the mapped tip](chain.md#commits-after-the-mapped-tip).
   Positions 001-262 rebase the v10.0 line through its last NVX pin,
   `8276c7830f4a3b0497b945172d29d3b03de48a6c`, without the four commits that upstream landed past

@@ -28,7 +28,11 @@ fixup for microsoft/openvmm#5455, folds into PR17's 058, which stays with the mi
 Position 264, the rebase's fixup of OpenHCL's VPCI relay, which offers a relayed bus's channel only
 once the bus's unit has started, extends 011's handling of a failed start, so it can follow S01
 upstream; no pack carries it yet. Positions 265 and 266, which carry the CPU profile outside the
-time ABI's configuration, change what PR28 and PR29 add, so they stay with the microVM profile.
+time ABI's configuration, change what PR28 and PR29 add, so they stay with the microVM profile, and
+so do positions 267 and 269-273, which add the time ABI's reference-time mode and change what PR28
+and PR30 add. Position 268, which has the KVM backend set the hypervisor bit of a partition with the
+Hyper-V guest interface itself, changes only upstream's code, but conflicts on upstream main beside
+PR30's code, so it goes upstream only rebased onto upstream main; no pack carries it yet.
 
 ## Criticality
 

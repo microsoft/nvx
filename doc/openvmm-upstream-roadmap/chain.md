@@ -30,7 +30,8 @@ The physical branch is one first-parent chain:
   -> 624300d9e (mapped tip)
   -> v10.1 rebase fixups [263-264]
   -> CPU profile outside the time ABI configuration [265-266]
-  -> 1b7095a40 (NVX pin)
+  -> time ABI reference-time mode [267-273]
+  -> a3e4afb6d (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -74,9 +75,10 @@ at its tip; see [Conflicts of the v10.1 rebase](releases/v10.1.md).
 
 ## Commits after the mapped tip
 
-The NVX pin, position 266, is four commits past the mapped tip, position 262: the v10.1 rebase's
-fixups, positions 263 and 264, and positions 265 and 266, which carry the CPU profile outside the
-time ABI's configuration as the first step of microsoft/nvx#2686. Position 263 adapts the chain to
+The NVX pin, position 273, is eleven commits past the mapped tip, position 262: the v10.1 rebase's
+fixups, positions 263 and 264; positions 265 and 266, which carry the CPU profile outside the time
+ABI's configuration as the first step of microsoft/nvx#2686; and positions 267-273, which add the
+time ABI's reference-time mode behind an opt-in as its second. Position 263 adapts the chain to
 microsoft/openvmm#5455, which adds
 `VmRpc::ForceRemovePcieDevice`, so that PR17's 058, whose filter of management RPCs during a microVM
 snapshot boundary matches every `VmRpc`, builds again; fold it into 058 at the next reorganization.
@@ -99,6 +101,13 @@ to PRs.
 | 264 | `ebcca3a63` | vpci_relay: offer a relayed bus's channel once its unit has started (new in v10.1: the v10.1 rebase's fixup for OpenHCL's VPCI relay, which OpenVMM CI's Windows VMM tests found); keep apart after PR09's 011 |
 | 265 | `906da6085` | openvmm: carry the CPU profile outside the time ABI configuration (microsoft/openvmm#5501) |
 | 266 | `1b7095a40` | openvmm_core: move the worker's CPU profile code to its own module (microsoft/openvmm#5501) |
+| 267 | `858618abb` | virt: define the time ABI's Hyper-V partition profile (microsoft/openvmm#5505) |
+| 268 | `73901ff7f` | virt_kvm: set the hypervisor CPUID bit when the Hyper-V interface is on (microsoft/openvmm#5505) |
+| 269 | `aeba8213b` | virt_kvm: build time ABI partitions in the reference-time mode (microsoft/openvmm#5505) |
+| 270 | `75d308014` | virt_mshv: build time ABI partitions in the reference-time mode (microsoft/openvmm#5505) |
+| 271 | `703fb6551` | virt_whp: build time ABI partitions in the reference-time mode (microsoft/openvmm#5505) |
+| 272 | `76e65894e` | openvmm: run microVMs in the reference-time mode behind an opt-in (microsoft/openvmm#5505) |
+| 273 | `a3e4afb6d` | vmm_tests: test the reference-time mode's contract on each backend (microsoft/openvmm#5505) |
 
 Position 265 gives the CPU profile a configuration, `CpuProfileConfig`, and a backend interface,
 `CpuProfileBackend`, of its own in `virt::cpu_profile`, beside the time ABI's, which keeps only the
@@ -124,3 +133,59 @@ CPU profile configuration, and the checks of the CPU at every cold boot and rest
 code's log events, among them auto's fallback warning, now have the new module's target, which
 NVX's log filters name. It conflicts on upstream main at `00acc9bee`, which lacks
 `dispatch/time_abi.rs`, so it follows position 265.
+
+Positions 267-273 add the time ABI's reference-time mode, whose guest clock is the Hyper-V reference
+TSC page that KVM, MSHV, and WHP maintain, behind an opt-in, with the raw-TSC mode unchanged.
+Position 267 defines the mode's Hyper-V partition profile in a new `virt::time_abi::reftime`: the
+privileges, the identity leaves, the synthetic processor features that MSHV and WHP take for them,
+the identity check, and the backend interface of the mode's preflight, `ReferenceTimeBackend`,
+which `Partition::reference_time` returns. `TimeAbiConfig` becomes an enum of the two modes, and
+the stable codes gain `E_REFTIME_UNSUPPORTED`, `E_REFTIME_IDENTITY`, and
+`E_REFTIME_CLOCK_UNSTABLE`. It changes what PR28 adds: the configuration, the codes, and the
+`Partition` accessor of 116, which position 265 last changed, the worker's use of the configuration
+from 119, and the time ABI setup of the backends from 117, 118, and 124, which refuse the new mode
+until positions 269-271.
+
+Position 268 changes only upstream's code, outside the time ABI, for a KVM partition with the
+Hyper-V guest interface. It moves the partition's Hyper-V CPUID leaves into one function, which
+also sets the hypervisor bit of leaf 1. Without a CPU profile, the backend took that bit from
+`KVM_GET_SUPPORTED_CPUID`, which clears it on the Azure KVM hosts, and left it to its caller: the
+worker sets it for its Hyper-V VMs with `vmm_core`'s Hyper-V leaves, but a caller of `virt` that
+passes no such leaf, such as a backend test, got a partition whose guest detects no Hyper-V. It
+conflicts on upstream main at `00acc9bee` beside the VP count check that PR30's 238 adds to the same
+block of `virt_kvm`'s `x86_64/mod.rs` and the tests that PR30's 173 adds there, so it can go
+upstream only rebased onto upstream main.
+
+Positions 269-271 build partitions in the mode on each backend, each in a new `reftime.rs`, and
+change what PR28 adds to each backend. Position 269's KVM partitions take the profile from their
+CPUID, which KVM enforces for them with `KVM_CAP_HYPERV_ENFORCE_CPUID`, so that KVM raises #GP for
+the Hyper-V MSRs that the profile withholds. KVM's other Hyper-V partitions keep its whole Hyper-V
+interface: a nested Microsoft hypervisor relies on enlightenments that their CPUID does not
+advertise, and its VM reset at boot in OpenVMM CI when KVM enforced the CPUID of every Hyper-V
+partition. An MSR filter routes the MSRs that the time ABI hides and the CPU profile pins and leaves
+the Hyper-V range to KVM, KVM's paravirtual MSRs raise #GP, and preflight requires a TSC-stable KVM
+clock. It changes the setup and the MSR filter of 117, which position 265 adapted, and the
+partition capabilities of PR30's 173, which now ignore the hypervisor range only in the raw-TSC
+mode, so that the partition models Hyper-V with its reference TSC page. It adds
+`enable_hyperv_enforce_cpuid` to `kvm` beside the `enable_enforce_pv_feature_cpuid` that PR28's 132
+adds, and its test of the enforcement runs its guest in the `GuestRam` of PR30's 162. Position 270's
+MSHV partitions get exactly the profile's synthetic processor features and register its identity
+leaves as CPUID intercept results, which MSHV applies over its own leaves, and their preflight reads
+VP 0's view of the hypervisor range; it changes the MSR intercepts and identity routing of 118,
+which 132 and position 265 reworked and the mode skips. Position 271's WHP partitions get the
+profile's synthetic feature bank, with the hypervisor's own enlightenments and APIC, exit on every
+hypervisor leaf of the effective CPUID, since WHP then answers the range with Hyper-V leaves of its
+own, and raise #GP for the synthetic MSRs that the profile withholds; it changes the MSR exits of
+124, which both modes now share, the CPUID exits that position 265 moved to `cpu_profile.rs`, and
+the time ABI setup of 131.
+
+Position 272 gives a microVM the mode with a hidden flag, `--x-time-abi-reftime`: the worker gives
+the partition the Hyper-V guest interface and the mode, checks its CPU profile, and runs the mode's
+preflight, while capture and restore fail with `E_REFTIME_UNSUPPORTED` and portb publishes no time
+samples. It changes the worker's time ABI code from PR28's 116, 123, 126, and 128, which position
+265 adapted, and the microVM checks and guide of 131. Position 273 adds a virt backend test that
+runs a real-mode guest in the mode on each backend, and moves the guest runner of PR30's 235's
+paravirtual kick test into a module that both tests share.
+
+Positions 267 and 269-273 conflict on upstream main at `00acc9bee`, which has no time ABI, so they
+follow PR28 and PR30 upstream, as positions 265 and 266 do.
