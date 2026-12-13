@@ -29,7 +29,8 @@ The physical branch is one first-parent chain:
   -> PR33 [262]
   -> 624300d9e (mapped tip)
   -> v10.1 rebase fixups [263-264]
-  -> ebcca3a63 (NVX pin)
+  -> CPU profile outside the time ABI configuration [265-266]
+  -> 1b7095a40 (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -73,8 +74,10 @@ at its tip; see [Conflicts of the v10.1 rebase](releases/v10.1.md).
 
 ## Commits after the mapped tip
 
-The NVX pin, position 264, is two commits past the mapped tip, position 262: the v10.1 rebase's
-fixups. Position 263 adapts the chain to microsoft/openvmm#5455, which adds
+The NVX pin, position 266, is four commits past the mapped tip, position 262: the v10.1 rebase's
+fixups, positions 263 and 264, and positions 265 and 266, which carry the CPU profile outside the
+time ABI's configuration as the first step of microsoft/nvx#2686. Position 263 adapts the chain to
+microsoft/openvmm#5455, which adds
 `VmRpc::ForceRemovePcieDevice`, so that PR17's 058, whose filter of management RPCs during a microVM
 snapshot boundary matches every `VmRpc`, builds again; fold it into 058 at the next reorganization.
 Position 264 has OpenHCL's VPCI relay offer a relayed bus's channel only once the bus's unit has
@@ -94,3 +97,30 @@ to PRs.
 | ---: | --- | --- |
 | 263 | `ecbe4a157` | openvmm_core: refuse a forced PCIe removal during a snapshot boundary (new in v10.1: the v10.1 rebase's fixup for microsoft/openvmm#5455); fold into PR17's 058 |
 | 264 | `ebcca3a63` | vpci_relay: offer a relayed bus's channel once its unit has started (new in v10.1: the v10.1 rebase's fixup for OpenHCL's VPCI relay, which OpenVMM CI's Windows VMM tests found); keep apart after PR09's 011 |
+| 265 | `906da6085` | openvmm: carry the CPU profile outside the time ABI configuration (microsoft/openvmm#5501) |
+| 266 | `1b7095a40` | openvmm_core: move the worker's CPU profile code to its own module (microsoft/openvmm#5501) |
+
+Position 265 gives the CPU profile a configuration, `CpuProfileConfig`, and a backend interface,
+`CpuProfileBackend`, of its own in `virt::cpu_profile`, beside the time ABI's, which keeps only the
+identity MSRs. The effective-CPUID builder, the supported surface, the CPU time bits, and AMD's
+pinned configuration MSRs move there from `virt::time_abi`, and each backend's CPUID programming,
+processor features, and pinned MSRs from its `time_abi.rs` to a new `cpu_profile.rs`. It changes
+what PR28 adds from position 116 to 132, above all 126, which carried the selected CPU profile in
+the time ABI configuration, and 128-130 and 132, which build and program the effective CPUID, and
+the condition of PR29's 133 that lets WHP answer CPUID leaves 0 and 1 without exits, which now asks
+for a CPU profile rather than the time ABI. It also moves the #GP that KVM raises for AMD's HWCR
+under an Intel profile, which PR30's 163 adds, and adapts PR30's tests that build an effective
+CPUID or read the profile, those of 173, 184, and 185, and the partition configurations of its
+tests of 201, 238, 239, 248, and 254. The effective CPUID comes from the same inputs in the same
+order, so its digests and saved state stay the same: on WHP and on KVM, OpenVMM at position 266
+restores the snapshots that position 264 captures, and position 264 those that position 266
+captures. It conflicts on upstream main at `00acc9bee`, which has neither the time ABI nor the CPU
+profiles, so it follows PR28, PR29, and PR30 upstream.
+
+Position 266 moves the worker's CPU profile code, which PR28's 119, 123, 126, and 128-132 put in
+`dispatch/time_abi.rs` and position 265 adapts, with its tests and unchanged, to
+`dispatch/cpu_profile.rs`: the selection of a CPU profile, auto's fallback to a host profile, the
+CPU profile configuration, and the checks of the CPU at every cold boot and restore. The moved
+code's log events, among them auto's fallback warning, now have the new module's target, which
+NVX's log filters name. It conflicts on upstream main at `00acc9bee`, which lacks
+`dispatch/time_abi.rs`, so it follows position 265.

@@ -27,7 +27,8 @@ written, applies to upstream main alone; no pack carries it yet. Position 263, t
 fixup for microsoft/openvmm#5455, folds into PR17's 058, which stays with the microVM profile.
 Position 264, the rebase's fixup of OpenHCL's VPCI relay, which offers a relayed bus's channel only
 once the bus's unit has started, extends 011's handling of a failed start, so it can follow S01
-upstream; no pack carries it yet.
+upstream; no pack carries it yet. Positions 265 and 266, which carry the CPU profile outside the
+time ABI's configuration, change what PR28 and PR29 add, so they stay with the microVM profile.
 
 ## Criticality
 
