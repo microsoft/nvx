@@ -2,10 +2,12 @@
 
 **Design plan.** Status: proposed. The design decisions were settled on
 2026-12-11 ([1.11](#111-design-decisions)). The feasibility spike has run
-its first checks, on WHP and KVM on one workstation; the rest remain
-([phase 0](#phase-0-feasibility-spike)). Phase 1, which changes no
-behavior, is done ([phase 1](#phase-1-cpu-profiles-out-of-the-time-abi)).
-Last updated: 2026-12-12.
+its first checks, on WHP and KVM on one workstation, and settled D1 on
+MSHV; the rest remain ([phase 0](#phase-0-feasibility-spike)). Phase 1,
+which changes no behavior, is done
+([phase 1](#phase-1-cpu-profiles-out-of-the-time-abi)), and so is phase 2,
+which adds the reference-time mode behind an opt-in
+([phase 2](#phase-2-partition-profile)). Last updated: 2026-12-12.
 
 This plan moves the [time ABI](design/3.2-clock-and-time.md) from a raw
 invariant TSC, behind a hypervisor identity that OpenVMM serves itself, to
@@ -228,10 +230,13 @@ OpenVMM presents these exact values on every backend, whatever the
 hypervisor would present:
 
 - **KVM** takes them from the CPUID table that OpenVMM programs.
-- **WHP** already exits on `0x40000000` through `0x4000000f` when its
-  Hyper-V interface is on, and OpenVMM answers from its table.
-- **MSHV** takes per-leaf CPUID intercept results. Phase 0 must confirm that
-  they apply to this range; see [D1](#111-design-decisions).
+- **WHP** answers the range with Hyper-V leaves of its own once the
+  partition has synthetic processor features, so every leaf of the range
+  that the effective CPUID lists exits, the explicit zero leaves included,
+  and OpenVMM answers from its table.
+- **MSHV** takes per-leaf CPUID intercept results, which it applies to this
+  range while its Hyper-V interface is on, as phase 0 showed; see
+  [D1](#111-design-decisions).
 
 Fixed values keep host-specific bits out of the guest. The prototype saw
 hints of `0x220`, `0x228`, `0x40220`, and `0x40228` on different MSHV and
@@ -523,7 +528,7 @@ allows, less a margin, is available.
 | Failure | Detected by | Outcome |
 | --- | --- | --- |
 | The backend lacks a capability that the profile needs | OpenVMM preflight | Start or restore fails before any processor runs, with a stable code |
-| MSHV or WHP presents identity leaves other than Table 1 (only under D1's fallback) | OpenVMM preflight | As above |
+| MSHV or WHP presents identity leaves other than Table 1 | OpenVMM preflight, which reads VP 0's leaves | As above |
 | KVM's clock is not TSC-stable, so KVM would publish an invalid page | OpenVMM preflight, which checks `KVM_CLOCK_TSC_STABLE` | As above |
 | Setting reference time fails | OpenVMM restore | Restore fails before any processor runs |
 | The downtime is negative, because host UTC moved back between hosts | OpenVMM restore | OpenVMM sends a downtime of zero, so the guest adds nothing to boot time and steps the wall clock back to host UTC |
@@ -557,7 +562,7 @@ panic causes, and `nvx` classifies it from the console.
 | Obligation | KVM | MSHV | WHP |
 | --- | --- | --- | --- |
 | Grant exactly the profile's privileges | Program the identity leaves, set the hypervisor bit, and enable `KVM_CAP_HYPERV_ENFORCE_CPUID` | Synthetic processor features at partition creation | Synthetic processor feature banks |
-| Present Table 1 | CPUID table | CPUID intercept results (phase 0) | CPUID exits for `0x40000000` through `0x4000000f` (existing) |
+| Present Table 1 | CPUID table | CPUID intercept results, which phase 0 confirmed | CPUID exits for every hypervisor leaf of the effective CPUID |
 | Maintain the page | KVM, from its master clock | Hypervisor | Hypervisor |
 | Freeze time | Not available; the KVM clock's pairing with host UTC dates the anchor | `TimeFreeze` partition property | Partition time suspension |
 | Read reference time | KVM clock divided by 100 | `ReferenceTime` partition property | Partition reference time |
@@ -568,17 +573,24 @@ panic causes, and `nvx` classifies it from the console.
 | Save the Hyper-V state | Needs `hv1`, which phase 2 derives from the effective CPUID | Existing | Existing |
 | Pair a time sample | `KVM_GET_CLOCK` with `KVM_CLOCK_REALTIME` | Bracketed reads | Bracketed reads |
 
-Two of the KVM changes are also upstream OpenVMM fixes:
+Two of the KVM changes reach beyond the mode, and only the first goes
+upstream as a fix:
 
-- **Hypervisor bit.** Without a CPU profile, OpenVMM copies the hypervisor
-  bit from `KVM_GET_SUPPORTED_CPUID`, which clears it on the Azure KVM hosts
-  (Linux 6.6). A guest there neither detects Hyper-V nor has its reference
-  time saved, since `hv1` is false. NVX's microVM gets the bit from the CPU
-  time bits anyway.
+- **Hypervisor bit.** Without a CPU profile, OpenVMM's KVM backend copies
+  the hypervisor bit from `KVM_GET_SUPPORTED_CPUID`, which clears it on the
+  Azure KVM hosts (Linux 6.6), and leaves it to its caller. The worker sets
+  it for its Hyper-V VMs with `vmm_core`'s Hyper-V leaves, but a partition
+  whose caller passes no such leaf, such as the prototype's microVM or a
+  backend test, neither detects Hyper-V nor has its reference time saved,
+  since `hv1` is false. NVX's microVM gets the bit from the CPU time bits
+  anyway.
 - **Enforced CPUID.** OpenVMM never enables `KVM_CAP_HYPERV_ENFORCE_CPUID`,
   so KVM serves synthetic MSRs that the CPUID withholds, the reference
-  counter included. NVX needs this fix for the reference counter to raise
-  #GP.
+  counter included. NVX needs it for the reference counter to raise #GP,
+  so the mode's partitions enable it. KVM's other Hyper-V partitions keep
+  it off: a nested Microsoft hypervisor relies on enlightenments that their
+  CPUID does not advertise, and its VM reset at boot in OpenVMM CI when
+  KVM enforced the CPUID of every Hyper-V partition.
 
 ### 1.9 Snapshot Format and Compatibility
 
@@ -615,8 +627,8 @@ No ABI or format version changes (D13). Each format changes in place:
   refuse each other too: the guest's conformance checks find the other
   identity and power the guest off with status 193.
 
-The time ABI's 32 stable codes change as Table 7 shows. `nvx` matches 15 of
-them today, including five that go: `E_TSC_SYNC_UNSUPPORTED`,
+The raw-TSC mode's 32 stable codes change as Table 7 shows. `nvx` matches
+15 of them today, including five that go: `E_TSC_SYNC_UNSUPPORTED`,
 `E_TSC_ANCHOR`, `E_TSC_RATE_IMPLAUSIBLE`, `E_DOWNTIME_EXCESSIVE`, and
 `E_DOWNTIME_NEGATIVE`.
 
@@ -626,7 +638,7 @@ them today, including five that go: `E_TSC_SYNC_UNSUPPORTED`,
 | --- | --- |
 | `E_TSC_RATE_TOLERANCE`, `E_TSC_RATE_UNAVAILABLE`, `E_TSC_RATE_IMPLAUSIBLE`, `E_TSC_SCALING_ACTIVE`, `E_TSC_SYNC_UNSUPPORTED`, `E_TSC_SYNC_READBACK`, `E_TSC_TARGET_OVERFLOW`, `E_TSC_ANCHOR`, `E_IDENTITY_ROUTING`, `E_DOWNTIME_NEGATIVE`, and `E_DOWNTIME_EXCESSIVE` | Removed (11) |
 | The CPU-profile codes (`E_PROFILE_*` and `E_CPU_*`), `E_SNAPSHOT_VERSION`, `E_MANIFEST_TIME`, `E_BACKEND_MISMATCH`, `E_HOST_IDENTITY`, `E_LAPIC_*`, `E_PIT_ACTIVE`, `E_GENERATION_EXHAUSTED`, `E_VP_LATE_CREATION`, `E_CMDLINE_CLOCK_TOKEN`, and `E_TEST_HOOK` | Kept (21) |
-| `E_REFTIME_UNSUPPORTED`, `E_REFTIME_IDENTITY`, `E_REFTIME_CLOCK_UNSTABLE`, and `E_REFTIME_SET` | Added; the names are proposals |
+| `E_REFTIME_UNSUPPORTED`, `E_REFTIME_IDENTITY`, `E_REFTIME_CLOCK_UNSTABLE`, and `E_REFTIME_SET` | Added: phase 2 added the first three, and the last one's name is a proposal |
 
 ### 1.10 CPU Profiles
 
@@ -659,7 +671,7 @@ The prototype ran without CPU profiles, and it showed why they must stay:
 
 | ID | Decision | Choice | Alternatives not taken | Evidence |
 | --- | --- | --- | --- | --- |
-| D1 | Who presents the identity leaves | OpenVMM, on every backend, over the hypervisor's own MSRs and page | The hypervisor's leaves, checked against an allowlist; or a page and MSRs that OpenVMM serves itself, with no hypervisor enlightenments, which stays the contingency if phase 0 fails on MSHV | The KVM and WHP paths exist; phase 0 checks MSHV |
+| D1 | Who presents the identity leaves | OpenVMM, on every backend, over the hypervisor's own MSRs and page | The hypervisor's leaves, checked against an allowlist; or a page and MSRs that OpenVMM serves itself, with no hypervisor enlightenments | The KVM and WHP paths exist, and phase 0 showed that MSHV applies CPUID intercept results to the range |
 | D2 | Privilege mask | `0xa60`, with P2 | `0xa70`, which grants the APIC MSRs and the VP assist page but leaves them unused | `0xa60` booted on 6 hosts with P2's warning |
 | D3 | The TSC at restore | Each TSC resumes from its capture value, and nothing advances it by `D` | Advance the TSC by `D` at the guest's boot rate, which needs the time ABI's synchronized set and its pairing with host time | TSC writes while time was frozen kept the page valid on all backends |
 | D4 | The invariant-TSC bit | Set, as today | Clear it, which costs 147–160 ms per secondary processor at boot | Measured on 11 hosts |
@@ -704,7 +716,8 @@ The prototype ran without CPU profiles, and it showed why they must stay:
   by construction, and OpenVMM sees every fallback read, but it keeps the
   identity routing of today's time ABI and needs offset support in
   `hv1_emulator`, which publishes a valid page only for zero-offset,
-  TSC-backed time. It is untested and stays the contingency for D1.
+  TSC-backed time. It is untested, and phase 0 showed that D1 needs no
+  contingency.
 - **Each backend's native leaves.** This needs the least code. However, the
   guest-visible bits vary by host build, so an allowlist would refuse new
   hosts.
@@ -757,7 +770,8 @@ The work lands in four stages. Each stage leaves `dev` releasable.
    (D8). NVX's pin bump drops the flag.
 4. **Stage 4, chain.** The next release rebase folds PR28's raw-TSC commits
    together with their removal, so that PR28 carries the CPU profiles and
-   the time ABI on reference time. The KVM fixes go upstream separately.
+   the time ABI on reference time. The KVM hypervisor-bit fix goes upstream
+   separately.
 
 ```mermaid
 flowchart LR
@@ -813,10 +827,11 @@ MSHV. The decision requires a torn-read test that passes on every backend.
 **Status.** On 2026-12-11, the spike ran its WHP and KVM checks on one
 workstation, a Core i9-12900H, natively on WHP and on KVM under WSL 2, at
 pin `ebcca3a63` with the mask `0xa60`;
-[Appendix A](#appendix-a-prototype-evidence) has the details. Nothing has
-refuted the design, but the decision waits for the checks that remain: on
-MSHV, on a second host of each backend, on the Azure KVM hosts, with a full
-microVM capture, and over 24 hours.
+[Appendix A](#appendix-a-prototype-evidence) has the details. On
+2026-12-12, it settled D1 on two Azure MSHV hosts (item 2). Nothing has
+refuted the design, but the decision waits for the checks that remain: the
+other MSHV items, a second host of each backend, the Azure KVM hosts, a full
+microVM capture, and 24 hours.
 
 1. Not run. The prototype cannot capture a microVM yet: a microVM
    snapshot's manifest requires the time contract and the CPU profile
@@ -826,7 +841,19 @@ microVM capture, and over 24 hours.
    partition in another process resumed reference time from its capture
    value: the first read found that value plus the time since reference
    time restarted, within 0.08 ms, on WHP and KVM.
-2. Open: it needs MSHV.
+2. MSHV applies OpenVMM's CPUID intercept results to the hypervisor range
+   while its Hyper-V interface is on, so D1 holds on every backend. On
+   2026-12-12, the probe set the synthetic processor features to `0xb83`
+   and registered Table 1 as intercept results on two Azure MSHV hosts, an
+   Intel Ice Lake and an AMD EPYC of family `0x19`, on MSHV kernel
+   6.18.34: the guest read Table 1 exactly, up to leaf `0x40000006`.
+   Without the results, it read MSHV's own leaves: highest leaf
+   `0x40000006`, features `0x40130`, and hints `0x220`, with the
+   privileges `0xa60` that `0xb83` grants. On both hosts, reading the
+   reference counter raised #GP, and the page stayed valid in steady
+   state, across a reference time rebase, a 2-second freeze, a restore
+   while frozen, and a TSC write while frozen, while a TSC write while
+   running invalidated it for good, as on WHP.
 3. WHP can. With `TscMsrWrite` in its MSR exit bitmap, a guest write exits
    with the Hyper-V interface on, OpenVMM fails it with #GP, and the page
    stays valid. Without the exit, the write succeeds and invalidates the
@@ -907,14 +934,16 @@ only compiled, and NVX CI runs the scenarios on it.
   range from them, so that `hv1` stays false.
 - **`virt_kvm`.**
   - Sets the hypervisor bit whenever the Hyper-V interface is on.
-  - Enables `KVM_CAP_HYPERV_ENFORCE_CPUID`.
+  - Enables `KVM_CAP_HYPERV_ENFORCE_CPUID` for the mode's partitions.
   - Programs Table 1.
   - Checks `KVM_CLOCK_TSC_STABLE` at preflight.
 - **`virt_mshv`.** Builds the synthetic processor features symbolically
   from the profile's privileges (bank `0xb83`) and registers Table 1 as
-  CPUID intercept results, or applies D1's fallback.
+  CPUID intercept results, which MSHV applies (D1).
 - **`virt_whp`.** Builds the synthetic feature banks the same way and
-  presents Table 1 through its existing hypervisor-leaf exits. It keeps
+  presents Table 1 through CPUID exits, now on every hypervisor leaf of the
+  effective CPUID, since WHP answers the range itself once the partition
+  has synthetic processor features. It keeps
   programming the effective CPUID through `CpuidResultList2`, as the time
   ABI does today, rather than the native routing of OpenVMM's other Hyper-V
   partitions. That routing leaves every leaf outside a short exit list to
@@ -936,6 +965,52 @@ only compiled, and NVX CI runs the scenarios on it.
 **Exit:** a kernel with `CONFIG_HYPERV` boots on all three backends in the
 new mode and passes a script that runs the checks of
 [1.4](#14-guest-visible-contract).
+
+**Status.** Done at pin `a3e4afb6d`, which microsoft/openvmm#5505 proposes
+on `1b7095a40`, in the seven commits of rows 2 through 8 of
+[2.4](#24-openvmm-commit-plan). `virt::time_abi::reftime` defines the
+profile and a preflight interface, `ReferenceTimeBackend`, and the time
+ABI gains the codes `E_REFTIME_UNSUPPORTED`, `E_REFTIME_IDENTITY`, and
+`E_REFTIME_CLOCK_UNSTABLE`. Each backend builds and checks a partition in
+the mode:
+
+- **KVM** enforces the Hyper-V CPUID of a partition in the mode, so the
+  partition gets exactly Table 1's privileges, and hides KVM's own
+  paravirtual MSRs. KVM's other Hyper-V partitions keep an unenforced
+  CPUID, as [1.8](#18-backend-obligations) explains. KVM decides whether
+  its clock is TSC-stable only at the first `KVM_RUN` or `KVM_SET_CLOCK`,
+  so preflight sets the clock to its own value before it checks
+  `KVM_CLOCK_TSC_STABLE`.
+- **MSHV and WHP** get the bank `0xb83`, and their preflight reads VP 0's
+  identity leaves, the explicit zero leaves, and zero past them. On WHP,
+  the mode requires the hypervisor's own enlightenments and APIC, and
+  unhandled-MSR exits raise #GP for the synthetic MSRs that the profile
+  withholds.
+- **The worker** gives a microVM the mode with a hidden flag,
+  `--x-time-abi-reftime`. Capture and restore fail with
+  `E_REFTIME_UNSUPPORTED` until phase 3, and the portb device publishes no
+  time samples yet, so it logs a rate-limited error when the guest asks for
+  one.
+
+A virt backend test, the first part of the backend probe to become an
+OpenVMM test, runs a real-mode guest in the mode. The guest reads the
+identity leaves, zero past them, the VP index, the guest OS ID, and the
+frequency MSRs at the backend's rates; finds the page valid and in
+agreement with the partition's reference time; and takes #GP from the
+reference counter and `IA32_TSC_ADJUST`. The test passed on WHP and on KVM
+under WSL 2, on the Core i9-12900H, and on two Azure MSHV hosts, a Xeon
+Platinum 8370C and an EPYC 9V74. On the same targets, NVX's prototype
+kernel booted in the mode with 2 and 4 processors, with
+`nvx_time_abi=report-only`, since the guest agents check the raw-TSC mode
+until phase 6. A script on the guest's console checked
+[1.4](#14-guest-visible-contract): Hyper-V with the privileges `0xa60` and
+no others, the page as the current and only clocksource, the TSC marked
+unstable, and on every processor the LAPIC timer as the tick device, in
+one-shot mode, with no broadcast, PIT, HPET, or synthetic timer device.
+The kernel logged the unchecked MSR access that P2 removes and the stimer
+error that P3 removes. Without the flag, the guest-boot,
+cpu-profile-fallback, smp, snapshot-core, and time-abi-conformance
+scenarios pass on WHP and on KVM under WSL 2.
 
 #### Phase 3: Capture, Restore, and Samples
 
@@ -1123,17 +1198,17 @@ can also go upstream.
 | # | Stage | Commit | U |
 | --- | --- | --- | --- |
 | 1 | 1 | `openvmm`: carry the CPU profile outside the time ABI configuration, and `openvmm_core`: move the worker's CPU profile code to its own module (phase 1, `906da6085` and `1b7095a40`) | |
-| 2 | 1 | `virt_kvm`: set the hypervisor CPUID bit when the Hyper-V interface is on | U |
-| 3 | 1 | `virt_kvm`: have KVM enforce the Hyper-V CPUID that OpenVMM programs | U |
-| 4 | 1 | `virt`: define the time ABI's Hyper-V partition profile | |
-| 5 | 1 | `virt_kvm`: build time ABI partitions on Hyper-V reference time | |
-| 6 | 1 | `virt_mshv`: build time ABI partitions on Hyper-V reference time | |
-| 7 | 1 | `virt_whp`: build time ABI partitions on Hyper-V reference time | |
-| 8 | 1 | `virt_kvm`, `virt_mshv`, `virt_whp`: reject guest TSC writes under the profile | |
-| 9 | 1 | `chipset_resources`: carry reference time in the restore packet and time samples | |
-| 10 | 1 | `openvmm_defs`, `openvmm_helpers`: record reference time in the snapshot's time contract | |
-| 11 | 1 | `openvmm_core`: capture and restore reference time for microVMs | |
-| 12 | 1 | `openvmm_entry`: select reference time with `--x-time-abi-reftime` | |
+| 2 | 1 | `virt`: define the time ABI's Hyper-V partition profile (phase 2, `858618abb`) | |
+| 3 | 1 | `virt_kvm`: set the hypervisor CPUID bit when the Hyper-V interface is on (phase 2, `73901ff7f`) | U |
+| 4 | 1 | `virt_kvm`: build time ABI partitions in the reference-time mode, with the Hyper-V CPUID that KVM enforces (phase 2, `aeba8213b`) | |
+| 5 | 1 | `virt_mshv`: build time ABI partitions in the reference-time mode (phase 2, `75d308014`) | |
+| 6 | 1 | `virt_whp`: build time ABI partitions in the reference-time mode (phase 2, `703fb6551`) | |
+| 7 | 1 | `openvmm`: run microVMs in the reference-time mode behind an opt-in (phase 2, `76e65894e`) | |
+| 8 | 1 | `vmm_tests`: test the reference-time mode's contract on each backend (phase 2, `a3e4afb6d`) | |
+| 9 | 1 | `virt_kvm`, `virt_mshv`, `virt_whp`: reject guest TSC writes under the profile | |
+| 10 | 1 | `chipset_resources`: carry reference time in the restore packet and time samples | |
+| 11 | 1 | `openvmm_defs`, `openvmm_helpers`: record reference time in the snapshot's time contract | |
+| 12 | 1 | `openvmm_core`: capture and restore reference time for microVMs | |
 | 13 | 3 | `openvmm`: make reference time the only microVM time path | |
 | 14 | 3 | `virt`: remove the time ABI's raw-TSC mode | |
 
@@ -1202,7 +1277,7 @@ a read cost up to about 5 ns more; see
 
 | Risk | Effect | Mitigation |
 | --- | --- | --- |
-| MSHV ignores CPUID intercept results in the hypervisor range | The identity is not uniform on MSHV | Phase 0; then an allowlist on MSHV alone, or the OpenVMM-served page |
+| MSHV ignores CPUID intercept results in the hypervisor range | The identity is not uniform on MSHV | Retired: phase 0 showed that MSHV applies them on two hosts, and preflight reads VP 0's leaves at every start |
 | A restored page reuses a sequence number that an interrupted reader holds | One clock read silently combines old and new page values; in the tick handler, the error persists in kernel time | Restore `ReferenceTscSequence` on MSHV and WHP; KVM increments it from guest RAM; phase 0's torn-read test gates the design. On one host, it passed on KVM, and on WHP only with the sequence restored |
 | KVM loses its master clock, such as after a host clocksource change | KVM marks the page invalid, and the guest panics | The preflight check of `KVM_CLOCK_TSC_STABLE` and host qualification; the panic is the designed outcome |
 | A nested KVM host's TSC changes through Hyper-V reenlightenment | `kvm_hyperv_tsc_notifier()` updates KVM's master clock but not an already-set page, through Linux 7.3, so the page stays valid but stale. Today's raw-TSC time ABI has the same exposure | Qualify only hosts without reenlightenment (phase 0); send KVM a fix that requests a page update in the notifier, with a regression test |
@@ -1219,10 +1294,11 @@ a read cost up to about 5 ns more; see
 ### 2.9 Open Questions
 
 Phase 0 answers the first four; phase 5 answers the last. Phase 0 has
-answered questions 2 and 3 for WHP.
+answered question 1, and questions 2 and 3 for WHP.
 
 1. Does MSHV apply CPUID intercept results to `0x40000000` through
-   `0x40000005` while its Hyper-V interface is on? (D1)
+   `0x40000005` while its Hyper-V interface is on? (D1) Yes, on two Azure
+   MSHV hosts; see [phase 0](#phase-0-feasibility-spike).
 2. Can MSHV fail a guest `IA32_TSC` write while its Hyper-V interface is
    on? WHP can, through its `TscMsrWrite` exit.
 3. Does MSHV let OpenVMM read and restore `ReferenceTscSequence`, and does
