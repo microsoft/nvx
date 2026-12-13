@@ -31,7 +31,8 @@ The physical branch is one first-parent chain:
   -> v10.1 rebase fixups [263-264]
   -> CPU profile outside the time ABI configuration [265-266]
   -> time ABI reference-time mode [267-273]
-  -> a3e4afb6d (NVX pin)
+  -> reference-time capture and restore [274-282]
+  -> dbba39d5a (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -75,10 +76,11 @@ at its tip; see [Conflicts of the v10.1 rebase](releases/v10.1.md).
 
 ## Commits after the mapped tip
 
-The NVX pin, position 273, is eleven commits past the mapped tip, position 262: the v10.1 rebase's
+The NVX pin, position 282, is twenty commits past the mapped tip, position 262: the v10.1 rebase's
 fixups, positions 263 and 264; positions 265 and 266, which carry the CPU profile outside the time
-ABI's configuration as the first step of microsoft/nvx#2686; and positions 267-273, which add the
-time ABI's reference-time mode behind an opt-in as its second. Position 263 adapts the chain to
+ABI's configuration as the first step of microsoft/nvx#2686; positions 267-273, which add the time
+ABI's reference-time mode behind an opt-in as its second; and positions 274-282, which capture and
+restore microVMs in the mode as its third. Position 263 adapts the chain to
 microsoft/openvmm#5455, which adds
 `VmRpc::ForceRemovePcieDevice`, so that PR17's 058, whose filter of management RPCs during a microVM
 snapshot boundary matches every `VmRpc`, builds again; fold it into 058 at the next reorganization.
@@ -108,6 +110,15 @@ to PRs.
 | 271 | `703fb6551` | virt_whp: build time ABI partitions in the reference-time mode (microsoft/openvmm#5505) |
 | 272 | `76e65894e` | openvmm: run microVMs in the reference-time mode behind an opt-in (microsoft/openvmm#5505) |
 | 273 | `a3e4afb6d` | vmm_tests: test the reference-time mode's contract on each backend (microsoft/openvmm#5505) |
+| 274 | `8d7d547ba` | chipset_resources: name the guest clock of a time sample (microsoft/openvmm#5506) |
+| 275 | `8e985531f` | virt: save the reference TSC page's sequence number (microsoft/openvmm#5506) |
+| 276 | `ba23c417d` | virt: define the reference-time mode's capture and restore primitives (microsoft/openvmm#5506) |
+| 277 | `7360ad617` | virt_kvm: capture and restore reference time (microsoft/openvmm#5506) |
+| 278 | `bb7fccc24` | virt_mshv: capture and restore reference time (microsoft/openvmm#5506) |
+| 279 | `1f8166ed6` | virt_whp: capture and restore reference time (microsoft/openvmm#5506) |
+| 280 | `fbf588c94` | openvmm: record reference time in the snapshot's time contract (microsoft/openvmm#5506) |
+| 281 | `976e8c122` | openvmm: capture and restore microVMs in the reference-time mode (microsoft/openvmm#5506) |
+| 282 | `dbba39d5a` | vmm_tests: test reference time across a capture and a restore (microsoft/openvmm#5506) |
 
 Position 265 gives the CPU profile a configuration, `CpuProfileConfig`, and a backend interface,
 `CpuProfileBackend`, of its own in `virt::cpu_profile`, beside the time ABI's, which keeps only the
@@ -189,3 +200,26 @@ paravirtual kick test into a module that both tests share.
 
 Positions 267 and 269-273 conflict on upstream main at `00acc9bee`, which has no time ABI, so they
 follow PR28 and PR30 upstream, as positions 265 and 266 do.
+
+Positions 274-282 capture and restore microVMs in the reference-time mode, with the raw-TSC mode
+unchanged. Position 274 renames the guest clock of a time sample in `chipset_resources`'
+`HostTimeFields` and `virt`'s `PublishedSample`, which PR28's 116 and 132 add, for either mode,
+without changing an encoding. Position 275 adds the reference TSC page's sequence number to the
+saved VM state of `vm.rs`, which PR10's 020 and PR28's 131 shaped, as an element that the element
+check of PR30's 199 covers, with a partition capability beside those of PR30's 173 and register
+names beside those of PR28's 124; each backend's VM state access, which PR05's 009 adds on MSHV,
+serves it. Position 276 adds the mode's capture and restore primitives to position 267's backend
+interface, the mode's unbounded downtime to the `downtime.rs` of PR28's 116, its time samples to the
+`publish.rs` of 132, and the count-down of a saved LAPIC timer to the timer snapshot of PR28's 123
+and PR30's 163; each backend's `reftime.rs`, from positions 269-271, says whether it freezes time.
+Positions 277-279 implement the primitives in those files: 277 adds `KVM_SET_TSC_KHZ` to `kvm`
+beside what PR28's 117 and position 269 add, and 278 and 279 date the freezes of the time control
+that PR28's 118 and 124 use. Position 280 records `R_c` in the time contract that PR28's 116 and
+123 define and 120's manifest carries, and validates it in the `openvmm_helpers` code of 123-132.
+Position 281 implements the worker's capture, restore, rollback, and time samples in the dispatch
+code of PR28's 119, 123, and 131, which positions 265, 266, and 272 changed, the partition unit's
+restore of PR28's 123 and PR30's 163, and the command line's restore of PR28's 128-131, and ends
+position 272's refusals. Position 282 extends position 273's virt backend test of the mode.
+
+Positions 274-282 conflict on upstream main at `00acc9bee`, which has no time ABI, so they follow
+PR28 and PR30 upstream, as positions 265-273 do.
