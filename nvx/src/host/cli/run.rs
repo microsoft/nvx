@@ -726,7 +726,7 @@ fn cold_vm_config(
             memory_capacity_mib: None,
             capture: None,
         }),
-        filesystem,
+        filesystem: filesystem.map(Into::into),
     };
     // OpenVMM leaves `COMMAND_LINE_BUDGET` to the line that the run renders, shares or not, as to
     // a sandbox's: past it, the tokens that OpenVMM appends can overflow the kernel's line.
@@ -734,6 +734,7 @@ fn cold_vm_config(
     let shares = config
         .filesystem
         .as_ref()
+        .and_then(filesystem::FilesystemConfig::as_aggregate)
         .map_or(0, |export| export_tokens(export).len());
     if line.len() + shares + 1 > COMMAND_LINE_BUDGET {
         let (subject, advice) = if config.filesystem.is_some() {
@@ -1006,7 +1007,11 @@ fn run_cold(
     // A share of the VM directory, or of a directory that holds it, would give the guest the
     // VM's control endpoint and the files that OpenVMM writes. The planned children are checked
     // again, since a download may have changed what the requested host paths resolve to.
-    if let Some(export) = &config.filesystem {
+    if let Some(export) = config
+        .filesystem
+        .as_ref()
+        .and_then(filesystem::FilesystemConfig::as_aggregate)
+    {
         sandbox::refuse_shares_of(
             "run",
             vec![("VM directory", path.clone())],

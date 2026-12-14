@@ -347,7 +347,7 @@ fn an_export_passes_the_check_of_the_targets_that_its_root_reserves() {
     // A layered root's runtime stages /.nvx-agent, which a blockless root leaves free.
     let agent = export("/.nvx-agent/work");
     let with = |config: VmConfig, plan: &ExportPlan| VmConfig {
-        filesystem: Some(plan.clone()),
+        filesystem: Some(plan.clone().into()),
         ..config
     };
     with(layered(erofs()), &usr).check().unwrap();
@@ -524,7 +524,7 @@ fn live_capture_refuses_configuration_or_hook_projection_changes() {
         |config| config.view.hostname = b"changed".to_vec(),
         |config| config.view.machine_id = MachineIdMode::Image,
         |config| config.root = RootConfig::Blockless,
-        |config| config.filesystem = Some(export("/work")),
+        |config| config.filesystem = Some(export("/work").into()),
         |config| {
             config.network = Some(NetworkConfig {
                 guest_network: None,
@@ -717,7 +717,7 @@ fn cold_command_lines_carry_the_root_the_view_and_the_mapping_count() {
         for filesystem in [None, Some(mappings.clone())] {
             for machine_id in [MachineIdMode::Image, MachineIdMode::Generated] {
                 let mut config = VmConfig {
-                    filesystem: filesystem.clone(),
+                    filesystem: filesystem.clone().map(Into::into),
                     boot: Some(Boot {
                         memory_capacity_mib: None,
                         command_line: String::new(),
@@ -1131,7 +1131,7 @@ fn mapping_table_is_the_exact_export_projection_counted_by_the_boot_token() {
         ..plan.binds[0].clone()
     });
     let mut config = VmConfig {
-        filesystem: Some(plan.clone()),
+        filesystem: Some(plan.clone().into()),
         boot: Some(Boot {
             memory_capacity_mib: None,
             command_line: String::new(),
@@ -1667,7 +1667,7 @@ fn native_argument_exports_require_unicode() {
     let mut plan = export("/work");
     plan.children[0].root = missing("exports").join(invalid);
     let config = cold(VmConfig {
-        filesystem: Some(plan),
+        filesystem: Some(plan.into()),
         ..blockless()
     });
     config.check().unwrap();
@@ -1692,7 +1692,7 @@ fn native_argument_exports_require_unicode() {
     let mut plan = export("/work");
     plan.children[0].root = root.clone();
     let config = cold(VmConfig {
-        filesystem: Some(plan),
+        filesystem: Some(plan.into()),
         ..blockless()
     });
     config.check_command_line().unwrap();
@@ -1794,7 +1794,7 @@ fn cold_boot_arguments_lower_layered_roots_networks_and_exports_by_path() {
                         policy: NetworkPolicy::new(Access::Deny)
                             .with_allow(EgressRule::to("192.0.2.0/24").on_port(Protocol::Tcp, 443)),
                     }),
-                    filesystem: Some(export("/work")),
+                    filesystem: Some(export("/work").into()),
                     ..blockless()
                 });
                 let arguments = config
@@ -2218,7 +2218,7 @@ fn configuration_command_lines_keep_the_same_reserve_on_every_host() {
             })
             .collect();
         cold(VmConfig {
-            filesystem: Some(plan),
+            filesystem: Some(plan.into()),
             ..blockless()
         })
     };
@@ -2294,7 +2294,7 @@ fn unreserved_command_line_checks_refuse_only_what_no_launch_takes() {
             })
             .collect();
         cold(VmConfig {
-            filesystem: Some(plan),
+            filesystem: Some(plan.into()),
             ..blockless()
         })
     };
@@ -2317,4 +2317,74 @@ fn unreserved_command_line_checks_refuse_only_what_no_launch_takes() {
         "{message}"
     );
     assert!(!message.contains("held in reserve"), "{message}");
+}
+
+fn guest_managed_export(owner: Owner) -> FilesystemConfig {
+    crate::host::filesystem::AggregateExport {
+        guest_target: "/guest/exports".to_owned(),
+        children: vec![crate::host::filesystem::NamedChild {
+            name: "root".to_owned(),
+            root: missing("named-root"),
+            file: false,
+            writable: true,
+        }],
+        owner,
+        limits: crate::host::filesystem::Limits::Workload,
+    }
+    .into()
+}
+
+#[test]
+fn guest_aggregate_configuration_omits_nvx_maps_and_restricts_only_passthrough_on_whp() {
+    for owner in [Owner::Vmm, Owner::Caller, Owner::Passthrough] {
+        let config = cold(VmConfig {
+            filesystem: Some(guest_managed_export(owner)),
+            ..blockless()
+        });
+        config.check().unwrap();
+        assert!(config.mapping_table().is_empty());
+        assert!(!config.kernel_command_line().unwrap().contains("nvx_maps="));
+        let mut runtime = runtime();
+        runtime.hypervisor = Hypervisor::Kvm;
+        let args = config
+            .openvmm_arguments(&runtime, "/control", Path::new("/report"), Some("/console"))
+            .unwrap();
+        assert!(args.windows(2).any(|pair| pair
+            == [
+                OsString::from("--mount-aggregate"),
+                OsString::from("/guest/exports")
+            ]));
+        runtime.hypervisor = Hypervisor::Whp;
+        let result =
+            config.openvmm_arguments(&runtime, "/control", Path::new("/report"), Some("/console"));
+        if owner == Owner::Passthrough {
+            assert_eq!(result.unwrap_err().kind(), ErrorKind::Unsupported);
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[test]
+fn guest_aggregate_is_refused_by_both_restore_renderers_and_fresh_capture() {
+    let config = VmConfig {
+        filesystem: Some(guest_managed_export(Owner::Vmm)),
+        ..blockless()
+    };
+    for result in [
+        config.restore_device_arguments(1, None),
+        config.workload_restore_device_arguments(None),
+    ] {
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported);
+        assert!(
+            error.to_string().contains("guest-managed aggregate"),
+            "{error}"
+        );
+    }
+    let mut config = captured();
+    config.filesystem = Some(guest_managed_export(Owner::Vmm));
+    let error = config.kernel_command_line().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert!(error.to_string().contains("filesystem export"), "{error}");
 }

@@ -1407,7 +1407,7 @@ fn program_name() -> String {
 
 /// Parses the OpenVMM command line plus fake controls, rejecting unsupported combinations.
 fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
-    const VALUED: [&str; 28] = [
+    const VALUED: [&str; 29] = [
         "--mount-aggregate",
         "--mount-child",
         "--mount-deny",
@@ -1415,6 +1415,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         "--mount-write",
         "--mount",
         "--mount-owner",
+        "--mount-limits",
         "--network-egress-allow",
         "--network-egress-deny",
         "--machine",
@@ -1629,6 +1630,24 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
     if !["kvm", "mshv", "whp"].contains(&hypervisor) {
         return Err(format!("unsupported hypervisor {hypervisor}"));
     }
+    for (option, allowed) in [
+        ("--mount-owner", &["vmm", "caller", "passthrough"][..]),
+        ("--mount-limits", &["default", "workload"][..]),
+    ] {
+        if let Some(value) = at_most_once(&values, option)?
+            && !recapture
+        {
+            if !allowed.contains(&value) {
+                return Err(format!("invalid {option} {value}"));
+            }
+            if !values.contains_key("--mount") && !values.contains_key("--mount-aggregate") {
+                return Err(format!("{option} requires a filesystem export"));
+            }
+            if option == "--mount-owner" && value == "passthrough" && hypervisor == "whp" {
+                return Err("passthrough requires a Linux hypervisor".to_owned());
+            }
+        }
+    }
     // A run uses the workload identity that the CLI's tokens name, or else, like a capture, the
     // default workload identity of the guest, and records its command line next to the kernel of
     // a cold boot or to the snapshot of a restore.
@@ -1765,6 +1784,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
                 "--mount-aggregate",
                 "--mount-child",
                 "--mount-owner",
+                "--mount-limits",
             ] {
                 if values.contains_key(option) {
                     return Err(format!("a capture takes no {option}"));
@@ -1837,8 +1857,10 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         };
         (0, children, share_targets, workload, Vec::new())
     } else {
-        for option in ["--mount", "--mount-owner"] {
-            if values.contains_key(option) {
+        for option in ["--mount", "--mount-owner", "--mount-limits"] {
+            if values.contains_key(option)
+                && (option == "--mount" || !values.contains_key("--mount-aggregate"))
+            {
                 return Err(format!("unsupported argument {option}"));
             }
         }
@@ -2260,6 +2282,7 @@ fn check_recapture(
         "--mount-aggregate",
         "--mount-child",
         "--mount-owner",
+        "--mount-limits",
         "--mount-deny",
         "--mount-allow",
         "--mount-write",
@@ -2613,15 +2636,36 @@ fn mapped_children(
 ) -> Result<Vec<PathBuf>, String> {
     let children = match values.get("--mount-aggregate").map(Vec::as_slice) {
         None if maps == 0 => Vec::new(),
-        Some([GUEST_EXPORT]) if maps > 0 => {
+        Some([target])
+            if (maps > 0 && *target == GUEST_EXPORT) || (maps == 0 && *target != GUEST_EXPORT) =>
+        {
             let mut children = Vec::new();
+            let mut previous = None;
             for (index, child) in values
                 .get("--mount-child")
                 .into_iter()
                 .flatten()
                 .enumerate()
             {
-                children.push(mount_child_host(child, Some(index))?);
+                if maps == 0 {
+                    let name = child
+                        .split_once(',')
+                        .map(|(name, _)| name)
+                        .unwrap_or_default();
+                    if name.is_empty()
+                        || name.len() > 64
+                        || matches!(name, "." | "..")
+                        || name.starts_with('-')
+                        || !name
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                        || previous.is_some_and(|earlier| earlier >= name)
+                    {
+                        return Err("invalid named aggregate child order or name".to_owned());
+                    }
+                    previous = Some(name);
+                }
+                children.push(mount_child_host(child, (maps > 0).then_some(index))?);
             }
             if children.is_empty() {
                 return Err("--mount-aggregate requires --mount-child".to_owned());

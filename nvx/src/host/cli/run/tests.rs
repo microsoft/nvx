@@ -69,7 +69,7 @@ fn cold_share_command_lines_fit_the_kernel_budget_to_the_byte() {
     };
     let rules = options.network.egress_rules().unwrap();
     let base = cold_config(&options, &rules).unwrap();
-    let fragment = export_tokens(base.filesystem.as_ref().unwrap());
+    let fragment = export_tokens(base.filesystem.as_ref().unwrap().as_aggregate().unwrap());
     assert_eq!(
         fragment,
         " virtfs_dir=/run/nvx/hostfs/root virtfs_tag=microvm virtfs_mode=rw virtfs_aggregate=1"
@@ -161,7 +161,7 @@ fn cold_preflight_defers_installable_sources_but_the_launch_checks_them() {
             fs::create_dir(&source).unwrap();
         }
         let config = cold_config(&options, &rules).unwrap();
-        let export = config.filesystem.unwrap();
+        let export = config.filesystem.as_ref().unwrap().as_aggregate().unwrap();
         assert_eq!(export.children[0].file, file);
         assert_eq!(
             export.children[0].root,

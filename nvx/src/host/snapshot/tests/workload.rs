@@ -1,6 +1,7 @@
 //! Workload restore eligibility is exact and never substitutes platform activation.
 
 use super::*;
+use crate::host::filesystem::FilesystemConfig;
 use crate::host::filesystem::{Bind, ExportChild, ExportPlan, Owner};
 use crate::host::network::HostLoopback;
 use std::ffi::OsString;
@@ -274,7 +275,7 @@ fn workload_accepts_refuses_resource_policy_and_upper_overrides() {
             rejected(&fixture, &config);
         }
         let mut config = fixture.config.clone();
-        config.filesystem = Some(ExportPlan {
+        config.filesystem = Some(FilesystemConfig::Aggregate(ExportPlan {
             children: vec![ExportChild {
                 root: fixture.snapshot.root.path().to_owned(),
                 file: false,
@@ -290,7 +291,7 @@ fn workload_accepts_refuses_resource_policy_and_upper_overrides() {
                 read_only: true,
             }],
             owner: Owner::Vmm,
-        });
+        }));
         rejected(&fixture, &config);
     }
 }

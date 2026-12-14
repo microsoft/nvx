@@ -397,6 +397,14 @@ impl Snapshot {
     pub(in crate::host) fn accepts_configuration(&self, config: &VmConfig) -> Result<()> {
         self.require_clone()?;
         config.check()?;
+        if matches!(
+            &config.filesystem,
+            Some(super::filesystem::FilesystemConfig::GuestAggregate(_))
+        ) {
+            return Err(Error::unsupported(
+                "snapshot restore does not support a guest-managed aggregate",
+            ));
+        }
         let RootConfig::Layered(root) = &config.root else {
             return Err(Error::unsupported(
                 "a snapshot restore requires a layered root",

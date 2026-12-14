@@ -152,7 +152,7 @@ fn each_input_that_identifies_a_capture_changes_its_identity() {
             config.console = ConsoleAttachment::Disconnected;
         }),
         ("an export", |_, config, _| {
-            config.filesystem = Some(export("/mnt/work"));
+            config.filesystem = Some(export("/mnt/work").into());
         }),
         ("the command line", |_, config, _| {
             config
@@ -234,7 +234,7 @@ fn what_each_launch_or_clone_sets_leaves_the_identity_alone() {
     }
     // Of an export, only that there is one: not its paths or targets.
     let with_export = |target| VmConfig {
-        filesystem: Some(export(target)),
+        filesystem: Some(export(target).into()),
         ..captured()
     };
     assert_eq!(

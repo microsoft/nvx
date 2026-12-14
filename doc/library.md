@@ -373,3 +373,19 @@ owns the following.
   owns its processes, and the
   [guest-agent guidelines](guest-agent-guidelines.md#ownership) name the calls
   that start one.
+
+
+## Guest-managed filesystem exports
+
+Use `FilesystemConfig::GuestAggregate(AggregateExport { ... })` for a custom
+init that owns mounting a named virtio-fs aggregate. Child names are sorted,
+unique ASCII identifiers: OpenVMM assigns `volume_id = index + 1`, so preserve
+their order. Roots are resolved, disjoint host paths; the caller protects their
+identity and access. `Owner::Passthrough` keeps guest credentials on Linux and
+`Limits::Workload` selects provisional, unqualified resource bounds. The caller
+supplies the capability minimum, descriptor limit and private export trees.
+The custom target cannot be `/run/nvx/hostfs/root`. No mapping table or
+`nvx_maps` token is supplied; capture and restore fail closed. Keep names and
+paths within the 32,767-unit process-command-line cap on every host. The single
+aggregate has no per-child guest `st_dev` parity guarantee. These SDK options
+require an OpenVMM build that implements them; the current pin is unchanged.

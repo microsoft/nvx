@@ -494,18 +494,20 @@ impl Prepared {
                 Some(policy.policy.activation_network(gateway, dns))
             }
         };
-        let (export, mappings) = self
-            .configuration
-            .filesystem
-            .as_ref()
-            .map_or((None, 0), |plan| {
-                (
-                    Some(Export {
-                        kind: ExportKind::Aggregate,
-                    }),
-                    plan.binds.len(),
-                )
-            });
+        let (export, mappings) = match &self.configuration.filesystem {
+            None => (None, 0),
+            Some(filesystem::FilesystemConfig::Aggregate(plan)) => (
+                Some(Export {
+                    kind: ExportKind::Aggregate,
+                }),
+                plan.binds.len(),
+            ),
+            Some(filesystem::FilesystemConfig::GuestAggregate(_)) => {
+                return Err(Error::unsupported(
+                    "a guest restore record does not support a guest-managed aggregate",
+                ));
+            }
+        };
         let memory = mib_bytes(self.configuration.memory_mib)
             .ok_or_else(|| Error::unsupported("VM memory does not fit the record's byte count"))?;
         GuestRestoreRecord::new(

@@ -280,7 +280,12 @@ fn records_keep_the_export_with_its_pins_and_starts_refuse_changed_pins() {
     assert_eq!(config.planned_export().as_ref(), Some(&export));
     config.check().unwrap();
     assert_eq!(
-        config.vm_config().unwrap().filesystem.as_ref(),
+        config
+            .vm_config()
+            .unwrap()
+            .filesystem
+            .as_ref()
+            .and_then(crate::host::filesystem::FilesystemConfig::as_aggregate),
         Some(&export.description)
     );
 
@@ -643,4 +648,80 @@ fn images_refuse_a_scratch_image_that_is_the_distro_layer() {
         error.message(),
         Some(refusal(image.as_path(), "distro EROFS layer").as_str())
     );
+}
+
+#[test]
+fn format_ten_reader_refuses_passthrough_export_owners() {
+    use crate::host::filesystem::{Bind, ExportChild, Owner, Pins, PlannedExport};
+    let directory = tempfile::tempdir().unwrap();
+    let image = directory.path().join("distro.erofs");
+    std::fs::write(&image, vec![0; 512]).unwrap();
+    let shared = directory.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    let layer = SandboxLayer::new(
+        LayerRole::Distro,
+        image.to_str().unwrap(),
+        "11111111-1111-1111-1111-111111111111",
+    );
+    let distro = RecordedDistro::new(&layer, DistroBinding::verify(&layer).unwrap()).unwrap();
+    let export = PlannedExport {
+        description: ExportPlan {
+            children: vec![ExportChild {
+                root: crate::host::filesystem::canonicalize(&shared).unwrap(),
+                file: false,
+                writable: true,
+                denied: vec![],
+                allowed: vec![],
+                write: vec![],
+            }],
+            binds: vec![Bind {
+                child: 0,
+                source: String::new(),
+                target: "/workspace".to_owned(),
+                read_only: false,
+            }],
+            owner: Owner::Vmm,
+        },
+        pins: Pins {
+            denied: vec![vec![]],
+            binds: vec![None],
+        },
+    };
+    let options = ProvisionConfig {
+        hypervisor: "kvm",
+        cpu_profile: None,
+        processors: None,
+        memory_mib: 128,
+        cmdline: "",
+        ram_upper_percent: None,
+        hostname: DEFAULT_HOSTNAME,
+        workload_identity: DEFAULT_WORKLOAD_IDENTITY,
+        workload_snapshot_hook: None,
+        workload_tier: SnapshotTier::WorkloadStart,
+        export: Some(&export),
+        network: None,
+    };
+    let text = serialize_launch(&distro, None, &options, None).unwrap();
+    let base: Object = serde_json::from_str(&text).unwrap();
+    assert_eq!(base["format"], 10);
+    for owner in ["vmm", "caller", "passthrough"]
+        .into_iter()
+        .filter(|owner| !cfg!(windows) || *owner != "caller")
+    {
+        let mut object = base.clone();
+        object["export"]["owner"] = json!(owner);
+        let path = directory.path().join("config.json");
+        std::fs::write(&path, serde_json::to_vec(&object).unwrap()).unwrap();
+        let config = Config::new(read_config(&path).unwrap()).unwrap();
+        if owner == "passthrough" {
+            let error = config.check().unwrap_err();
+            assert_eq!(error.code(), Some(ErrorCode::Unsupported));
+            assert!(
+                error.message().unwrap().contains("passthrough"),
+                "{error:?}"
+            );
+        } else {
+            config.check().unwrap();
+        }
+    }
 }

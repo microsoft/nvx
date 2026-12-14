@@ -1,3 +1,4 @@
+use crate::host::filesystem::FilesystemConfig;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -629,7 +630,7 @@ fn restored_config(fixture: &Fixture, gpt: bool, ram: bool) -> VmConfig {
     }
     let shared = fixture.root.path().join("work");
     fs::create_dir_all(&shared).unwrap();
-    config.filesystem = Some(ExportPlan {
+    config.filesystem = Some(FilesystemConfig::Aggregate(ExportPlan {
         children: vec![ExportChild {
             root: shared,
             file: false,
@@ -645,7 +646,7 @@ fn restored_config(fixture: &Fixture, gpt: bool, ram: bool) -> VmConfig {
             read_only: true,
         }],
         owner: Owner::Vmm,
-    });
+    }));
     let mut policy = NetworkPolicy::new(Access::Allow);
     policy.ingress = Access::Allow;
     config.network.as_mut().unwrap().policy = policy;

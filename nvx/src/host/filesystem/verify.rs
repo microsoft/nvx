@@ -12,8 +12,9 @@ use super::policy::Writable;
 use super::policy::{nearest_rule, policy_rule_problem};
 use super::target::{MAX_GUEST_PATH, ReservedTargets, target_problem};
 use super::{
-    Bind, ExportChild, ExportPlan, GUEST_EXPORT, MAX_AGGREGATE_POLICY_BYTES, MAX_CHILDREN, Owner,
-    outermost, resolved_path_problem, volume_root_refusal,
+    AggregateExport, Bind, ExportChild, ExportPlan, FilesystemConfig, GUEST_EXPORT, Limits,
+    MAX_AGGREGATE_POLICY_BYTES, MAX_CHILD_NAME, MAX_CHILDREN, Owner, outermost,
+    resolved_path_problem, volume_root_refusal,
 };
 #[cfg(feature = "cli")]
 use super::{
@@ -24,6 +25,129 @@ use crate::error::{Error, Result};
 #[cfg(feature = "cli")]
 use crate::host::platform;
 use crate::protocol::{HostMap, MAPS_TOKEN, MAX_HOST_MAPPINGS};
+use crate::protocol::{cmdline, share::RESERVED_TARGET_CHARACTERS};
+
+impl AggregateExport {
+    /// Checks the target, strictly sorted names and disjoint resolved roots without reading the
+    /// host. Names determine the stable child order and OpenVMM's volume identities, starting at
+    /// one. The custom init owns mounting this export; NVX's reserved-target table does not apply.
+    ///
+    /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported).
+    pub fn check(&self) -> Result<()> {
+        let invalid = |reason: String| {
+            Err(Error::unsupported(format!(
+                "the guest aggregate export is invalid: {reason}"
+            )))
+        };
+        if let Some(problem) = target_problem(&self.guest_target) {
+            return invalid(format!(
+                "its guest target {:?} {problem}",
+                self.guest_target
+            ));
+        }
+        if self.guest_target == GUEST_EXPORT
+            || self
+                .guest_target
+                .chars()
+                .any(|c| c.is_whitespace() || RESERVED_TARGET_CHARACTERS.contains(c))
+            || self.guest_target.bytes().any(cmdline::is_space)
+        {
+            return invalid("its target is reserved for NVX or contains a reserved character or whitespace byte".to_owned());
+        }
+        if self.children.is_empty() || self.children.len() > MAX_CHILDREN {
+            return invalid(format!("it needs from 1 to {MAX_CHILDREN} children"));
+        }
+        for (index, child) in self.children.iter().enumerate() {
+            if child.name.is_empty()
+                || child.name.len() > MAX_CHILD_NAME
+                || matches!(child.name.as_str(), "." | "..")
+                || child.name.starts_with('-')
+                || !child
+                    .name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            {
+                return invalid(format!(
+                    "child {index} has an invalid name {:?}",
+                    child.name
+                ));
+            }
+            if index > 0 && self.children[index - 1].name >= child.name {
+                return invalid("child names must be unique and strictly ascending".to_owned());
+            }
+            if !child.root.is_absolute()
+                || volume_root_refusal(&child.root).is_some()
+                || child.root.to_str().is_none()
+            {
+                return invalid(format!(
+                    "child {index} needs an absolute UTF-8 root below a volume's root"
+                ));
+            }
+            if let Some(problem) = resolved_path_problem(&child.root) {
+                return invalid(format!("child {index} {problem}"));
+            }
+            if child.file
+                && let Some(problem) = file_name_problem(&child.root)
+            {
+                return invalid(format!("child {index} is a file that {problem}"));
+            }
+            if self.children[..index].iter().any(|other| {
+                other.root.starts_with(&child.root) || child.root.starts_with(&other.root)
+            }) {
+                return invalid(format!("child {index} overlaps another child's root"));
+            }
+        }
+        if let Err(problem) = root_limits(self.children.iter().map(|child| child.root.as_path())) {
+            return invalid(problem);
+        }
+        Ok(())
+    }
+
+    /// Renders the checked named children in their stable order, without NVX guest mappings.
+    pub(crate) fn openvmm_arguments(&self) -> Vec<String> {
+        let mut arguments = vec!["--mount-aggregate".to_owned(), self.guest_target.clone()];
+        for child in &self.children {
+            let mode = if child.writable { "rw" } else { "ro" };
+            let kind = if child.file { ",file" } else { "" };
+            arguments.extend([
+                "--mount-child".to_owned(),
+                format!("{},{},{mode}{kind}", child.name, display_path(&child.root)),
+            ]);
+        }
+        match self.owner {
+            Owner::Vmm => {}
+            Owner::Caller => arguments.extend(["--mount-owner".to_owned(), "caller".to_owned()]),
+            Owner::Passthrough => {
+                arguments.extend(["--mount-owner".to_owned(), "passthrough".to_owned()])
+            }
+        }
+        if self.limits == Limits::Workload {
+            arguments.extend(["--mount-limits".to_owned(), "workload".to_owned()]);
+        }
+        arguments
+    }
+}
+
+impl FilesystemConfig {
+    /// Checks either the NVX-managed plan against `reserved`, or the guest-managed aggregate's
+    /// own target, names and roots. Reads nothing from the host.
+    ///
+    /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported).
+    pub fn check(&self, reserved: ReservedTargets<'_>) -> Result<()> {
+        match self {
+            Self::Aggregate(plan) => plan.check(reserved),
+            Self::GuestAggregate(export) => export.check(),
+        }
+    }
+
+    /// Renders either kind of already checked export.
+    pub(crate) fn openvmm_arguments(&self) -> Vec<String> {
+        match self {
+            Self::Aggregate(plan) => plan.openvmm_arguments(),
+            Self::GuestAggregate(export) => export.openvmm_arguments(),
+        }
+    }
+}
 
 impl ExportPlan {
     /// Checks that a plan, such as one read from a record, is one that a planner could make for a
@@ -371,8 +495,12 @@ impl ExportPlan {
                 arguments.push(display_path(path));
             }
         }
-        if self.owner == Owner::Caller {
-            arguments.extend(["--mount-owner".to_owned(), "caller".to_owned()]);
+        match self.owner {
+            Owner::Vmm => {}
+            Owner::Caller => arguments.extend(["--mount-owner".to_owned(), "caller".to_owned()]),
+            Owner::Passthrough => {
+                arguments.extend(["--mount-owner".to_owned(), "passthrough".to_owned()])
+            }
         }
         arguments
     }
@@ -407,6 +535,11 @@ impl PlannedExport {
     /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported).
     pub(crate) fn check(&self, reserved: ReservedTargets<'_>) -> Result<()> {
         let Self { description, pins } = self;
+        if description.owner == Owner::Passthrough {
+            return Err(Error::unsupported(
+                "CLI export records do not support the passthrough owner",
+            ));
+        }
         description.check(reserved)?;
         let invalid = |reason: String| {
             Err(Error::unsupported(format!(

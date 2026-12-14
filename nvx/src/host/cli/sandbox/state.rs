@@ -1211,7 +1211,7 @@ impl Config {
                 machine_id: MachineIdMode::Generated,
             },
             network,
-            filesystem: self.export.clone(),
+            filesystem: self.export.clone().map(Into::into),
             console: ConsoleAttachment::Disconnected,
             boot: (!resumed).then_some(Boot {
                 command_line,

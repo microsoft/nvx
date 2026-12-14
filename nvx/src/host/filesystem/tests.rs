@@ -2301,3 +2301,191 @@ fn an_exported_object_that_a_workload_could_move_is_checked_again_before_a_start
         b"original"
     );
 }
+
+fn named_export() -> AggregateExport {
+    let root = std::env::temp_dir().join("nvx-named-export-missing");
+    AggregateExport {
+        guest_target: "/guest/exports".to_owned(),
+        children: ["container", "volume"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| NamedChild {
+                name: name.to_owned(),
+                root: root.join(name),
+                file: index == 1,
+                writable: index == 0,
+            })
+            .collect(),
+        owner: Owner::Passthrough,
+        limits: Limits::Workload,
+    }
+}
+
+#[test]
+fn named_aggregates_render_stable_children_and_symbolic_metadata() {
+    let export = named_export();
+    export.check().unwrap();
+    let shown = |index: usize| super::host_path::display_path(&export.children[index].root);
+    // OpenVMM assigns volume identities one and two in this argv order.
+    assert_eq!(
+        export.openvmm_arguments(),
+        [
+            "--mount-aggregate".to_owned(),
+            "/guest/exports".to_owned(),
+            "--mount-child".to_owned(),
+            format!("container,{},rw", shown(0)),
+            "--mount-child".to_owned(),
+            format!("volume,{},ro,file", shown(1)),
+            "--mount-owner".to_owned(),
+            "passthrough".to_owned(),
+            "--mount-limits".to_owned(),
+            "workload".to_owned(),
+        ]
+    );
+    let mut defaults = export.clone();
+    defaults.owner = Owner::Vmm;
+    defaults.limits = Limits::Default;
+    assert_eq!(
+        defaults.openvmm_arguments(),
+        export.openvmm_arguments()[..6]
+    );
+    defaults.owner = Owner::Caller;
+    assert_eq!(
+        &defaults.openvmm_arguments()[6..],
+        ["--mount-owner", "caller"]
+    );
+    defaults.guest_target = "/proc/custom".to_owned();
+    defaults.check().unwrap();
+}
+
+#[test]
+fn named_aggregate_targets_reject_kernel_and_init_token_ambiguities() {
+    for target in [
+        "",
+        "/",
+        "relative",
+        "/guest/",
+        "/guest//export",
+        "/guest/./export",
+        "/guest/../export",
+        GUEST_EXPORT,
+        "/guest/\0export",
+        "/guest/\\export",
+        "/guest/=export",
+        "/guest/,export",
+        "/guest/\"export",
+        "/guest/ export",
+        "/guest/\texport",
+        "/guest/\nexport",
+        "/guest/\u{a0}export",
+        "/guest/\u{2028}export",
+        "/guest/\u{e0}export",
+    ] {
+        let mut export = named_export();
+        export.guest_target = target.to_owned();
+        assert_eq!(
+            export.check().unwrap_err().kind(),
+            ErrorKind::Unsupported,
+            "{target:?}"
+        );
+    }
+    let mut export = named_export();
+    export.guest_target = format!("/{}", "x".repeat(4095));
+    assert!(export.check().is_err());
+}
+
+#[test]
+fn named_aggregates_enforce_name_order_and_accept_exact_name_and_count_limits() {
+    for name in [
+        "",
+        ".",
+        "..",
+        "-option",
+        "with space",
+        "comma,name",
+        "colon:name",
+        "slash/name",
+        "back\\name",
+        "quote\"name",
+        "\u{e9}",
+    ] {
+        let mut export = named_export();
+        export.children[0].name = name.to_owned();
+        assert!(export.check().is_err(), "{name:?}");
+    }
+    let mut export = named_export();
+    export.children.truncate(1);
+    export.children[0].name = "a".repeat(64);
+    export.check().unwrap();
+    export.children[0].name.push('a');
+    assert!(export.check().is_err());
+    for names in [["same", "same"], ["z", "a"]] {
+        let mut export = named_export();
+        for (child, name) in export.children.iter_mut().zip(names) {
+            child.name = name.to_owned();
+        }
+        assert!(export.check().is_err());
+    }
+    let mut export = named_export();
+    let root = export.children[0].root.parent().unwrap().to_owned();
+    export.children = (0..256)
+        .map(|index| NamedChild {
+            name: format!("child-{index:03}"),
+            root: root.join(format!("part-{index:03}")),
+            file: false,
+            writable: false,
+        })
+        .collect();
+    export.check().unwrap();
+    export.children.push(NamedChild {
+        name: "child-256".to_owned(),
+        root: root.join("part-256"),
+        file: false,
+        writable: false,
+    });
+    assert!(export.check().is_err());
+    export.children.clear();
+    assert!(export.check().is_err());
+}
+
+#[test]
+fn named_aggregate_roots_are_resolved_disjoint_utf8_paths_with_file_name_checks() {
+    let base = std::env::temp_dir().join("nvx-named-export-missing");
+    for root in [
+        PathBuf::from("relative"),
+        PathBuf::from("/"),
+        base.join("..").join("escape"),
+        base.join("bad\0name"),
+    ] {
+        let mut export = named_export();
+        export.children[0].root = root;
+        assert!(export.check().is_err());
+    }
+    for root in [base.join("same"), base.join("same/nested")] {
+        let mut export = named_export();
+        export.children[0].root = base.join("same");
+        export.children[1].root = root;
+        assert!(export.check().is_err());
+    }
+    let mut export = named_export();
+    export.children[1].root = base.join("file:stream");
+    assert!(export.check().is_err());
+    let mut export = named_export();
+    export.children[1].root = base.join("file\\name");
+    // Backslash is a separator on Windows, not a byte in the file's basename.
+    if cfg!(windows) {
+        export.check().unwrap();
+    } else {
+        assert!(export.check().is_err());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let mut export = named_export();
+        export.children[0].root = std::ffi::OsString::from_vec(vec![b'/', b'x', 0xff]).into();
+        assert!(export.check().is_err());
+    }
+    let mut export = named_export();
+    export.children[0].root = base.join("x".repeat(65536));
+    assert!(export.check().is_err());
+}
