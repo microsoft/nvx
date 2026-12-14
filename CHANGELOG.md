@@ -11,8 +11,6 @@ CI publishes the crate's other versions every night, as
 NVX's own programs and other users build
 ([microsoft/nvx#1076](https://github.com/microsoft/nvx/issues/1076)). The
 release is not backward compatible: users that need `0.1.0-alpha.7` stay on it.
-[Migrating from alpha.7](doc/migrate-from-alpha.7.md) maps each removed or
-changed item to its replacement, or to what its caller now does.
 
 ### Breaking changes
 
