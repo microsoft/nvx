@@ -1,3 +1,4 @@
+use crate::host::filesystem::FilesystemConfig;
 use std::ffi::OsStr;
 use std::fs;
 #[cfg(any(target_os = "linux", windows))]
@@ -946,7 +947,7 @@ fn capture_creation_refuses_layered_roots_and_exports_without_creating_outputs()
         ..base.clone()
     };
     let exported = VmConfig {
-        filesystem: Some(ExportPlan {
+        filesystem: Some(FilesystemConfig::Aggregate(ExportPlan {
             children: vec![ExportChild {
                 root: vm.path().to_owned(),
                 file: false,
@@ -962,7 +963,7 @@ fn capture_creation_refuses_layered_roots_and_exports_without_creating_outputs()
                 read_only: true,
             }],
             owner: Owner::Vmm,
-        }),
+        })),
         ..base
     };
     for (config, refusal) in [(layered, "blockless"), (exported, "export")] {
@@ -1172,7 +1173,7 @@ fn prepared_record_keeps_checked_root_view_export_resources_and_transaction() {
         ),
     ] {
         config.processors = 2;
-        config.filesystem = Some(ExportPlan {
+        config.filesystem = Some(FilesystemConfig::Aggregate(ExportPlan {
             children: vec![ExportChild {
                 root: std::env::temp_dir().join("nvx-prepared-missing-export"),
                 file: false,
@@ -1188,7 +1189,7 @@ fn prepared_record_keeps_checked_root_view_export_resources_and_transaction() {
                 read_only: true,
             }],
             owner: Owner::Vmm,
-        });
+        }));
         let expected_view = config.view.clone();
         let (_directory, vm) = vm_dir();
         let prepared = create(&cold_runtime(), &config, None, &vm).unwrap();
@@ -3296,4 +3297,35 @@ fn stop_says_that_a_process_that_its_forced_termination_reached_is_stuck_exiting
     assert!(std::error::Error::source(&error).is_none(), "{error:?}");
     assert!(unconfirmed.is_none(), "the held exit showed");
     assert!(exited.is_some(), "the process did not exit once released");
+}
+
+#[test]
+fn guest_aggregate_preparation_is_cold_only_and_has_no_guest_restore_record() {
+    use crate::host::filesystem::{AggregateExport, Limits, NamedChild};
+    let (_directory, vm) = vm_dir();
+    let mut config = layered_config();
+    config.filesystem = Some(
+        AggregateExport {
+            guest_target: "/guest/exports".to_owned(),
+            children: vec![NamedChild {
+                name: "root".to_owned(),
+                root: vm.path().join("export"),
+                file: false,
+                writable: true,
+            }],
+            owner: Owner::Vmm,
+            limits: Limits::Default,
+        }
+        .into(),
+    );
+    let prepared = create(&cold_runtime(), &config, None, &vm).unwrap();
+    assert!(prepared.configuration.mapping_table().is_empty());
+    let error = prepared
+        .guest_restore_record(TransactionId::from_bytes([0x45; 16]))
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert!(
+        error.to_string().contains("guest-managed aggregate"),
+        "{error}"
+    );
 }

@@ -2545,3 +2545,24 @@ fn snapshot_accepts_never_reopens_snapshot_paths_or_reads_runtime_artifacts() {
         .accepts(&fixture.config, &fixture.runtime, &fixture.now)
         .unwrap();
 }
+
+#[test]
+fn snapshot_acceptance_refuses_guest_managed_aggregates() {
+    use crate::host::filesystem::{AggregateExport, Limits, NamedChild, Owner};
+    let mut fixture = RestoreFixture::new(false);
+    fixture.config.filesystem = Some(
+        AggregateExport {
+            guest_target: "/guest/exports".to_owned(),
+            children: vec![NamedChild {
+                name: "root".to_owned(),
+                root: std::env::temp_dir().join("nvx-snapshot-named-root"),
+                file: false,
+                writable: true,
+            }],
+            owner: Owner::Vmm,
+            limits: Limits::Default,
+        }
+        .into(),
+    );
+    fixture.refused("guest-managed aggregate");
+}

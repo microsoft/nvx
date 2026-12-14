@@ -35,6 +35,10 @@
 //! A policy that would need more children than OpenVMM offers is refused rather than served
 //! through the directories of its files, which would grant more than the files.
 //!
+//! [`FilesystemConfig::GuestAggregate`] instead exports strictly sorted [`NamedChild`] roots at
+//! an [`AggregateExport`]'s custom target. Its custom guest init owns mounting and managing them,
+//! without NVX bind mappings. Capture and restore refuse this cold-only form.
+//!
 //! # What the caller keeps stable
 //!
 //! `nvx` reads nothing on the host when it checks or lowers a plan, and OpenVMM resolves the
@@ -107,6 +111,8 @@ pub const GUEST_EXPORT: &str = EXPORT_DIRECTORY;
 
 /// Largest number of host directories and files that OpenVMM exports through one aggregate.
 pub const MAX_CHILDREN: usize = 256;
+/// Largest ASCII byte length of a guest-managed aggregate child's name.
+pub const MAX_CHILD_NAME: usize = 64;
 /// Largest combined UTF-8 byte length of the host paths of one aggregate's children, each as
 /// OpenVMM canonicalizes it, which on Windows adds the verbatim prefix `\\?\`.
 const MAX_AGGREGATE_ROOT_BYTES: usize = 64 * 1024;
@@ -135,6 +141,9 @@ pub enum Owner {
     /// Each operation runs as the identity of the guest caller, with guest root squashed to the
     /// owner of the exported directory or file. Linux hosts only.
     Caller,
+    /// Each operation keeps the guest caller's identity, including root. Linux hosts only;
+    /// the caller supplies the required filesystem capabilities and protects the exported roots.
+    Passthrough,
 }
 
 impl Owner {
@@ -161,6 +170,84 @@ pub struct ExportPlan {
     /// The host identity of the file operations; a plan of the default owner leaves it out.
     #[serde(default, skip_serializing_if = "Owner::is_vmm")]
     pub owner: Owner,
+}
+
+/// The resource bounds that OpenVMM applies to an export.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Limits {
+    /// OpenVMM's default, small resource bounds.
+    #[default]
+    Default,
+    /// The provisional bounds for larger workloads, subject to runtime qualification.
+    Workload,
+}
+
+/// One named host directory or regular file of a guest-managed aggregate export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedChild {
+    /// Stable ASCII child name, in strictly ascending order within the export.
+    pub name: String,
+    /// Resolved, absolute UTF-8 host path below a volume's root; the caller keeps it stable.
+    pub root: PathBuf,
+    /// Whether the child exposes only a regular file, rather than a directory.
+    pub file: bool,
+    /// Whether the guest may modify the child's contents.
+    pub writable: bool,
+}
+
+/// A named aggregate that a custom guest init mounts and manages without NVX bind mappings.
+/// The caller keeps each root naming the intended object until OpenVMM opens it, supplies the
+/// capabilities needed by its owner, and protects and deduplicates shared exported trees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AggregateExport {
+    /// Custom guest mount point, never [`GUEST_EXPORT`], which NVX's bundled init owns.
+    pub guest_target: String,
+    /// One to [`MAX_CHILDREN`] disjoint children in ascending name order. OpenVMM assigns each
+    /// its volume identity by position, starting at one; keep names and order stable.
+    pub children: Vec<NamedChild>,
+    /// Host identity under which OpenVMM runs each filesystem operation.
+    pub owner: Owner,
+    /// OpenVMM's resource bounds, not a hardware-qualification claim.
+    pub limits: Limits,
+}
+
+/// The filesystem export of a VM: NVX-managed bind mappings or a guest-managed named aggregate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilesystemConfig {
+    /// An export whose numbered children NVX's guest maps using its bind table.
+    Aggregate(ExportPlan),
+    /// An export mounted and managed by a custom guest init, without an NVX bind table.
+    GuestAggregate(AggregateExport),
+}
+
+impl FilesystemConfig {
+    /// Returns the NVX-managed plan, or `None` for a guest-managed aggregate.
+    pub fn as_aggregate(&self) -> Option<&ExportPlan> {
+        match self {
+            Self::Aggregate(plan) => Some(plan),
+            Self::GuestAggregate(_) => None,
+        }
+    }
+
+    /// Returns the host identity used by either kind of export.
+    pub fn owner(&self) -> Owner {
+        match self {
+            Self::Aggregate(plan) => plan.owner,
+            Self::GuestAggregate(export) => export.owner,
+        }
+    }
+}
+
+impl From<ExportPlan> for FilesystemConfig {
+    fn from(plan: ExportPlan) -> Self {
+        Self::Aggregate(plan)
+    }
+}
+
+impl From<AggregateExport> for FilesystemConfig {
+    fn from(export: AggregateExport) -> Self {
+        Self::GuestAggregate(export)
+    }
 }
 
 /// One host directory or file of the aggregate export.

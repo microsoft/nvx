@@ -617,3 +617,13 @@ machine ID only after reseed when the record asks for one. Workload-start
 captures instead retain frozen process state; kernel reseed, in-place
 identity refresh and the configured runtime hook all precede acknowledgement
 and thaw.
+
+
+## Guest-managed exports
+
+A custom init using `AggregateExport` owns mounting the aggregate at its
+caller-chosen target and managing its sorted named children. It ignores
+`virtfs_*` boot tokens rather than invoking NVX's bundled export mounter, and
+receives no NVX mapping table. This cold-only mode refuses capture and restore;
+keep filesystem setup complete before boot. The mount target must not be
+`/run/nvx/hostfs/root`, which the bundled init reserves.

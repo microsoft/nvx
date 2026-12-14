@@ -1169,6 +1169,7 @@ fn check_command_line(config: &Config, vm: &VmConfig) -> Result {
     let shares = vm
         .filesystem
         .as_ref()
+        .and_then(crate::host::filesystem::FilesystemConfig::as_aggregate)
         .map_or(0, |plan| export_tokens(plan).len());
     if line.len() + shares + 1 > COMMAND_LINE_BUDGET {
         if config.workload().is_some() {

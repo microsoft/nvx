@@ -22,7 +22,7 @@ use self::snapshot::{SnapshotTier, StorageGenerationId};
 use self::workload::{
     CapturedNetworkPolicy, WorkloadArtifactId, WorkloadProjection, WorkloadUpper,
 };
-use super::filesystem::{ExportPlan, ReservedTargets};
+use super::filesystem::{ExportPlan, FilesystemConfig, Owner, ReservedTargets};
 use super::network::{self, NetworkPolicy};
 use super::runtime::{GuestPowerAction, Hypervisor, Runtime};
 use crate::error::{Error, Result};
@@ -141,7 +141,7 @@ pub struct VmConfig {
     /// The VM's network, if it has a NIC.
     pub network: Option<NetworkConfig>,
     /// The host paths that the VM exports to its guest, if any.
-    pub filesystem: Option<ExportPlan>,
+    pub filesystem: Option<FilesystemConfig>,
     /// Where the output of the VM's boot console goes.
     pub console: ConsoleAttachment,
     /// What only a cold boot takes: a VM that boots needs it, and one that a snapshot restores
@@ -380,13 +380,14 @@ impl BlockGeometry {
 
 impl VmConfig {
     /// Returns the configured export's mapping table, in exactly the order and form of
-    /// [`ExportPlan::guest_table`], or an empty table without an export.
+    /// [`ExportPlan::guest_table`], or an empty table without an NVX-managed export.
     ///
     /// This is a pure projection: it reads no host path and does not recheck the plan. A cold
     /// boot's rendered `nvx_maps` token counts these entries.
     pub fn mapping_table(&self) -> Vec<HostMap> {
         self.filesystem
             .as_ref()
+            .and_then(FilesystemConfig::as_aggregate)
             .map_or_else(Vec::new, ExportPlan::guest_table)
     }
 
@@ -441,7 +442,11 @@ impl VmConfig {
             view::tokens(&self.view)
                 .map_err(|error| Error::unsupported(error.to_string()).with_source(error))?,
         );
-        if let Some(export) = &self.filesystem {
+        if let Some(export) = self
+            .filesystem
+            .as_ref()
+            .and_then(FilesystemConfig::as_aggregate)
+        {
             tokens.push(export.kernel_token());
         }
         if !boot.command_line.is_empty() {
@@ -549,6 +554,16 @@ impl VmConfig {
         console_endpoint: Option<&str>,
     ) -> Result<Vec<OsString>> {
         let command_line = self.control_kernel_command_line()?;
+        if runtime.hypervisor == Hypervisor::Whp
+            && self
+                .filesystem
+                .as_ref()
+                .is_some_and(|export| export.owner() == Owner::Passthrough)
+        {
+            return Err(Error::unsupported(
+                "the passthrough filesystem owner requires a Linux hypervisor",
+            ));
+        }
         check_endpoint(endpoint, "endpoint")?;
         for (name, path) in [
             ("Runtime.openvmm", runtime.openvmm.as_path()),
@@ -639,6 +654,11 @@ impl VmConfig {
         self.check()?;
         if self.boot.is_some() {
             return Err(Error::unsupported("a snapshot restore does not take Boot"));
+        }
+        if matches!(&self.filesystem, Some(FilesystemConfig::GuestAggregate(_))) {
+            return Err(Error::unsupported(
+                "snapshot restore does not support a guest-managed aggregate",
+            ));
         }
         let mut config = self.clone();
         config.processors = capacity;
@@ -837,11 +857,11 @@ impl VmConfig {
             arguments.extend(nic.into_iter().map(OsString::from));
         }
         if let Some(export) = &self.filesystem {
-            if export
-                .children
-                .iter()
-                .any(|child| child.root.to_str().is_none())
-            {
+            if export.as_aggregate().is_some_and(|plan| {
+                plan.children
+                    .iter()
+                    .any(|child| child.root.to_str().is_none())
+            }) {
                 return Err(Error::unsupported(
                     "filesystem export child roots must be Unicode for OpenVMM's string arguments",
                 ));

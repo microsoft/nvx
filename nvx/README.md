@@ -716,7 +716,7 @@ are separate from this host-library mechanism.
 `VmConfig`: the configuration of a VM as one value, for its cold boot, its
 capture, or its restore: its processors, its memory in MiB, its `RootConfig`,
 the `View` that its workload has of it, its `NetworkConfig` if it has a NIC,
-the `ExportPlan` of the host paths that it exports, if any, the
+the `FilesystemConfig` of its host-path export, if any, the
 `ConsoleAttachment` of its boot console, a `Listener` for a client or
 `Disconnected`, whose device exists either way, and a `Boot`, what only a cold
 boot takes: the caller's own kernel command-line tokens and, for a capture, a
@@ -862,6 +862,15 @@ network device: a deny default without allow rules, ingress, host-loopback
 access, or a proxy.
 
 ### `nvx::host::filesystem`
+
+`FilesystemConfig::Aggregate` keeps the existing `ExportPlan` and its bind
+mappings. `GuestAggregate` instead takes an `AggregateExport` with a custom
+mount target and strictly sorted `NamedChild` entries. The custom init mounts
+and manages it without `nvx_maps` or an NVX mapping table. `Owner::Passthrough`
+keeps guest identities on Linux; `Limits::Workload` selects provisional bounds.
+Guest-managed aggregates are cold-only: capture, restore and guest-restore
+records refuse them. CLI format-10 export records still accept only the
+existing `vmm` and `caller` owners.
 
 The `ExportPlan` of host paths through OpenVMM's aggregate virtio-fs device, for
 a root's `ReservedTargets`, the blockless root's or the container root's: its

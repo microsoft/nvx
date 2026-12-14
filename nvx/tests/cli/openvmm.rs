@@ -585,7 +585,7 @@ impl Options {
                 machine_id: MachineIdMode::Image,
             },
             network,
-            filesystem: export,
+            filesystem: export.map(Into::into),
             console: ConsoleAttachment::Listener,
             boot: Some(Boot {
                 command_line: boot_tokens.join(" "),

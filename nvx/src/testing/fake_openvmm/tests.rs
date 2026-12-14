@@ -1358,3 +1358,50 @@ fn version_2_workloads_run_alone_and_end_on_cancel_or_stop() {
     assert_eq!(host.next(), Reply::Stopped(5));
     assert!(host.fake.join().unwrap());
 }
+
+#[test]
+fn guest_managed_named_aggregates_need_no_nvx_mapping_token() {
+    let args = run_with(&[
+        "--memory",
+        "128M",
+        "--kernel",
+        "{dir}/vmlinux",
+        "--initrd",
+        "{dir}/initramfs.cpio.gz",
+        "--virtio-console",
+        "listen={dir}/console.sock",
+        "--guest-shutdown-action",
+        "exit",
+        "--microvm-control-console",
+        "listen={dir}/control.sock",
+        "--microvm-control-auth-stdin",
+        "--microvm-report",
+        "{dir}/report.json",
+        "--cmdline",
+        "nvx_hostname=box",
+        "--mount-aggregate",
+        "/guest/exports",
+        "--mount-child",
+        "root,{dir}/share,rw",
+        "--mount-owner",
+        "passthrough",
+        "--mount-limits",
+        "workload",
+    ]);
+    let (_directory, parsed) = parse_run(&args);
+    let _options = parsed.unwrap();
+    for (flag, value) in [
+        ("--mount-owner", "unknown"),
+        ("--mount-limits", "unknown"),
+        ("--mount-aggregate", GUEST_EXPORT),
+        ("--mount-child", "-option,{dir}/share,rw"),
+    ] {
+        let mut invalid = args.clone();
+        let at = invalid
+            .iter()
+            .position(|argument| *argument == flag)
+            .unwrap();
+        invalid[at + 1] = value;
+        assert!(parse_run(&invalid).1.is_err(), "{flag} {value}");
+    }
+}
