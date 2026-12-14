@@ -1634,7 +1634,9 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         ("--mount-owner", &["vmm", "caller", "passthrough"][..]),
         ("--mount-limits", &["default", "workload"][..]),
     ] {
-        if let Some(value) = at_most_once(&values, option)? {
+        if let Some(value) = at_most_once(&values, option)?
+            && !recapture
+        {
             if !allowed.contains(&value) {
                 return Err(format!("invalid {option} {value}"));
             }
@@ -2280,6 +2282,7 @@ fn check_recapture(
         "--mount-aggregate",
         "--mount-child",
         "--mount-owner",
+        "--mount-limits",
         "--mount-deny",
         "--mount-allow",
         "--mount-write",

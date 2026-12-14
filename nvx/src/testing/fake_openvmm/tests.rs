@@ -1405,3 +1405,12 @@ fn guest_managed_named_aggregates_need_no_nvx_mapping_token() {
         assert!(parse_run(&invalid).1.is_err(), "{flag} {value}");
     }
 }
+
+#[test]
+fn recapture_refuses_new_filesystem_limit_metadata_before_reading_a_manifest() {
+    let values = BTreeMap::from([("--mount-limits", vec!["workload"])]);
+    let error = check_recapture(&values, Path::new("/missing-source"))
+        .err()
+        .unwrap();
+    assert!(error.contains("host shares"), "{error}");
+}
