@@ -1384,23 +1384,17 @@ def generate_docker_kernel_config(
 ) -> None:
     """Generate the configuration and its derived record in the Docker build's
     image, whose toolchain builds CI's kernels."""
-    require_tool(
-        "docker",
-        "docker was not found on PATH; install Docker with the Linux engine first",
-    )
     destination = (
         _docker_destination(config.artifact_destination)
         / KernelBuildConstants.CONFIG_ARTIFACTS_DIRECTORY_NAME
     )
+    command = docker_build_command(
+        replace(config, artifact_destination=destination),
+        DockerBuildConstants.KERNEL_CONFIG_TARGET,
+    )
     shutil.rmtree(destination, ignore_errors=True)
     print(f">> generating the kernel configuration into '{destination}'")
-    run_checked(
-        docker_build_command(
-            DockerBuildConfig(artifact_destination=destination),
-            DockerBuildConstants.KERNEL_CONFIG_TARGET,
-        ),
-        cwd=BuildConstants.REPO_ROOT,
-    )
+    run_checked(command, cwd=BuildConstants.REPO_ROOT)
     texts = [
         require_file(
             destination / path.name, "generated kernel configuration"
@@ -1417,26 +1411,57 @@ def docker_build_command(config: DockerBuildConfig, target: str) -> list[str | P
         else config.artifact_destination
     )
     destination = _docker_destination(configured_destination)
-    command: list[str | Path] = [
-        "docker",
-        "build",
+    root = BuildConstants.REPO_ROOT
+    command: list[str | Path]
+    dockerfile: str | Path
+    if config.wsl_distribution is None:
+        require_tool(
+            "docker",
+            "docker was not found on PATH; install Docker with the Linux engine first",
+        )
+        command = ["docker", "build"]
+        context = root
+        dockerfile = root / DockerBuildConstants.DOCKERFILE
+        output = str(destination)
+    else:
+        if sys.platform != "win32":
+            raise ScriptError("--wsl requires Windows")
+        distro = config.wsl_distribution
+        if not distro.strip() or distro.startswith("-"):
+            raise ScriptError("--wsl requires a distribution name")
+        # WSL translates --cd. Keep all Docker paths relative to that checkout.
+        command = [
+            require_tool("wsl.exe"),
+            "--distribution",
+            distro,
+            "--cd",
+            root,
+            "--exec",
+            "/usr/bin/docker",
+            "--host",
+            "unix:///var/run/docker.sock",
+            "buildx",
+            "build",
+            "--builder",
+            "default",
+        ]
+        context = Path(".")
+        dockerfile = DockerBuildConstants.DOCKERFILE.as_posix()
+        output = destination.relative_to(root).as_posix()
+    return [
+        *command,
         "-f",
-        BuildConstants.REPO_ROOT / DockerBuildConstants.DOCKERFILE,
+        dockerfile,
         "--target",
         target,
+        "--build-arg",
+        f"AZURELINUX_IMAGE={AzureLinuxBuildConstants.IMAGE}",
+        "--build-arg",
+        f"AZURELINUX_VERSION={AzureLinuxBuildConstants.VERSION}",
+        "--output",
+        f"type={DockerBuildConstants.OUTPUT_TYPE},dest={output}",
+        context,
     ]
-    command.extend(
-        [
-            "--build-arg",
-            f"AZURELINUX_IMAGE={AzureLinuxBuildConstants.IMAGE}",
-            "--build-arg",
-            f"AZURELINUX_VERSION={AzureLinuxBuildConstants.VERSION}",
-            "--output",
-            f"type={DockerBuildConstants.OUTPUT_TYPE},dest={destination}",
-            BuildConstants.REPO_ROOT,
-        ]
-    )
-    return command
 
 
 def _docker_destination(destination: Path) -> Path:
@@ -1453,10 +1478,6 @@ def _require_docker_artifacts(destination: Path, expected: tuple[str, ...]) -> N
 
 def build_docker_linux_source(config: DockerBuildConfig) -> Path:
     """Build and export the pinned Linux corresponding-source archive."""
-    require_tool(
-        "docker",
-        "docker was not found on PATH; install Docker with the Linux engine first",
-    )
     destination = _docker_destination(config.linux_source_destination)
     print(f">> building Linux corresponding source into '{destination}'")
     run_checked(
@@ -1474,10 +1495,6 @@ def build_docker_artifacts(
     config: DockerBuildConfig,
     guest: str = InitramfsBuildConstants.DEFAULT_GUEST,
 ) -> None:
-    require_tool(
-        "docker",
-        "docker was not found on PATH; install Docker with the Linux engine first",
-    )
     destination = _docker_destination(config.artifact_destination)
     if guest == "all":
         target = DockerBuildConstants.ALL_GUESTS_TARGET
@@ -1506,10 +1523,6 @@ def build_docker_artifacts(
 
 def build_docker_debug_kernel(config: DockerBuildConfig) -> None:
     """Build the CI debug kernel variant through the Docker pipeline."""
-    require_tool(
-        "docker",
-        "docker was not found on PATH; install Docker with the Linux engine first",
-    )
     destination = _docker_destination(config.artifact_destination)
     print(
         f">> building the debug Linux kernel into '{destination}' "
@@ -1543,10 +1556,6 @@ def build_docker_initramfs(config: DockerBuildConfig, guest: str) -> None:
     if target is None:
         raise ScriptError(f"missing Docker initramfs target for {descriptor.name}")
     expected = (descriptor.initramfs_name, descriptor.package_manifest_name)
-    require_tool(
-        "docker",
-        "docker was not found on PATH; install Docker with the Linux engine first",
-    )
     destination = _docker_destination(config.artifact_destination)
     print(f">> building {descriptor.distribution} initramfs into '{destination}'")
     run_checked(docker_build_command(config, target), cwd=BuildConstants.REPO_ROOT)

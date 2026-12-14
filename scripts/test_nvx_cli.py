@@ -641,6 +641,94 @@ class CliTests(unittest.TestCase):
             )
         )
 
+    def test_wsl_build_runs_only_the_guest_targets_in_the_distribution(self):
+        args = nvx.parse_args(
+            [
+                "build",
+                "--wsl",
+                "Ubuntu Builder",
+                "--guest",
+                "all",
+                "--debug-kernel",
+                "--backend",
+                "whp",
+            ]
+        )
+        with (
+            patch.object(build.sys, "platform", "win32"),
+            patch.object(build, "require_tool", return_value="wsl.exe"),
+            patch.object(build, "run_checked") as run,
+            patch.object(build, "_require_docker_outputs") as outputs,
+            patch.object(build, "build_openvmm") as openvmm,
+        ):
+            args.handler(args)
+
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(
+            [cmd[cmd.index("--target") + 1] for cmd in commands],
+            ["all-guest-artifacts", "kernel-debug-artifacts"],
+        )
+        for cmd in commands:
+            self.assertEqual(
+                cmd[:7],
+                [
+                    "wsl.exe",
+                    "--distribution",
+                    "Ubuntu Builder",
+                    "--cd",
+                    BuildConstants.REPO_ROOT,
+                    "--exec",
+                    "/usr/bin/docker",
+                ],
+            )
+            self.assertIn("unix:///var/run/docker.sock", cmd)
+            self.assertEqual(cmd[cmd.index("-f") + 1], "docker/Dockerfile")
+            self.assertEqual(cmd[cmd.index("--output") + 1], "type=local,dest=build")
+            self.assertEqual(str(cmd[-1]), ".")
+        self.assertEqual(
+            [call.args[0] for call in outputs.call_args_list],
+            [BuildConstants.BUILD_DIR, BuildConstants.BUILD_DIR],
+        )
+        openvmm.assert_called_once_with(
+            build_config.OpenVmmBuildConfig(backend="whp"), platform="windows-msvc"
+        )
+
+    def test_wsl_guest_failure_does_not_retry_with_host_docker(self):
+        args = nvx.parse_args(
+            ["build-guest", "--guest", "azurelinux", "--wsl", "Ubuntu"]
+        )
+        with (
+            patch.object(build.sys, "platform", "win32"),
+            patch.object(build, "require_tool", return_value="wsl.exe") as tool,
+            patch.object(
+                build,
+                "run_checked",
+                side_effect=common.ScriptError("engine unavailable"),
+            ) as run,
+            self.assertRaisesRegex(common.ScriptError, "engine unavailable"),
+        ):
+            args.handler(args)
+        tool.assert_called_once_with("wsl.exe")
+        run.assert_called_once()
+        self.assertIn("azurelinux-guest-artifacts", run.call_args.args[0])
+
+    def test_wsl_guest_build_rejects_incompatible_options_before_launch(self):
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            nvx.parse_args(["build-guest", "--native", "--wsl", "Ubuntu"])
+        for platform, distro in (("linux", "Ubuntu"), ("win32", " ")):
+            args = nvx.parse_args(["build-guest", "--wsl", distro])
+            with (
+                self.subTest(platform=platform, distro=distro),
+                patch.object(build.sys, "platform", platform),
+                patch.object(build, "run_checked") as run,
+                self.assertRaisesRegex(common.ScriptError, "--wsl"),
+            ):
+                args.handler(args)
+            run.assert_not_called()
+
     def test_docker_initramfs_rejects_native_guest(self):
         with self.assertRaisesRegex(
             common.ScriptError, "Alpine Linux.*do not require Docker"

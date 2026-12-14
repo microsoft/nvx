@@ -19,6 +19,11 @@ Build every guest artifact, including the Ubuntu EROFS distro layer, with:
 python3 scripts/nvx.py build-guest --guest all
 ```
 
+On Windows, `build-guest` and `build` accept `--wsl DISTRO` to run the same
+Docker targets with [Docker Engine in WSL 2](setup-windows.md#build-guests-with-docker-engine-in-wsl-2)
+instead of the host Docker CLI. This includes `--guest all` and the optional
+`--debug-kernel`. OpenVMM still builds on Windows.
+
 On a Linux host, `--native` builds the kernel and the selected Alpine or Ubuntu
 initramfs without Docker, using the host packages that
 [Linux setup](setup-linux.md#native-build-prerequisites) lists. Azure Linux builds only in Docker, so a
