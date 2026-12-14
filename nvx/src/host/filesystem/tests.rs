@@ -2467,9 +2467,15 @@ fn named_aggregate_roots_are_resolved_disjoint_utf8_paths_with_file_name_checks(
         export.children[1].root = root;
         assert!(export.check().is_err());
     }
-    for name in ["file:stream", "file\\name"] {
-        let mut export = named_export();
-        export.children[1].root = base.join(name);
+    let mut export = named_export();
+    export.children[1].root = base.join("file:stream");
+    assert!(export.check().is_err());
+    let mut export = named_export();
+    export.children[1].root = base.join("file\\name");
+    // Backslash is a separator on Windows, not a byte in the file's basename.
+    if cfg!(windows) {
+        export.check().unwrap();
+    } else {
         assert!(export.check().is_err());
     }
     #[cfg(unix)]
