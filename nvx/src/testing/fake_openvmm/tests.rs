@@ -1388,7 +1388,7 @@ fn guest_managed_named_aggregates_need_no_nvx_mapping_token() {
         "--mount-limits",
         "workload",
     ]);
-    let (_directory, parsed) = parse_run(&args);
+    let (_directory, parsed) = parse_run_in(&args, private_directory);
     let _options = parsed.unwrap();
     for (flag, value) in [
         ("--mount-owner", "unknown"),
@@ -1402,7 +1402,10 @@ fn guest_managed_named_aggregates_need_no_nvx_mapping_token() {
             .position(|argument| *argument == flag)
             .unwrap();
         invalid[at + 1] = value;
-        assert!(parse_run(&invalid).1.is_err(), "{flag} {value}");
+        assert!(
+            parse_run_in(&invalid, private_directory).1.is_err(),
+            "{flag} {value}"
+        );
     }
 }
 
