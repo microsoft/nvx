@@ -7,10 +7,11 @@ MSHV; the rest remain ([phase 0](#phase-0-feasibility-spike)). Phase 1,
 which changes no behavior, is done
 ([phase 1](#phase-1-cpu-profiles-out-of-the-time-abi)), and so are phase 2,
 which adds the reference-time mode behind an opt-in
-([phase 2](#phase-2-partition-profile)), and phase 3, with which the mode
+([phase 2](#phase-2-partition-profile)), phase 3, with which the mode
 captures and restores snapshots
-([phase 3](#phase-3-capture-restore-and-samples)). Last updated:
-2026-12-13.
+([phase 3](#phase-3-capture-restore-and-samples)), and phase 4, which
+rejects guest TSC writes on KVM and WHP and found that MSHV cannot
+([phase 4](#phase-4-guest-tsc-write-policy)). Last updated: 2026-12-14.
 
 This plan moves the [time ABI](design/3.2-clock-and-time.md) from a raw
 invariant TSC, behind a hypervisor identity that OpenVMM serves itself, to
@@ -42,7 +43,8 @@ extended it on that workstation;
   the reference TSC page, and the frequency MSRs. OpenVMM:
   - presents the same identity leaves on every backend;
   - withholds the reference counter, so that a fallback read raises #GP;
-  - rejects guest writes of the TSC.
+  - rejects guest writes of the TSC on KVM and WHP; on MSHV, whose
+    hypervisor offers no intercept of them, a write invalidates the page.
 - **Explicit failure.** A guest kernel patch panics on an invalid page
   instead of reading the reference counter. A broken clock therefore stops
   the VM with a fixed message.
@@ -189,7 +191,7 @@ flowchart LR
 | Guest kernel | Reads all time through the page, uses the one-shot LAPIC timer as its only tick device, panics if the page is invalid, and adds a restore's downtime to boot time |
 | Guest agents | Check the profile at boot, capture, and restore, watch for violations, inject the downtime at repair, and discipline the wall clock from time samples |
 | Hypervisor | Maintains the page, serves the synthetic MSRs that the profile grants and faults the rest, and freezes partition time (MSHV, WHP) |
-| OpenVMM | Applies the profile and the CPU profile, rejects guest TSC writes, captures and restores reference time and the LAPIC timers, selects the downtime, serves time samples and the restore packet, and records the time contract in the manifest |
+| OpenVMM | Applies the profile and the CPU profile, rejects guest TSC writes on KVM and WHP, captures and restores reference time and the LAPIC timers, selects the downtime, serves time samples and the restore packet, and records the time contract in the manifest |
 | `nvx` | Launches, captures, and restores VMs, keys snapshots, and qualifies hosts with `doctor` |
 
 ### 1.4 Guest-Visible Contract
@@ -259,16 +261,20 @@ WHP hosts. Its features were `0x40130` on MSHV and WHP but `0x100` on KVM.
 | `0x40000023` | APIC frequency | Read: the backend's LAPIC timer rate in Hz. It is 1 GHz on KVM and 200 MHz on MSHV and WHP, as today |
 | `0x40000020` | Reference counter | #GP |
 | Any other MSR from `0x40000000` to `0x400001ff` | | #GP |
-| `0x10` | `IA32_TSC` | Read; a write raises #GP |
+| `0x10` | `IA32_TSC` | Read. A write raises #GP on KVM and WHP; on MSHV, it invalidates the page for good |
 | `0x3b` | `IA32_TSC_ADJUST` | #GP, as today |
 | `0x6e0` | `IA32_TSC_DEADLINE` | #GP, as today |
 
 Rejecting TSC writes protects the clock. Under today's time ABI, a guest TSC
 write moved only that processor's clock. Under reference time, it
 invalidates the page permanently on MSHV and WHP and makes reference time
-jump on KVM; see [Appendix A](#appendix-a-prototype-evidence). The MSR
-pinning of CPU profiles stays as it is: AMD's configuration MSRs, `HWCR`,
-`DE_CFG`, and the PMU.
+jump on KVM; see [Appendix A](#appendix-a-prototype-evidence). KVM and WHP
+reject it. MSHV's hypervisor offers no intercept of it
+([phase 4](#phase-4-guest-tsc-write-policy)), so there the write invalidates
+the page, and the guest stops at its next clock read with P1's panic, as
+for any invalid page, instead of keeping wrong time. The MSR pinning of CPU
+profiles stays as it is: AMD's configuration MSRs, `HWCR`, `DE_CFG`, and
+the PMU.
 
 #### CPU Time Bits
 
@@ -543,7 +549,8 @@ allows, less a margin, is available.
 | The page becomes invalid while the guest runs | Guest kernel (P1) | P1's panic, then a triple fault (`panic=-1 reboot=t`). OpenVMM reports the halt, and `nvx` classifies it from the console |
 | On a nested KVM host, Hyper-V reenlightenment changes the L1 TSC, and KVM leaves the page valid but stale | Nothing in the guest or OpenVMM | Host qualification excludes such hosts until KVM requests a page update on reenlightenment; see [2.8](#28-risks) |
 | The guest reads the reference counter | Hypervisor | #GP. The violation watcher reports the unchecked MSR access and powers the guest off |
-| The guest writes `IA32_TSC` or `IA32_TSC_ADJUST` | OpenVMM's MSR policy | #GP; the clock is unaffected |
+| The guest writes `IA32_TSC_ADJUST`, or `IA32_TSC` on KVM or WHP | OpenVMM's MSR policy | #GP; the clock is unaffected |
+| The guest writes `IA32_TSC` on MSHV, whose hypervisor offers no intercept of it | Guest kernel (P1) | The write takes effect, and the hypervisor invalidates the page for good: P1's panic at the next clock read, then a triple fault |
 | A profile check fails in the guest | Guest agents | Power-off with status 193, as for a time ABI check today |
 
 Explicit failure has two layers, and it needs both:
@@ -575,7 +582,7 @@ panic causes, and `nvx` classifies it from the console.
 | Set reference time | `KVM_SET_CLOCK`, which recomputes the page | `ReferenceTime`, which MSHV accepts only while time is frozen | `ReferenceTime` partition property; restore sets it while time is frozen |
 | Restore the TSCs | One common `KVM_VCPU_TSC_OFFSET` for every vCPU, targeting the capture TSC | Each processor's saved TSC, while frozen | Each processor's saved TSC, while frozen |
 | Move the page's sequence past the saved one at restore | KVM increments the sequence that the page holds in guest RAM | Restore `ReferenceTscSequence`, register `0x0009001A`, before setting reference time; confirmed in phase 3 | Same as MSHV, through register `0x501A`; confirmed in phase 0 |
-| Reject guest TSC writes | MSR filter, which the time ABI already installs | MSR intercept | MSR exit (`TscMsrWrite`); confirmed in phase 0 |
+| Reject guest TSC writes | MSR filter, which the time ABI already installs, with a write-only range for `IA32_TSC` | Not possible: the hypervisor refuses an MSR-index intercept of `IA32_TSC`, and its generic MSR intercept does not deliver the write, which invalidates the page; found in phase 4 | MSR exit (`TscMsrWrite`); confirmed in phases 0 and 4 |
 | Save the Hyper-V state | Needs `hv1`, which phase 2 derives from the effective CPUID | Existing | Existing |
 | Pair a time sample | `KVM_GET_CLOCK` with `KVM_CLOCK_REALTIME` | Bracketed reads | Bracketed reads |
 
@@ -682,7 +689,7 @@ The prototype ran without CPU profiles, and it showed why they must stay:
 | D3 | The TSC at restore | Each TSC resumes from its capture value, and nothing advances it by `D` | Advance the TSC by `D` at the guest's boot rate, which needs the time ABI's synchronized set and its pairing with host time | TSC writes while time was frozen kept the page valid on all backends |
 | D4 | The invariant-TSC bit | Set, as today | Clear it, which costs 147–160 ms per secondary processor at boot | Measured on 11 hosts |
 | D5 | Monotonic time across downtime | Hidden, with the scheduler clock, as after a pause | Counted, as today, which keeps the LAPIC advance, stall suppression, and the downtime bound | None |
-| D6 | Explicit failure | Withhold the reference counter, reject TSC writes, and panic in the guest (P1), without the crash MSRs | Also grant the crash MSRs, so that OpenVMM sees the panic | P1 worked on MSHV and WHP |
+| D6 | Explicit failure | Withhold the reference counter, reject TSC writes on KVM and WHP, and panic in the guest (P1), without the crash MSRs | Also grant the crash MSRs, so that OpenVMM sees the panic | P1 worked on MSHV and WHP |
 | D7 | Capture on MSHV and WHP | Freeze partition time, so all saved state shares one instant; a rollback resumes it as a pause | Keep time running and date each piece of saved state | Upstream OpenVMM freezes time when it stops for a save |
 | D8 | Transition | Staged: an opt-in OpenVMM mode, the NVX switch, then the deletion as soon as the switch is on `dev` | Keep both paths until the next chain release rebase; or one change that switches and deletes | None |
 | D9 | Name | Keep the name "time ABI" | Rename it, for example to the reference-time profile | None |
@@ -863,7 +870,8 @@ microVM capture, and 24 hours.
 3. WHP can. With `TscMsrWrite` in its MSR exit bitmap, a guest write exits
    with the Hyper-V interface on, OpenVMM fails it with #GP, and the page
    stays valid. Without the exit, the write succeeds and invalidates the
-   page for good. MSHV is open.
+   page for good. MSHV cannot, as [phase 4](#phase-4-guest-tsc-write-policy)
+   found.
 4. A `clock_gettime(CLOCK_MONOTONIC)` call through the vDSO took 19 to
    27 ns through the page and 18 to 22 ns through the raw TSC of today's
    time ABI, as medians per processor, on both backends: up to about 5 ns
@@ -1135,14 +1143,58 @@ on MSHV on `azure-intel-mshv-1`.
 
 #### Phase 4: Guest TSC-Write Policy
 
-Each backend raises #GP on guest `IA32_TSC` writes:
+A guest `IA32_TSC` write raises #GP where the hypervisor lets OpenVMM
+intercept it:
 
-- KVM extends the time ABI's MSR filter to them.
-- MSHV adds an MSR intercept.
+- KVM extends the time ABI's MSR filter to it.
 - WHP uses the `TscMsrWrite` exit.
+- MSHV's hypervisor offers no intercept of it, so there the write
+  invalidates the page, and P1 stops the guest at its next clock read.
 
-**Verification:** on every backend, a guest write raises #GP and leaves
-reference time and the page unchanged.
+**Verification:** on KVM and WHP, a guest write raises #GP and leaves
+reference time and the page unchanged; on MSHV, it leaves the page
+invalid.
+
+**Status.** Done at pin `31bfae740`, which microsoft/openvmm#5508 proposes
+on `dbba39d5a`, in the two commits of rows 18 and 19 of
+[2.4](#24-openvmm-commit-plan). On KVM and WHP, a guest write of `IA32_TSC`
+raises #GP and leaves the TSC, the page, and reference time as they were.
+The plan first had MSHV add an MSR intercept too, but MSHV cannot reject
+the write, which answers [question 2](#29-open-questions):
+
+- **MSHV.** On `azure-intel-mshv-1` (Xeon Platinum 8573C) and
+  `azure-amd-mshv-1` (EPYC 9V74), with Linux 6.18.34.mshv3, the hypervisor
+  refused MSR-index intercepts of `IA32_TSC` with
+  `HV_STATUS_ACCESS_DENIED`, for reads, writes, and both, with and without
+  the profile's synthetic processor features. It refused those of
+  `IA32_TSC_ADJUST` and `IA32_TSC_AUX` too, but accepted those of `HWCR`
+  and `0x40000118`. Its generic MSR intercept, which takes no write-only
+  mask, delivered only the MSRs that it does not implement, the reference
+  counter and `IA32_TSC_ADJUST`, and not the write. The write took effect,
+  and the page read invalid, with sequence 0, from then on. So, as decided
+  on 2026-12-14, MSHV lets the write invalidate the page, and P1 stops the
+  guest at its next clock read: a loud failure, where KVM's valid page with
+  its time jumped would be a silent one.
+- **KVM.** The filter's range for `IA32_TSC` denies writes only, so the
+  guest's reads stay in KVM.
+- **WHP.** Preflight requires the `TscMsrWrite` exit, which the Azure WHP
+  hosts, with Windows Server 2025, offer.
+
+The virt backend contract test's guest moves its TSC 2^40 cycles ahead with
+`WRMSR` and reads the page again. On WHP on the i9-12900H,
+`azure-intel-whp-1`, and `azure-amd-whp-1`, and on KVM under WSL 2,
+`azure-intel-kvm-1`, and `azure-amd-kvm-1`, the write raised #GP and
+changed nothing; on `azure-intel-mshv-1` and `azure-amd-mshv-1`, it took
+effect and left the page invalid, as the test requires there. Without the
+KVM filter's range, the write raised no #GP, and the page, still valid with
+the same scale and offset, gave 376.75 s more than the partition's
+reference time, 2^40 cycles at 2.92 GHz. Without WHP's exit, the write
+moved the TSC 2^40 cycles ahead and invalidated the page. NVX's prototype
+kernel ran in the mode on WHP and on KVM under WSL 2, where a capture and a
+restore across 10 s of downtime resumed the guest's monotonic time 14 and
+22 ms after it stopped; the guest wrote no `IA32_TSC`. Without the flag,
+the guest-boot, snapshot-core, and time-abi-conformance scenarios pass on
+WHP and on KVM under WSL 2.
 
 #### Phase 5: NVX Kernel
 
@@ -1203,8 +1255,9 @@ reference time and the page unchanged.
     and the wall clock count the downtime.
   - `time-host-correction`, `snapshot-rollback`, `smp-lapic`, and
     `cpu-profile-fallback` adapt.
-  - New negative scenarios cover a TSC write, a reference-counter read, and
-    an invalidated page.
+  - New negative scenarios cover a TSC write, which raises #GP on KVM and
+    WHP and stops the guest with P1's panic on MSHV, a reference-counter
+    read, and an invalidated page.
 - **`doctor` checks.**
   - H3, the OpenVMM time ABI preflight, checks the reference-time
     capabilities instead of the TSC's.
@@ -1279,9 +1332,10 @@ can also go upstream.
 | 15 | 1 | `openvmm`: record reference time in the snapshot's time contract (phase 3, `fbf588c94`) | |
 | 16 | 1 | `openvmm`: capture and restore microVMs in the reference-time mode (phase 3, `976e8c122`) | |
 | 17 | 1 | `vmm_tests`: test reference time across a capture and a restore (phase 3, `dbba39d5a`) | |
-| 18 | 1 | `virt_kvm`, `virt_mshv`, `virt_whp`: reject guest TSC writes under the profile | |
-| 19 | 3 | `openvmm`: make reference time the only microVM time path | |
-| 20 | 3 | `virt`: remove the time ABI's raw-TSC mode | |
+| 18 | 1 | `virt_kvm`, `virt_whp`: reject guest TSC writes in the reference-time mode (phase 4, `90d373af9`) | |
+| 19 | 1 | `vmm_tests`: test guest TSC writes in the reference-time mode (phase 4, `31bfae740`) | |
+| 20 | 3 | `openvmm`: make reference time the only microVM time path | |
+| 21 | 3 | `virt`: remove the time ABI's raw-TSC mode | |
 
 Each pin promotion maps its commits in the
 [OpenVMM upstream roadmap](openvmm-upstream-roadmap/README.md), in a
@@ -1290,7 +1344,7 @@ separate commit, as for any pin.
 ### 2.5 NVX Switch Pull Request
 
 The stage 2 pull request carries phases 5 through 8, together with a pin
-that has commits 1 through 18.
+that has commits 1 through 19.
 
 - It starts as a Draft, because it changes the workload, and becomes Ready
   once the local gates pass.
@@ -1359,20 +1413,25 @@ a read cost up to about 5 ns more; see
 | No version tells formats or peers apart (D13) | A mismatched snapshot, guest, or OpenVMM can't be refused by version | The manifest decoder requires `R_c`, so an old snapshot fails with `E_MANIFEST_TIME`; a mismatched guest fails its conformance checks and powers off with status 193 |
 | Out-of-tree kernel patches | Each kernel update must rebase them | Upstream P2 and P3; P1 and P4 stay NVX-only |
 | The cost of a vDSO clock read | Slower `clock_gettime` | Measure in phase 0; the page is the standard Hyper-V guest clock |
+| A guest writes `IA32_TSC` on MSHV, whose hypervisor offers no intercept of it | The hypervisor invalidates the page for good, and P1 stops the guest at its next clock read | Only kernel code can write the MSR, and NVX's kernel never does; the stop is loud rather than wrong time; the contract test requires the page to read invalid after the write, so it fails if MSHV ever keeps the page valid with its time jumped. An intercept of the write, as WHP's `TscMsrWrite` exit offers, would let OpenVMM raise #GP on MSHV too |
 | On MSHV and WHP, the page is an overlay that OpenVMM cannot read | OpenVMM cannot verify the page | The guest's checks and P1; KVM's page lies in guest RAM, where tests can read it |
 | A guest panic surfaces as a triple fault | Diagnosis relies on the console | `nvx` classifies the halt from the console (D6) |
 
 ### 2.9 Open Questions
 
 Phase 0 answers the first four; phase 5 answers the last. Phase 0 has
-answered question 1, and questions 2 and 3 for WHP, and phase 3 has
-answered question 3 for MSHV.
+answered question 1, and questions 2 and 3 for WHP; phase 3 has answered
+question 3 for MSHV, and phase 4 question 2.
 
 1. Does MSHV apply CPUID intercept results to `0x40000000` through
    `0x40000005` while its Hyper-V interface is on? (D1) Yes, on two Azure
    MSHV hosts; see [phase 0](#phase-0-feasibility-spike).
 2. Can MSHV fail a guest `IA32_TSC` write while its Hyper-V interface is
-   on? WHP can, through its `TscMsrWrite` exit.
+   on? WHP can, through its `TscMsrWrite` exit. MSHV cannot, with or without
+   the interface: its hypervisor refuses an MSR-index intercept of
+   `IA32_TSC`, and its generic MSR intercept does not deliver the write, so
+   the write invalidates the page; see
+   [phase 4](#phase-4-guest-tsc-write-policy).
 3. Does MSHV let OpenVMM read and restore `ReferenceTscSequence`, and does
    its next page update move the sequence past the restored value? WHP does
    both: the thaw after the restore moves it. So does MSHV, through register
@@ -1419,7 +1478,8 @@ phase 0 should replace them with a bottom-up estimate.
   time pauses on every backend, and across a restore, boot time and the
   wall clock count the downtime. A KVM rollback before the anchor leaves
   every clock running.
-- A guest cannot reach the reference counter or write the TSC, and an
+- A guest cannot reach the reference counter on any backend, nor write the
+  TSC on KVM and WHP; on MSHV, a TSC write invalidates the page, and an
   invalid page stops the guest with P1's message on every backend.
 - A processor that a capture stops in the middle of a page read retries
   after the restore on every backend, including after a cross-host restore.
@@ -1441,7 +1501,10 @@ i9-12900H's WHP and on its KVM under WSL 2, which runs Linux 6.18, with the
 mask `0xa60`. Their raw-TSC baselines ran today's time ABI on NVX's release
 kernel. The rows that start with *Phase 3* ran on 2026-12-13 at pin
 `dbba39d5a`, on the i9-12900H and on Azure CI runners with Xeon 8370C (KVM
-and WHP) and 8573C (MSHV) processors.
+and WHP) and 8573C (MSHV) processors. The rows that start with *Phase 4*
+ran on 2026-12-14 at pin `31bfae740`, on the i9-12900H and on Azure CI
+runners with Xeon 8370C (KVM and WHP), Xeon 8573C (MSHV), and EPYC 9V74
+(every backend) processors.
 
 **Table 12.** Prototype results.
 
@@ -1469,6 +1532,8 @@ and WHP) and 8573C (MSHV) processors.
 | *Phase 0:* the KVM host's own clock | WSL 2 | The WSL 2 kernel has Hyper-V privileges `0xae7f`, which include the reenlightenment privilege and the invariant-TSC control; it uses the control and marks its TSC reliable |
 | *Phase 3:* read torn by a restore | KVM, MSHV, and WHP | OpenVMM's virt backend test of the same tear, with the capture and restore primitives of phase 3. The reader retried on every backend, and reference time resumed from `R_c` within the time since the restore anchor. Without the saved sequence, the restored page kept the saved sequence, 1 on WHP and 2 on MSHV, so the reader did not retry |
 | *Phase 3:* microVM capture, restore, and rollback | 5 targets: WHP and KVM on the i9-12900H, and one Azure host per backend; 3 cross-host pairs | With the guest requesting each capture through the snapshot port, monotonic time resumed 14 to 129 ms after it stopped, across downtimes of 10 to 15 s, on one host and across hosts, the guest's work around the request included. Captures that failed after their anchor rolled back on every backend, and one that a periodic LAPIC timer failed rolled back from before its anchor on KVM |
+| *Phase 4:* intercepts of `IA32_TSC` on MSHV | 2 MSHV hosts, Xeon 8573C and EPYC 9V74 | MSR-index intercepts of `IA32_TSC`, `IA32_TSC_ADJUST`, and `IA32_TSC_AUX`: `HV_STATUS_ACCESS_DENIED` for reads, writes, and both, with and without synthetic processor features `0xb83`; of `HWCR` and `0x40000118`: accepted. The generic MSR intercept: invalid with a write-only mask; with reads and writes, it delivered the reference counter and `IA32_TSC_ADJUST`, but not the TSC write, after which the page read sequence 0 |
+| *Phase 4:* guest `IA32_TSC` write in OpenVMM's mode | 8 targets: WHP and KVM on the i9-12900H, and Intel and AMD Azure hosts per backend | On KVM and WHP, #GP, with the TSC, the page's scale and offset, and the page's time unchanged; on MSHV, the write took effect and left the page invalid. Without KVM's filter range, no #GP, and the still valid page gave 376.75 s, 2^40 cycles, more than the partition's reference time; without WHP's `TscMsrWrite` exit, the TSC moved 2^40 cycles ahead, and the page read sequence 0 |
 
 ## Appendix B: Hyper-V Privileges
 

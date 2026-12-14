@@ -32,7 +32,8 @@ The physical branch is one first-parent chain:
   -> CPU profile outside the time ABI configuration [265-266]
   -> time ABI reference-time mode [267-273]
   -> reference-time capture and restore [274-282]
-  -> dbba39d5a (NVX pin)
+  -> reference-time guest TSC writes [283-284]
+  -> 31bfae740 (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -76,11 +77,12 @@ at its tip; see [Conflicts of the v10.1 rebase](releases/v10.1.md).
 
 ## Commits after the mapped tip
 
-The NVX pin, position 282, is twenty commits past the mapped tip, position 262: the v10.1 rebase's
-fixups, positions 263 and 264; positions 265 and 266, which carry the CPU profile outside the time
-ABI's configuration as the first step of microsoft/nvx#2686; positions 267-273, which add the time
-ABI's reference-time mode behind an opt-in as its second; and positions 274-282, which capture and
-restore microVMs in the mode as its third. Position 263 adapts the chain to
+The NVX pin, position 284, is twenty-two commits past the mapped tip, position 262: the v10.1
+rebase's fixups, positions 263 and 264; positions 265 and 266, which carry the CPU profile outside
+the time ABI's configuration as the first step of microsoft/nvx#2686; positions 267-273, which add
+the time ABI's reference-time mode behind an opt-in as its second; positions 274-282, which capture
+and restore microVMs in the mode as its third; and positions 283 and 284, which reject guest TSC
+writes in the mode on KVM and WHP as its fourth. Position 263 adapts the chain to
 microsoft/openvmm#5455, which adds
 `VmRpc::ForceRemovePcieDevice`, so that PR17's 058, whose filter of management RPCs during a microVM
 snapshot boundary matches every `VmRpc`, builds again; fold it into 058 at the next reorganization.
@@ -119,6 +121,8 @@ to PRs.
 | 280 | `fbf588c94` | openvmm: record reference time in the snapshot's time contract (microsoft/openvmm#5506) |
 | 281 | `976e8c122` | openvmm: capture and restore microVMs in the reference-time mode (microsoft/openvmm#5506) |
 | 282 | `dbba39d5a` | vmm_tests: test reference time across a capture and a restore (microsoft/openvmm#5506) |
+| 283 | `90d373af9` | virt_kvm, virt_whp: reject guest TSC writes in the reference-time mode (microsoft/openvmm#5508) |
+| 284 | `31bfae740` | vmm_tests: test guest TSC writes in the reference-time mode (microsoft/openvmm#5508) |
 
 Position 265 gives the CPU profile a configuration, `CpuProfileConfig`, and a backend interface,
 `CpuProfileBackend`, of its own in `virt::cpu_profile`, beside the time ABI's, which keeps only the
@@ -223,3 +227,16 @@ position 272's refusals. Position 282 extends position 273's virt backend test o
 
 Positions 274-282 conflict on upstream main at `00acc9bee`, which has no time ABI, so they follow
 PR28 and PR30 upstream, as positions 265-273 do.
+
+Positions 283 and 284 make a guest write of `IA32_TSC` raise #GP in the reference-time mode on KVM
+and WHP, with the raw-TSC mode unchanged. Position 283 adds a write-only range to position 269's
+reference-time MSR filter and the #GP to its exit handler; on WHP, it adds the `TscMsrWrite` exit to
+the exits, the preflight, and the MSR handler of position 271, whose `configure_msr_exits` now takes
+the exits to enable. It extends position 267's MSR table of the profile, the module docs of positions
+269-271, the command-line entry of position 272, and the snapshot guide's section of position 281.
+Position 270's MSHV module now says that its hypervisor refuses to intercept the write, which
+invalidates the page there. Position 284 extends position 273's virt backend contract test, with
+the page reads that position 282 added.
+
+Positions 283 and 284 conflict on upstream main at `00acc9bee`, which has no time ABI, so they
+follow PR28 and PR30 upstream, as positions 265-282 do.
