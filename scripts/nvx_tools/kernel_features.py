@@ -161,10 +161,18 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
         name="time-abi",
         summary="The clock, tick, and stall settings of the time ABI",
         rationale=(
-            "The guest identifies its hypervisor only through the time ABI's "
-            "identity, so the paravirtualized-guest core stays and the "
-            "Hyper-V and KVM guest code, kvmclock, haltpoll, and cpufreq, "
-            "whose intel_pstate probes MSRs that the microVM lacks, stay off. "
+            "The guest keeps time with the hypervisor's Hyper-V reference "
+            "TSC page, its only clocksource and its scheduler clock "
+            "(doc/reference-time-plan.md), so the paravirtualized-guest core "
+            "and Hyper-V's guest support stay, without VMBus, whose devices "
+            "the microVM lacks. Kernel patches 0006 to 0009 fit that support "
+            "to the time ABI's partition profile: 0006 panics on an invalid "
+            "page, since the profile withholds the reference counter, 0007 "
+            "and 0008 leave the VP assist page and the synthetic timers, "
+            "which it withholds too, unused, and 0009 lets the restore repair "
+            "add a restore's downtime to boot time and the wall clock. The "
+            "KVM guest code, kvmclock, haltpoll, and cpufreq, whose "
+            "intel_pstate probes MSRs that the microVM lacks, stay off. "
             "Ticks are tickless-idle with high-resolution timers at a low "
             "tick rate (doc/design/3.2-clock-and-time.md). Conformance check "
             "C8 requires the RCU stall timeouts, and the violation watcher "
@@ -181,7 +189,9 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
         settings=(
             "CONFIG_HYPERVISOR_GUEST=y",
             "CONFIG_PARAVIRT=y",
-            "# CONFIG_HYPERV is not set",
+            "CONFIG_HYPERV=y",
+            "# CONFIG_HYPERV_VMBUS is not set",
+            "CONFIG_NVX_SLEEP_INJECTION=y",
             "# CONFIG_KVM_GUEST is not set",
             "# CONFIG_CPU_FREQ is not set",
             "CONFIG_HZ_100=y",
@@ -194,6 +204,7 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
             "CONFIG_PRINTK_TIME=y",
         ),
         expects=(
+            "CONFIG_HYPERV_TIMER=y",
             "CONFIG_X86_TSC=y",
             "CONFIG_X86_MSR=y",
             "CONFIG_X86_IOPL_IOPERM=y",

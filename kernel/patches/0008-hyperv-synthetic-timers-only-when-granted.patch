@@ -1,0 +1,37 @@
+From: NVX maintainers
+Subject: [PATCH] x86/hyperv: set up synthetic timers only when granted
+
+hyperv_init() makes hv_stimer_setup_percpu_clockev() the per-CPU clock
+event setup of every Hyper-V guest. It calls hv_stimer_alloc(), which fails
+with -EINVAL unless the partition has synthetic timers,
+HV_MSR_SYNTIMER_AVAILABLE, in direct mode, HV_STIMER_DIRECT_MODE_AVAILABLE,
+and then logs "stimer setup failed with error -22" before it sets up the
+LAPIC timer, which it registers either way. NVX's microVM profile grants no
+synthetic timers, so every boot logs the failure.
+
+Install the synthetic-timer setup only when hv_stimer_alloc() can succeed.
+Otherwise the LAPIC timer's setup runs alone, as it would have after the
+failure, so no clock event device changes. Linux 7.3 still installs it
+unconditionally.
+
+--- a/arch/x86/hyperv/hv_init.c
++++ b/arch/x86/hyperv/hv_init.c
+@@ -585,10 +585,15 @@ void __init hyperv_init(void)
+ 	 * apic_intr_mode_init() -> x86_platform.apic_post_init() and
+ 	 * apic_bsp_setup() -> setup_local_APIC(). The direct-mode STIMER
+ 	 * depends on LAPIC, so hv_stimer_alloc() should be called from
+-	 * x86_init.timers.setup_percpu_clockev.
++	 * x86_init.timers.setup_percpu_clockev. It needs synthetic timers in
++	 * direct mode; without them, the LAPIC timer's setup runs alone, as
++	 * it would after hv_stimer_alloc() failed.
+ 	 */
+-	old_setup_percpu_clockev = x86_init.timers.setup_percpu_clockev;
+-	x86_init.timers.setup_percpu_clockev = hv_stimer_setup_percpu_clockev;
++	if ((ms_hyperv.features & HV_MSR_SYNTIMER_AVAILABLE) &&
++	    (ms_hyperv.misc_features & HV_STIMER_DIRECT_MODE_AVAILABLE)) {
++		old_setup_percpu_clockev = x86_init.timers.setup_percpu_clockev;
++		x86_init.timers.setup_percpu_clockev = hv_stimer_setup_percpu_clockev;
++	}
+ 
+ 	hv_apic_init();
+ 

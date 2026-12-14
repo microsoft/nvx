@@ -552,7 +552,7 @@ class KernelBuildTests(unittest.TestCase):
             "CONFIG_CPU_FREQ=y",
             "CONFIG_X86_INTEL_PSTATE=y",
             "CONFIG_SCHED_MC_PRIO=y",
-            "CONFIG_HYPERV=y",
+            "CONFIG_HYPERV_VMBUS=y",
             "CONFIG_KVM_GUEST=y",
             "CONFIG_PARAVIRT_CLOCK=y",
             "CONFIG_HALTPOLL_CPUIDLE=y",

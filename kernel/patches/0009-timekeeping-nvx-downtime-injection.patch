@@ -1,0 +1,245 @@
+From: NVX maintainers
+Subject: [PATCH] timekeeping: add downtime injection for restored NVX microVMs
+
+A microVM that NVX restores from a snapshot resumes its clocks where the
+capture stopped them, so monotonic time and the scheduler clock hide the
+snapshot's downtime, as across a pause. NVX counts the downtime in boot
+time and the wall clock, as a resume from suspend counts the time asleep:
+the guest's restore repair adds the downtime that the restore reports.
+Linux adds a suspend interval in __timekeeping_inject_sleeptime(), but
+builds its only entry point, timekeeping_inject_sleeptime64(), for the RTC
+core's resume with CONFIG_PM_SLEEP and CONFIG_RTC_HCTOSYS_DEVICE, both off
+in the NVX kernel, and offers user space no way to call it.
+
+Add NVX_SLEEP_INJECTION, which adds /sys/kernel/nvx/sleep_injection, a file
+that only root can read and write. A write of "<generation> <downtime>",
+with the VM generation ID, the 16 random bytes that each VM process of a
+guest has, in 32 hexadecimal digits, and the downtime in decimal
+nanoseconds, adds the downtime to boot time and the wall clock, through
+timekeeping_inject_downtime(). It fails, changing no clock, with -EINVAL
+for any other format, with -EALREADY for the generation of the last
+injection, so that a repeated repair cannot count one restore's downtime
+twice, and with -ERANGE for a downtime that boot time or the wall clock
+could not represent: either would pass TIME_SETTOD_SEC_MAX, below which
+settimeofday() keeps the wall clock too. __timekeeping_inject_sleeptime()
+itself checks only the interval and skips an invalid one with a warning.
+A read returns the generation of the last injection, or "none". A restore
+of a later snapshot has a new generation, so its repair injects again.
+
+--- a/kernel/time/Kconfig
++++ b/kernel/time/Kconfig
+@@ -216,4 +216,16 @@ config POSIX_AUX_CLOCKS
+ 	  and other clock domains, which are not correlated to the TAI/NTP
+ 	  notion of time.
+ 
++config NVX_SLEEP_INJECTION
++	bool "Downtime injection for restored NVX microVMs"
++	depends on SYSFS
++	help
++	  Adds /sys/kernel/nvx/sleep_injection, through which root adds the
++	  downtime of an NVX microVM's snapshot restore to boot time and the
++	  wall clock, once per VM generation, as a resume from suspend adds
++	  the time asleep. Monotonic time and the scheduler clock do not
++	  count it.
++
++	  If unsure, say N.
++
+ endmenu
+--- a/kernel/time/Makefile
++++ b/kernel/time/Makefile
+@@ -33,3 +33,4 @@ obj-$(CONFIG_TIME_NS)				+= namespace.o
+ obj-$(CONFIG_TIME_NS_VDSO)			+= namespace_vdso.o
+ obj-$(CONFIG_TEST_CLOCKSOURCE_WATCHDOG)		+= clocksource-wdtest.o
+ obj-$(CONFIG_TIME_KUNIT_TEST)			+= time_test.o
++obj-$(CONFIG_NVX_SLEEP_INJECTION)		+= nvx_sleep_injection.o
+--- /dev/null
++++ b/kernel/time/nvx_sleep_injection.c
+@@ -0,0 +1,125 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Downtime injection for restored NVX microVMs.
++ *
++ * A microVM that NVX restores from a snapshot resumes its clocks where the
++ * capture stopped them, so monotonic time and the scheduler clock hide the
++ * downtime, as across a pause. The guest's restore repair adds the downtime
++ * to boot time and the wall clock, as a resume from suspend adds the time
++ * asleep, by writing it to /sys/kernel/nvx/sleep_injection once per VM
++ * generation, the 16 random bytes that each VM process of a guest has:
++ *
++ *	<generation ID in 32 hexadecimal digits> <downtime in nanoseconds>
++ *
++ * A write fails without changing any clock with -EINVAL for any other
++ * format, -EALREADY for the generation of the last injection, and -ERANGE
++ * for a downtime that boot time or the wall clock could not represent. A
++ * read returns the generation of the last injection, or "none".
++ */
++
++#include <linux/errno.h>
++#include <linux/hex.h>
++#include <linux/init.h>
++#include <linux/kobject.h>
++#include <linux/kstrtox.h>
++#include <linux/mutex.h>
++#include <linux/string.h>
++#include <linux/sysfs.h>
++#include <linux/time64.h>
++
++#include "timekeeping.h"
++
++#define NVX_GENERATION_SIZE	16
++#define NVX_GENERATION_DIGITS	(2 * NVX_GENERATION_SIZE)
++/* The decimal digits of the largest u64. */
++#define NVX_DOWNTIME_DIGITS	20
++
++static DEFINE_MUTEX(injection_lock);
++static u8 injected_generation[NVX_GENERATION_SIZE];
++static bool injected;
++
++static ssize_t sleep_injection_show(struct kobject *kobj,
++				    struct kobj_attribute *attr, char *buf)
++{
++	guard(mutex)(&injection_lock);
++	if (!injected)
++		return sysfs_emit(buf, "none\n");
++	return sysfs_emit(buf, "%*phN\n", NVX_GENERATION_SIZE, injected_generation);
++}
++
++/*
++ * Parses "<generation> <downtime>", 32 hexadecimal and 1 to 20 decimal digits
++ * with an optional trailing newline, into @generation and @ns.
++ */
++static int parse_injection(const char *buf, size_t count, u8 *generation, u64 *ns)
++{
++	char digits[NVX_DOWNTIME_DIGITS + 1];
++	size_t length;
++
++	if (count && buf[count - 1] == '\n')
++		count--;
++	if (count <= NVX_GENERATION_DIGITS + 1 || buf[NVX_GENERATION_DIGITS] != ' ')
++		return -EINVAL;
++	if (hex2bin(generation, buf, NVX_GENERATION_SIZE))
++		return -EINVAL;
++
++	length = count - NVX_GENERATION_DIGITS - 1;
++	if (length > NVX_DOWNTIME_DIGITS)
++		return -EINVAL;
++	memcpy(digits, buf + NVX_GENERATION_DIGITS + 1, length);
++	digits[length] = '\0';
++	/*
++	 * kstrtou64() would also take a sign, a further trailing newline, and
++	 * anything after a NUL.
++	 */
++	if (strspn(digits, "0123456789") != length)
++		return -EINVAL;
++	return kstrtou64(digits, 10, ns);
++}
++
++static ssize_t sleep_injection_store(struct kobject *kobj,
++				     struct kobj_attribute *attr,
++				     const char *buf, size_t count)
++{
++	u8 generation[NVX_GENERATION_SIZE];
++	struct timespec64 delta;
++	u64 ns;
++	int ret;
++
++	ret = parse_injection(buf, count, generation, &ns);
++	if (ret)
++		return ret;
++	if (ns > KTIME_MAX)
++		return -ERANGE;
++
++	guard(mutex)(&injection_lock);
++	if (injected && !memcmp(generation, injected_generation, NVX_GENERATION_SIZE))
++		return -EALREADY;
++
++	delta = ns_to_timespec64(ns);
++	ret = timekeeping_inject_downtime(&delta);
++	if (ret)
++		return ret;
++
++	memcpy(injected_generation, generation, NVX_GENERATION_SIZE);
++	injected = true;
++	return count;
++}
++
++static struct kobj_attribute sleep_injection_attr = __ATTR_RW_MODE(sleep_injection, 0600);
++
++static int __init nvx_sleep_injection_init(void)
++{
++	struct kobject *nvx;
++	int ret;
++
++	nvx = kobject_create_and_add("nvx", kernel_kobj);
++	if (!nvx)
++		return -ENOMEM;
++
++	ret = sysfs_create_file(nvx, &sleep_injection_attr.attr);
++	if (ret)
++		kobject_put(nvx);
++	return ret;
++}
++late_initcall(nvx_sleep_injection_init);
+--- a/kernel/time/timekeeping.c
++++ b/kernel/time/timekeeping.c
+@@ -2190,6 +2190,50 @@ void timekeeping_inject_sleeptime64(const struct timespec64 *delta)
+ }
+ #endif
+ 
++#ifdef CONFIG_NVX_SLEEP_INJECTION
++/**
++ * timekeeping_inject_downtime - Adds a restore's downtime to timekeeping
++ * @delta:	Pointer to the downtime
++ *
++ * Adds @delta to boot time and the wall clock, as a resume from suspend
++ * adds the time asleep, while monotonic time does not count it.
++ * __timekeeping_inject_sleeptime() checks only @delta, so this also
++ * requires both clocks to stay below TIME_SETTOD_SEC_MAX, below which
++ * settimeofday() keeps the wall clock too.
++ *
++ * Return: 0, or -ERANGE, changing neither clock, if @delta is negative or
++ * either clock could not represent the sum.
++ */
++int timekeeping_inject_downtime(const struct timespec64 *delta)
++{
++	if (!timespec64_valid_strict(delta))
++		return -ERANGE;
++
++	scoped_guard(raw_spinlock_irqsave, &tk_core.lock) {
++		struct timekeeper *tks = &tk_core.shadow_timekeeper;
++		struct timespec64 wall, boot;
++
++		timekeeping_forward_now(tks);
++
++		wall = timespec64_add(tk_xtime(tks), *delta);
++		boot = timespec64_add(timespec64_add(tk_xtime(tks), tks->wall_to_monotonic),
++				      ktime_to_timespec64(tks->offs_boot));
++		boot = timespec64_add(boot, *delta);
++		if (!timespec64_valid_settod(&wall) || !timespec64_valid_settod(&boot)) {
++			timekeeping_restore_shadow(&tk_core);
++			return -ERANGE;
++		}
++
++		__timekeeping_inject_sleeptime(tks, delta);
++		timekeeping_update_from_shadow(&tk_core, TK_UPDATE_ALL);
++	}
++
++	/* Signal hrtimers about time change */
++	clock_was_set(CLOCK_SET_WALL | CLOCK_SET_BOOT);
++	return 0;
++}
++#endif
++
+ /**
+  * timekeeping_resume - Resumes the generic timekeeping subsystem.
+  */
+--- a/kernel/time/timekeeping.h
++++ b/kernel/time/timekeeping.h
+@@ -16,6 +16,7 @@ extern u64 timekeeping_max_deferment(void);
+ extern void timekeeping_warp_clock(void);
+ extern int timekeeping_suspend(void);
+ extern void timekeeping_resume(void);
++extern int timekeeping_inject_downtime(const struct timespec64 *delta);
+ #ifdef CONFIG_GENERIC_SCHED_CLOCK
+ extern int sched_clock_suspend(void);
+ extern void sched_clock_resume(void);

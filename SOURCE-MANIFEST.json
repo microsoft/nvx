@@ -28,7 +28,11 @@
       "kernel/patches/0002-microvm-hvc-xe9.patch",
       "kernel/patches/0003-microvm-virtio-mmio-shared-status.patch",
       "kernel/patches/0004-hvc-push-flip-buffer-under-lock.patch",
-      "kernel/patches/0005-sched-charge-at-most-a-second-at-once.patch"
+      "kernel/patches/0005-sched-charge-at-most-a-second-at-once.patch",
+      "kernel/patches/0006-hyperv-panic-when-no-clock-remains.patch",
+      "kernel/patches/0007-hyperv-vp-assist-page-only-with-its-privilege.patch",
+      "kernel/patches/0008-hyperv-synthetic-timers-only-when-granted.patch",
+      "kernel/patches/0009-timekeeping-nvx-downtime-injection.patch"
     ]
   },
   "alpine": {
