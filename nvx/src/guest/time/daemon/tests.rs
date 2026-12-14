@@ -133,6 +133,152 @@ fn polling_daemon(polls: i32) -> Daemon {
     }
 }
 
+#[test]
+fn a_restore_signal_schedules_work_and_refreshes_the_accepted_time() {
+    isolated_time_test(
+        "guest::time::daemon::tests::a_restore_signal_schedules_work_and_refreshes_the_accepted_time",
+        || {
+            let ops = FakeOps::new([]);
+            let runtime = Runtime::new(&ops, true);
+            let mut daemon = polling_daemon(9);
+            daemon.signals = SignalDescriptor::new(&[Signal::SIGUSR1]).unwrap();
+            daemon.last_accepted_ns = Some(0);
+            daemon.restore = Some(PendingRestore {
+                due_ns: 0,
+                readiness_us: 37,
+            });
+            let before = clock_ns(sys::Clock::Monotonic);
+            // Raise in this thread: the harness's other thread does not block SIGUSR1.
+            nix::sys::signal::raise(Signal::SIGUSR1).unwrap();
+            handle_signals(&runtime, &mut daemon);
+            let after = clock_ns(sys::Clock::Monotonic);
+            let accepted = daemon.last_accepted_ns.unwrap();
+            let pending = daemon.restore.unwrap();
+            assert!((before..=after).contains(&accepted));
+            assert_eq!(pending.due_ns, accepted + DEFERRED_START_NS);
+            assert_eq!(pending.readiness_us, 0);
+            assert_eq!(daemon.polls, 9);
+            assert!(daemon.worker.is_none());
+            assert_eq!(daemon.signals.read(), None);
+            assert!(ops.console.lock().unwrap().is_empty());
+        },
+    );
+}
+
+/// Starts a child that ends with `status`, or by a signal, and leaves its status for the daemon.
+fn finished_restore_child(status: Option<u8>) -> ProcessId {
+    sys::reset_child_signal();
+    let child = match sys::tests::fork_isolated_test().unwrap() {
+        ForkResult::Child => match status {
+            Some(status) => sys::exit_immediately(status),
+            None => {
+                sys::kill_process(ProcessId::from_positive(i64::from(std::process::id())).unwrap())
+                    .unwrap();
+                unreachable!("SIGKILL ends the child");
+            }
+        },
+        ForkResult::Parent(child) => child,
+    };
+    let flags = nix::sys::wait::WaitPidFlag::WEXITED | nix::sys::wait::WaitPidFlag::WNOWAIT;
+    nix::sys::wait::waitid(
+        nix::sys::wait::Id::Pid(nix::unistd::Pid::from_raw(child.raw())),
+        flags,
+    )
+    .unwrap();
+    child
+}
+
+#[test]
+fn an_exited_restore_worker_restarts_fast_polling_without_reporting_a_signal() {
+    isolated_time_test(
+        "guest::time::daemon::tests::an_exited_restore_worker_restarts_fast_polling_without_reporting_a_signal",
+        || {
+            for status in [0, 1] {
+                let ops = FakeOps::new([]);
+                let runtime = Runtime::new(&ops, true);
+                let mut daemon = polling_daemon(9);
+                daemon.timer.arm_after(Duration::from_nanos(1)).unwrap();
+                assert!(
+                    sys::poll(
+                        [Pollable::Timer(&daemon.timer)],
+                        Some(Duration::from_secs(1)),
+                    )
+                    .unwrap()[0]
+                        .readable
+                );
+                let child = finished_restore_child(Some(status));
+                daemon.worker = Some(RestoreWorker {
+                    process: child,
+                    promote_ns: Some(11),
+                });
+                reap_children(&runtime, &mut daemon);
+                assert!(daemon.worker.is_none());
+                assert_eq!(daemon.polls, 0);
+                assert!(
+                    !sys::poll([Pollable::Timer(&daemon.timer)], Some(Duration::ZERO)).unwrap()[0]
+                        .readable
+                );
+                assert_eq!(sys::try_wait(child), Err(Errno::ECHILD));
+                assert!(!sys::tests::has_child());
+                assert!(ops.console.lock().unwrap().is_empty());
+            }
+        },
+    );
+}
+
+#[test]
+fn a_signaled_restore_worker_restarts_polling_and_reports_its_signal() {
+    isolated_time_test(
+        "guest::time::daemon::tests::a_signaled_restore_worker_restarts_polling_and_reports_its_signal",
+        || {
+            let ops = FakeOps::new([]);
+            let runtime = Runtime::new(&ops, true);
+            let mut daemon = polling_daemon(9);
+            let child = finished_restore_child(None);
+            daemon.worker = Some(RestoreWorker {
+                process: child,
+                promote_ns: Some(11),
+            });
+            reap_children(&runtime, &mut daemon);
+            assert!(daemon.worker.is_none());
+            assert_eq!(daemon.polls, 0);
+            let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+            assert!(console.contains("G_REPAIR_CHECKS"), "{console}");
+            assert!(
+                console.contains("the restore work ended with signal 9"),
+                "{console}"
+            );
+            assert!(console.contains("phase=restore"), "{console}");
+            assert_eq!(ops.power.load(std::sync::atomic::Ordering::Relaxed), 0);
+            assert_eq!(sys::try_wait(child), Err(Errno::ECHILD));
+        },
+    );
+}
+
+#[test]
+fn an_unrelated_child_does_not_change_the_restore_worker_or_polling() {
+    isolated_time_test(
+        "guest::time::daemon::tests::an_unrelated_child_does_not_change_the_restore_worker_or_polling",
+        || {
+            let ops = FakeOps::new([]);
+            let runtime = Runtime::new(&ops, true);
+            let mut daemon = polling_daemon(9);
+            let child = finished_restore_child(Some(0));
+            daemon.worker = Some(RestoreWorker {
+                process: absent_process(),
+                promote_ns: Some(11),
+            });
+            reap_children(&runtime, &mut daemon);
+            let worker = daemon.worker.unwrap();
+            assert_eq!(worker.process, absent_process());
+            assert_eq!(worker.promote_ns, Some(11));
+            assert_eq!(daemon.polls, 9);
+            assert!(ops.console.lock().unwrap().is_empty());
+            assert_eq!(sys::try_wait(child), Err(Errno::ECHILD));
+        },
+    );
+}
+
 /// One accepted sample, 1,200 ns ahead of the guest clock, with a host disruption counter.
 fn polling_ops(disruption: u32) -> FakeOps {
     FakeOps::new(
