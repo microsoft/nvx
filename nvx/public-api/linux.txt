@@ -772,6 +772,8 @@ variant nvx::host::network::ProxyScheme::Http
 variant nvx::host::network::ProxyScheme::Https
 method nvx::host::network::ProxyScheme::as_str
 method nvx::host::network::ProxyScheme::from_name
+struct nvx::host::network::TapConfig
+field nvx::host::network::TapConfig::mac
 fn nvx::host::network::openvmm_arguments
 mod nvx::host::process
 struct nvx::host::process::BootId
@@ -1218,6 +1220,7 @@ field nvx::host::vm::Launched::process
 field nvx::host::vm::Launched::ready
 struct nvx::host::vm::Prepared
 method nvx::host::vm::Prepared::arguments
+method nvx::host::vm::Prepared::attach_tap
 method nvx::host::vm::Prepared::capability
 method nvx::host::vm::Prepared::capture_context
 method nvx::host::vm::Prepared::guest_restore_record
@@ -1227,6 +1230,7 @@ method nvx::host::vm::Prepared::log
 method nvx::host::vm::Prepared::nic
 method nvx::host::vm::Prepared::outputs
 method nvx::host::vm::Prepared::supply_activation_record
+method nvx::host::vm::Prepared::tap
 struct nvx::host::vm::SavedVm
 field nvx::host::vm::SavedVm::capability
 field nvx::host::vm::SavedVm::endpoint
@@ -1275,6 +1279,10 @@ method nvx::net::Ipv4Cidr::address
 method nvx::net::Ipv4Cidr::new
 method nvx::net::Ipv4Cidr::parse
 method nvx::net::Ipv4Cidr::prefix_len
+struct nvx::net::MacAddress
+method nvx::net::MacAddress::new
+method nvx::net::MacAddress::octets
+method nvx::net::MacAddress::parse
 mod nvx::net::cidr
 struct nvx::net::cidr::Cidr
 method nvx::net::cidr::Cidr::contains

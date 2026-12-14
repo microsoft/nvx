@@ -1537,3 +1537,23 @@ fn native_egress_rules_are_the_rules_of_the_openvmm_options() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tap_arguments_keep_the_preconfigured_network_separate() {
+    let config = TapConfig {
+        mac: crate::net::MacAddress::parse("02:ab:cd:ef:12:34").unwrap(),
+    };
+    assert_eq!(
+        tap_arguments(37, config),
+        [
+            "--network-profile",
+            "tap",
+            "--net-tap-fd",
+            "37",
+            "--net-mac",
+            "02:ab:cd:ef:12:34"
+        ]
+        .map(str::to_owned)
+    );
+}

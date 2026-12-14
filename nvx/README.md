@@ -40,7 +40,7 @@ workspace.
 | --- | --- |
 | `host` (default) | The `host` module. It enables `serde` |
 | `guest` | The `guest` module, for Linux guests, and the [guest binaries](#guest-binaries), which the `guest` profile builds as static `x86_64-unknown-linux-musl` executables |
-| `serde` | The serde form of `net::Ipv4Cidr` |
+| `serde` | The validating text forms of `net::Ipv4Cidr` and `net::MacAddress` |
 | `cli` | NVX's own `nvx` binary; it adds no API, and enables `host`. See [The nvx CLI](#the-nvx-cli) |
 | `testing` | NVX's own `nvx-fake-openvmm` binary, a fake OpenVMM for tests; see [Test hooks](#test-hooks). It adds no API |
 
@@ -373,6 +373,10 @@ address.
 `Ipv4Cidr::parse` refuse unless OpenVMM accepts it, as `is_valid_guest_network`
 does; it displays and parses as `ADDRESS/PREFIX`, such as `10.0.0.2/24`, and
 with the `serde` feature it serializes as that text.
+
+`MacAddress`: a checked nonzero unicast guest MAC, parsed from six two-digit
+hexadecimal octets with colons and displayed in lowercase. Its optional
+serde form is that same text and validates on deserialization.
 
 ### `nvx::uuid`
 
@@ -860,6 +864,12 @@ malformed rule or for an action that needs more than 256 rules.
 `openvmm_arguments` refuses them too, even in a policy for which it attaches no
 network device: a deny default without allow rules, ingress, host-loopback
 access, or a proxy.
+
+On Linux, `TapConfig` names the guest MAC of a preconfigured caller-owned
+TAP. `Prepared::attach_tap` owns its close-on-exec descriptor for a cold,
+NIC-free launch, adding no portable network policy; `Prepared::tap` returns
+the runtime configuration. Capture, restore and guest restore records
+refuse it. See [the ownership and launcher contract](../doc/library.md#a-caller-owned-tap).
 
 ### `nvx::host::filesystem`
 

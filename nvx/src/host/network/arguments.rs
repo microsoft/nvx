@@ -12,6 +12,22 @@ use super::{
 use crate::error::{Error, Result};
 use crate::net::Ipv4Cidr;
 
+/// Returns only the cold TAP profile, its inherited descriptor number and guest MAC.
+#[cfg(target_os = "linux")]
+pub(in crate::host) fn tap_arguments(
+    descriptor: std::os::fd::RawFd,
+    config: super::TapConfig,
+) -> [String; 6] {
+    [
+        "--network-profile".to_owned(),
+        "tap".to_owned(),
+        "--net-tap-fd".to_owned(),
+        descriptor.to_string(),
+        "--net-mac".to_owned(),
+        config.mac.to_string(),
+    ]
+}
+
 /// Returns the OpenVMM options that enforce `policy` for a guest at `guest_network`.
 ///
 /// Without a policy, or when egress is denied without allow rules, ingress and host-loopback
