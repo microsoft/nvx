@@ -1042,6 +1042,150 @@ fn repair_restore_reports_a_failed_clock_step_without_recording_a_restore() {
     );
 }
 
+#[test]
+fn restore_finish_records_the_restore_and_hands_it_to_the_daemon() {
+    isolated_time_test(
+        "guest::time::api::tests::restore_finish_records_the_restore_and_hands_it_to_the_daemon",
+        || {
+            for acknowledge in [false, true] {
+                let mut state = TimeState::default();
+                state.generation = 7;
+                state.last_step_realtime_ns = clock_ns(sys::Clock::Realtime);
+                state_store(&state).unwrap();
+                let (reader, writer) = sys::create_pipe().unwrap();
+                let child = match sys::tests::fork_isolated_test().unwrap() {
+                    ForkResult::Child => {
+                        // Only the receiver forks; the repair under test exits normally so
+                        // its coverage is saved by the test harness.
+                        drop(reader);
+                        let outcome = std::panic::catch_unwind(|| {
+                            let signals =
+                                sys::SignalDescriptor::new(&[sys::Signal::SIGUSR1]).unwrap();
+                            fs::write("/proc/self/comm", system::DAEMON_NAME.to_bytes()).unwrap();
+                            writer.write_all(b"ready").unwrap();
+                            drop(writer);
+                            let events = sys::poll(
+                                [sys::Pollable::Signals(&signals)],
+                                Some(std::time::Duration::from_secs(5)),
+                            )
+                            .unwrap();
+                            assert!(events[0].readable, "restore handoff was not received");
+                            let event = signals.read().unwrap();
+                            assert_eq!(event.signal, Some(sys::Signal::SIGUSR1));
+                            assert!(event.queued);
+                            assert_eq!(signals.read(), None);
+                        });
+                        sys::exit_immediately(u8::from(outcome.is_err()));
+                    }
+                    ForkResult::Parent(child) => child,
+                };
+                drop(writer);
+                let mut ready = [0; 5];
+                reader.read_exact(&mut ready).unwrap();
+                assert_eq!(&ready, b"ready");
+                fs::write("/run/nvx/time/daemon.pid", child.raw().to_string()).unwrap();
+                let ops = FakeOps::new([]);
+                let runtime = Runtime::new(&ops, false).strict();
+                let request =
+                    RestoreFinish::new().new_cpus(CpuSet::new().with(1).unwrap().with(3).unwrap());
+                let result = restore_finish(
+                    &runtime,
+                    if acknowledge {
+                        request.acknowledge()
+                    } else {
+                        request
+                    },
+                );
+                let received = sys::wait(child);
+                result.unwrap();
+                assert_eq!(received, Some(sys::ChildStatus::Exited(0)));
+                assert_eq!(
+                    fs::read_to_string("/run/nvx/time-restore").unwrap(),
+                    "generation=7\nnew_cpus=1,3\n"
+                );
+                assert_eq!(runtime.generation(), 7);
+                let expected = if acknowledge {
+                    vec![(Port::Snapshot, system::SNAPSHOT_ACKNOWLEDGE)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(*ops.output.lock().unwrap(), expected);
+                assert_eq!(ops.transactions(), usize::from(acknowledge));
+                assert_eq!(sys::check_released(), Ok(()));
+                assert!(ops.console.lock().unwrap().is_empty());
+                assert_eq!(ops.power.load(Ordering::Relaxed), 0);
+            }
+        },
+    );
+}
+
+#[test]
+fn restore_finish_without_a_daemon_fails_before_acknowledging() {
+    isolated_time_test(
+        "guest::time::api::tests::restore_finish_without_a_daemon_fails_before_acknowledging",
+        || {
+            state_store(&TimeState::default()).unwrap();
+            let ops = FakeOps::new([]);
+            let runtime = Runtime::new(&ops, false).strict();
+            let error = restore_finish(&runtime, RestoreFinish::new().acknowledge()).unwrap_err();
+            let TimeError::Violation(violation) = error else {
+                panic!("{error:?}");
+            };
+            assert_eq!(violation.code(), "G_CONFORMANCE_C10");
+            assert_eq!(violation.detail(), "the time daemon is not running");
+            assert!(
+                ops.output
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|(port, _)| *port != Port::Snapshot)
+            );
+            assert_eq!(sys::check_released(), Ok(()));
+            let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+            assert!(console.contains("G_CONFORMANCE_C10"), "{console}");
+            assert_eq!(ops.power.load(Ordering::Relaxed), 0);
+        },
+    );
+}
+
+#[test]
+fn restore_finish_requires_readable_state_and_a_writable_restore_record() {
+    isolated_time_test(
+        "guest::time::api::tests::restore_finish_requires_readable_state_and_a_writable_restore_record",
+        || {
+            for missing_state in [true, false] {
+                if !missing_state {
+                    state_store(&TimeState::default()).unwrap();
+                    // A directory cannot be replaced by the atomic record write, even as root.
+                    fs::create_dir("/run/nvx/time-restore").unwrap();
+                }
+                let ops = FakeOps::new([]);
+                let runtime = Runtime::new(&ops, false).strict();
+                let error =
+                    restore_finish(&runtime, RestoreFinish::new().acknowledge()).unwrap_err();
+                let TimeError::Violation(violation) = error else {
+                    panic!("{error:?}");
+                };
+                assert_eq!(violation.code(), "G_REPAIR_CLOCK");
+                if missing_state {
+                    assert_eq!(violation.detail(), "the time state is unreadable");
+                } else {
+                    assert!(violation.detail().starts_with("record the restore: "));
+                }
+                assert!(
+                    ops.output
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .all(|(port, _)| *port != Port::Snapshot)
+                );
+                assert_eq!(sys::check_released(), Ok(()));
+                assert_eq!(ops.power.load(Ordering::Relaxed), 0);
+            }
+        },
+    );
+}
+
 /// Returns whether a file below `directory` holds `secret`, as bytes or in hexadecimal.
 fn holds(directory: &Path, secret: &[u8]) -> bool {
     let hex = crate::hex::hex(secret);
