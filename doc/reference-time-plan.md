@@ -548,7 +548,7 @@ allows, less a margin, is available.
 | The downtime is negative, because host UTC moved back between hosts | OpenVMM restore | OpenVMM sends a downtime of zero, so the guest adds nothing to boot time and steps the wall clock back to host UTC |
 | Boot time or the wall clock can't represent the downtime, which only a host UTC centuries off gives | P4, during guest repair | P4 changes neither clock, and the repair fails as its time steps fail today: a violation event and power-off with status 195 |
 | A snapshot of the raw-TSC time ABI, or an older guest or OpenVMM | OpenVMM restore; the guest's conformance checks | Restore refuses an old snapshot with `E_MANIFEST_TIME`, and a mismatched guest powers off with status 193; see [1.9](#19-snapshot-format-and-compatibility) |
-| The page becomes invalid while the guest runs | Guest kernel (P1) | P1's panic, then a triple fault (`panic=-1 reboot=t`). OpenVMM reports the halt, and `nvx` classifies it from the console |
+| The page becomes invalid while the guest runs | Guest kernel (P1) | P1's panic, then a triple fault (`panic=-1 reboot=t`), on which OpenVMM ends the VM with status 196, a guest crash's, as `nvx` asks it to with `--guest-crash-action`; the console holds P1's message |
 | On a nested KVM host, Hyper-V reenlightenment changes the L1 TSC, and KVM leaves the page valid but stale | Nothing in the guest or OpenVMM | Host qualification excludes such hosts until KVM requests a page update on reenlightenment; see [2.8](#28-risks) |
 | The guest reads the reference counter | Hypervisor | #GP. The violation watcher reports the unchecked MSR access and powers the guest off |
 | The guest writes `IA32_TSC_ADJUST`, or `IA32_TSC` on KVM or WHP | OpenVMM's MSR policy | #GP; the clock is unaffected |
@@ -567,8 +567,10 @@ Explicit failure has two layers, and it needs both:
   P1. The prototype showed this on MSHV and WHP.
 
 A report that OpenVMM sees directly would need the Hyper-V crash MSRs, which
-the profile doesn't grant (D6). OpenVMM reports the triple fault that the
-panic causes, and `nvx` classifies it from the console.
+the profile doesn't grant (D6). OpenVMM sees the triple fault that the panic
+causes: `nvx` has it end the VM with status 196, which `nvx::protocol::status`
+reserves for a guest crash, rather than halt the VM and run on, its default,
+and the console holds P1's message.
 
 ### 1.8 Backend Obligations
 
@@ -1302,6 +1304,33 @@ OpenVMM's mode on 8 targets: WHP and KVM under WSL 2 on the i9-12900H;
 **Verification:** the commands of the
 [check-nvx action](../.github/actions/check-nvx/action.yml) pass.
 
+**Status.** Done on `agents/issue-2686-reftime-switch`. The guest checks
+privileges `0xa60`, the page as the current and only clocksource, the
+faults of the reference counter and the invariant-TSC control, the absence
+of `tsc_reliable`, and the boot log of the page's kernel, which marks the
+TSC unstable on Hyper-V. It reads reference time from the page through the
+vDSO's mapping, as its kernel does, to pair time samples with host UTC.
+The packet's rate deviation is now a reserved field, and its downtime has
+no bound. Capture preparation no longer holds a frequency correction,
+suppresses stall detectors, or forces RCU grace periods, so
+`nvx-time cancel-capture` goes. The repair injects the packet's downtime
+through P4 before it steps the wall clock, and fails with `G_REPAIR_CLOCK`,
+status 195, when P4 refuses it. The watcher reports an invalid page as
+`G_REFERENCE_PAGE_INVALID`. `nvx-time-probe warp --clock reference`
+measures reference time across processors.
+
+The public API went further than this phase planned. Reference time does
+not depend on the downtime, so restore no longer bounds it, and the
+restore-window API went with the bound: `TimeContract::eligibility`,
+`Eligibility`, `Downtime`, `DowntimeSource`, `HostTime`, and
+`MAX_DOWNTIME_NS`, and the current time that `Snapshot::accepts` took.
+`TimeContract` keeps `capture_tsc` and `tsc_frequency_hz`, the guest's
+boot rate, and gains `capture_reference_time`. In WSL 2, the 942 guest
+unit tests passed, also in a user namespace, where the privileged capture
+and cold-boot tests run; every command of check-nvx passed, at Rust 1.97.1
+and at the minimum supported 1.89; and on Windows, the 1,292 library tests
+passed with every feature.
+
 #### Phase 7: NVX Host, Scripts, and CI
 
 - **Host.** `nvx`:
@@ -1340,6 +1369,58 @@ OpenVMM's mode on 8 targets: WHP and KVM under WSL 2 on the i9-12900H;
 **Verification:** the gates that
 `python3 scripts/local_gates.py --base origin/dev` selects pass.
 
+**Status.** Done on `agents/issue-2686-reftime-switch`, at pin `bddeced59`,
+which microsoft/openvmm#5521 proposes with commits 20 through 22 of
+[2.4](#24-openvmm-commit-plan). `nvx` passes `--x-time-abi-reftime` at every
+cold boot and restore. It refuses a manifest whose time contract records no
+reference time as a format that it does not read, so that snapshot must be
+captured again, and a reference-time contract with a TSC tolerance or a
+VM-time cut as invalid. Version 1 of the snapshot key changed in place: its
+compatibility prefix keeps only the LAPIC rate of the rates, and its suffix
+records the guest's boot TSC rate and the capture's TSC, reference time,
+UTC, and monotonic time, without the cut. `nvx` also passes
+`--guest-crash-action exit:196` at every cold boot and restore, so that a
+guest kernel panic, P1's among them, ends the VM with status 196, which
+`nvx::protocol::status::GUEST_CRASH` reserves: OpenVMM's default would halt
+the VM and run on, and leave `nvx` waiting on it.
+
+- **Scenarios.** `time-abi-conformance` also checks the contract as the
+  guest's kernel shows it: the page as its only clocksource but for the
+  jiffies, the TSC marked unstable on Hyper-V, privileges `0xa60`, and no
+  `tsc_reliable`. `restore-downtime` checks that monotonic time pauses and
+  boot time counts the downtime, and restores a snapshot a year and a second
+  after its capture, which the old bound refused. `time-host-correction`
+  requires the guest's frequency correction to equal the published one to
+  the ppb, since the kernel counts reference time exactly. Three new
+  scenarios cover the failures: `time-tsc-write`, `time-reference-counter`,
+  and `time-invalid-page`, which restores with commit 20's
+  `invalidate-reference-page` hook, so that every backend, not MSHV alone,
+  tests P1's stop. They run OpenVMM with `--guest-crash-action exit:196`, as
+  `nvx` does, so the triple fault that P1's panic causes ends OpenVMM with
+  status 196.
+- **`doctor`.** H3 runs `--x-time-abi-verify` in the mode, which commit 22
+  adds, and requires `mode=reference-time`. H4 compares host UTC with
+  reference time: on KVM, whose reference time counts `CLOCK_MONOTONIC_RAW`,
+  through the host's clock correction, without H3; on MSHV and WHP, through
+  the TSC's rate against host UTC and H3's `tsc_hz`, where on WHP host UTC
+  runs at the performance counter's rate corrected by the Windows time
+  service's adjustment, which OpenVMM publishes. Its limit is the
+  guest's 500 ppm frequency limit, all of which the host's correction may
+  now use, since no restore tolerance takes a part, and it warns above
+  100 ppm. H6 runs the warp probe on reference time.
+- **OpenVMM flags.** `dest-rate-offset-ppm` kept its name (D9): in the mode,
+  it restores at another guest TSC rate on KVM through `KVM_SET_TSC_KHZ`, as
+  phase 3 made it. No scenario uses it yet; phase 9's rate change on one KVM
+  host does.
+
+On the i9-12900H, on WHP and on KVM under WSL 2, guest-boot,
+cpu-profile-fallback, smp, smp-lapic, smp-snapshot, restore-processors,
+restore-downtime, snapshot-core, snapshot-rollback, time-abi-conformance,
+and time-host-correction passed, those that take processor counts at 1, 2,
+4, and 8, and so did the three new scenarios. The warp probe's 46 runs on
+WHP and 47 on KVM measured no offset and no backward step. MSHV is left to
+CI.
+
 #### Phase 8: Documentation
 
 - **Design.** `doc/design/3.2-clock-and-time.md` gets a full rewrite. These
@@ -1355,6 +1436,22 @@ OpenVMM's mode on 8 targets: WHP and KVM under WSL 2 on the i9-12900H;
 - **Other guides.** [Host qualification](ci.md#host-qualification) and the
   usage guide change too.
 - **Roadmap.** The new OpenVMM commits get mapped, and PR28's page changes.
+
+**Status.** Done on `agents/issue-2686-reftime-switch`.
+[3.2](design/3.2-clock-and-time.md) is rewritten for the reference TSC page,
+with its sections, tables, and anchors kept, and the other parts of the list
+change. [5.3](design/5.3-snapshot-protocol.md)'s guest preparation loses
+the step that suppressed the stall detectors, so its later steps, which the
+guest's comments cite, move up by one.
+[Host qualification](ci.md#host-qualification) describes H3, H4, and H6,
+and [CI](ci.md) the scenarios of phase 7. The
+usage guide, the run guide's direct OpenVMM commands, which pass the flag,
+the benchmark, build, and guest-agent guides, the Ubuntu guest's page, and
+the acceptance case matrix, whose test of a restore's time eligibility
+retires with it, change too. The roadmap maps commits 20 through 22 as
+positions 285 through 287, past the mapped tip, and leaves PR28's page as
+it is: the roadmap assigns a new commit to a PR only when it fixes one, and
+stage 4's rebase, which folds the mode into PR28, rewrites the page.
 
 #### Phase 9: Validation and the Switch
 
@@ -1398,8 +1495,11 @@ can also go upstream.
 | 17 | 1 | `vmm_tests`: test reference time across a capture and a restore (phase 3, `dbba39d5a`) | |
 | 18 | 1 | `virt_kvm`, `virt_whp`: reject guest TSC writes in the reference-time mode (phase 4, `90d373af9`) | |
 | 19 | 1 | `vmm_tests`: test guest TSC writes in the reference-time mode (phase 4, `31bfae740`) | |
-| 20 | 3 | `openvmm`: make reference time the only microVM time path | |
-| 21 | 3 | `virt`: remove the time ABI's raw-TSC mode | |
+| 20 | 2 | `virt`, `openvmm`: add a test hook that invalidates the reference TSC page (phase 7, `50f8e80c2`) | |
+| 21 | 2 | `vmm_tests`: test a restore that invalidates the reference TSC page (phase 7, `4a3b0a055`) | |
+| 22 | 2 | `openvmm`: verify the time ABI's reference-time mode (phase 7, `bddeced59`) | |
+| 23 | 3 | `openvmm`: make reference time the only microVM time path | |
+| 24 | 3 | `virt`: remove the time ABI's raw-TSC mode | |
 
 Each pin promotion maps its commits in the
 [OpenVMM upstream roadmap](openvmm-upstream-roadmap/README.md), in a
@@ -1408,7 +1508,7 @@ separate commit, as for any pin.
 ### 2.5 NVX Switch Pull Request
 
 The stage 2 pull request carries phases 5 through 8, together with a pin
-that has commits 1 through 19.
+that has commits 1 through 22.
 
 - It starts as a Draft, because it changes the workload, and becomes Ready
   once the local gates pass.
@@ -1479,7 +1579,7 @@ a read cost up to about 5 ns more; see
 | The cost of a vDSO clock read | Slower `clock_gettime` | Measure in phase 0; the page is the standard Hyper-V guest clock |
 | A guest writes `IA32_TSC` on MSHV, whose hypervisor offers no intercept of it | The hypervisor invalidates the page for good, and P1 stops the guest at its next clock read | Only kernel code can write the MSR, and NVX's kernel never does; the stop is loud rather than wrong time; the contract test requires the page to read invalid after the write, so it fails if MSHV ever keeps the page valid with its time jumped. An intercept of the write, as WHP's `TscMsrWrite` exit offers, would let OpenVMM raise #GP on MSHV too |
 | On MSHV and WHP, the page is an overlay that OpenVMM cannot read | OpenVMM cannot verify the page | The guest's checks and P1; KVM's page lies in guest RAM, where tests can read it |
-| A guest panic surfaces as a triple fault | Diagnosis relies on the console | `nvx` classifies the halt from the console (D6) |
+| A guest panic surfaces as a triple fault | Diagnosis relies on the console | `nvx` has OpenVMM end the VM with status 196 on the triple fault, and the console holds the panic's message (D6) |
 
 ### 2.9 Open Questions
 
