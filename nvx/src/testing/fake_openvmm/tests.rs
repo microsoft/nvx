@@ -134,11 +134,10 @@ fn parse_run_in(
 }
 
 /// The options of every run, before those of its boot or restore.
-const RUN: [&str; 10] = [
+const RUN: [&str; 9] = [
     "--single-process",
     "--machine",
     "microvm",
-    "--x-time-abi-reftime",
     "--guest-crash-action",
     "exit:196",
     "--processors",
@@ -383,7 +382,7 @@ fn runs_refuse_what_their_boot_or_restore_does_not_take() {
         assert_eq!(options.err().as_deref(), Some(message), "{arguments:?}");
     }
     let mut missing = RUN.to_vec();
-    missing.truncate(6);
+    missing.truncate(5);
     missing.extend(["--hypervisor", "kvm", "--memory", "128M"]);
     missing.extend(CONSOLE);
     let (_temporary, options) = parse_run(&missing);
@@ -391,8 +390,8 @@ fn runs_refuse_what_their_boot_or_restore_does_not_take() {
         options.err().as_deref(),
         Some("--processors must be given exactly once")
     );
-    // NVX runs every microVM in the time ABI's reference-time mode, and ends the VM of a guest
-    // whose kernel crashes, rather than leaving it halted.
+    // NVX ends the VM of a guest whose kernel crashes, rather than leaving it halted. Like
+    // OpenVMM, whose time ABI has a single mode, the fake refuses the flag that once selected it.
     let cold = boot(&[]);
     let without = |removed: &[&str]| -> Vec<&str> {
         cold.iter()
@@ -410,11 +409,13 @@ fn runs_refuse_what_their_boot_or_restore_does_not_take() {
             }
         })
         .collect();
+    let selecting: Vec<&str> = cold
+        .iter()
+        .copied()
+        .chain(["--x-time-abi-reftime"])
+        .collect();
     for (arguments, message) in [
-        (
-            without(&["--x-time-abi-reftime"]),
-            "--x-time-abi-reftime is required",
-        ),
+        (selecting, "unsupported argument --x-time-abi-reftime"),
         (
             without(&["--guest-crash-action", "exit:196"]),
             "--guest-crash-action must be given exactly once",
@@ -751,7 +752,6 @@ fn runs_refuse_the_cli_tokens_that_their_guest_refuses() {
 const CAPTURE: &[&str] = &[
     "--machine",
     "microvm",
-    "--x-time-abi-reftime",
     "--guest-crash-action",
     "exit:196",
     "--microvm-sandbox-block",
