@@ -124,6 +124,21 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(owner.name, "guest-internal-networking")
         self.assertIn("#309", owner.summary)
 
+    def test_container_isolation_is_required_by_sandbox_builds(self):
+        self.assertIn("container-isolation", KERNEL_CONFIG_CHECKS["sandbox"])
+        sandbox = KernelBuildConstants.REQUIRED_SANDBOX_CONFIG
+        inventory = kc.inventory_settings()
+        for symbol in (
+            "IPC_NS",
+            "POSIX_MQUEUE",
+            "CGROUP_SCHED",
+            "FAIR_GROUP_SCHED",
+            "CFS_BANDWIDTH",
+        ):
+            with self.subTest(symbol=symbol):
+                self.assertIn(f"CONFIG_{symbol}=y", sandbox)
+                self.assertEqual(inventory[symbol][0].name, "container-isolation")
+
     def test_build_checks_are_their_features_settings_and_expectations(self):
         groups = {
             "direct-boot": KernelBuildConstants.REQUIRED_DIRECT_BOOT_CONFIG,
@@ -217,6 +232,26 @@ class CheckedInConfigurationTests(unittest.TestCase):
 
     def test_the_checked_in_configuration_matches_its_inventory(self):
         self.assertEqual(self.problems(), [])
+
+    def test_refuses_each_disabled_container_isolation_setting(self):
+        for symbol in (
+            "IPC_NS",
+            "POSIX_MQUEUE",
+            "CGROUP_SCHED",
+            "FAIR_GROUP_SCHED",
+            "CFS_BANDWIDTH",
+        ):
+            with self.subTest(symbol=symbol):
+                setting = f"CONFIG_{symbol}=y\n"
+                self.assertIn(setting, self.config)
+                problems = self.problems(
+                    config=self.config.replace(
+                        setting, f"# CONFIG_{symbol} is not set\n"
+                    )
+                )
+                self.assertTrue(
+                    any(symbol in problem for problem in problems), problems
+                )
 
     def test_refuses_a_newly_enabled_untracked_symbol(self):
         for line in (
