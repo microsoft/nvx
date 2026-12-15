@@ -1140,7 +1140,7 @@ revision and is used before packaging kernel provenance inputs.
 ```text
 python3 scripts/nvx.py build-guest
     [--guest {alpine,ubuntu,azurelinux,all}]
-    [--native]
+    [--native | --wsl DISTRO]
     [--debug-kernel]
 ```
 
@@ -1151,6 +1151,12 @@ Docker. `--guest all` also builds the Ubuntu EROFS distro layer and the
 sandbox scratch template; see [`build-scratch-template`](#build-scratch-template).
 `--debug-kernel` also builds the CI debug kernel, `build/vmlinux-debug`; see
 [Build](build.md#ci-debug-kernel).
+
+On Windows, `--wsl DISTRO` runs `/usr/bin/docker` in the named
+[WSL 2 distribution](setup-windows.md#build-guests-with-docker-engine-in-wsl-2)
+with the default Buildx builder on `unix:///var/run/docker.sock`. It uses
+the Windows checkout and exports to its `build/` directory. It does not fall
+back to the host Docker CLI. `--wsl` and `--native` are mutually exclusive.
 
 ### `build-kernel`
 
@@ -1329,7 +1335,7 @@ itself.
 ```text
 python3 scripts/nvx.py build
     [--guest {alpine,ubuntu,azurelinux,all}]
-    [--native]
+    [--native | --wsl DISTRO]
     [--debug-kernel]
     [--skip-restore]
     [--backend {kvm,mshv,whp}]

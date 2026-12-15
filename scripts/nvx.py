@@ -141,6 +141,7 @@ def _build_config(args: argparse.Namespace) -> BuildConfig:
         guest=getattr(args, "guest", InitramfsBuildConstants.DEFAULT_GUEST),
         native_guest=getattr(args, "native", False),
         debug_kernel=getattr(args, "debug_kernel", False),
+        docker=DockerBuildConfig(wsl_distribution=getattr(args, "wsl", None)),
         openvmm=_openvmm_build_config(args),
     )
 
@@ -405,10 +406,16 @@ def _add_guest_options(
             f"(default: {InitramfsBuildConstants.DEFAULT_GUEST})"
         ),
     )
-    parser.add_argument(
+    builder = parser.add_mutually_exclusive_group()
+    builder.add_argument(
         "--native",
         action="store_true",
         help="build directly on Linux instead of using Docker",
+    )
+    builder.add_argument(
+        "--wsl",
+        metavar="DISTRO",
+        help="on Windows, build guests with Docker Engine and Buildx in this WSL 2 distribution",
     )
     parser.add_argument(
         "--debug-kernel",

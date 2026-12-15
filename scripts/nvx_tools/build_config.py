@@ -31,6 +31,7 @@ class DockerBuildConfig:
     linux_source_destination: Path = (
         BuildConstants.SOURCE_DIR / KernelBuildConstants.SOURCE_DIRECTORY_NAME
     )
+    wsl_distribution: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
