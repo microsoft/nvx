@@ -33,7 +33,8 @@ The physical branch is one first-parent chain:
   -> time ABI reference-time mode [267-273]
   -> reference-time capture and restore [274-282]
   -> reference-time guest TSC writes [283-284]
-  -> 31bfae740 (NVX pin)
+  -> reference-time verification and page invalidation [285-287]
+  -> bddeced59 (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -77,12 +78,14 @@ at its tip; see [Conflicts of the v10.1 rebase](releases/v10.1.md).
 
 ## Commits after the mapped tip
 
-The NVX pin, position 284, is twenty-two commits past the mapped tip, position 262: the v10.1
+The NVX pin, position 287, is twenty-five commits past the mapped tip, position 262: the v10.1
 rebase's fixups, positions 263 and 264; positions 265 and 266, which carry the CPU profile outside
 the time ABI's configuration as the first step of microsoft/nvx#2686; positions 267-273, which add
 the time ABI's reference-time mode behind an opt-in as its second; positions 274-282, which capture
-and restore microVMs in the mode as its third; and positions 283 and 284, which reject guest TSC
-writes in the mode on KVM and WHP as its fourth. Position 263 adapts the chain to
+and restore microVMs in the mode as its third; positions 283 and 284, which reject guest TSC
+writes in the mode on KVM and WHP as its fourth; and positions 285-287, which add a test hook that
+invalidates the mode's reference TSC page and verify the mode, as its fifth. Position 263 adapts the
+chain to
 microsoft/openvmm#5455, which adds
 `VmRpc::ForceRemovePcieDevice`, so that PR17's 058, whose filter of management RPCs during a microVM
 snapshot boundary matches every `VmRpc`, builds again; fold it into 058 at the next reorganization.
@@ -123,6 +126,9 @@ to PRs.
 | 282 | `dbba39d5a` | vmm_tests: test reference time across a capture and a restore (microsoft/openvmm#5506) |
 | 283 | `90d373af9` | virt_kvm, virt_whp: reject guest TSC writes in the reference-time mode (microsoft/openvmm#5508) |
 | 284 | `31bfae740` | vmm_tests: test guest TSC writes in the reference-time mode (microsoft/openvmm#5508) |
+| 285 | `50f8e80c2` | virt, openvmm: add a test hook that invalidates the reference TSC page (microsoft/openvmm#5521) |
+| 286 | `4a3b0a055` | vmm_tests: test a restore that invalidates the reference TSC page (microsoft/openvmm#5521) |
+| 287 | `bddeced59` | openvmm: verify the time ABI's reference-time mode (microsoft/openvmm#5521) |
 
 Position 265 gives the CPU profile a configuration, `CpuProfileConfig`, and a backend interface,
 `CpuProfileBackend`, of its own in `virt::cpu_profile`, beside the time ABI's, which keeps only the
@@ -240,3 +246,21 @@ the page reads that position 282 added.
 
 Positions 283 and 284 conflict on upstream main at `00acc9bee`, which has no time ABI, so they
 follow PR28 and PR30 upstream, as positions 265-282 do.
+
+Positions 285-287 add the `invalidate-reference-page` test hook, which invalidates the guest's
+reference TSC page at a restore in the reference-time mode, and verify the mode, with the raw-TSC
+mode unchanged. Position 285 adds the hook to the test hooks that PR28's 116 parses in
+`virt::time_abi`, which the raw-TSC mode's rate declaration of 116 refuses, and to the restore input
+of position 276; each backend's `reftime.rs`, from positions 269-271, which positions 277-279 and 283
+extended, invalidates the page, and the worker's time ABI code of PR28's 119 and 123, which
+positions 265, 266, 272, and 281 changed, passes the hook to a restore and refuses it at a cold
+boot. Position 286 extends the restore test that position 282 added to position 273's virt backend
+test of the mode. Position 287 adds a `time-abi` state unit in the mode to the worker's dispatch
+code of PR28's 119 and 123, which positions 265, 266, 272, and 281 changed, has the verification of
+PR28's 123, 128, and 129 report the mode, and ends the conflict of the verification with the mode's
+opt-in that position 272 added to the command line of PR28's 119 and 131. It extends the
+command-line entry of positions 272, 281, and 283, and the snapshot guide's section of positions 281
+and 283.
+
+Positions 285-287 conflict on upstream main at `00acc9bee`, which has no time ABI, so they follow
+PR28 and PR30 upstream, as positions 265-284 do.

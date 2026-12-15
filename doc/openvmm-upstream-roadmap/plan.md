@@ -31,8 +31,10 @@ upstream; no pack carries it yet. Positions 265 and 266, which carry the CPU pro
 time ABI's configuration, change what PR28 and PR29 add, so they stay with the microVM profile, and
 so do positions 267 and 269-273, which add the time ABI's reference-time mode and change what PR28
 and PR30 add, positions 274-282, which capture and restore microVMs in the mode and change what
-PR28 and PR30 add, too, and positions 283 and 284, which reject guest TSC writes in the mode and
-change what positions 267, 269-273, 281, and 282 add. Position 268, which has the KVM backend set
+PR28 and PR30 add, too, positions 283 and 284, which reject guest TSC writes in the mode and
+change what positions 267, 269-273, 281, and 282 add, and positions 285-287, which invalidate the
+mode's reference TSC page for tests and verify the mode, and change what PR28 and positions 266,
+267, 269-273, and 276-284 add. Position 268, which has the KVM backend set
 the hypervisor bit of a partition with the Hyper-V guest interface itself, changes only upstream's
 code, but conflicts on upstream main beside PR30's code, so it goes upstream only rebased onto
 upstream main; no pack carries it yet.
