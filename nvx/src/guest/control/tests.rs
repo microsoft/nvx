@@ -179,7 +179,7 @@ fn failures_end_the_connection_with_their_kinds() {
     stream.supply(&record(RecordType::Reset, IDENTITY, 0, &[]));
     assert_eq!(connection.receive().unwrap(), Event::Reset);
     connection.acknowledge().unwrap();
-    stream.supply(&record(RecordType::Data, IDENTITY, 0, b"x"));
+    stream.supply(&record(RecordType::Data, IDENTITY, 1, b"x"));
     stream.break_writes();
     let failed = connection.receive().unwrap_err();
     assert_eq!(failed.kind(), ConnectionErrorKind::Io);
