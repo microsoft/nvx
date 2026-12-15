@@ -115,7 +115,7 @@ changes only when the module's purpose does.
 | [`nvx::host::runtime`](#nvxhostruntime) | `Runtime`: what every launch shares, the runtime's files and their identity, the hypervisor and its probe, and the launch options |
 | [`nvx::host::vm`](#nvxhostvm) | A private VM directory, cold, capture and restore preparation, owned launch commands, verified detached launch, confirmed stop, and control and console connections |
 | [`nvx::host::agent`](#nvxhostagent) | `Agent`: the client of the guest agent that a layered root runs, which maps host paths, runs workloads, and stops the VM, its `Workload`, and its `AgentError` |
-| [`nvx::host::snapshot`](#nvxhostsnapshot) | Strict private snapshots, post-exit capture finishing, verified metadata, VM compatibility, captured NIC addresses, and time eligibility |
+| [`nvx::host::snapshot`](#nvxhostsnapshot) | Strict private snapshots, post-exit capture finishing, verified metadata, VM compatibility, captured NIC addresses, and time contracts |
 | [`nvx::host::config`](#nvxhostconfig) | `VmConfig` and `CaptureConfig`: pure configuration, cold-boot kernel/OpenVMM arguments, portable length checks, and capture identity |
 | [`nvx::host::restore`](#nvxhostrestore) | A caller-driven restore to Ready without I/O or a clock, and its peer-verified restore-ready listener |
 | [`nvx::host::network`](#nvxhostnetwork) | The one lowering of a network posture into OpenVMM options, for the CLI and external orchestrators |
@@ -670,7 +670,7 @@ must exist, but its contents are never read. Opening retains no file handle or
 lock: the caller keeps the directory and its entries private and immutable
 while it uses the snapshot.
 
-`Snapshot::accepts(&config, &runtime, &now)` checks a restore against the
+`Snapshot::accepts(&config, &runtime)` checks a restore against the
 snapshot's verified metadata: a layered root; processors and memory between
 what the capture booted with and its capacity; an image that fits the
 placeholder, with its block sizes, and a scratch upper with the dormant
@@ -678,12 +678,13 @@ scratch's geometry, which it reads from the requested disks' metadata; the
 NIC's presence, and its address, which an unnamed address inherits; the boot
 console's attachment, a listener for a console captured as one, and a listener
 or none for one captured disconnected; and the same backend, CPU profile, and
-runtime identity. Its refusals are `Unsupported`, and a time contract that is
-not eligible at `now` is `Unavailable`. The refusal of another runtime identity
-names the parts that differ, as `vm::verify` does.
+runtime identity. Its refusals are `Unsupported`, and the refusal of another
+runtime identity names the parts that differ, as `vm::verify` does. No downtime
+refuses a restore: the restore resumes the guest's clocks from the capture, and
+the guest adds the downtime to its boot time and wall clock.
 `Snapshot::accepts_configuration`, internal to `nvx::host`, makes those of
 these checks that the configuration and the snapshot decide alone, all but the
-backend, CPU profile, runtime identity, and time, and
+backend, CPU profile, and runtime identity, and
 `Snapshot::accepts_hypervisor`, also internal, the backend's check alone, so
 that `snapshot restore` can refuse them before it provisions anything.
 `Snapshot::nic` returns the captured NIC's presence and address, never a
@@ -696,27 +697,20 @@ compatibility key that NVX derives from a capture's context and manifest: the
 runtime identity, and the versions of OpenVMM's snapshot format, of the schema
 of its saved device state, which only OpenVMM interprets, of its time ABI, and
 of the guest-restore record, through which it is restored, the backend, CPU
-profile and effective CPUID, topology, rates, resources, kernel command line,
-disks, and devices of its machine, with the NIC's addresses and the identity of
-the complete deny-all policy under which the capture attached it. A key has one
-canonical, versioned encoding, which ends with the capture's time anchors and
-identities, and a domain-separated SHA-256 digest of the rest, its
+profile and effective CPUID, topology, LAPIC timer rate, resources, kernel
+command line, disks, and devices of its machine, with the NIC's addresses and
+the identity of the complete deny-all policy under which the capture attached
+it. A key has one canonical, versioned encoding, which ends with the capture's
+time fields: the guest's TSC rate, its time anchors, among them the reference
+time, and its identities. A domain-separated SHA-256 digest of the rest, its
 compatibility prefix, is its identity, a `KeyIdentity`; the
 [conformance vectors](tests/vectors/README.md) of version 1,
 `tests/vectors/snapshot-key-v1.txt`, pin its encoding and identity.
-`TimeContract::eligibility` decides whether a VM may restore a capture at a
-host's time, a `HostTime`, which `HostTime::now` samples as OpenVMM does: the
-downtime must not be negative, and the interval by which a restore advances
-the VM's time at most `MAX_DOWNTIME_NS`, the
-[time ABI's 365 days](../doc/design/3.2-clock-and-time.md#328-downtime-and-continuity).
-The bound, which the time ABI raised from 30 days, holds only where the
-snapshot's guest and the restoring OpenVMM both have it, as those of each NVX
-release either both have it or both lack it, and a snapshot restores only
-under its runtime identity. An earlier OpenVMM refuses a restore beyond 30 days
-before the guest runs, and an earlier guest refuses one too, but beyond about
-104 days its kernel can hang the restore first, so a caller whose runtime pairs
-a later OpenVMM with an earlier guest restores its snapshots within 30 days
-itself.
+`TimeContract` is a capture's time contract, of the
+[time ABI's reference-time mode](../doc/design/3.2-clock-and-time.md): the
+manifest of a capture in the raw-TSC mode, whose contract records no reference
+time, is refused as `FormatUnsupported`, so that the snapshot is captured
+again.
 
 `finish_capture(&VmDir, &CaptureContext, &Exited)` finishes a capture once its
 VM provably exited: it requires a successful outcome, checks OpenVMM's snapshot
@@ -1008,13 +1002,13 @@ restore's finish are private: `nvx::guest::snapshot::capture` runs them, and
 hands the restore's fresh entropy to its repair in memory, as an owned `Seed`,
 while `nvx-time capture` writes it to a file.
 
-Just before it writes the snapshot port, a `CaptureRequest` holds the wall
-clock at the declared TSC rate, without the host's clock correction and without
-a phase slew in flight, so that a restore's advance of the TSC by the downtime
-counts in the monotonic and boot-time clocks as the downtime itself; the repair
-of a restore holds the host's correction again, and so does a request that
-returns in a VM that continues. A hold that fails is a violation of
-conformance check C10, which fails the request before it writes the port.
+A `CaptureRequest` leaves the wall clock's discipline as it is: the guest's
+clocks stop at the capture, and a restore resumes them from there, so that
+monotonic time pauses over the downtime. The repair of a restore then adds the
+downtime to the boot time and the wall clock, through the kernel's sleep
+injection, before it steps the wall clock to host UTC and holds the host's clock
+correction. An injection that the kernel refuses fails the repair, as
+`G_REPAIR_CLOCK`.
 
 A violation of the ABI stops the VM in enforcing mode, with the time ABI's
 status, as `nvx-time` does; in strict mode, `TimeAbi::strict`, which a caller
@@ -1034,22 +1028,21 @@ did not start.
 ### `nvx::guest::snapshot`
 
 x86_64: `capture(&Devices, Disks::Fresh, deadline)` composes the platform
-template's mount checks, strict time checks, stall-detector suppression,
-generation ID and capture request, without inspecting or freezing the
-caller's executions. `Devices` names the distro and scratch devices by their
-MMIO base values and the host filesystem by its virtio-fs tag. `Mounted`,
-`Origin` and `MOUNT_TABLE_LIMIT` describe a mount refusal.
+template's mount checks, strict time checks, generation ID and capture
+request, without inspecting or freezing the caller's executions. `Devices`
+names the distro and scratch devices by their MMIO base values and the host
+filesystem by its virtio-fs tag. `Mounted`, `Origin` and `MOUNT_TABLE_LIMIT`
+describe a mount refusal.
 
-Every step and wait before the request, including runtime-lock acquisition
-and rollback, shares the caller's absolute deadline. The request itself has
-no deadline while the host saves stopped processors. If no snapshot was
-taken, `Captured::Continued` reports that the detectors were restored.
+Every step and wait before the request, including runtime-lock acquisition,
+shares the caller's absolute deadline. The request itself has no deadline while
+the host saves stopped processors. If no snapshot was taken,
+`Captured::Continued` reports that the guest may continue.
 
 `CaptureFailure` reports its `stage`, `cause` and `disposition`: `Resumed`
-only when no suppression owned by this call remains, or `MustEnd { status }`.
-A strict time violation preserves its actual status. A `PortRelease` remains
-the cause even if detector rollback also fails. Request and release failures
-are final.
+when the guest may continue, or `MustEnd { status }`. A strict time violation
+preserves its actual status. A `PortRelease` and a failure of the request are
+final.
 
 After the time core's existing clock correction, `capture` runs the clone's
 existing repair inline. `Captured::Restored(Repaired)` returns only once its
@@ -2355,7 +2348,7 @@ as `nvx-snapshot` does.
 | `nvx-managed-agent CONTROL_TTY ROOTFS HOSTNAME UID GID USER HOME` | Serves the managed control session and supervises sequential workloads (x86_64) |
 | `nvx-ingress [inherit\|start] GATEWAY_IPV4` | Announces reachable TCP listeners and settled UDP sockets to the portable-network gateway, from a privileged source port that it binds, or, with `inherit`, from its standard input, a socket that the caller bound to one after the clone's process-free application; `start` binds such a socket and starts `inherit` on it in a session of its own, then exits once its program runs, or with status 1 if it does not start, for a guest agent that cannot hold the announcer; `test DIRECTORY` runs synthetic procfs snapshots |
 | `nvx-time [--report-only] COMMAND` | Enforces NVX time ABI v1: runs its conformance checks, repairs the wall clock after a restore, publishes the time state, and runs the discipline and violation-watcher daemon; `test NAME ...` runs its decoder and process test hooks (x86_64) |
-| `nvx-time-probe latency\|warp\|clock ...` | Diagnoses clock-read latency, cross-CPU TSC warp and offset, the clocks, CPUID, clock events, kernel messages, and optionally MSRs (x86_64) |
+| `nvx-time-probe latency\|warp\|clock ...` | Diagnoses clock-read latency, the cross-CPU warp and offset of the TSC or of reference time, the clocks, CPUID, clock events, kernel messages, and optionally MSRs (x86_64) |
 | `nvx-init TIME_DAEMON [ANNOUNCER]` | Takes PID 1 over from a layered root's early boot, with its time daemon and optional announcer: gives itself and them an out-of-memory score adjustment of -1000 and a nice value of -10, collects every child's status, and, after `sync`, ends the VM with status 125 when a helper ends, 0 on `SIGTERM`, or the status of a failed guest restore's class; elsewhere it exits with 2 (x86_64) |
 
 Each binary's command line, exit statuses, and byte output are compatibility

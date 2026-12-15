@@ -24,21 +24,22 @@ from nvx_tools import (  # noqa: E402
 class TimeHostCorrectionTests(unittest.TestCase):
     """The time-host-correction scenario and its guest report."""
 
-    # Host UTC of the first sample, and the declared TSC rate; the samples are
-    # 5 s of the guest TSC apart.
+    # Host UTC of the first sample, whose reference time the samples, 5 s of
+    # reference time apart, start from, and the TSC rate that the time state
+    # records.
     UTC_NS = 1_790_841_600_000_000_000
+    REFERENCE_TIME = 10_000
     TSC_HZ = 2_000_000_000
 
     def report(
         self,
         *,
-        frequency_ppb: int = 199_500,
+        frequency_ppb: int = 200_000,
         correction_ppb: int = 200_000,
         limited: int = 0,
         samples: Sequence[tuple[int, int]] = ((1_000, 13_107_200), (1_500, 13_107_200)),
         host_ppm: float | Sequence[float] = 200.0,
         flags: str = "0x08",
-        tsc_hz: int | None = None,
         disruptions: Sequence[int] | None = None,
         epsilons: Sequence[int] | None = None,
         max_errors: Sequence[int | str] | None = None,
@@ -57,15 +58,14 @@ class TimeHostCorrectionTests(unittest.TestCase):
         """Return the console output of a guest report whose state holds
         ``frequency_ppb`` for the host's ``correction_ppb``, from a sample that
         carried the test-hook flag if ``held_test_hooks`` is 1, by default when
-        the report's samples carry it, and whose samples, 5 s of the guest TSC
+        the report's samples carry it, and whose samples, 5 s of reference time
         apart, read ``(theta_ns, correction)`` each, with the uncertainties
         ``epsilons``, 700 ns by default, and the maximum errors ``max_errors``
         of host UTC, unknown by default, while host UTC, whose status is
-        ``host_status``, runs ``host_ppm`` against the TSC, or in each window
-        at the rate that a sequence gives. The samples whose indices
+        ``host_status``, runs ``host_ppm`` against reference time, or in each
+        window at the rate that a sequence gives. The samples whose indices
         ``failures`` holds failed to pair, as ``nvx-time sample`` then reports
         them."""
-        tsc_hz = self.TSC_HZ if tsc_hz is None else tsc_hz
         if held_test_hooks is None:
             held_test_hooks = int(
                 int(flags, 16) & microvm_tests.TIME_SAMPLE_TEST_HOOKS != 0
@@ -73,7 +73,7 @@ class TimeHostCorrectionTests(unittest.TestCase):
         state: dict[str, str | int] = {
             "version": 1,
             "generation": 0,
-            "tsc_hz": tsc_hz,
+            "tsc_hz": self.TSC_HZ,
             "frequency_ppb": frequency_ppb,
             "frequency_limited": limited,
             "host_status": host_status,
@@ -91,6 +91,8 @@ class TimeHostCorrectionTests(unittest.TestCase):
         rates = (
             (host_ppm,) * windows if isinstance(host_ppm, (int, float)) else host_ppm
         )
+        # The guest holds the host's correction, at Linux's limit.
+        frequency_limit = 500 * 65_536
         sample_lines: list[str] = []
         for index, ((theta, correction), disruption, epsilon, max_error) in enumerate(
             zip(samples, disruptions, epsilons, max_errors, strict=True)
@@ -99,19 +101,20 @@ class TimeHostCorrectionTests(unittest.TestCase):
             utc = self.UTC_NS + round(
                 sum(5e9 * (1 + rates[step // 2] / 1e6) for step in range(1, index + 1))
             )
-            tsc = 1_000_000 + index * 5 * tsc_hz
+            reference = self.REFERENCE_TIME + index * 50_000_000
             line = (
                 f"{microvm_tests.TIME_HOST_CORRECTION_SAMPLE_PREFIX}index={index + 1} "
                 f"flags={flags} generation=0 status={host_status} "
-                f"utc_ns={utc} tsc={tsc} pairing_ns=640 "
+                f"utc_ns={utc} reference_time={reference} pairing_ns=640 "
                 f"disruption={disruption} correction={correction} correction_bound=66 "
-                f"max_error_us={max_error} before={tsc - 100} after={tsc + 100} "
-                f"realtime_ns={utc - theta}"
+                f"max_error_us={max_error} before={reference - 1} "
+                f"after={reference + 1} realtime_ns={utc - theta}"
             )
             if index not in failures:
+                frequency = max(-frequency_limit, min(frequency_limit, correction))
                 line += (
-                    f" theta_ns={theta} epsilon_ns={epsilon} "
-                    f"frequency=13103527 frequency_limited={limited}"
+                    f" theta_ns={theta} epsilon_ns={epsilon} frequency={frequency} "
+                    f"frequency_limited={int(frequency != correction)}"
                 )
             sample_lines.append(line)
         if state_windows is None:
@@ -156,17 +159,18 @@ class TimeHostCorrectionTests(unittest.TestCase):
 
     def slewed_cold_boot(self, *, retried: bool) -> str:
         """Return the report of #1229's cold boot on azure-mshv-1, in CI run
-        41414381235 of #1199: its +244 ppm hook published +200.304 and +199.891
-        ppm at samples 5 s apart, between which chronyd updated host UTC, as
-        their maximum errors of 3583 and 2699 us show, and slewed it, so that
-        host UTC ran at +82.554 ppm against the TSC. ``retried`` adds the next
-        window, in which host UTC runs at the published +200.304 ppm."""
+        41414381235 of #1199, as a guest that holds the published correction
+        reports it: its +244 ppm hook published +200.304 and +199.891 ppm at
+        samples 5 s apart, between which chronyd updated host UTC, as their
+        maximum errors of 3583 and 2699 us show, and slewed it, so that host
+        UTC ran at +82.554 ppm against the guest's clock source. ``retried``
+        adds the next window, in which host UTC runs at the published +200.304
+        ppm."""
         slewed = ((-3_114, 13_127_107), (-594_195, 13_100_028))
         stable = ((-594_195, 13_127_107),) * 2
         return self.report(
-            frequency_ppb=200_061,
+            frequency_ppb=200_304,
             correction_ppb=200_304,
-            tsc_hz=2_299_998_559,
             samples=(*slewed, *stable) if retried else slewed,
             epsilons=(13_894, 13_808) * (2 if retried else 1),
             max_errors=(3_583, 2_699, 5_199, 7_699) if retried else (3_583, 2_699),
@@ -234,12 +238,12 @@ class TimeHostCorrectionTests(unittest.TestCase):
 
     def test_a_guest_that_holds_the_published_correction_passes(self):
         # The guest's clock lost 500 ns on host UTC in 5 s, so it ran at
-        # 199.9 ppm against its TSC, within 1 ppm and the 120 ns of its two
-        # realtime pairings.
+        # 199.9 ppm against reference time, within 1 ppm and the 120 ns of its
+        # two realtime pairings.
         summary = self.check(self.report())
         self.assertEqual(
             summary,
-            "phase: host_correction_ppb=200000 frequency_ppb=199500 "
+            "phase: host_correction_ppb=200000 frequency_ppb=200000 "
             "guest_ppm=+199.900 host_ppm=+200.000 published_ppm=+200.000 in 5.0 s",
         )
         script = microvm_tests.time_host_correction_script()
@@ -267,50 +271,51 @@ class TimeHostCorrectionTests(unittest.TestCase):
             script.index("first=$(nvx-time sample 2>&1)"),
         )
 
-    def test_a_sub_ghz_tsc_gets_its_full_khz_rounding_allowance(self):
-        # The ABI admits 500 MHz. At 500,000,999 Hz, a +200 ppm host
-        # correction becomes +198,002 ppb after Linux rounds the TSC rate down
-        # to the kHz: 1,998 ppb away, which the old 1,001 ppb allowance rejected.
-        tsc_hz = 500_000_999
-        report = self.report(
-            frequency_ppb=198_002,
-            correction_ppb=200_000,
-            tsc_hz=tsc_hz,
-        )
-        self.assertIn("frequency_ppb=198002", self.check(report))
-        self.assertGreaterEqual(
-            microvm_tests.time_host_correction_frequency_allowance_ppb(tsc_hz, 200_000),
-            1_998,
-        )
-
     def test_a_guest_that_does_not_run_at_the_published_rate_fails(self):
-        with self.assertRaisesRegex(
-            RuntimeError,
-            "holds a frequency correction of 0 ppb, not the host's correction of "
-            "200000 ppb",
-        ):
-            self.check(self.report(frequency_ppb=0))
+        # The guest's kernel counts reference time exactly, so it must hold
+        # the host's correction itself: neither none nor the correction that a
+        # kHz-rounded TSC rate would have needed.
+        for frequency_ppb in (0, 199_500):
+            with (
+                self.subTest(frequency_ppb=frequency_ppb),
+                self.assertRaisesRegex(
+                    RuntimeError,
+                    f"holds a frequency correction of {frequency_ppb} ppb, not the "
+                    "host's correction of 200000 ppb",
+                ),
+            ):
+                self.check(self.report(frequency_ppb=frequency_ppb))
         # A guest whose clock doesn't run at the frequency correction that it
         # holds drifts from host UTC by the hook's rate: 200 ppm over 5 s is
         # 1 ms.
         with self.assertRaisesRegex(
             RuntimeError,
-            r"the guest's clock ran at -0\.200 ppm against its TSC in 5\.0 s, not at "
-            r"the host's correction of \+200\.000 ppm that it holds, within 1\.024 ppm",
+            r"the guest's clock ran at -0\.200 ppm against reference time in 5\.0 s, "
+            r"not at the host's correction of \+200\.000 ppm that it holds, within "
+            r"1\.024 ppm",
         ):
             self.check(self.report(samples=((0, 13_107_200), (1_001_000, 13_107_200))))
         # The limit is 1 ppm plus the uncertainty of the two realtime pairings,
         # 0.024 ppm, so a guest that ran 1.2 ppm off fails.
         with self.assertRaisesRegex(RuntimeError, r"ran at \+198\.800 ppm"):
             self.check(self.report(samples=((0, 13_107_200), (6_000, 13_107_200))))
+        # Reference time must advance between the samples.
+        frozen = self.report().replace(
+            f"reference_time={self.REFERENCE_TIME + 50_000_000} ",
+            f"reference_time={self.REFERENCE_TIME} ",
+        )
+        with self.assertRaisesRegex(
+            RuntimeError, "phase: reference time did not advance between the samples"
+        ):
+            self.check(frozen)
 
     def test_host_utc_must_run_at_its_published_correction(self):
         # A hook that skewed the correction but not host UTC leaves the guest,
         # which holds the correction, 1 ms behind host UTC in 5 s.
         with self.assertRaisesRegex(
             RuntimeError,
-            r"host UTC ran at \+0\.000 ppm against the guest TSC in 5\.0 s, not at its "
-            r"published correction of \+200\.000 ppm, within 75\.256 ppm",
+            r"host UTC ran at \+0\.000 ppm against reference time in 5\.0 s, not at "
+            r"its published correction of \+200\.000 ppm, within 75\.256 ppm",
         ):
             self.check(
                 self.report(
@@ -370,9 +375,9 @@ class TimeHostCorrectionTests(unittest.TestCase):
         update = (
             "the host's time service updated host UTC between the samples: its "
             "maximum error went from 1152 to 3651 us in 5 whole seconds, not to at "
-            r"least 3652 us, and host UTC ran at \+100\.000 ppm against the guest TSC "
-            r"in 5\.0 s, not at its published correction of \+200\.000 ppm, within "
-            r"75\.256 ppm"
+            r"least 3652 us, and host UTC ran at \+100\.000 ppm against reference "
+            r"time in 5\.0 s, not at its published correction of \+200\.000 ppm, "
+            r"within 75\.256 ppm"
         )
         with self.assertRaisesRegex(
             RuntimeError,
@@ -425,12 +430,13 @@ class TimeHostCorrectionTests(unittest.TestCase):
             "no measurement window was stable and conclusive: window 1: the host's "
             "time service updated host UTC between the samples: its maximum error "
             "went from 3583 to 2699 us in 5 whole seconds, not to at least 6083 us, "
-            r"and host UTC ran at \+82\.554 ppm against the guest TSC in 5\.0 s, not "
-            r"at its published correction of \+200\.097 ppm, within 75\.\d{3} ppm$",
+            r"and host UTC ran at \+82\.554 ppm against reference time in 5\.0 s, "
+            r"not at its published correction of \+200\.097 ppm, within 75\.\d{3} "
+            "ppm$",
         ):
             self.check(self.slewed_cold_boot(retried=False))
         self.assertIn(
-            "host_correction_ppb=200304 frequency_ppb=200061",
+            "host_correction_ppb=200304 frequency_ppb=200304",
             self.check(self.slewed_cold_boot(retried=True)),
         )
 
@@ -459,10 +465,10 @@ class TimeHostCorrectionTests(unittest.TestCase):
         bound = microvm_tests.TIME_HOST_CORRECTION_SAMPLE_BOUND_NS
         self.assertEqual(bound, 100_000)
         correction = 13_107_200
-        # A guest that holds +200 ppm but whose clock runs at 0 ppm against its
-        # TSC falls 1 ms behind host UTC in 5 s. Two samples uncertain by
-        # 1,001,640 ns each would allow 401.4 ppm, so the window is retried
-        # rather than passed.
+        # A guest that holds +200 ppm but whose clock runs at 0 ppm against
+        # reference time falls 1 ms behind host UTC in 5 s. Two samples
+        # uncertain by 1,001,640 ns each would allow 401.4 ppm, so the window
+        # is retried rather than passed.
         ignored = ((0, correction), (1_000_000, correction))
         with self.assertRaisesRegex(
             RuntimeError,
@@ -474,9 +480,9 @@ class TimeHostCorrectionTests(unittest.TestCase):
         # guest's rate.
         with self.assertRaisesRegex(
             RuntimeError,
-            r"the guest's clock ran at \+0\.000 ppm against its TSC in 5\.0 s, not "
-            r"at the host's correction of \+200\.000 ppm that it holds, within "
-            r"1\.024 ppm",
+            r"the guest's clock ran at \+0\.000 ppm against reference time in "
+            r"5\.0 s, not at the host's correction of \+200\.000 ppm that it holds, "
+            r"within 1\.024 ppm",
         ):
             self.check(
                 self.report(
@@ -513,9 +519,9 @@ class TimeHostCorrectionTests(unittest.TestCase):
 
     def test_a_failed_pairing_retries_the_measurement_window(self):
         correction = 13_107_200
-        # nvx-time sample reports a sample that its TSC bracket rejects without
-        # theta_ns or epsilon_ns, and the guest script retries that window, so
-        # the checker takes the next one.
+        # nvx-time sample reports a sample whose reference time its bracket
+        # rejects without theta_ns or epsilon_ns, and the guest script retries
+        # that window, so the checker takes the next one.
         for failures in ((0,), (1,)):
             with self.subTest(failures=failures):
                 retried = self.report(
@@ -560,7 +566,7 @@ class TimeHostCorrectionTests(unittest.TestCase):
         ):
             self.check(
                 self.report(
-                    frequency_ppb=1_500,
+                    frequency_ppb=2_000,
                     correction_ppb=2_000,
                     samples=((1_000, correction), (1_000, correction)),
                     host_ppm=2.0,
@@ -571,18 +577,18 @@ class TimeHostCorrectionTests(unittest.TestCase):
         correction = 16_384_000
         unchanged: dict[str, str | int] = {}
         held: dict[str, str | int] = {
-            "frequency_ppb": 249_500,
+            "frequency_ppb": 250_000,
             "host_correction_ppb": 250_000,
         }
         retried = self.report(
-            frequency_ppb=199_500,
+            frequency_ppb=200_000,
             correction_ppb=200_000,
             samples=((1_000, correction),) * 4,
             host_ppm=250.0,
             state_windows=((unchanged, unchanged, held), (held, held, held)),
         )
         self.assertIn(
-            "host_correction_ppb=250000 frequency_ppb=249500 "
+            "host_correction_ppb=250000 frequency_ppb=250000 "
             "guest_ppm=+250.000 host_ppm=+250.000",
             self.check(retried),
         )
@@ -616,14 +622,14 @@ class TimeHostCorrectionTests(unittest.TestCase):
             "guest_ppm=+100.000 host_ppm=+200.000 published_ppm=+200.000",
             self.check(
                 self.report(
-                    frequency_ppb=99_500, correction_ppb=100_000, samples=wandering
+                    frequency_ppb=100_000, correction_ppb=100_000, samples=wandering
                 )
             ),
         )
         with self.assertRaisesRegex(RuntimeError, r"within 175\.256 ppm"):
             self.check(
                 self.report(
-                    frequency_ppb=99_500,
+                    frequency_ppb=100_000,
                     correction_ppb=100_000,
                     samples=((0, 6_553_600), (1_400_000, 19_660_800)),
                     host_ppm=380.0,
@@ -684,7 +690,6 @@ class TimeHostCorrectionTests(unittest.TestCase):
         report = self.report(
             frequency_ppb=29_715,
             correction_ppb=29_715,
-            tsc_hz=2_793_439_000,
             samples=((141_060, 9_681_567), (732_482, 9_681_567)),
             epsilons=(5_241, 5_225),
             max_errors=(1_152, 3_652),
@@ -729,7 +734,7 @@ class TimeHostCorrectionTests(unittest.TestCase):
         # The limit phase must exercise the limit: a host correction of
         # -450 ppm and a +900 ppm hook would leave +450 ppm, unclamped.
         unclamped = self.report(
-            frequency_ppb=449_500,
+            frequency_ppb=450_000,
             correction_ppb=450_000,
             samples=((0, 29_491_200), (0, 29_491_200)),
             host_ppm=450.0,
@@ -742,7 +747,7 @@ class TimeHostCorrectionTests(unittest.TestCase):
         ):
             self.check(
                 self.report(
-                    frequency_ppb=449_500,
+                    frequency_ppb=450_000,
                     correction_ppb=450_000,
                     samples=((0, 29_491_200),),
                     host_ppm=450.0,
@@ -764,8 +769,12 @@ class TimeHostCorrectionTests(unittest.TestCase):
             RuntimeError, "reported 1 time samples for 1 measurement windows, not 2"
         ):
             self.check(self.report(samples=((0, 13_107_200),)))
-        with self.assertRaisesRegex(RuntimeError, "malformed guest report: KeyError"):
-            self.check(self.report().replace(f"tsc_hz={self.TSC_HZ} ", ""))
+        with self.assertRaisesRegex(
+            RuntimeError, r"malformed guest report: KeyError\('reference_time'\)"
+        ):
+            self.check(
+                self.report().replace(f"reference_time={self.REFERENCE_TIME} ", "", 1)
+            )
         with self.assertRaisesRegex(RuntimeError, "no time state or sample"):
             self.check("NVX-TIME-HOST-CORRECTION-SAMPLE: index=1 theta_ns=0\n")
         failed = (
@@ -796,8 +805,8 @@ class TimeHostCorrectionTests(unittest.TestCase):
             microvm_tests.time_host_correction_host_ppm(failed, context="probe")
 
     def test_the_hooks_keep_the_ordinary_corrections_within_the_limit(self):
-        def hooks(host_ppm: float, tsc_hz: int = self.TSC_HZ) -> tuple[int, int, int]:
-            return microvm_tests.time_host_correction_hooks(host_ppm, tsc_hz)
+        hooks = microvm_tests.time_host_correction_hooks
+        composed = microvm_tests.time_host_correction_composed_ppm
 
         self.assertEqual(hooks(0.0), (-200, -150, 900))
         self.assertEqual(hooks(-12.4), (212, 162, -900))
@@ -814,9 +823,7 @@ class TimeHostCorrectionTests(unittest.TestCase):
                     # The published correction has the size, to the hook's
                     # rounding, against the host's sign, and the hook is at
                     # least as large.
-                    published = microvm_tests.time_host_correction_composed_ppm(
-                        host_ppm, hook
-                    )
+                    published = composed(host_ppm, hook)
                     self.assertLessEqual(abs(abs(published) - size), 0.5)
                     self.assertLess(published * host_ppm, 0)
                     self.assertGreaterEqual(abs(hook), size)
@@ -824,52 +831,38 @@ class TimeHostCorrectionTests(unittest.TestCase):
                 # The limit phase's hook has the host's sign, and takes the
                 # published correction beyond Linux's limit.
                 self.assertGreater(limit * host_ppm, 0)
-                self.assertGreater(
-                    abs(
-                        microvm_tests.time_host_correction_composed_ppm(host_ppm, limit)
-                    ),
-                    500,
-                )
+                self.assertGreater(abs(composed(host_ppm, limit)), 500)
                 self.assertLessEqual(
                     abs(limit), microvm_tests.OPENVMM_HOST_RATE_OFFSET_LIMIT_PPM
                 )
-        # Multiplication makes +10,500 with a -10,000 hook publish +395
-        # ppm, so it remains a valid ordinary phase. The negative boundary is
-        # asymmetric: -10,400 composed with +10,000 publishes -504 ppm.
+        # Multiplication makes +10,500 with a -10,000 hook publish +395 ppm,
+        # so it remains a valid ordinary phase, as does +10,606, which
+        # publishes +499.940 ppm. The negative boundary is asymmetric: -10,396
+        # composed with +10,000 publishes -499.960 ppm.
         self.assertEqual(hooks(10_500.0), (-10_000, -10_000, 900))
-        self.assertAlmostEqual(
-            microvm_tests.time_host_correction_composed_ppm(10_500.0, -10_000),
-            395.0,
-        )
+        self.assertAlmostEqual(composed(10_500.0, -10_000), 395.0)
+        self.assertEqual(hooks(10_606.0), (-10_000, -10_000, 900))
         self.assertEqual(hooks(-10_396.0), (10_000, 10_000, -900))
-        # At the ABI's minimum TSC rate, Linux's kHz rounding turns the
-        # otherwise valid -499.96 ppm boundary into -501.957 ppm.
-        with self.assertRaisesRegex(RuntimeError, "guest -501.957 ppm at 500000999 Hz"):
-            hooks(-10_396.0, 500_000_999)
-        # The opposite boundary publishes +500.930 ppm but needs only
-        # +498.931 ppm from Linux, so both the solver and checker accept it.
-        tsc_hz = 500_000_999
-        self.assertEqual(hooks(10_607.0, tsc_hz), (-10_000, -10_000, 900))
-        published = microvm_tests.time_host_correction_composed_ppm(10_607.0, -10_000)
-        required = microvm_tests.time_host_correction_guest_ppm(published, tsc_hz)
-        self.assertAlmostEqual(published, 500.93, places=3)
-        self.assertAlmostEqual(required, 498.931, places=3)
+        # The guest holds that correction itself, which the checker accepts.
+        published = composed(10_606.0, -10_000)
+        self.assertAlmostEqual(published, 499.94, places=3)
         correction = round(published * 65_536)
         boundary = self.report(
-            frequency_ppb=round(required * 1000),
+            frequency_ppb=round(published * 1000),
             correction_ppb=round(published * 1000),
             samples=((1_000, correction), (1_000, correction)),
             host_ppm=published,
-            tsc_hz=tsc_hz,
         )
-        self.assertIn("frequency_ppb=498931", self.check(boundary))
-        for host_ppm in (10_607.0, -10_400.0):
+        self.assertIn("frequency_ppb=499940", self.check(boundary))
+        # One ppm more on either side publishes beyond Linux's limit.
+        for host_ppm, beyond in ((10_607.0, r"\+500\.930"), (-10_400.0, "-504.000")):
             with (
                 self.subTest(host_ppm=host_ppm),
                 self.assertRaisesRegex(
                     RuntimeError,
-                    "cannot be composed with Linux's rounded TSC rate below its "
-                    "500 ppm limit within OpenVMM's",
+                    "cannot be composed below Linux's 500 ppm limit within "
+                    r"OpenVMM's host-rate-offset-ppm range of \+/-10,000 ppm "
+                    rf"\(published {beyond} ppm\)",
                 ),
             ):
                 hooks(host_ppm)
@@ -896,7 +889,7 @@ class TimeHostCorrectionTests(unittest.TestCase):
         ``ppm``, within Linux's limit, and whose clock and host UTC run at it."""
         correction = round(ppm * 65_536)
         return self.report(
-            frequency_ppb=round(ppm * 1000) - 500,
+            frequency_ppb=round(ppm * 1000),
             correction_ppb=round(ppm * 1000),
             samples=((1_000, correction), (1_000, correction)),
             host_ppm=ppm,

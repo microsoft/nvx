@@ -1344,7 +1344,7 @@ fn the_kernel_shows_a_mount_s_options() {
 fn a_thread_with_private_tables_finds_its_mount_points_and_options() {
     std::thread::spawn(|| {
         sys::tests::unshare_standard_descriptors().unwrap();
-        sys::enter_private_mount_namespace().unwrap();
+        sys::tests::enter_private_mount_namespace().unwrap();
         let directory = tempfile::tempdir().unwrap();
         let point = directory.path().join("mount");
         fs::create_dir(&point).unwrap();
@@ -1352,7 +1352,7 @@ fn a_thread_with_private_tables_finds_its_mount_points_and_options() {
         assert!(!kernel.is_mount_point(&point).unwrap());
 
         let path = sys::path_c_string(&point).unwrap();
-        let mount = sys::TmpfsMount::mount(c"nvx-root-test", &path, c"size=64k").unwrap();
+        let mount = sys::tests::TmpfsMount::mount(c"nvx-root-test", &path, c"size=64k").unwrap();
         assert!(kernel.is_mount_point(&point).unwrap());
         let child = point.join("child");
         fs::create_dir(&child).unwrap();

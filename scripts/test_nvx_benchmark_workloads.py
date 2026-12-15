@@ -132,11 +132,12 @@ class BenchmarkTests(unittest.TestCase):
 
         self.assertEqual(command[:4], ["taskset", "-c", "2-3", "openvmm"])
         self.assertEqual(
-            command[4:10],
+            command[4:11],
             [
                 "--single-process",
                 "--machine",
                 "microvm",
+                "--x-time-abi-reftime",
                 "--processors",
                 "8",
                 "--hypervisor",
@@ -253,8 +254,10 @@ class BenchmarkTests(unittest.TestCase):
 
     def test_benchmark_command_lines_carry_no_clock_tuning(self):
         # Under the time ABI the hypervisor identity gives Linux its TSC and
-        # LAPIC rates and trust, so the lifecycle line tunes no clock and the
-        # cold-start clocksource variant selects tsc on every backend.
+        # LAPIC rates and its clock, the Hyper-V reference TSC page, so the
+        # lifecycle line tunes no clock and the cold-start clocksource variant
+        # selects the page, the only clocksource that the time ABI allows, on
+        # every backend.
         for token in (
             "tsc=",
             "no_timer_check",
@@ -291,9 +294,14 @@ class BenchmarkTests(unittest.TestCase):
                     args, Path("openvmm"), Path("vmlinux"), Path("initrd"), backend
                 )
             cmdlines = [command[command.index("--cmdline") + 1] for command in commands]
-            self.assertIn("quiet loglevel=0 clocksource=tsc", cmdlines)
+            self.assertIn(
+                "quiet loglevel=0 clocksource=hyperv_clocksource_tsc_page", cmdlines
+            )
+            self.assertFalse(any("clocksource=tsc" in cmdline for cmdline in cmdlines))
             self.assertFalse(any("kvm-clock" in cmdline for cmdline in cmdlines))
-            self.assertIn("  clocksource=tsc          :", stdout.getvalue())
+            self.assertIn(
+                "  clocksource=hyperv_clocksource_tsc_page:", stdout.getvalue()
+            )
 
     def test_smp_probe_uses_explicit_topology_and_worker_rendezvous(self):
         script = benchmark.smp_probe_script(4)

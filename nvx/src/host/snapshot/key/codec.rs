@@ -13,8 +13,8 @@ use crate::host::snapshot::manifest::{
     AddressSpace, BlockGeometry, CPUID_ENTRY_LEN, CpuProfile, Device, DeviceRange,
     FILESYSTEM_SLOT_VERSION, HostClock, Interrupts, Ipv6Identity, MAX_COMMAND_LINE_LEN,
     MAX_CPUID_ENTRIES, MAX_DEVICE_RANGES, MAX_DEVICE_WORDS, MAX_DEVICES, MAX_MEMORY_RANGES,
-    MAX_PROCESSORS, MAX_TEXT_LEN, Machine, Memory, MemoryRange, Nic, PolicyIdentity, Rates,
-    TimeContract, Topology,
+    MAX_PROCESSORS, MAX_TEXT_LEN, Machine, Memory, MemoryRange, Nic, PolicyIdentity, TimeContract,
+    Topology,
 };
 
 /// Writes the runtime identity `runtime`: its artifacts, then its compatibility.
@@ -81,26 +81,32 @@ fn read_ranges(reader: &mut Reader<'_>, what: &str) -> Result<Vec<MemoryRange>, 
     })
 }
 
-/// Appends the capture-specific fields; the complete contract's rates are in the machine prefix.
+/// Appends the capture-specific fields; the complete contract's LAPIC timer rate is in the machine
+/// prefix.
 pub(super) fn write_time(writer: &mut Writer, time: &TimeContract) {
+    writer.u64(time.tsc_frequency_hz);
     writer.u64(time.capture_tsc);
+    writer.u64(time.capture_reference_time);
     writer.u64(time.capture_utc_ns);
     writer.u64(time.capture_monotonic_ns);
     writer.text(time.host_clock.as_str());
     writer.fixed(&time.host_id);
     writer.fixed(time.boot_id.as_bytes());
     writer.u32(time.lineage);
-    writer.option(time.cut_to_anchor_ns.as_ref(), |writer, nanos| {
-        writer.u64(*nanos)
-    });
 }
 
-/// Reads the full capture contract using the compatibility prefix's already-checked rates.
+/// Reads the full capture contract, with the compatibility prefix's already-checked LAPIC timer
+/// rate, `apic_hz`.
 pub(super) fn read_time(
     reader: &mut Reader<'_>,
-    rates: Rates,
+    apic_hz: u64,
 ) -> Result<TimeContract, CanonicalError> {
+    let tsc_frequency_hz = reader.u64("the guest's TSC rate")?;
+    if tsc_frequency_hz == 0 {
+        return Err(CanonicalError::new("the guest's TSC rate is zero"));
+    }
     let capture_tsc = reader.u64("the capture TSC")?;
+    let capture_reference_time = reader.u64("the capture reference time")?;
     let capture_utc_ns = reader.u64("the capture UTC anchor")?;
     let capture_monotonic_ns = reader.u64("the capture monotonic anchor")?;
     let clock = reader.text(MAX_TEXT_LEN, "the capture host clock")?;
@@ -108,19 +114,16 @@ pub(super) fn read_time(
         CanonicalError::new(format!("the capture host clock {clock:?} is unknown"))
     })?;
     Ok(TimeContract {
-        tsc_frequency_hz: rates.tsc_hz,
-        tsc_tolerance_ppm: rates.tolerance_ppm,
-        apic_frequency_hz: rates.apic_hz,
+        tsc_frequency_hz,
+        apic_frequency_hz: apic_hz,
         capture_tsc,
+        capture_reference_time,
         capture_utc_ns,
         capture_monotonic_ns,
         host_clock,
         host_id: reader.fixed("the capturing host identity")?,
         boot_id: BootId::from_bytes(reader.fixed("the capture boot identity")?),
         lineage: reader.u32("the capture lineage")?,
-        cut_to_anchor_ns: reader.option("the cut-to-anchor interval", |reader| {
-            reader.u64("the cut-to-anchor interval")
-        })?,
     })
 }
 
@@ -144,9 +147,7 @@ pub(super) fn write_machine(writer: &mut Writer, machine: &Machine, tag: &str) {
         writer.u32(count);
     }
     writer.list(&topology.apic_ids, |writer, id| writer.u32(*id));
-    writer.u64(machine.rates.tsc_hz);
-    writer.u64(machine.rates.apic_hz);
-    writer.u32(machine.rates.tolerance_ppm);
+    writer.u64(machine.apic_hz);
     writer.u32(machine.processors);
     writer.u32(machine.boot_processors);
     let memory = &machine.memory;
@@ -230,11 +231,7 @@ pub(super) fn read_machine(reader: &mut Reader<'_>) -> Result<(Machine, String),
             reader.u32("an APIC ID")
         })?,
     };
-    let rates = Rates {
-        tsc_hz: reader.u64("the TSC rate")?,
-        apic_hz: reader.u64("the LAPIC timer rate")?,
-        tolerance_ppm: reader.u32("the rate tolerance")?,
-    };
+    let apic_hz = reader.u64("the LAPIC timer rate")?;
     let processors = reader.u32("the processor capacity")?;
     let boot_processors = reader.u32("the processors online at boot")?;
     let boot = reader.u64("the RAM")?;
@@ -324,7 +321,7 @@ pub(super) fn read_machine(reader: &mut Reader<'_>) -> Result<(Machine, String),
         hypervisor,
         cpu,
         topology,
-        rates,
+        apic_hz,
         processors,
         boot_processors,
         memory: Memory {

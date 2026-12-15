@@ -19,7 +19,6 @@ use crate::host::config::{
     RootConfig, UpperConfig, VmConfig,
 };
 use crate::host::network::{Access, NetworkPolicy};
-use crate::host::process::BootId;
 use crate::host::runtime::{
     ArtifactIdentity, CompatibilityIdentity, Hypervisor, LaunchOptions, Runtime, RuntimeIdentity,
 };
@@ -377,7 +376,7 @@ pub(in crate::host) struct TimeSpec {
     pub(in crate::host) abi_version: u32,
     /// Field 2.
     pub(in crate::host) tsc_hz: u64,
-    /// Field 3.
+    /// Field 3, which only the raw-TSC mode sets.
     pub(in crate::host) tolerance_ppm: u32,
     /// Field 4.
     pub(in crate::host) apic_hz: u64,
@@ -395,8 +394,10 @@ pub(in crate::host) struct TimeSpec {
     pub(in crate::host) boot_id: Vec<u8>,
     /// Field 11.
     pub(in crate::host) lineage: u32,
-    /// Field 12.
+    /// Field 12, which only the raw-TSC mode sets.
     pub(in crate::host) cut_to_anchor_ns: Option<u64>,
+    /// Field 13, which only the reference-time mode sets.
+    pub(in crate::host) reference_time: Option<u64>,
 }
 
 impl TimeSpec {
@@ -414,8 +415,12 @@ impl TimeSpec {
             .bytes(9, &self.host_id)
             .bytes(10, &self.boot_id)
             .varint(11, self.lineage.into());
-        match self.cut_to_anchor_ns {
+        let message = match self.cut_to_anchor_ns {
             Some(cut) => message.some(12, cut),
+            None => message,
+        };
+        match self.reference_time {
+            Some(reference_time) => message.some(13, reference_time),
             None => message,
         }
     }
@@ -792,7 +797,7 @@ impl ManifestSpec {
             time: Some(TimeSpec {
                 abi_version: super::manifest::TIME_ABI_VERSION,
                 tsc_hz: 2_100_000_000,
-                tolerance_ppm: 250,
+                tolerance_ppm: 0,
                 apic_hz: 200_000_000,
                 capture_tsc: 12_345_678,
                 capture_utc_ns: 1_700_000_000_000_000_000,
@@ -801,7 +806,8 @@ impl ManifestSpec {
                 host_id: vec![1; 16],
                 boot_id: vec![2; 16],
                 lineage: 3,
-                cut_to_anchor_ns: Some(200),
+                cut_to_anchor_ns: None,
+                reference_time: Some(987_654_321),
             }),
             cpu: Some(CpuSpec {
                 id: "intel.icelake-sp.v1".to_owned(),
@@ -1246,8 +1252,9 @@ fn snapshot_open_refuses_a_compatible_key_with_another_capture_time() {
         |spec| spec.time().host_id[0] ^= 1,
         |spec| spec.time().boot_id[0] ^= 1,
         |spec| spec.time().lineage += 1,
-        |spec| spec.time().cut_to_anchor_ns = None,
-        |spec| spec.time().cut_to_anchor_ns = Some(0),
+        // The reference TSC page hides the guest's TSC rate from its clocks.
+        |spec| spec.time().tsc_hz += 1,
+        |spec| *spec.time().reference_time.as_mut().unwrap() += 1,
     ];
     for mutate in mutations {
         let fixture = SnapshotFixture::new();
@@ -1451,36 +1458,15 @@ pub(in crate::host) struct RestoreFixture {
     snapshot: SnapshotFixture,
     pub(in crate::host) config: VmConfig,
     pub(in crate::host) runtime: Runtime,
-    now: super::HostTime,
 }
 
 impl RestoreFixture {
-    #[cfg(any(target_os = "linux", windows))]
-    pub(in crate::host) fn current(nic: bool) -> Self {
-        let mut fixture = Self::new(nic);
-        fixture.retime(super::HostTime::now().unwrap());
-        fixture
-    }
-
     /// Makes the snapshot one that `backend` captured, rather than KVM, and the fixture's runtime
     /// one that restores it under that backend.
     #[cfg(all(feature = "cli", any(target_os = "linux", windows)))]
     pub(in crate::host) fn captured_by(&mut self, backend: Hypervisor) {
         self.snapshot.spec.contract().source_hypervisor = backend.as_str().to_owned();
         self.runtime.hypervisor = backend;
-        self.write_metadata();
-    }
-
-    #[cfg(any(target_os = "linux", windows))]
-    pub(in crate::host) fn retime(&mut self, now: super::HostTime) {
-        self.now = now;
-        let time = self.snapshot.spec.time();
-        time.capture_utc_ns = now.utc_ns;
-        time.capture_monotonic_ns = now.monotonic_ns;
-        time.host_clock = now.clock.as_str().to_owned();
-        time.host_id = now.host_id.to_vec();
-        time.boot_id = now.boot_id.as_bytes().to_vec();
-        time.cut_to_anchor_ns = Some(0);
         self.write_metadata();
     }
 
@@ -1566,18 +1552,10 @@ impl RestoreFixture {
             windows_breakaway: false,
             options: LaunchOptions::default(),
         };
-        let now = super::HostTime {
-            host_id: [1; 16],
-            boot_id: BootId::from_bytes([2; 16]),
-            clock: super::HostClock::LinuxBoottime,
-            monotonic_ns: 123_000_001_000,
-            utc_ns: 1_700_000_000_000_001_000,
-        };
         let mut fixture = Self {
             snapshot,
             config,
             runtime,
-            now,
         };
         fixture.write_metadata();
         fixture
@@ -1635,7 +1613,7 @@ impl RestoreFixture {
     fn refused(&self, field: &str) {
         let error = self
             .opened()
-            .accepts(&self.config, &self.runtime, &self.now)
+            .accepts(&self.config, &self.runtime)
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Unsupported, "{field}: {error}");
         assert!(error.message().contains(field), "{field}: {error}");
@@ -1645,7 +1623,7 @@ impl RestoreFixture {
     fn refused_as(&self, message: &str) {
         let error = self
             .opened()
-            .accepts(&self.config, &self.runtime, &self.now)
+            .accepts(&self.config, &self.runtime)
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
         assert_eq!(error.message(), message);
@@ -1734,9 +1712,7 @@ fn snapshot_accepts_matching_real_disk_geometry_and_every_resource_boundary() {
             for memory_mib in (512..=2048).step_by(128) {
                 fixture.config.processors = processors;
                 fixture.config.memory_mib = memory_mib;
-                snapshot
-                    .accepts(&fixture.config, &fixture.runtime, &fixture.now)
-                    .unwrap();
+                snapshot.accepts(&fixture.config, &fixture.runtime).unwrap();
             }
         }
         let RootConfig::Layered(root) = &mut fixture.config.root else {
@@ -1751,9 +1727,7 @@ fn snapshot_accepts_matching_real_disk_geometry_and_every_resource_boundary() {
         root.upper = UpperConfig::Ram {
             max_memory_percent: 50,
         };
-        snapshot
-            .accepts(&fixture.config, &fixture.runtime, &fixture.now)
-            .unwrap();
+        snapshot.accepts(&fixture.config, &fixture.runtime).unwrap();
     }
 }
 
@@ -1779,7 +1753,7 @@ fn snapshot_accepts_treats_zero_boot_processors_as_all_capacity_online() {
     fixture.config.processors = 4;
     fixture
         .opened()
-        .accepts(&fixture.config, &fixture.runtime, &fixture.now)
+        .accepts(&fixture.config, &fixture.runtime)
         .unwrap();
 }
 
@@ -1826,7 +1800,7 @@ fn snapshot_accepts_reports_missing_image_and_scratch_files_as_io() {
         };
         fs::remove_file(path).unwrap();
         let error = snapshot
-            .accepts(&fixture.config, &fixture.runtime, &fixture.now)
+            .accepts(&fixture.config, &fixture.runtime)
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Io, "{description}: {error}");
         assert!(
@@ -1933,9 +1907,7 @@ fn snapshot_accepts_inherits_the_captured_address_and_does_not_compare_policies(
                 guest_network: address,
                 policy: NetworkPolicy::new(access),
             });
-            snapshot
-                .accepts(&fixture.config, &fixture.runtime, &fixture.now)
-                .unwrap();
+            snapshot.accepts(&fixture.config, &fixture.runtime).unwrap();
         }
     }
 }
@@ -1999,7 +1971,7 @@ fn snapshot_accepts_a_listener_or_none_on_a_boot_console_captured_disconnected()
         fixture.config.console = console;
         fixture
             .opened()
-            .accepts(&fixture.config, &fixture.runtime, &fixture.now)
+            .accepts(&fixture.config, &fixture.runtime)
             .unwrap();
     }
 }
@@ -2014,9 +1986,7 @@ fn snapshot_accepts_requires_the_boot_console_attachment_not_the_control_listene
     console.identity = b"/captured/boot-console".to_vec();
     fixture.write_metadata();
     let snapshot = fixture.opened();
-    snapshot
-        .accepts(&fixture.config, &fixture.runtime, &fixture.now)
-        .unwrap();
+    snapshot.accepts(&fixture.config, &fixture.runtime).unwrap();
     fixture.config.console = ConsoleAttachment::Disconnected;
     fixture.refused("boot console");
 }
@@ -2064,15 +2034,11 @@ fn snapshot_accepts_the_default_auto_and_matching_host_cpu_profile_requests() {
         let snapshot = fixture.opened();
         for requested in [None, Some("auto"), Some(captured)] {
             fixture.runtime.cpu_profile = requested.map(str::to_owned);
-            snapshot
-                .accepts(&fixture.config, &fixture.runtime, &fixture.now)
-                .unwrap();
+            snapshot.accepts(&fixture.config, &fixture.runtime).unwrap();
         }
         if captured == "intel.host.v1" {
             fixture.runtime.cpu_profile = Some("host".to_owned());
-            snapshot
-                .accepts(&fixture.config, &fixture.runtime, &fixture.now)
-                .unwrap();
+            snapshot.accepts(&fixture.config, &fixture.runtime).unwrap();
         }
     }
 }
@@ -2106,11 +2072,9 @@ fn snapshot_accepts_refuses_nonregular_disks_without_waiting_for_a_fifo_writer()
             }
             let config = fixture.config.clone();
             let runtime = fixture.runtime.clone();
-            let now = fixture.now;
             let (send, receive) = mpsc::channel();
             let worker = std::thread::spawn(move || {
-                send.send(snapshot.accepts(&config, &runtime, &now))
-                    .unwrap();
+                send.send(snapshot.accepts(&config, &runtime)).unwrap();
             });
             let error = receive
                 .recv_timeout(Duration::from_secs(5))
@@ -2150,7 +2114,7 @@ fn snapshot_accepts_names_the_runtime_identity_parts_that_differ() {
         change(&mut fixture.runtime.identity);
         let error = fixture
             .opened()
-            .accepts(&fixture.config, &fixture.runtime, &fixture.now)
+            .accepts(&fixture.config, &fixture.runtime)
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
         error.message().to_owned()
@@ -2174,45 +2138,6 @@ fn snapshot_accepts_names_the_runtime_identity_parts_that_differ() {
 }
 
 #[test]
-fn snapshot_accepts_reports_early_and_expired_time_as_unavailable() {
-    let fixture = RestoreFixture::new(false);
-    let snapshot = fixture.opened();
-    let anchor = snapshot.manifest().time();
-    for monotonic_ns in [
-        anchor.capture_monotonic_ns - 1,
-        anchor.capture_monotonic_ns + super::MAX_DOWNTIME_NS,
-    ] {
-        let now = super::HostTime {
-            monotonic_ns,
-            ..fixture.now
-        };
-        let error = snapshot
-            .accepts(&fixture.config, &fixture.runtime, &now)
-            .unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Unavailable, "{error}");
-    }
-    let now = super::HostTime {
-        monotonic_ns: anchor.capture_monotonic_ns + super::MAX_DOWNTIME_NS - 200,
-        ..fixture.now
-    };
-    snapshot
-        .accepts(&fixture.config, &fixture.runtime, &now)
-        .unwrap();
-    let now = super::HostTime {
-        host_id: [3; 16],
-        utc_ns: anchor.capture_utc_ns - 1,
-        ..fixture.now
-    };
-    assert_eq!(
-        snapshot
-            .accepts(&fixture.config, &fixture.runtime, &now)
-            .unwrap_err()
-            .kind(),
-        ErrorKind::Unavailable
-    );
-}
-
-#[test]
 fn snapshot_accepts_never_reopens_snapshot_paths_or_reads_runtime_artifacts() {
     let fixture = RestoreFixture::new(true);
     let snapshot = fixture.opened();
@@ -2221,7 +2146,5 @@ fn snapshot_accepts_never_reopens_snapshot_paths_or_reads_runtime_artifacts() {
         fixture.snapshot.root.path().join("saved"),
     )
     .unwrap();
-    snapshot
-        .accepts(&fixture.config, &fixture.runtime, &fixture.now)
-        .unwrap();
+    snapshot.accepts(&fixture.config, &fixture.runtime).unwrap();
 }

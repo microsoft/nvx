@@ -1677,6 +1677,7 @@ fn cold_boot_arguments_select_the_configured_guest_without_managed_tokens() {
             };
             let expected: Vec<OsString> = [
                 OsStr::new("--machine"), OsStr::new("microvm"),
+                OsStr::new("--x-time-abi-reftime"),
                 OsStr::new("--processors"), OsStr::new("4"),
                 OsStr::new("--single-process"),
                 OsStr::new("--hypervisor"), OsStr::new(hypervisor.as_str()),
@@ -1690,6 +1691,7 @@ fn cold_boot_arguments_select_the_configured_guest_without_managed_tokens() {
                 OsStr::new("--microvm-control-auth-stdin"),
                 OsStr::new("--microvm-report"), report.as_os_str(),
                 OsStr::new("--guest-shutdown-action"), OsStr::new("exit"),
+                OsStr::new("--guest-crash-action"), OsStr::new("exit:196"),
             ].into_iter().map(OsStr::to_os_string).collect();
             assert_eq!(arguments, expected);
             for forbidden in [
@@ -2005,6 +2007,11 @@ fn cold_boot_arguments_render_every_launch_option_without_process_side_effects()
                 assert_eq!(
                     values(&arguments, "--guest-shutdown-action"),
                     [OsStr::new(text)]
+                );
+                // Whatever the guest's power-off does, a guest crash ends the VM.
+                assert_eq!(
+                    values(&arguments, "--guest-crash-action"),
+                    [OsStr::new("exit:196")]
                 );
                 assert_eq!(
                     values(&arguments, "--cpu-profile"),

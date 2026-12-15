@@ -146,12 +146,8 @@ impl System for FakeSystem {
             .ok_or_else(|| Errno::ENOENT.into())
     }
 
-    fn pre_capture_until(&mut self, _deadline: Instant) -> Result<(), (PreCaptureError, bool)> {
+    fn pre_capture_until(&mut self, _deadline: Instant) -> Result<(), PreCaptureError> {
         unreachable!("the mount checks prepare no capture")
-    }
-
-    fn cancel_capture(&mut self) -> Result<(), Vec<u8>> {
-        unreachable!("the mount checks restore no stall detectors")
     }
 
     fn generation_id(&mut self) -> Result<GenerationId, TimeError> {
@@ -354,14 +350,17 @@ fn a_mount_table_that_cannot_be_checked_blocks_a_capture() {
 
 #[test]
 fn errors_name_their_stage_and_their_cause() {
+    let calls = Calls::default();
+    let mut system = FakeSystem::new(&calls)
+        .with_lines("30 23 0:30 / /run/nvx/rootfs rw - overlay overlay rw\n");
     let failure = CaptureFailure {
-        stage: CaptureStage::Suppression,
-        cause: CaptureCause::Pending,
+        stage: CaptureStage::Mounts,
+        cause: check(&mut system).unwrap_err(),
         disposition: Disposition::Resumed,
     };
     assert_eq!(
         failure.to_string(),
-        "failed to suppress the stall detectors: a capture is already pending"
+        "failed to check the mount table: /run/nvx/rootfs is mounted from an overlay"
     );
     assert!(std::error::Error::source(&failure).is_none());
     let stages = [
@@ -375,10 +374,9 @@ fn errors_name_their_stage_and_their_cause() {
             CaptureStage::CaptureChecks,
             "run the time ABI's capture checks",
         ),
-        (CaptureStage::Suppression, "suppress the stall detectors"),
         (CaptureStage::GenerationId, "read the VM generation ID"),
         (CaptureStage::Capture, "request the capture"),
-        (CaptureStage::Release, "restore the stall detectors"),
+        (CaptureStage::Repair, "repair the restored clone"),
     ];
     for (stage, text) in stages {
         assert_eq!(stage.to_string(), text);

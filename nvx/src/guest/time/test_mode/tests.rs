@@ -42,17 +42,16 @@ fn cpuid_values_are_32_bit_decimal_or_hexadecimal() {
 #[test]
 fn malformed_hooks_fail_with_the_usage_status() {
     /// The arguments of a well-formed `pair` hook.
-    const PAIR: [&[u8]; 11] = [
+    const PAIR: [&[u8]; 10] = [
         b"pair",
         b"1000000000000000000",
-        b"1000000",
+        b"10000",
         b"500",
-        b"999000",
-        b"1002000",
+        b"9990",
+        b"10020",
         b"999999999999000000",
-        b"1004000",
-        b"40",
-        b"2000000000",
+        b"10040",
+        b"20",
         b"0",
     ];
     let mut out = Vec::new();
@@ -65,24 +64,18 @@ fn malformed_hooks_fail_with_the_usage_status() {
         Err(CommandError::Usage)
     );
     let mut plus = PAIR;
-    plus[2] = b"+1000000";
+    plus[2] = b"+10000";
     assert_eq!(run(&plus, &mut out), Err(CommandError::Usage));
     let mut negative = PAIR;
     negative[3] = b"-500";
     assert_eq!(run(&negative, &mut out), Err(CommandError::Usage));
+    // The guest's frequency no longer depends on a TSC rate.
     assert_eq!(
-        run(&[b"frequency", b"-40000000"], &mut out),
+        run(&[b"frequency", b"0", b"2000000000"], &mut out),
         Err(CommandError::Usage)
     );
     assert_eq!(
-        run(
-            &[b"frequency", b"9223372036854775808", b"2100000000"],
-            &mut out
-        ),
-        Err(CommandError::Usage)
-    );
-    assert_eq!(
-        run(&[b"frequency", b"0", b"-1"], &mut out),
+        run(&[b"frequency", b"9223372036854775808"], &mut out),
         Err(CommandError::Usage)
     );
     assert_eq!(
@@ -121,7 +114,7 @@ fn malformed_hooks_fail_with_the_usage_status() {
     );
     assert!(out.is_empty());
     assert_eq!(run(&PAIR, &mut out), Ok(()));
-    assert_eq!(out, b"theta_ns=1002000 epsilon_ns=1524\n");
+    assert_eq!(out, b"theta_ns=1004000 epsilon_ns=3608\n");
 }
 
 #[test]
@@ -233,11 +226,18 @@ fn accepted_cmdline_and_clocksource_hooks_print_ok() {
     assert_eq!(
         hook(&[
             b"cmdline",
-            b"earlycon=xe9 console=hvc0 quiet clocksource=tsc tsc=reliable",
+            b"earlycon=xe9 console=hvc0 quiet clocksource=hyperv_clocksource_tsc_page",
         ]),
         b"ok\n"
     );
-    assert_eq!(hook(&[b"clocksource", b"tsc\n", b"tsc \n"]), b"ok\n");
+    assert_eq!(
+        hook(&[
+            b"clocksource",
+            b"hyperv_clocksource_tsc_page\n",
+            b"hyperv_clocksource_tsc_page \n",
+        ]),
+        b"ok\n"
+    );
 }
 
 #[test]
@@ -286,44 +286,38 @@ fn ported_corrections_print_exact_results() {
 
 #[test]
 fn pairing_and_frequency_hooks_preserve_signed_arithmetic() {
-    let pair = |tsc: &[u8]| {
+    let pair = |reference_time: &[u8]| {
         hook(&[
             b"pair",
             b"1000000000000000000",
-            tsc,
+            reference_time,
             b"500",
-            b"999000",
-            b"1002000",
+            b"9990",
+            b"10020",
             b"999999999999000000",
-            b"1004000",
-            b"40",
-            b"2000000000",
+            b"10040",
+            b"20",
             b"0",
         ])
     };
-    assert_eq!(pair(b"1000000"), b"theta_ns=1002000 epsilon_ns=1524\n");
+    // Realtime 4 us after the sample's reference time puts host UTC 1.004 ms ahead, within
+    // 500 ns of pairing, 1 us of skew, 2.1 us of the realtime read, and 8 ns of slew.
+    assert_eq!(pair(b"10000"), b"theta_ns=1004000 epsilon_ns=3608\n");
+    // The pairing and the skew allow 15 ticks either side of the guest's reads.
+    assert_eq!(pair(b"9975"), b"theta_ns=1006500 epsilon_ns=3613\n");
     assert_eq!(
-        pair(b"995999"),
-        b"error time sample TSC 995999 is outside the guest's reads 999000 to 1002000\n"
+        pair(b"9974"),
+        b"error time sample reference time 9974 is outside the guest's reads 9990 to 10020\n"
     );
-    for (correction, tsc_hz, expected) in [
+    for (correction, expected) in [
         (
             b"13107200".as_slice(),
-            b"2100000000".as_slice(),
             b"frequency=13107200 ppb=200000 limited=0\n".as_slice(),
         ),
-        (
-            b"39321600",
-            b"2100000000",
-            b"frequency=32768000 ppb=500000 limited=1\n",
-        ),
-        (b"0", b"2194843123", b"frequency=-3673 ppb=-56 limited=0\n"),
-        (
-            b"-65536",
-            b"2000000000",
-            b"frequency=-65536 ppb=-1000 limited=0\n",
-        ),
+        (b"39321600", b"frequency=32768000 ppb=500000 limited=1\n"),
+        (b"-39321600", b"frequency=-32768000 ppb=-500000 limited=1\n"),
+        (b"-65536", b"frequency=-65536 ppb=-1000 limited=0\n"),
     ] {
-        assert_eq!(hook(&[b"frequency", correction, tsc_hz]), expected);
+        assert_eq!(hook(&[b"frequency", correction]), expected);
     }
 }

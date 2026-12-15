@@ -1,11 +1,12 @@
-"""Harness checks of the NVX time ABI v2 guest obligations.
+"""Harness checks of the NVX time ABI's guest obligations.
 
 A conforming guest reports each conformance check with an ``NVX-TIME-ABI``
 marker and each runtime violation with an ``NVX-TIME-ABI-VIOLATION`` event, and
 fails with the power-off statuses 193 (conformance), 194 (runtime violation),
 and 195 (restore repair). doc/design/3.2-clock-and-time.md describes these
-guest obligations and the 1 us cross-CPU skew bound that the warp probe checks,
-and doc/design/2.2-cpu-and-topology.md the CPU generations named in reports.
+guest obligations and the 1 us cross-CPU skew bound of reference time that the
+warp probe checks, and doc/design/2.2-cpu-and-topology.md the CPU generations
+named in reports.
 """
 
 from __future__ import annotations
@@ -58,6 +59,9 @@ CHECK_CPU_BUDGET_US: Mapping[str, Mapping[str, tuple[int, int]]] = {
 }
 WARP_BOUND_NS = 1000
 WARP_PROBE_PATH = "/sbin/nvx-time-probe"
+# The clock that the warp probe reads: reference time, through the Hyper-V
+# reference TSC page, the guest's only clock.
+WARP_CLOCK = "reference"
 WARP_SUMMARY_PREFIX = "NVX-TIME-PROBE warp "
 WARP_DETAIL_PREFIX = "NVX-TIME-PROBE warp-detail "
 WARP_PROBE_COMPLETION_MARKER = b"NVX-WARP-PROBE-OK"
@@ -631,7 +635,7 @@ def validate_boot_marker(
     backend: str | None,
     online_cpus: int | None = None,
 ) -> None:
-    """Check the boot marker's fields against the backend's declared rates."""
+    """Check the boot marker's fields against the backend's rates."""
     _validate_marker(fields, phase="boot", backend=backend, online_cpus=online_cpus)
 
 
@@ -642,10 +646,12 @@ def validate_restore_marker(
     online_cpus: int | None = None,
     generation: int | None = None,
 ) -> None:
-    """Check a restore marker's fields against the backend's declared rates.
+    """Check a restore marker's fields against the backend's rates.
 
     ``generation`` is the lineage generation the restore must carry: one more
-    than the generation of the process that was captured.
+    than the generation of the process that was captured. The marker's
+    ``tsc_hz`` stays the guest's boot-time TSC rate, whatever the TSC rate of
+    the restoring host.
     """
     _validate_marker(
         fields,
@@ -807,7 +813,7 @@ class TimeAbiMonitor:
     def _missing_reason(self) -> str:
         if self.report_only:
             return "the guest ran nvx-time in report-only mode"
-        return "the guest image or OpenVMM does not implement time ABI v2"
+        return "the guest image or OpenVMM does not implement the time ABI"
 
     def require_boot(
         self,
@@ -867,8 +873,9 @@ def status_script() -> str:
 
 
 def warp_probe_command(*, cpus: str | None = None) -> str:
-    """Return the guest command line that runs the warp probe."""
-    command = f"{WARP_PROBE_PATH} warp --bound-ns {WARP_BOUND_NS}"
+    """Return the guest command line that runs the warp probe on reference
+    time."""
+    command = f"{WARP_PROBE_PATH} warp --bound-ns {WARP_BOUND_NS} --clock {WARP_CLOCK}"
     return command if cpus is None else f"{command} --cpus {cpus}"
 
 
@@ -880,7 +887,8 @@ def warp_rounds(cpus: int, gaps: Sequence[str] = CI_WARP_GAPS) -> int:
 def warp_probe_script(gaps: Sequence[str] = CI_WARP_GAPS) -> str:
     """Return a guest shell fragment that runs an idle-inducing warp schedule.
 
-    The probe runs over every online CPU, and again after each idle gap in
+    The probe reads reference time, which the reference TSC page computes
+    from the TSC, over every online CPU, and again after each idle gap in
     ``gaps`` (seconds), during which every vCPU halts: a host without an
     invariant TSC corrects guest TSC timing when an idle host CPU wakes,
     which busy probe rounds alone never trigger (#265). A single-CPU guest
@@ -927,9 +935,11 @@ def check_warp_probe(
 ) -> list[dict[str, str]]:
     """Validate every warp probe summary in console output.
 
-    Both the backward step and the ping-pong offset must stay within the time
-    ABI's 1 us cross-CPU skew bound (doc/design/3.2-clock-and-time.md), and no
-    pair may stall; an inconclusive measurement proves nothing.
+    Each round must have read reference time (``clock=reference``), the
+    guest's only clock. Both the backward step and the ping-pong offset must
+    stay within the time ABI's 1 us cross-CPU skew bound
+    (doc/design/3.2-clock-and-time.md), and no pair may stall; an inconclusive
+    measurement proves nothing.
     ``rounds``, when given, is the exact number of probe rounds expected.
     """
     summaries: list[dict[str, str]] = []
@@ -975,6 +985,11 @@ def check_warp_probe(
             ) from error
         if pairs != expected_pairs:
             problems.append(f"measured {pairs} CPU pairs instead of {expected_pairs}")
+        if merged.get("clock") != WARP_CLOCK:
+            problems.append(
+                f"it read clock={merged.get('clock')}, not reference time "
+                f"(clock={WARP_CLOCK})"
+            )
         if backward > WARP_BOUND_NS:
             problems.append(f"max_backward_ns={backward} exceeds {WARP_BOUND_NS}")
         if offset > WARP_BOUND_NS:
@@ -991,7 +1006,7 @@ def check_warp_probe(
         if problems:
             where = f" in round {index}" if len(summaries) > 1 else ""
             raise TimeAbiFailure(
-                f"{context}: cross-vCPU TSC skew check failed{where}: "
+                f"{context}: cross-vCPU clock skew check failed{where}: "
                 + "; ".join(problems)
             )
         results.append(merged)

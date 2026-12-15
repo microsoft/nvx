@@ -30,8 +30,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::error::{Error, Result};
-#[cfg(any(target_os = "linux", windows))]
-use crate::hex::parse_hex;
 
 pub(in crate::host) mod hypervisor;
 pub(in crate::host) mod inherit;
@@ -417,21 +415,6 @@ pub(in crate::host) fn unless_exited(
         return Ok(());
     };
     if exited()? { Ok(()) } else { Err(error) }
-}
-
-/// Parses the identity of a host as OpenVMM reads it: 32 hexadecimal digits, in either case,
-/// between optional braces and surrounding whitespace, ignoring dashes, as in `/etc/machine-id`
-/// and the Windows machine GUID.
-#[cfg(any(target_os = "linux", windows))]
-fn parse_host_id(text: &str) -> Option<[u8; 16]> {
-    let digits: String = text
-        .trim()
-        .trim_start_matches('{')
-        .trim_end_matches('}')
-        .chars()
-        .filter(|&character| character != '-')
-        .collect();
-    parse_hex(&digits)
 }
 
 #[cfg(test)]

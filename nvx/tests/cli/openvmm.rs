@@ -132,10 +132,11 @@ fn fixture_export(
 }
 
 /// The options of OpenVMM that take no value.
-const FLAGS: [&str; 3] = [
+const FLAGS: [&str; 4] = [
     "--single-process",
     "--microvm-control-auth-stdin",
     "--restore-network-policy",
+    "--x-time-abi-reftime",
 ];
 
 /// The kernel command-line tokens with which the sandbox profile selects itself and attaches the
@@ -353,6 +354,7 @@ impl Options {
             .unwrap_or_else(|| "1".to_owned());
         self.with("--processors", [processors])
             .with("--guest-shutdown-action", ["exit"])
+            .with("--guest-crash-action", ["exit:196"])
             .kernel(&kernel)
     }
 
@@ -710,6 +712,7 @@ impl Options {
 pub(crate) fn one_shot() -> Options {
     Options::default()
         .with("--machine", ["microvm"])
+        .flag("--x-time-abi-reftime")
         .with(
             "--microvm-sandbox-block",
             [
@@ -761,6 +764,7 @@ pub(crate) fn cold_boot() -> Options {
     Options::default()
         .flag("--single-process")
         .with("--machine", ["microvm"])
+        .flag("--x-time-abi-reftime")
         .with("--processors", ["1"])
         .with("--hypervisor", [HYPERVISOR])
         .with("--memory", ["128M"])

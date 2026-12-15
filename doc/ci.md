@@ -99,14 +99,15 @@ requires the six bytes on stderr, in order, and checks both streams for
 kernel log lines, which the early console prints on the byte channel. Its log
 interleaves the two streams by whole lines.
 The `smp`, `smp-snapshot`, and `restore-processors` scenarios run the guest
-warp probe, `/sbin/nvx-time-probe warp --bound-ns 1000`, over every pair of
-online CPUs after each boot or restore, in two rounds with all vCPUs halted
-for 1 s between them, so that a host without an invariant TSC corrects the
-guest TSC as idle host CPUs wake (#265). Every pair in every round must stay
-within the time ABI's 1 µs
+warp probe, `/sbin/nvx-time-probe warp --clock reference --bound-ns 1000`,
+over every pair of online CPUs after each boot or restore, in two rounds with
+all vCPUs halted for 1 s between them, so that a host without an invariant TSC
+corrects the guest TSC as idle host CPUs wake (#265). The probe reads
+reference time through the reference TSC page, as the guest's clocks do.
+Every pair in every round must stay within the time ABI's 1 µs
 [cross-vCPU skew bound](design/3.2-clock-and-time.md#327-cross-processor-consistency) for both the
-backward TSC step and the ping-pong offset; a stalled pair or an inconclusive
-measurement also fails. `smp` boots each requested processor
+backward step of reference time and the ping-pong offset; a stalled pair or an
+inconclusive measurement also fails. `smp` boots each requested processor
 count. `smp-snapshot` captures one snapshot per requested count and restores
 it once, and the first snapshot a second time to prove that a restore leaves it
 reusable. `restore-processors` captures one boot-online CPU with capacity 8 and
@@ -128,78 +129,83 @@ Every restore runs with OpenVMM lifecycle profiling and must report exactly one
 `startup.vp_thread_bind` record. Its `startup.vp_bind_*` records must show that
 an explicit MSHV target binds exactly VPs `0..N-1`, while untargeted MSHV
 restores and all KVM and WHP restores bind the full capacity.
-Captures do not wait for a clocksource: the time ABI registers `tsc` at
-`device_initcall` on every backend, so the transitional `tsc-early` window that
-once let the clocksource watchdog compare `tsc-early` with jiffies across a
-restore (#253) never reaches the guest's userspace.
+Captures do not wait for a clocksource: the guest kernel selects the
+reference TSC page, its only clocksource, before userspace starts, so the
+transitional `tsc-early` window that once let the clocksource watchdog compare
+`tsc-early` with jiffies across a restore (#253) never reaches the guest's
+userspace.
 A restore fails as soon as its guest prints `NVX-RESTORE-PROCESSORS-FAIL` or
 `NVX-WARP-PROBE-FAIL`, rather than waiting for the phase timeout; a failed
 probe also powers the guest off with status 97. Restore-processor logs record
-OpenVMM's `time ABI rates declared` event, which reports the identity MSR
-route, the TSC synchronization method, the native and declared TSC rates, and
-the rate deviation from the snapshot.
+OpenVMM's time ABI events: `time ABI reference-time rates`, which reports the
+CPU profile, the partition's TSC rate, the TSC rate of the guest's cold boot,
+and the LAPIC rate, and `time ABI reference-time restore clock`, which reports
+the downtime, its source, and how long the restart of reference time took.
 The `restore-downtime` scenario covers the time ABI's long-downtime case. It
 captures four snapshots, at 1 and 8 vCPUs, each with and without
 `rcupdate.rcu_expedited=1`, then waits 30 s, longer than the guest's 21 s RCU
 stall timeout, and restores each one. Every restored guest must run the warp
 probe, report a passing restore line through `nvx-time status` before the
-harness stages its check, report `/sys/kernel/rcu_stall_count` as 0 two
-seconds later, and show an uptime of at least 30 s, which proves that
-monotonic time advanced by the downtime. The captures share one downtime
-window, so the scenario adds about a minute per backend.
+harness stages its check, and report `/sys/kernel/rcu_stall_count` as 0 two
+seconds later, an uptime of at least 30 s, and a boot time at least 30 s
+ahead of its monotonic time: as the time ABI's
+[suspend semantics](design/3.2-clock-and-time.md#328-downtime-and-continuity)
+require, boot time counted the downtime, while monotonic time paused across
+it. The captures share one downtime window, so the scenario adds about a
+minute per backend.
 Before each capture, the guest starts a CPU-bound workload in a cgroup of its
 own and freezes it, as guest preparation freezes the workload for paired
-scratch, arms a one-hour timer, records its clocks, its frequency correction,
-the workload's CPU time and cgroup usage, and the length of its kernel log, and
-leaves a slew of its clock in flight: an adjtime of 5 ms, which the kernel
-slews at 500 ppm for 10 s, and whose rate it caches in its tick length from the
-next second on, which a second's wait lets pass. Each capture's OpenVMM boots
-with the `host-rate-offset-ppm` test hook at 100 ppm, so that the guest holds a
-large frequency correction, which the host's own, at most 250 ppm on a
-qualified host, composes with under Linux's 500 ppm limit, and the capture
-allows this preparation 15 s beyond the scenario's timeout. The
-scenario then restores each snapshot again after a simulated year: OpenVMM's
-`downtime-add-s` test hook adds what brings the downtime to 60 s below the
-time ABI's
-[365-day bound](design/3.2-clock-and-time.md#328-downtime-and-continuity),
-from the same boot's monotonic clock without expedited grace periods, and from
-UTC with them, through the `boot-id-mismatch` hook, which simulates a reboot
-or another host. Each guest must pass the warp probe and its restore checks,
-report no RCU stall and no kernel warning since the capture, and record the
-downtime from the expected source. Against its realtime clock, which must
-stand within 10 s of host UTC, its raw monotonic clock must have advanced by
-the simulated downtime at the declared TSC rate, to the kHz, within 1 s plus
-0.5 ppm for the kernel's rounded clocksource multiplier, and its monotonic and
-boot-time clocks by the simulated downtime itself, within 1 s plus 1 ppm,
-whatever frequency correction and slew it held before the capture, since the
-capture holds the declared rate: clocks that kept the 100 ppm and the slew,
-about 555 ppm, would stand some 17,000 s beyond it. The timer must
-fire within 10 s of the restore's clock step, before or after it, the frozen
+scratch, arms a one-hour timer on the monotonic clock, records its clocks, its
+frequency correction, the workload's CPU time and cgroup usage, and the length
+of its kernel log, and leaves a slew of its clock in flight: an adjtime of
+5 ms, which the kernel slews at 500 ppm for 10 s, and whose rate it caches in
+its tick length from the next second on, which a second's wait lets pass.
+Each capture's OpenVMM boots with the `host-rate-offset-ppm` test hook at
+100 ppm, so that the guest holds a large frequency correction, with which the
+host's own composes, and the capture allows this preparation 15 s beyond the
+scenario's timeout. The scenario then restores each snapshot again after a
+simulated year: OpenVMM's `downtime-add-s` test hook adds what brings the
+downtime to 60 s below a year, which bounded the downtime until the time ABI
+moved to reference time, from the same boot's monotonic clock without
+expedited grace periods, and from UTC with them, through the
+`boot-id-mismatch` hook, which simulates a reboot or another host. Last, it
+restores the first snapshot after a simulated downtime of a year and a second,
+which no bound refuses any more. Each guest must pass the warp probe and its
+restore checks, report no RCU stall and no kernel warning since the capture,
+and record the downtime from the expected source, at least the simulated
+downtime and at most the time since the capture started beyond it. Against
+its realtime clock, which follows host UTC across the downtime and must stand
+within 10 s of it, its boot-time clock must lead by the simulated downtime,
+and its monotonic and raw monotonic clocks must lag by the real downtime, each
+within 1 s, whatever frequency correction and slew it held before the
+capture, and the repair, which added the downtime to the realtime clock too,
+must have stepped it back by the simulated downtime, within 1 s. The timer
+must not fire, since monotonic time paused across the downtime, the frozen
 workload must gain no CPU time or cgroup usage across the restore and about a
 second's in the second that it then runs, and the restore must print its
 marker at most 10 s later than the snapshot's restore after the 30 s downtime
-did: Linux accumulates the year's TSC advance in its first tick after the
-restore, 128 ticks per step with interrupts off, which took up to about 3 s on
-8 vCPUs in qualification.
+did: nothing in a restore scales with the downtime, which the repair adds to
+boot time and the wall clock at once.
 The harness prints a summary of each restore, and the CPU time of the console
 shell's reaped children, among them the capture's requester, which ran at the
-capture, must stay below ten minutes: the guest kernel's
-[scheduler patch](../kernel/patches/0005-sched-charge-at-most-a-second-at-once.patch)
-charges a running task at most a second of one runtime update, where Linux
-would charge the requester the year and could overflow its scheduler's
-arithmetic: about one restore in twenty then dereferenced NULL in
-`pick_task_fair()` and left its processor spinning on the runqueue lock. Last,
-OpenVMM must refuse a restore of the first snapshot with the bound plus one
-second, with `E_DOWNTIME_EXCESSIVE`, before the guest runs. The simulated
-restores add about a minute per backend.
+capture, must stay below ten minutes: the scheduler clock pauses across the
+downtime, and the guest kernel's
+[scheduler patch](../kernel/patches/0005-sched-charge-at-most-a-second-at-once.patch),
+which charges a running task at most a second of one runtime update, guards
+against a host suspend that moves it. The simulated restores add about a
+minute per backend.
 The `time-abi-conformance` scenario boots the largest requested vCPU count and
 runs the guest's exhaustive CI check, `/sbin/nvx-time exhaustive`, which the
 boot check leaves to CI. On every online CPU it checks every leaf
 `0x40000006..=0x400000ff` and every base `0x40000100..=0x4000ff00` for another
-hypervisor signature, every identity MSR that the boot check reads, the write
-rules of `HV_X64_MSR_TSC_INVARIANT_CONTROL`, writes to the read-only identity
-MSRs, and reads of `IA32_TSC_ADJUST` and `IA32_TSC_DEADLINE` (checks `X1` to
-`X6`). `X7` checks the guest-visible `HWCR` and `DE_CFG` read and write rules
+hypervisor signature (checks `X1` and `X2`); the Hyper-V MSRs that the boot
+check reads, the VP index, both rates, which every CPU must share, and the
+enabled reference TSC page, and the faults of reads of the reference counter
+and the invariant-TSC control (`X3`); the faults of the invariant-TSC
+control's read and of its writes of 0 and 1 (`X4`); the faults of writes to
+the VP index, the reference counter, and the frequency MSRs (`X5`); and the
+faults of reads of `IA32_TSC_ADJUST` and `IA32_TSC_DEADLINE` (`X6`). `X7`
+checks the guest-visible `HWCR` and `DE_CFG` read and write rules
 of [Table 3.7](design/3.2-clock-and-time.md#322-msrs) on both AMD and Intel
 profiles. On AMD it also checks each vCPU's extended APIC ID, compute unit
 and node against [Table 2.2](design/2.2-cpu-and-topology.md).
@@ -207,7 +213,36 @@ The harness requires a passing `NVX-TIME-ABI-EXHAUSTIVE` line for every
 check on every CPU, a summary with `status=ok`, the requested CPU count, and
 no failures, and exit status 0; a failure lists each failing check with the
 guest's detail. The guest command fits on one console line, so the console's
-echo of it ends before the check prints.
+echo of it ends before the check prints. The guest then reports the time ABI's
+contract as its kernel shows it: the reference TSC page,
+`hyperv_clocksource_tsc_page`, must be the current clocksource and the only
+available one but for the jiffies, the kernel log must show that the kernel
+marked the TSC unstable for running on Hyper-V and read Hyper-V privileges
+`0xa60`, and no CPU may list the `tsc_reliable` flag.
+Three scenarios cover the time ABI's failures, on one vCPU each. Their guests
+boot with `loglevel=1`, with which the kernel prints a panic on the console,
+and OpenVMM runs with `--guest-crash-action exit:196`, as `nvx` runs it, so
+the triple fault into which the microVM command line's `panic=-1 reboot=t`
+turns a panic ends OpenVMM with status 196, a guest crash's, and its log
+records the fault. `time-tsc-write` writes
+`IA32_TSC` through `/dev/cpu/0/msr`. KVM and WHP reject the write: it must
+fail with EIO, the msr driver's return of a #GP, neither the TSC nor boot time
+may go back or leap more than 10 s across it, and `nvx-time status` must pass
+afterwards. MSHV's hypervisor cannot intercept the write, which invalidates
+the reference TSC page there: the guest must stop before it finishes its
+script, with the panic of
+[patch 0006](../kernel/patches/0006-hyperv-panic-when-no-clock-remains.patch),
+`Hyper-V: the reference TSC page is invalid and the reference counter is
+unavailable`, and OpenVMM must record the triple fault and exit with status
+196. `time-reference-counter` reads the reference counter, which the time ABI
+withholds: the read must fail with EIO and return nothing, the kernel must log
+no unchecked MSR access, and the guest's time ABI checks must pass.
+`time-invalid-page` captures a snapshot and restores it with OpenVMM's
+`invalidate-reference-page` test hook, which invalidates the page as reference
+time restarts, on every backend: the restored guest must stop with the same
+panic before its restore marker, and OpenVMM must exit the same way. The
+snapshot must then restore without the hook, and pass the warp probe and its
+restore checks.
 The `time-host-correction` scenario checks that the guest applies the host's
 clock correction that OpenVMM publishes with each
 [time sample](design/3.2-clock-and-time.md#329-time-samples), through OpenVMM's
@@ -218,9 +253,9 @@ host's own correction from a time sample, which must lack that flag. A one-vCPU
 cold boot and a restore of a snapshot captured without the hook then target
 corrections of 200 and 150 ppm against the sign of the host's own. The harness
 solves OpenVMM's multiplicative composition of the host and hook rates, keeps
-the hook within OpenVMM's +/-10,000 ppm range, and requires the correction that
-Linux holds after rounding the declared TSC rate to the kHz to stay below its
-500 ppm limit; otherwise it fails before OpenVMM starts. A restore with a
+the hook within OpenVMM's +/-10,000 ppm range, and requires the correction to
+stay below Linux's 500 ppm limit; otherwise it fails before OpenVMM starts. A
+restore with a
 900 ppm hook in the direction of the host's own correction publishes one
 beyond that limit. These three each print the guest's time state and take up to
 three pairs of time samples 5 s apart with `nvx-time sample`, or one sample
@@ -252,9 +287,11 @@ the guest's time state reports with `host_test_hooks=1`: the capture runs
 without the hook, so a restore whose repair kept the snapshot's correction
 holds one without it. The check doesn't compare that correction with a later
 sample's, since the host's time service may slew host UTC, and so change its
-correction, in between. Between the stable pair, which pairs host UTC and
-the guest's clock with the guest TSC, both must run at their corrections
-against the TSC counted at the declared rate. The guest's clock must run at the
+correction, in between. Within Linux's limit, the guest's frequency correction
+must equal it to the ppb, since the guest's kernel counts reference time
+exactly. Between the stable pair, which pairs host UTC and
+the guest's clock with reference time, both must run at their corrections
+against reference time. The guest's clock must run at the
 one that it holds, within 1 ppm beyond the uncertainty of its pairings; a guest
 that didn't apply the hook's correction would run 150 ppm or more off it. That
 allowance, at most 41 ppm for two samples 5 s apart within the bound, must stay
@@ -287,11 +324,13 @@ nothing, and it disappears after boot: the capture quiesces and saves the VM,
 then fails to publish, and OpenVMM rolls it back. The request must return in
 the source with status 0, after OpenVMM's capture profile records exactly one
 quiesce and one save but no publication, and the source must pass the checks
-of a released request. Before the request, the guest's snapshot agent saved
-and overrode the stall detectors' settings, and it must restore them when the
-request returns (`nvx-time cancel-capture`): `nvx-time status` must then exit 0
-with a passing boot line at generation 0 and no restore line, and
-`/sys/module/rcupdate/parameters/rcu_cpu_stall_suppress` must read 0. Once the
+of a released request. The capture rolled back after its anchor, so the
+source's guest sees it as a pause of its clocks, as the
+[time ABI](design/3.2-clock-and-time.md#328-downtime-and-continuity)
+describes. When the request returns, `nvx-time status` must exit 0 with a
+passing boot line at generation 0 and no restore line, and
+`/sys/module/rcupdate/parameters/rcu_cpu_stall_suppress` must read 0, since no
+capture suppresses a stall detector. Once the
 parent is back,
 a second request of the same source must publish a snapshot and end the
 source with status 0, leaving only the snapshot in the parent, and the
@@ -464,7 +503,8 @@ reports the Linux runner's kernel, CPU, clocksource, and TSC flags, and
 qualifies the runner
 for the time ABI with `nvx.py doctor --checks H1 H2 H4 --ci-schedule` (see
 [Host qualification](#host-qualification)): the backend, the CPU fingerprint
-and generation, and the TSC rate stability on its short schedule. The microVM
+and generation, and, on its short schedule, the TSC rate's stability and how
+fast host UTC runs against reference time. The microVM
 and platform jobs run it after downloading OpenVMM and add OpenVMM's CPU
 profile check (H2) and preflight (H3), and keep the fingerprint as an artifact
 when the profile check fails; the other jobs pass `--no-openvmm`. This takes a
@@ -490,10 +530,10 @@ generations never mix.
 The warp probe replaced the `restore-tsc-sync` scenario, its test-only
 `clearcpuid=tsc_adjust` kernel option, the guest's scan of the kernel log for
 TSC warp and instability messages, and the fresh-boot TSC control that
-classified those failures (#211, #265). Under the time ABI the guest's TSC is
-`tsc_reliable`, so Linux skips its CPU-online warp check and never logs the
+classified those failures (#211, #265). Under the time ABI the guest marks its
+TSC unstable, so Linux skips its CPU-online warp check and never logs the
 messages that guard looked for; the probe measures the 1 µs bound on every CPU
-pair instead.
+pair instead, on the reference time that the guest's clocks read.
 
 The `console-exit` scenario delays host console reads for two seconds after
 snapshot restore to exercise output backpressure. For each requested processor
@@ -2561,10 +2601,10 @@ fields, such as the microcode and the invariant-TSC flags, may read `unknown`.
 | --- | --- |
 | H1 | `/dev/kvm` or `/dev/mshv` is readable and writable, and a KVM host has no `/dev/mshv`; on Windows, `WHvGetCapability` reports a hypervisor |
 | H2 | Vendor, family, model, stepping, microcode, and OS build from `/proc/cpuinfo` or the Windows registry. Then `openvmm --hypervisor <backend> --cpu-fingerprint <path>` writes the host's CPU fingerprint (by default `nvx-cpu-fingerprint-<backend>.json` in the probe directory; `--cpu-fingerprint` overrides it), checks it against the pinned profile that `auto` selects from OpenVMM's catalog, the latest revision of the generation's profile, which every backend shares, and prints one `NVX-CPU-PROFILE:` line. The check never falls back to a host profile, so a CPU on which `auto` falls back fails H2. H2 reports the generation and the profile from that line, so a profile that an OpenVMM pin adds qualifies its hosts without an NVX change. H2 requires exit status 0, `status=pass`, the same backend, and a catalog profile of the reported generation, reports the profile and surface digests, and otherwise fails with OpenVMM's code, for example `[E_PROFILE_HOST_UNKNOWN]` on a CPU that no profile serves or `[E_PROFILE_UNSUPPORTED]` naming every unsupported CPUID bit. On MSHV and WHP, OpenVMM checks the entries outside the profile on a probe partition configured from the profile, as a cold boot does. With `--no-openvmm`, H2 maps the host with NVX's copy of the catalog instead: `skylake-sp` (6/85, steppings 0 to 4, `intel.skylake-sp.v1`), `icelake-sp` (6/106, `intel.icelake-sp.v1`), `emeraldrapids` (6/207, `intel.emeraldrapids.v1`), `graniterapids` (6/173, `intel.graniterapids.v1`), `alderlake` (6/151 and 6/154, `intel.alderlake.v2`), `milan` (AMD 25/1, `amd.milan.v1`), `genoa` (AMD 25/17, `amd.genoa.v2`), or `turin` (AMD 26/2, `amd.turin.v2`). Any other CPU, including Cascade Lake and Cooper Lake, fails with `E_PROFILE_HOST_UNKNOWN`. A unit test keeps the copy, which records the latest revision of each generation's profile, equal to the profiles of the OpenVMM submodule's pinned revision, which it reads from the gitlink's commit, so the NVX CLI jobs validate the CLI after they check out OpenVMM. The host OS's invariant-TSC flags (`constant_tsc nonstop_tsc`, or the CPUID bit on Windows) are recorded as evidence and never fail the check, because they don't decide what a guest observes: Azure WHP hosts show the CPUID bit but cannot offer invariant TSC to partitions, and their guests measure tens of nanoseconds of skew |
-| H3 | `openvmm --x-time-abi-verify` builds the partition and runs the time ABI preflight without running the guest. Its `NVX-TIME-ABI-VERIFY:` line must report `status=ok` for the backend, plausible declared and native TSC rates, the backend's LAPIC rate, and a `cpu_profile` that is a catalog profile, `<vendor>.<generation>.v<revision>` of any generation but a host profile's `host`, which rejects the host profile that `auto` falls back to on a CPU that no built-in profile serves, and, when H2 runs too, a revision of the profile H2 names. A failed preflight reports OpenVMM's code, for example `[E_TSC_SYNC_UNSUPPORTED]` |
-| H4 | Samples of the TSC against the host's monotonic clocks, with sleeps between them so the host's CPUs idle: 13 samples 10 s apart, or 3 samples 1 s apart with `--ci-schedule`. Each sample reads the TSC between two reads of a clock, keeping the tightest of 64 brackets; its uncertainty is half the bracket plus half the clock's resolution. A clock that returns the same value to consecutive reads is coarser than one read, so the probe takes its smallest step as its resolution: Hyper-V's reference TSC page advances the Linux clocks in 100 ns steps although `clock_getres` reports 1 ns. The interval stability is judged against a clock that time synchronization never steers, `CLOCK_MONOTONIC_RAW` on Linux and `QueryPerformanceCounter` on Windows: every interval between consecutive samples must be conclusive within 0.25 ppm, and the interval rates must agree within 1 ppm. chrony's frequency updates move `CLOCK_MONOTONIC`'s rate by up to several ppm between seconds on the Azure runners, which says nothing about the TSC. The rate over the whole window must lie within 250 ppm of the rate H3 reports when H3 runs in the same invocation, and H4 reports their deviation to 0.001 ppm. The limit is the guest's budget for the host's clock correction: the guest's [wall-clock discipline](design/3.2-clock-and-time.md#3210-guest-obligations) follows host UTC, so it applies the host's correction on top of a restore's rate deviation, which the time ABI's restore tolerance bounds at 250 ppm, within Linux's frequency limit of ±500 ppm. Beyond the budget the guest doesn't fail: its offset grows to 128 ms, and the discipline steps its clock and counts a discontinuity. A unit test keeps the limit equal to the difference of nvx's frequency limit and its restore deviation limit, and the latter equal to the restore tolerance of the OpenVMM gitlink's commit. The limit doesn't bound the TSC's error alone, as the time ABI v1's 100 ppm did, because no run can tell that error from the wander of the host's reference clock: on `azure-intel-mshv-1`, chronyd's estimate ranged from +2.5 to +189.3 ppm within a day while the TSC held its rate (#1008). Above that old bound, H4 passes with a warning that says how much of the budget the host's correction uses, and that one run can't tell the TSC's error from the reference's wander. H4 also requires the host to publish a synchronized clock correction, read as OpenVMM reads it for every [time sample](design/3.2-clock-and-time.md#329-time-samples): on Linux, `adjtimex` reports neither `STA_UNSYNC` nor `STA_CLOCKERR`; on Windows, `GetSystemTimeAdjustmentPrecise` reports that a time service adjusts the clock. H4 records the status, correction, and host UTC's maximum error; the correction's direct reading is evidence, while the independent rate-budget gate above qualifies the combined rate that the guest must follow. On Linux with a synchronized chronyd, that rate is the rate against `CLOCK_MONOTONIC_RAW` corrected by the frequency that chronyd estimates from its whole sample history, as `chronyc -c tracking` reports it, and every rate within chronyd's skew of that estimate must lie within the limit. The reference's wander can move the estimate and its skew within seconds, so when that range straddles the limit, H4 re-reads the estimate every 2 s for up to 60 s and uses the first whose range lies wholly within or wholly beyond the limit, with the same samples, since only the estimate changes; a range that straddles the limit throughout fails as inconclusive. The rate against `CLOCK_MONOTONIC` is evidence only, because it also carries the slew with which chronyd removes its current offset, which reaches hundreds of ppm for seconds after the host's clock jumps (#768). Without chronyd's estimate, on a Linux host whose kernel PLL another time service drives, such as systemd-timesyncd or ntpd, and which `adjtimex` reports synchronized, the rate is the rate against `CLOCK_MONOTONIC_RAW` corrected by the PLL's frequency, `adjtimex`'s frequency with its tick's, which the PLL keeps apart from the offsets that it slews; H4 never reads it with chronyd, which keeps the PLL off and slews through that frequency. Otherwise the rate is measured against `CLOCK_MONOTONIC` on Linux, and the detail says why neither estimate is available, or against `QueryPerformanceCounter` on Windows. On Linux, H4 also reports as evidence the average correction since boot, the rate of `CLOCK_MONOTONIC_RAW` against `CLOCK_MONOTONIC` over the uptime, and the deviation from the backend's rate that it gives: both clocks exclude suspend, and after a small offset at boot only the time service's gradual adjustments separate them, so the average smooths the reference's wander out without saved state, but slews just after boot or a live migration bias it, so H4 doesn't gate on it. A Linux host's clocksource is recorded as evidence |
+| H3 | `openvmm --x-time-abi-verify --x-time-abi-reftime` builds the partition in the time ABI's reference-time mode and runs its preflight without running the guest. Its `NVX-TIME-ABI-VERIFY:` line must report `status=ok` for the backend, `mode=reference-time`, a plausible `tsc_hz`, the partition's TSC rate, which on MSHV and WHP is the hypervisor's, the backend's `lapic_hz`, and a `cpu_profile` that is a catalog profile, `<vendor>.<generation>.v<revision>` of any generation but a host profile's `host`, which rejects the host profile that `auto` falls back to on a CPU that no built-in profile serves, and, when H2 runs too, a revision of the profile H2 names. A failed preflight reports OpenVMM's code, for example `[E_REFTIME_CLOCK_UNSTABLE]` on a KVM host whose clock is not TSC-stable |
+| H4 | Host UTC against reference time, which the guest's clock counts. H4 takes samples of the TSC against the host's monotonic clocks, with sleeps between them so the host's CPUs idle: 13 samples 10 s apart, or 3 samples 1 s apart with `--ci-schedule`. Each sample reads the TSC between two reads of a clock, keeping the tightest of 64 brackets; its uncertainty is half the bracket plus half the clock's resolution. A clock that returns the same value to consecutive reads is coarser than one read, so the probe takes its smallest step as its resolution: Hyper-V's reference TSC page advances the Linux clocks in 100 ns steps although `clock_getres` reports 1 ns. The interval stability is judged against a clock that time synchronization never steers, `CLOCK_MONOTONIC_RAW` on Linux and `QueryPerformanceCounter` on Windows: every interval between consecutive samples must be conclusive within 0.25 ppm, and the interval rates must agree within 1 ppm. chrony's frequency updates move `CLOCK_MONOTONIC`'s rate by up to several ppm between seconds on the Azure runners, which says nothing about the TSC. The rate of the TSC against host UTC over the whole window then gives how fast host UTC runs against reference time, the correction that the guest's clock holds to follow host UTC: the TSC's rate against reference time over its rate against host UTC, less one, which depends on what reference time counts. On KVM, reference time counts KVM's clock, which follows `CLOCK_MONOTONIC_RAW`, so H4 bounds the host's clock correction, with the TSC's rate against `CLOCK_MONOTONIC_RAW`, which needs no H3. On MSHV and WHP, reference time counts the TSC at the hypervisor's rate, so H4 bounds it with the `tsc_hz` that H3 reports, when H3 runs in the same invocation. H4 reports the deviation to 0.001 ppm, and it must lie within 500 ppm, the limit of the frequency correction with which the guest's [wall-clock discipline](design/3.2-clock-and-time.md#3210-guest-obligations) follows host UTC, all of which the host's correction may use, since reference time needs no restore tolerance. Beyond the limit the guest doesn't fail: its offset grows to 128 ms, and the discipline steps its clock and counts a discontinuity. The limit doesn't bound the error of the host's clock alone, as the time ABI v1's 100 ppm bounded the TSC's, because no run can tell that error from the wander of the host's reference clock: on `azure-intel-mshv-1`, chronyd's estimate ranged from +2.5 to +189.3 ppm within a day while the TSC held its rate (#1008). Above that old bound, H4 passes with a warning that says how much of the limit the host's correction uses, and that one run can't tell the host clock's error from its reference's wander. H4 also requires the host to publish a synchronized clock correction, read as OpenVMM reads it for every [time sample](design/3.2-clock-and-time.md#329-time-samples): on Linux, `adjtimex` reports neither `STA_UNSYNC` nor `STA_CLOCKERR`; on Windows, `GetSystemTimeAdjustmentPrecise` reports that a time service adjusts the clock. H4 records the status, correction, and host UTC's maximum error; on Linux, the correction's direct reading is evidence, while the independent rate limit above qualifies the combined rate that the guest must follow. On Linux with a synchronized chronyd, that rate is the rate against `CLOCK_MONOTONIC_RAW` corrected by the frequency that chronyd estimates from its whole sample history, as `chronyc -c tracking` reports it, and every rate within chronyd's skew of that estimate must lie within the limit. The reference's wander can move the estimate and its skew within seconds, so when that range straddles the limit, H4 re-reads the estimate every 2 s for up to 60 s and uses the first whose range lies wholly within or wholly beyond the limit, with the same samples, since only the estimate changes; a range that straddles the limit throughout fails as inconclusive. The rate against `CLOCK_MONOTONIC` is evidence only, because it also carries the slew with which chronyd removes its current offset, which reaches hundreds of ppm for seconds after the host's clock jumps (#768). Without chronyd's estimate, on a Linux host whose kernel PLL another time service drives, such as systemd-timesyncd or ntpd, and which `adjtimex` reports synchronized, the rate is the rate against `CLOCK_MONOTONIC_RAW` corrected by the PLL's frequency, `adjtimex`'s frequency with its tick's, which the PLL keeps apart from the offsets that it slews; H4 never reads it with chronyd, which keeps the PLL off and slews through that frequency. Otherwise the rate is measured against `CLOCK_MONOTONIC` on Linux, and the detail says why neither estimate is available. On Windows, it is measured against `QueryPerformanceCounter`, which no time service steers, corrected by the adjustment that `GetSystemTimeAdjustmentPrecise` reports and OpenVMM publishes as the host's correction: Windows reports no frequency estimate apart from that adjustment, which also carries the time service's slew of its offset. On Linux, H4 also reports as evidence the average correction since boot, the rate of `CLOCK_MONOTONIC_RAW` against `CLOCK_MONOTONIC` over the uptime, and the deviation that it gives: both clocks exclude suspend, and after a small offset at boot only the time service's gradual adjustments separate them, so the average smooths the reference's wander out without saved state, but slews just after boot or a live migration bias it, so H4 doesn't gate on it. A Linux host's clocksource is recorded as evidence |
 | H5 | Pinned-thread ping-pong rounds over every pair of host CPUs; `max_abs_offset_ns` is at most 1,000, the measurement is conclusive, and no pair stalls |
-| H6 | A microVM with the largest supported vCPU count up to 8 reports a valid `NVX-TIME-ABI` boot line through `nvx-time status` and runs `nvx-time-probe warp` over every CPU pair five times, with all vCPUs halted for 0.1, 1, 5, and 1 s between the runs, so that a host without an invariant TSC corrects the guest TSC as idle host CPUs wake (#265); then a 1-vCPU microVM runs it once. Every run stays within 1,000 ns. `--ci-schedule` runs CI's schedule instead: two runs 1 s apart |
+| H6 | A microVM with the largest supported vCPU count up to 8 reports a valid `NVX-TIME-ABI` boot line through `nvx-time status` and runs `nvx-time-probe warp --clock reference` over every CPU pair five times, on the reference TSC page that its clocks read, with all vCPUs halted for 0.1, 1, 5, and 1 s between the runs, so that a host without an invariant TSC corrects the guest TSC as idle host CPUs wake (#265); then a 1-vCPU microVM runs it once. Every run stays within 1,000 ns. `--ci-schedule` runs CI's schedule instead: two runs 1 s apart |
 | H7 | `adjtimex` reports no `STA_UNSYNC` and no `TIME_ERROR` on Linux; `w32tm /query /status` names a synchronized source on Windows. When H7 can't read either, its detail starts with `cannot verify host UTC synchronization`: `adjtimex` fails or reports a clock state Linux doesn't define, or `w32tm` fails or prints no English `Source` and `Leap Indicator` lines, as in a Windows display language other than English |
 
 H2, H4, and H5 use a dependency-free host probe,
@@ -2578,14 +2618,15 @@ OpenVMM: H2 then checks the CPU identity and generation only, and H3 and H6
 cannot run.
 
 The doctor gates on measured properties, alike on every backend: the guest
-warp probe at 1 µs with its idle gaps (H6), the TSC rate stability (H4), and
-the CPU profile (H2 and H3). The host OS's invariant-TSC flags and clocksource
+warp probe at 1 µs with its idle gaps (H6), the TSC rate's stability and host
+UTC's rate against reference time (H4), and the CPU profile and the time ABI's
+preflight (H2 and H3). The host OS's invariant-TSC flags and clocksource
 are evidence only, in the doctor and in CI. In CI, `validate-runner` runs the
 cheap host-level checks H1, H2, and H4 in every job that uses it, on the short
 `--ci-schedule`. The microVM and platform jobs run it after downloading
 OpenVMM and the guest artifacts and add H2's CPU profile check and H3, so that
-H4 also compares the measured rate with the backend's native rate; the other
-jobs pass `--no-openvmm`. The guest warp probe needs a time ABI boot: the
+on MSHV and WHP H4 also compares the measured rate with the hypervisor's TSC
+rate; the other jobs pass `--no-openvmm`. The guest warp probe needs a time ABI boot: the
 platform jobs add H6 on CI's schedule before their benchmarks, and the microVM
 boot and restore scenarios run CI's warp schedule after every boot and restore
 and assert its verdict. H5 and H7 remain available for interactive

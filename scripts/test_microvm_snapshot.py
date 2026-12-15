@@ -76,7 +76,7 @@ class SnapshotTests(unittest.TestCase):
             '[ "$snapshot_tier" = legacy ] && finish_option=--finish', snapshot
         )
         self.assertIn('${finish_option:+"$finish_option"}', snapshot)
-        self.assertIn("2) stall_detectors_suppressed=false ;;", snapshot)
+        self.assertIn("    2) ;;", snapshot)
         self.assertIn(
             'generation_id=$(/sbin/nvx-reseed "$entropy" "$generation_id")',
             snapshot,
@@ -111,20 +111,19 @@ class SnapshotTests(unittest.TestCase):
             'memtotal_kib=$memtotal_kib elapsed_us=0"',
             snapshot,
         )
-        # Guest preparation steps 1 and 2 (doc/design/5.3-snapshot-protocol.md)
-        # precede the barriers and the request.
+        # Guest preparation (doc/design/5.3-snapshot-protocol.md) precedes the
+        # barriers and the request.
         pre_capture = snapshot.index("/sbin/nvx-time pre-capture || exit 1")
         freeze = snapshot.index('echo 1 >"$container_cgroup/cgroup.freeze"')
         capture = snapshot.index("/sbin/nvx-time capture")
         self.assertLess(pre_capture, freeze)
         self.assertLess(freeze, capture)
-        # A rejected capture thaws the barriers before it restores the stall
-        # detectors.
+        # A rejected capture thaws the barriers, and has no stall detectors to
+        # restore: the time ABI's preparation suppresses none.
         cleanup_start = snapshot.index("cleanup() {")
         cleanup = snapshot[cleanup_start : snapshot.index("\n}\n", cleanup_start)]
-        self.assertLess(
-            cleanup.index("cgroup.freeze"), cleanup.index("nvx-time cancel-capture")
-        )
+        self.assertIn("cgroup.freeze", cleanup)
+        self.assertNotIn("nvx-time", cleanup)
 
     def test_snapshot_console_diagnostics_are_nonfatal_and_ordered(self):
         shell = _posix_shell()
@@ -270,12 +269,11 @@ class SnapshotTests(unittest.TestCase):
                 [shell, "-s"],
                 input=(
                     "set -eu\n"
-                    "stall_detectors_suppressed=true\n"
                     'post_restore() { echo "post_restore $*"; }\n'
                     'fail_closed() { echo "fail_closed $*"; exit 1; }\n'
                     f"set -- {metadata}\n"
                     f"{dispatch}"
-                    'echo "suppressed=$stall_detectors_suppressed"\n'
+                    "echo done\n"
                 ),
                 text=True,
                 capture_output=True,
@@ -284,19 +282,16 @@ class SnapshotTests(unittest.TestCase):
             )
             return result.returncode, result.stdout
 
-        # No restore: the cleanup trap restores the stall detectors.
-        self.assertEqual(dispatch_metadata("0"), (0, "suppressed=true\n"))
+        # No restore: the guest continues, with nothing to undo.
+        self.assertEqual(dispatch_metadata("0"), (0, "done\n"))
         # nvx-time finished the restore and handed it to the daemon.
         self.assertEqual(
             dispatch_metadata(f"2 4 0 0 {generation_id} - 0"),
-            (0, "suppressed=false\n"),
+            (0, "done\n"),
         )
         self.assertEqual(
             dispatch_metadata(f"1 4 2 0 {generation_id} 10.0.0.1 1"),
-            (
-                0,
-                f"post_restore 4 2 0 {generation_id} 10.0.0.1 1\nsuppressed=false\n",
-            ),
+            (0, f"post_restore 4 2 0 {generation_id} 10.0.0.1 1\ndone\n"),
         )
         self.assertEqual(
             dispatch_metadata("3"),

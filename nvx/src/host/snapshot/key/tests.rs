@@ -16,17 +16,7 @@ fn manifest(spec: &ManifestSpec) -> SnapshotManifest {
 
 /// The specified suffix length, independently of the key writer, for locating the identity prefix.
 fn capture_time_len(time: &TimeContract) -> usize {
-    3 * 8
-        + 4
-        + time.host_clock.as_str().len()
-        + 2 * 16
-        + 4
-        + 1
-        + if time.cut_to_anchor_ns.is_some() {
-            8
-        } else {
-            0
-        }
+    5 * 8 + 4 + time.host_clock.as_str().len() + 2 * 16 + 4
 }
 
 /// Returns the key of the template that the capture of `context` made, whose manifest `spec`
@@ -116,9 +106,7 @@ fn each_part_of_the_key_changes_it() {
         ("APIC IDs", |_, spec| {
             spec.contract().topology.4 = vec![0, 2]
         }),
-        ("TSC rate", |_, spec| spec.time().tsc_hz += 1),
         ("LAPIC timer rate", |_, spec| spec.time().apic_hz += 1),
-        ("rate policy", |_, spec| spec.time().tolerance_ppm += 1),
         // Resources.
         ("processors", |context, spec| {
             context.capture.processors.capacity = 4;
@@ -332,7 +320,12 @@ fn a_generations_own_metadata_leaves_the_key_as_it_is() {
             spec.openvmm_version = "1.2.3".to_owned();
         }),
         ("saved state length", |_, spec| spec.state_size *= 2),
+        // The reference TSC page hides the guest's TSC rate from its clocks.
+        ("TSC rate", |_, spec| spec.time().tsc_hz += 1),
         ("TSC anchor", |_, spec| spec.time().capture_tsc += 1),
+        ("reference time anchor", |_, spec| {
+            *spec.time().reference_time.as_mut().unwrap() += 1
+        }),
         ("UTC anchor", |_, spec| spec.time().capture_utc_ns += 1),
         ("monotonic anchor", |_, spec| {
             spec.time().capture_monotonic_ns += 1
@@ -343,12 +336,6 @@ fn a_generations_own_metadata_leaves_the_key_as_it_is() {
         ("host ID", |_, spec| spec.time().host_id = vec![9; 16]),
         ("boot ID", |_, spec| spec.time().boot_id = vec![9; 16]),
         ("lineage counter", |_, spec| spec.time().lineage += 1),
-        ("cut to the anchor", |_, spec| {
-            spec.time().cut_to_anchor_ns = None
-        }),
-        ("a cut of 0", |_, spec| {
-            spec.time().cut_to_anchor_ns = Some(0)
-        }),
         ("attachments", |_, spec| spec.contract().attachments.clear()),
         ("state units", |_, spec| {
             spec.contract().state_units.push("extra".to_owned());
@@ -375,17 +362,18 @@ fn a_generations_own_metadata_leaves_the_key_as_it_is() {
 #[test]
 fn complete_capture_time_round_trips_without_changing_compatibility_identity() {
     let base = network_key();
-    for cut in [None, Some(0), Some(u64::MAX)] {
+    for reference_time in [0, 1, u64::MAX] {
         let mut spec = ManifestSpec::with_network();
         let time = spec.time();
+        time.tsc_hz = u64::MAX - 3;
         time.capture_tsc = u64::MAX;
+        time.reference_time = Some(reference_time);
         time.capture_utc_ns = u64::MAX - 1;
         time.capture_monotonic_ns = u64::MAX - 2;
         time.host_clock = "windows-interrupt-time".to_owned();
         time.host_id = vec![0x31; 16];
         time.boot_id = vec![0x72; 16];
         time.lineage = u32::MAX;
-        time.cut_to_anchor_ns = cut;
         let manifest = manifest(&spec);
         let key = SnapshotKey::from_capture(&network_context(), &manifest).unwrap();
         assert_eq!(key.time(), manifest.time());
@@ -408,12 +396,18 @@ fn canonical_keys_require_capture_time_and_a_known_host_clock() {
         crate::ErrorKind::Io
     );
     let mut bytes = key.to_bytes();
-    // Three anchors and the clock text's length precede its bytes.
-    bytes[prefix.len() + 3 * 8 + 4] = b'?';
+    // The TSC rate, three anchors, and the clock text's length precede its bytes.
+    bytes[prefix.len() + 5 * 8 + 4] = b'?';
     let error = SnapshotKey::from_bytes(&bytes).unwrap_err();
     assert_eq!(error.kind(), crate::ErrorKind::Io);
     assert!(error.message().contains("host clock"), "{error}");
     assert!(error.message().contains("unknown"), "{error}");
+    // A key's guest TSC rate is never zero, as a manifest's is not.
+    let mut bytes = key.to_bytes();
+    bytes[prefix.len()..prefix.len() + 8].fill(0);
+    let error = SnapshotKey::from_bytes(&bytes).unwrap_err();
+    assert_eq!(error.kind(), crate::ErrorKind::Io);
+    assert!(error.message().contains("TSC rate is zero"), "{error}");
 }
 
 #[test]

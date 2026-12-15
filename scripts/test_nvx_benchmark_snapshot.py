@@ -760,8 +760,16 @@ class BenchmarkTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            command[2:8],
-            ["--machine", "microvm", "--processors", "4", "--hypervisor", "mshv"],
+            command[2:9],
+            [
+                "--machine",
+                "microvm",
+                "--x-time-abi-reftime",
+                "--processors",
+                "4",
+                "--hypervisor",
+                "mshv",
+            ],
         )
 
         self.assertEqual(
@@ -837,8 +845,16 @@ class BenchmarkTests(unittest.TestCase):
 
         command = run.call_args.args[0]
         self.assertEqual(
-            command[2:8],
-            ["--machine", "microvm", "--processors", "4", "--hypervisor", "kvm"],
+            command[2:9],
+            [
+                "--machine",
+                "microvm",
+                "--x-time-abi-reftime",
+                "--processors",
+                "4",
+                "--hypervisor",
+                "kvm",
+            ],
         )
         self.assertTrue(run.call_args.kwargs["marker_must_be_line"])
         self.assertTrue(run.call_args.kwargs["guest_exit_prequeued"])

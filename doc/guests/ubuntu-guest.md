@@ -44,7 +44,14 @@ what Ubuntu userland needs on this machine:
 Its [patches](../../kernel/patches) add the xe9 early and interactive consoles
 and the shared virtio-mmio interrupt status, keep the HVC console from losing
 input that its interrupt and its polling thread read concurrently, and keep
-the scheduler from charging a running task a snapshot's downtime. The
+the scheduler from charging a running task more than a second of runtime at
+once, a guard against a host suspend. They also
+fit Linux's Hyper-V guest support to the
+[time ABI](../design/3.2-clock-and-time.md)'s reference time: the kernel stops
+when its reference TSC page fails, rather than read a counter that the microVM
+withholds, leaves the VP assist page and the synthetic timers, which the
+microVM withholds too, unused, and lets a restore count its downtime in boot
+time and the wall clock. The
 [kernel configuration](../../kernel/config-microvm) enables only what the
 [kernel feature inventory](../build.md#kernel-configuration) sets and what
 Kconfig derives from it: it omits PCI, user, IPC, and time namespaces,

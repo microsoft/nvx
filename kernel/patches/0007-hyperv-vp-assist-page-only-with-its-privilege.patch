@@ -1,0 +1,47 @@
+From: NVX maintainers
+Subject: [PATCH] x86/hyperv: enable the VP assist page only with its privilege
+
+hv_cpu_init() allocates a VP assist page for each CPU of a guest partition
+and enables it through HV_X64_MSR_VP_ASSIST_PAGE, whatever the partition's
+privileges. The MSR belongs to the APIC-access privilege,
+HV_MSR_APIC_ACCESS_AVAILABLE, which KVM also requires for it. NVX's
+microVM profile withholds the privilege, so the write raises #GP on every
+CPU that the kernel brings up, and the kernel logs an unchecked MSR access
+for the first.
+
+Skip the page in a guest partition without the privilege. Keep the
+hv_vp_assist_page array, since hyperv_init() takes a NULL array as an
+allocation failure and stops initializing Hyper-V, and leave the CPU's
+entry NULL, which hv_cpu_die() and hv_apic_eoi_write() check, as KVM does
+before it uses the page through hv_get_vp_assist_page(). The stimer vector
+and the GHCB setup still run. A root partition, which maps the page that
+the hypervisor provides, is unaffected. Linux 7.3 still enables the page
+without checking the privilege.
+
+--- a/arch/x86/hyperv/hv_init.c
++++ b/arch/x86/hyperv/hv_init.c
+@@ -128,6 +128,16 @@ static int hv_cpu_init(unsigned int cpu)
+ 	if (!hv_vp_assist_page)
+ 		return 0;
+ 
++	/*
++	 * A guest partition without the APIC-access privilege may not use the
++	 * VP assist page, whose MSR raises #GP there. Leave the CPU's entry
++	 * NULL, which hv_cpu_die() and hv_apic_eoi_write() check, and keep the
++	 * array: hyperv_init() takes a NULL array as an allocation failure.
++	 */
++	if (!hv_root_partition() &&
++	    !(ms_hyperv.features & HV_MSR_APIC_ACCESS_AVAILABLE))
++		goto skip_vp_assist_page;
++
+ 	hvp = &hv_vp_assist_page[cpu];
+ 	if (hv_root_partition()) {
+ 		/*
+@@ -170,6 +180,7 @@ static int hv_cpu_init(unsigned int cpu)
+ 		wrmsrq(HV_X64_MSR_VP_ASSIST_PAGE, msr.as_uint64);
+ 	}
+ 
++skip_vp_assist_page:
+ 	/* Allow Hyper-V stimer vector to be injected from Hypervisor. */
+ 	apic_update_vector(cpu, HYPERV_STIMER0_VECTOR, true);
+ 

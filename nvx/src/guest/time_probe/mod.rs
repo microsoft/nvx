@@ -35,15 +35,18 @@ Commands:
       and syscall controls. Default: 2000 timed batches of 50 operations
       on the current CPU.
   warp [--duration-ms N] [--cpus LIST] [--bound-ns N] [--tsc-hz HZ]
-      Pairwise cross-CPU TSC checks: a check_tsc_warp-style spinlock test
+       [--clock tsc|reference]
+      Pairwise cross-CPU clock checks: a check_tsc_warp-style spinlock test
       and a ping-pong offset estimate, each running N ms per pair
       (default 100). LIST looks like 0-3,6 (default: every CPU in the
-      affinity mask). The bound defaults to 1000 ns.
+      affinity mask). The bound defaults to 1000 ns. The clock is the TSC
+      (default), or reference time, read through the Hyper-V reference TSC
+      page at its fixed 10 MHz, without --tsc-hz.
   clock [--measure-ms N] [--tsc-hz HZ] [--msr]
       Clocks, clocksources, TSC flags, CPUID time leaves, hypervisor and
       time kernel messages, and the /proc/timer_list clock event summary.
-      --msr also reads the TSC, Hyper-V time, and kvmclock MSRs on CPU 0
-      through /dev/cpu/0/msr (a #GP is reported, not raised).
+      --msr also reads the TSC, Hyper-V identity and time, and kvmclock
+      MSRs on CPU 0 through /dev/cpu/0/msr (a #GP is reported, not raised).
   version
 
 The TSC rate comes from --tsc-hz, sysfs tsc_freq_khz, the kernel log, or

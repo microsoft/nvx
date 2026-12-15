@@ -1,12 +1,11 @@
 //! Signal dispositions, masks, descriptors, and queued signals.
 
 use std::os::fd::{AsFd, BorrowedFd};
-use std::time::Duration;
 
 use nix::sys::signal::{SigHandler, SigSet, SigmaskHow, Signal};
 use nix::sys::signalfd::{SfdFlags, SignalFd};
 
-use super::{Errno, FileDescriptor, Mode, OpenFlags, Pollable, ProcessId, poll};
+use super::{Errno, FileDescriptor, Mode, OpenFlags, ProcessId};
 
 /// One signal read from a [`SignalDescriptor`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,63 +191,6 @@ pub(crate) fn queue_user_signal(process: ProcessId, value: u32) -> Result<(), Er
     // SAFETY: `sigqueue` passes the integer payload to the kernel and dereferences nothing.
     Errno::result(unsafe { nix::libc::sigqueue(process.raw(), Signal::SIGUSR1 as i32, value) })
         .map(drop)
-}
-
-/// A wait for `SIGCHLD`, which blocks the signal in the calling thread while it lives and reads
-/// it from a signal descriptor. Dropping it closes the descriptor and restores the thread's
-/// previous signal mask.
-#[derive(Debug)]
-pub(crate) struct ChildSignalWait {
-    /// The thread's signal mask before the wait blocked `SIGCHLD`.
-    previous: SigSet,
-    /// The descriptor that reads `SIGCHLD`.
-    descriptor: SignalFd,
-}
-
-impl ChildSignalWait {
-    /// Blocks `SIGCHLD` in the calling thread before the caller forks the child that it waits
-    /// for, so that the signal of a child that ends at once stays pending.
-    pub(crate) fn new() -> Result<Self, Errno> {
-        let mask = SigSet::from(Signal::SIGCHLD);
-        let previous = mask.thread_swap_mask(SigmaskHow::SIG_BLOCK)?;
-        match signal_descriptor(&mask) {
-            Ok(descriptor) => Ok(Self {
-                previous,
-                descriptor,
-            }),
-            Err(error) => {
-                let _ = previous.thread_set_mask();
-                Err(error)
-            }
-        }
-    }
-
-    /// Waits at most `timeout` for `SIGCHLD`, and consumes every pending one.
-    ///
-    /// A signal that arrived earlier ends the wait at once. A failed poll ends it too, and the
-    /// caller, which checks its child after each wait, treats it as a spurious wakeup.
-    pub(crate) fn wait(&self, timeout: Duration) {
-        let _ = poll([Pollable::ChildSignal(self)], Some(timeout));
-        while let Ok(Some(_)) = self.descriptor.read_signal() {}
-    }
-
-    /// Restores the previous signal mask, as a forked child does before it runs, and reports a
-    /// failure.
-    pub(crate) fn restore(self) -> Result<(), Errno> {
-        self.previous.thread_set_mask()
-    }
-
-    /// Borrows the descriptor for `poll` in this module tree.
-    pub(super) fn borrowed(&self) -> BorrowedFd<'_> {
-        self.descriptor.as_fd()
-    }
-}
-
-impl Drop for ChildSignalWait {
-    /// Restores the previous signal mask, best effort, if `restore` has not.
-    fn drop(&mut self) {
-        let _ = self.previous.thread_set_mask();
-    }
 }
 
 #[cfg(test)]

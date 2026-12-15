@@ -3,7 +3,13 @@ minimum=@MIN_UPTIME_SECONDS@
 sleep @SETTLE_SECONDS@
 stalls="$(cat /sys/kernel/rcu_stall_count)"
 uptime="$(cut -d. -f1 /proc/uptime)"
-echo "NVX-RESTORE-DOWNTIME stalls=$stalls uptime_s=$uptime"
+# The whole seconds that boot time counted and monotonic time did not: the
+# downtime, which the guest's repair added to boot time alone.
+paused="$(/sbin/nvx-time-probe clock --measure-ms 0 | awk '
+    $1 == "CLOCK_MONOTONIC" { monotonic = $2 }
+    $1 == "CLOCK_BOOTTIME" { boottime = $2 }
+    END { printf "%d\n", boottime - monotonic }')"
+echo "NVX-RESTORE-DOWNTIME stalls=$stalls uptime_s=$uptime paused_s=$paused"
 if [ "$stalls" -ne 0 ]; then
     echo "NVX-RESTORE-DOWNTIME-FAIL rcu_stall_count=$stalls"
     nvx-exit 98
@@ -13,6 +19,11 @@ if [ "$uptime" -lt "$minimum" ]; then
     echo "NVX-RESTORE-DOWNTIME-FAIL uptime_s=$uptime minimum=$minimum"
     nvx-exit 99
     exit 99
+fi
+if [ "$paused" -lt "$minimum" ]; then
+    echo "NVX-RESTORE-DOWNTIME-FAIL paused_s=$paused minimum=$minimum"
+    nvx-exit 96
+    exit 96
 fi
 echo NVX-RESTORE-DOWNTIME-OK
 nvx-exit 0

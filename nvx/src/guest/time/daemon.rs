@@ -1,7 +1,6 @@
 //! The time daemon: deferred work, violation watching, the wall clock's discipline, and repair
 //! step 7.
 
-use std::ffi::CStr;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
@@ -13,10 +12,9 @@ use super::decoders;
 use super::events::{CheckId, EventSource, ViolationCode};
 use super::state::{Discontinuity, SampleRejection, TimeState};
 use super::system::{
-    self, BestSample, DAEMON_NAME, DAEMON_PID_PATH, DAEMON_PID_TEMP_PATH, DEFAULT_STALL_TIMEOUT_S,
-    PowerOffStatus, RCU_SYNC_PATH, RESTORE_PATH, Runtime, SAMPLE_ATTEMPTS, SAMPLE_BOUND_NS,
-    SNAPSHOT_ACKNOWLEDGE, SampleError, SampleResult, SpawnError, clock_ns, cpu_time_ns,
-    fork_process, state_apply, state_load, suppression_restore,
+    self, BestSample, DAEMON_NAME, DAEMON_PID_PATH, DAEMON_PID_TEMP_PATH, PowerOffStatus,
+    RESTORE_PATH, Runtime, SAMPLE_ATTEMPTS, SAMPLE_BOUND_NS, SNAPSHOT_ACKNOWLEDGE, SampleError,
+    SampleResult, SpawnError, clock_ns, cpu_time_ns, fork_process, state_apply, state_load,
 };
 use super::{DEFERRED_START_NS, IDLE_BOUND_NS, NSEC_PER_MSEC, NSEC_PER_SEC, NSEC_PER_USEC, Phase};
 use crate::guest::kernel_text::KmsgRecord;
@@ -47,12 +45,6 @@ const OOM_SCORE_ADJUSTMENT: &[u8] = b"-1000";
 const DAEMON_SIGNALS: [Signal; 3] = [Signal::SIGUSR1, Signal::SIGTERM, Signal::SIGCHLD];
 /// The signals that the daemon ignores: the hangup of its session, and writes to a closed pipe.
 const IGNORED_SIGNALS: [Signal; 2] = [Signal::SIGHUP, Signal::SIGPIPE];
-/// The source name of the tmpfs that forces an RCU grace period.
-const RCU_SYNC_SOURCE: &CStr = c"nvx-rcu-sync";
-/// The mount options of that tmpfs: the smallest size, one page.
-const RCU_SYNC_OPTIONS: &CStr = c"size=4k";
-/// The value of `rcu_normal` that forces normal, rather than expedited, grace periods.
-const RCU_NORMAL_FORCED: i64 = 1;
 
 /// Join-on-drop owner of the thread that moves the process's threads from idle to normal
 /// scheduling once deferred work has run for `IDLE_BOUND_NS`.
@@ -143,8 +135,7 @@ enum PollOutcome {
 
 /// Applies one poll's outcome, and whether the discipline is synchronized, to the time state,
 /// and returns whether the accepted sample's disruption counter differs from the last accepted
-/// sample's: host UTC stepped, the host resumed from a suspension, or the guest TSC's offset
-/// from the host's changed.
+/// sample's: host UTC stepped, the host resumed from a suspension, or a capture rolled back.
 fn apply_poll(state: &mut TimeState, outcome: &PollOutcome, synchronized: bool) -> bool {
     let mut disrupted = false;
     match *outcome {
@@ -180,15 +171,13 @@ struct PendingRestore {
     readiness_us: i64,
 }
 
-/// The child that runs repair step 7, and its outstanding deadlines on the monotonic clock.
+/// The child that runs repair step 7, and its outstanding deadline on the monotonic clock.
 #[derive(Clone, Copy, Debug)]
 struct RestoreWorker {
     /// The worker process.
     process: ProcessId,
     /// When the worker moves to normal scheduling, until it has.
     promote_ns: Option<i64>,
-    /// When the daemon releases the stall suppression, until it has.
-    release_ns: Option<i64>,
 }
 
 /// Owned resources and mutable counters of the long-running time daemon.
@@ -320,138 +309,6 @@ fn correct_clock(runtime: &Runtime<'_>, sample: BestSample, fast: bool) -> PollO
     }
 }
 
-/// A kernel setting forced to a value while the owner lives. Dropping the owner restores the
-/// setting's saved value, best effort, unless [`restore`](Self::restore) did.
-struct ForcedSetting {
-    /// The setting's file.
-    path: &'static CStr,
-    /// The value to restore, until it is restored.
-    saved: Option<i64>,
-}
-
-impl ForcedSetting {
-    /// Saves the setting at `path` and forces it to `value`, or returns `None` when either
-    /// fails, which leaves the setting unchanged.
-    fn force(path: &'static CStr, value: i64) -> Option<Self> {
-        let saved = sys::read_number::<i64>(path).ok()?;
-        sys::write_number(path, value).ok()?;
-        Some(Self {
-            path,
-            saved: Some(saved),
-        })
-    }
-
-    /// Restores the saved value, and reports a failure.
-    fn restore(mut self) -> Result<(), Errno> {
-        self.saved
-            .take()
-            .map_or(Ok(()), |saved| sys::write_number(self.path, saved))
-    }
-}
-
-impl Drop for ForcedSetting {
-    /// Restores the saved value, best effort, unless `restore` did.
-    fn drop(&mut self) {
-        if let Some(saved) = self.saved.take() {
-            let _ = sys::write_number(self.path, saved);
-        }
-    }
-}
-
-/// Forces an RCU grace period with a tmpfs mount and unmount in a private mount namespace,
-/// under normal grace periods, and returns whether every step succeeded.
-fn grace_period_release() -> bool {
-    let Some(normal) = ForcedSetting::force(kernel::RCU_NORMAL, RCU_NORMAL_FORCED) else {
-        return false;
-    };
-    let released = sys::enter_private_mount_namespace().is_ok() && {
-        let directory = sys::ScratchDirectory::create(RCU_SYNC_PATH, Mode::S_IRWXU);
-        sys::TmpfsMount::mount(RCU_SYNC_SOURCE, directory.path(), RCU_SYNC_OPTIONS)
-            .and_then(sys::TmpfsMount::unmount)
-            .is_ok()
-    };
-    normal.restore().is_ok() && released
-}
-
-/// Runs the grace-period release with a deadline of `timeout_s` seconds, after which the
-/// release counts as done, so that a stalled release cannot hold the suppression back.
-fn release_with_deadline(timeout_s: i64) -> bool {
-    run_with_deadline(timeout_s, grace_period_release)
-}
-
-/// Runs `work` with a deadline of `timeout_s` seconds, after which it counts as done, and
-/// returns whether it succeeded.
-///
-/// A child of the caller, the waiter, runs `work` in a child of its own, waits for it until the
-/// deadline at the latest, and writes its verdict to a pipe, which the caller reads whatever its
-/// disposition of `SIGCHLD`, even one that reaps its children on its own. The caller waits for
-/// the waiter alone, so work that outlives the deadline leaves the caller no child to reap: it
-/// passes to init, or to the nearest subreaper, as when the caller is `nvx-time restore-finish`
-/// and exits. The work holds none of the caller's descriptors, which it would keep open after
-/// the call, and has the null device as its standard streams.
-fn run_with_deadline(timeout_s: i64, work: fn() -> bool) -> bool {
-    let Ok((reader, writer)) = sys::create_pipe() else {
-        return false;
-    };
-    let waiter = match fork_process() {
-        Ok(ForkResult::Child) => {
-            drop(reader);
-            run_waiter(timeout_s, work, writer)
-        }
-        Ok(ForkResult::Parent(waiter)) => waiter,
-        Err(_) => return false,
-    };
-    drop(writer);
-    let mut verdict = [0_u8];
-    let succeeded = reader.read_exact(&mut verdict).is_ok() && verdict == [1];
-    // The waiter ends once it has written, or it ended without a verdict.
-    let _ = sys::wait(waiter);
-    succeeded
-}
-
-/// The waiter of [`run_with_deadline`]: restores the default disposition of `SIGCHLD`, so that
-/// it reaps the work itself, runs `work` in a child, waits for it for at most `timeout_s`
-/// seconds, after which it counts as done, and writes whether it succeeded to `verdict`.
-fn run_waiter(timeout_s: i64, work: fn() -> bool, verdict: FileDescriptor) -> ! {
-    sys::reset_child_signal();
-    let deadline = clock_ns(sys::Clock::Monotonic).wrapping_add(timeout_s * NSEC_PER_SEC);
-    let succeeded = match sys::ChildSignalWait::new() {
-        Ok(wait) => match fork_process() {
-            Ok(ForkResult::Child) => {
-                // The caller's read must not wait for work that outlives the deadline, nor any
-                // other descriptor of the caller's stay open with it.
-                drop(verdict);
-                let _ = wait.restore();
-                sys::close_inherited_descriptors();
-                sys::exit_immediately(u8::from(!work()));
-            }
-            Ok(ForkResult::Parent(process)) => await_work(process, deadline, &wait),
-            Err(_) => false,
-        },
-        Err(_) => false,
-    };
-    let _ = verdict.write_all(&[u8::from(succeeded)]);
-    sys::exit_immediately(0)
-}
-
-/// Waits for the work `process` until the monotonic `deadline`, after which it counts as done,
-/// and returns whether it succeeded.
-fn await_work(process: ProcessId, deadline: i64, wait: &sys::ChildSignalWait) -> bool {
-    loop {
-        let remaining = deadline.wrapping_sub(clock_ns(sys::Clock::Monotonic));
-        match sys::try_wait(process) {
-            Ok(Some(ChildStatus::Exited(status))) => return status == 0,
-            Ok(Some(_)) => return false,
-            Ok(None) | Err(Errno::EINTR) => {}
-            Err(_) => return false,
-        }
-        if remaining <= 0 {
-            return true;
-        }
-        wait.wait(Duration::from_nanos(remaining as u64));
-    }
-}
-
 /// The times that repair step 7 records. The wall time is `readiness_us`, the readiness
 /// path's, plus the checks' since `start_ns`, when they were due. The CPU time is step 7's
 /// alone: this process's since `cpu_base_ns`, plus the daemon's preparation, `prior_cpu_ns` up
@@ -528,19 +385,12 @@ pub(crate) fn fork_deferred_restore(
     forked
 }
 
-/// Repair step 7, fail-fast: the restore checks, the grace-period release, the saved watchdog
-/// settings, the deferred C7, and the restore check's record. A child of the daemon runs it at
-/// `SCHED_IDLE` from `DEFERRED_START_NS` after the acknowledgement; the daemon raises it to
-/// normal priority `IDLE_BOUND_NS` later and releases the suppression itself at the stall
-/// timeout. `restore-finish` runs it inline, with its own deadline (`with_deadline`), in
-/// report-only mode when no daemon runs. Neither recorded time counts the grace period wait or
-/// C7. Returns whether the grace period was released.
-pub(crate) fn restore_work(
-    runtime: &Runtime<'_>,
-    new_cpus: CpuMask,
-    with_deadline: bool,
-    timing: &RestoreTiming,
-) -> bool {
+/// Repair step 7, fail-fast: the restore checks, the deferred C7, and the restore check's record.
+/// A child of the daemon runs it at `SCHED_IDLE` from `DEFERRED_START_NS` after the
+/// acknowledgement; the daemon raises it to normal priority `IDLE_BOUND_NS` later.
+/// `restore-finish` runs it inline, in report-only mode when no daemon runs. Neither recorded
+/// time counts C7.
+pub(crate) fn restore_work(runtime: &Runtime<'_>, new_cpus: CpuMask, timing: &RestoreTiming) {
     let mut checks = match Checks::load(Phase::Restore) {
         Ok(checks) => checks,
         Err(_) => {
@@ -554,20 +404,6 @@ pub(crate) fn restore_work(
     }
     let elapsed = clock_ns(sys::Clock::Monotonic).wrapping_sub(timing.start_ns);
     let cpu = deferred_restore_cpu_ns(timing);
-    let timeout =
-        sys::read_number::<i64>(kernel::RCU_STALL_TIMEOUT).unwrap_or(DEFAULT_STALL_TIMEOUT_S);
-    let released = if with_deadline {
-        release_with_deadline(timeout)
-    } else {
-        grace_period_release()
-    };
-    if !released {
-        runtime.repair_failure(
-            ViolationCode::RepairSuppression,
-            b"the RCU grace-period release failed",
-        );
-    }
-    release_suppression(runtime);
     let verdict = checks::check_timer_list(runtime, checks.online, checks::TIMER_LIST_WAIT);
     checks.record(runtime, verdict);
     if let Err(error) = checks::record_check(
@@ -584,7 +420,6 @@ pub(crate) fn restore_work(
             format!("cannot record the restore check: {}", error.desc()),
         );
     }
-    released
 }
 
 /// Reads the private restore record, and returns the CPUs that the restore brought online, none
@@ -613,13 +448,11 @@ fn start_restore(runtime: &Runtime<'_>, daemon: &mut Daemon, restore: PendingRes
     let (new_cpus, generation) = match parse_restore_state() {
         Ok(value) => value,
         Err(detail) => {
-            runtime.repair_failure(ViolationCode::RepairSuppression, &detail);
+            runtime.repair_failure(ViolationCode::RepairChecks, &detail);
             return;
         }
     };
     runtime.set_generation(generation as u32);
-    let timeout =
-        sys::read_number::<i64>(kernel::RCU_STALL_TIMEOUT).unwrap_or(DEFAULT_STALL_TIMEOUT_S);
     let mut timing = RestoreTiming {
         start_ns: restore.due_ns,
         readiness_us: restore.readiness_us,
@@ -629,13 +462,13 @@ fn start_restore(runtime: &Runtime<'_>, daemon: &mut Daemon, restore: PendingRes
     };
     let process = match fork_deferred_restore(cpu_start, &mut timing, || {}) {
         Ok(ForkResult::Child) => {
-            let released = restore_work(runtime, new_cpus, false, &timing);
-            sys::exit_immediately(u8::from(!released));
+            restore_work(runtime, new_cpus, &timing);
+            sys::exit_immediately(0);
         }
         Ok(ForkResult::Parent(process)) => process,
         Err(error) => {
             runtime.repair_failure(
-                ViolationCode::RepairSuppression,
+                ViolationCode::RepairChecks,
                 format!("cannot start the restore work: {error}").as_bytes(),
             );
             return;
@@ -644,16 +477,7 @@ fn start_restore(runtime: &Runtime<'_>, daemon: &mut Daemon, restore: PendingRes
     daemon.worker = Some(RestoreWorker {
         process,
         promote_ns: Some(restore.due_ns.wrapping_add(IDLE_BOUND_NS)),
-        release_ns: Some(clock_ns(sys::Clock::Monotonic).wrapping_add(timeout * NSEC_PER_SEC)),
     });
-}
-
-/// Restores the saved stall-detector settings when repair step 7 ends, or when its worker passes
-/// its deadline or fails, and reports a repair failure if it cannot.
-fn release_suppression(runtime: &Runtime<'_>) {
-    if let Err(detail) = suppression_restore(true) {
-        runtime.repair_failure(ViolationCode::RepairSuppression, &detail);
-    }
 }
 
 /// Reaps every available child and handles the active restore worker.
@@ -664,13 +488,12 @@ fn reap_children(runtime: &Runtime<'_>, daemon: &mut Daemon) {
         }
         daemon.worker = None;
         if !matches!(child.status, ChildStatus::Exited(_)) {
-            release_suppression(runtime);
             let signal = match child.status {
                 ChildStatus::Signaled(signal) => signal,
                 _ => 0,
             };
             runtime.repair_failure(
-                ViolationCode::RepairSuppression,
+                ViolationCode::RepairChecks,
                 format!("the restore work ended with signal {signal}").as_bytes(),
             );
         }
@@ -873,7 +696,6 @@ fn daemon_loop(runtime: &Runtime<'_>, mut daemon: Daemon) -> ! {
         let due = daemon.restore.filter(|_| worker.is_none());
         let timeout = [
             worker.and_then(|worker| worker.promote_ns),
-            worker.and_then(|worker| worker.release_ns),
             due.map(|restore| restore.due_ns),
         ]
         .into_iter()
@@ -917,21 +739,13 @@ fn daemon_loop(runtime: &Runtime<'_>, mut daemon: Daemon) -> ! {
             start_restore(runtime, &mut daemon, restore);
             now = clock_ns(sys::Clock::Monotonic);
         }
-        if let Some(worker) = &mut daemon.worker {
-            if worker
+        if let Some(worker) = &mut daemon.worker
+            && worker
                 .promote_ns
                 .is_some_and(|promote_ns| now >= promote_ns)
-            {
-                worker.promote_ns = None;
-                sys::set_scheduling_policy(Some(worker.process), sys::SchedulingPolicy::Normal);
-            }
-            if worker
-                .release_ns
-                .is_some_and(|release_ns| now >= release_ns)
-            {
-                worker.release_ns = None;
-                release_suppression(runtime);
-            }
+        {
+            worker.promote_ns = None;
+            sys::set_scheduling_policy(Some(worker.process), sys::SchedulingPolicy::Normal);
         }
     }
 }

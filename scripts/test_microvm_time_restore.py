@@ -82,14 +82,11 @@ class TimeRestoreTests(unittest.TestCase):
     @staticmethod
     def _restore_downtime_results() -> list[openvmm_process.OpenvmmProcessResult]:
         """Return the results of the restores after the real downtime and after
-        the simulated year, then the refused restore beyond the bound."""
+        the simulated year, then of the first snapshot's restore one second
+        beyond a year."""
         return [
             openvmm_process.OpenvmmProcessResult(0, _warp_probe_output(processors))
-            for processors in (1, 1, 8, 8, 1, 1, 8, 8)
-        ] + [
-            openvmm_process.OpenvmmProcessResult(
-                1, b"fatal error: [E_DOWNTIME_EXCESSIVE] downtime too long\r\n"
-            )
+            for processors in (1, 1, 8, 8, 1, 1, 8, 8, 1)
         ]
 
     def test_restore_downtime_shares_one_window_and_waits_for_the_restore_marker(
@@ -143,9 +140,9 @@ class TimeRestoreTests(unittest.TestCase):
                 (call.kwargs["online_cpus"], call.kwargs["generation"])
                 for call in active.time_abi.require_restore.call_args_list
             ],
-            [(1, 1), (1, 1), (8, 1), (8, 1)] * 2,
+            [(1, 1), (1, 1), (8, 1), (8, 1)] * 2 + [(1, 1)],
         )
-        self.assertEqual(active.time_abi.require_status.call_count, 8)
+        self.assertEqual(active.time_abi.require_status.call_count, 9)
         # Every capture precedes one shared 30 s window.
         self.assertEqual(sleeps, [30.0, 0.0, 0.0, 0.0])
         self.assertEqual(
@@ -157,7 +154,7 @@ class TimeRestoreTests(unittest.TestCase):
                 "restore-downtime-8-vcpu-expedited.log",
             ],
         )
-        for call in process.call_args_list[:8]:
+        for call in process.call_args_list:
             self.assertEqual(
                 call.kwargs["environment"],
                 {"OPENVMM_LOG": "off,openvmm_core::worker::dispatch::time_abi=info"},
@@ -173,6 +170,9 @@ class TimeRestoreTests(unittest.TestCase):
         staged = active.send_bytes.call_args_list[0].args[0].decode()
         self.assertIn("sleep 2\n", staged)
         self.assertIn("minimum=30\n", staged)
+        # The guest checks that boot time counted the downtime and monotonic
+        # time did not.
+        self.assertIn("paused_s=$paused", staged)
 
     def test_restore_downtime_restores_each_snapshot_after_a_simulated_year(self):
         _, _, process, check, _ = self._run_restore_downtime(
@@ -182,7 +182,7 @@ class TimeRestoreTests(unittest.TestCase):
 
         # The restores after the simulated year follow those after the real
         # downtime, 30 s after the captures started, so the hook leaves the
-        # margin below the bound; the expedited cases simulate a reboot.
+        # margin below a year; the expedited cases simulate a reboot.
         simulated = 365 * 86_400 - 30 - 60
         year_calls = process.call_args_list[4:8]
         self.assertEqual(
@@ -213,53 +213,47 @@ class TimeRestoreTests(unittest.TestCase):
             staged.startswith("cat >/tmp/nvx-restore-year <<'NVX_RESTORE_YEAR'\n")
         )
         self.assertIn("sleep 2\n", staged)
+        # Then the first snapshot restores one second beyond a year, which the
+        # time ABI no longer refuses, and passes the same checks. The real
+        # downtime is at most the 30 s since the captures started.
+        beyond = process.call_args_list[8]
+        self.assertEqual(beyond.args[1].name, "restore-downtime-1-vcpu-beyond-year.log")
+        self.assertEqual(
+            beyond.args[0][-2:],
+            ["--x-time-abi-test-hook", "downtime-add-s=31536001"],
+        )
         self.assertEqual(
             [
                 (
                     call.kwargs["simulated_seconds"],
+                    call.kwargs["real_seconds"],
                     call.kwargs["source"],
                     call.kwargs["host_utc_ns"],
                 )
                 for call in check.call_args_list
             ],
             [
-                (simulated, "monotonic", 7),
-                (simulated, "utc", 7),
-                (simulated, "monotonic", 7),
-                (simulated, "utc", 7),
+                (simulated, 30, "monotonic", 7),
+                (simulated, 30, "utc", 7),
+                (simulated, 30, "monotonic", 7),
+                (simulated, 30, "utc", 7),
+                (31_536_001, 30, "monotonic", 7),
             ],
         )
-        # Then OpenVMM refuses the bound plus one second before the guest runs.
-        refused = process.call_args_list[8]
-        self.assertEqual(refused.args[1].name, "restore-downtime-1-vcpu-excessive.log")
-        self.assertEqual(
-            refused.args[0][-2:],
-            ["--x-time-abi-test-hook", "downtime-add-s=31536001"],
-        )
 
-    def test_restore_downtime_requires_the_refusal_beyond_the_bound(self):
-        results = self._restore_downtime_results()
-        for refusal, message in (
-            (
-                openvmm_process.OpenvmmProcessResult(0, b""),
-                "OpenVMM unexpectedly accepted invalid restore",
-            ),
-            (
-                openvmm_process.OpenvmmProcessResult(1, b"fatal error: [E_TEST_HOOK]"),
-                "did not contain",
-            ),
-            (
-                openvmm_process.OpenvmmProcessResult(
-                    1,
-                    b"OPENVMM-SNAPSHOT-RESTORE-OK\r\n"
-                    b"fatal error: [E_DOWNTIME_EXCESSIVE] downtime too long\r\n",
-                ),
-                "entered the guest",
-            ),
+    def test_restore_downtime_requires_a_restore_beyond_a_year(self):
+        # OpenVMM refused a downtime beyond a year until the time ABI moved to
+        # reference time; a refusal now fails the scenario.
+        refusal = openvmm_process.OpenvmmProcessResult(
+            1, b"fatal error: [E_DOWNTIME_EXCESSIVE] downtime too long\r\n"
+        )
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "^1-vcpu restore after a simulated 31536001 s downtime from monotonic: ",
         ):
-            with self.subTest(message=message):
-                with self.assertRaisesRegex(RuntimeError, message):
-                    self._run_restore_downtime([*results[:-1], refusal])
+            self._run_restore_downtime(
+                [*self._restore_downtime_results()[:-1], refusal]
+            )
 
     def test_restore_downtime_bounds_the_simulated_year_restore_s_readiness(self):
         clock = [100.0]
@@ -308,7 +302,7 @@ class TimeRestoreTests(unittest.TestCase):
         self.assertIn("ok; ready 11.0 s after its start", printed.getvalue())
 
     def test_restore_downtime_rejects_a_failed_check_or_warp_probe(self):
-        fatal = "[E_TSC_SYNC_UNSUPPORTED] failed to launch vm worker"
+        fatal = "[E_REFTIME_UNSUPPORTED] failed to launch vm worker"
         context = "1-vcpu restore after a 0 s downtime"
         passed = openvmm_process.OpenvmmProcessResult(0, _warp_probe_output(1))
         cases = (
@@ -370,19 +364,35 @@ class TimeRestoreTests(unittest.TestCase):
             self.skipTest("POSIX shell is unavailable")
         script = microvm_tests._render_script(
             "restore-downtime.sh.in", SETTLE_SECONDS="0", MIN_UPTIME_SECONDS="30"
-        ).replace("nvx-exit", "nvx_exit")
-        for stalls, uptime, expected in (
-            ("0", "41", 0),
-            ("1", "41", 98),
-            ("0", "12", 99),
+        )
+        for guest, host in (
+            ("/sbin/nvx-time-probe clock --measure-ms 0", "nvx_time_probe"),
+            ("nvx-exit", "nvx_exit"),
         ):
-            with self.subTest(stalls=stalls, uptime=uptime):
+            self.assertIn(guest, script)
+            script = script.replace(guest, host)
+        # The uptime, which counts boot time, and the seconds by which boot
+        # time ran ahead of monotonic time, which paused across the downtime.
+        for stalls, uptime, paused, expected in (
+            ("0", "41", "31", 0),
+            ("1", "41", "31", 98),
+            ("0", "12", "31", 99),
+            # Monotonic time counted the downtime.
+            ("0", "41", "0", 96),
+            ("0", "41", "29", 96),
+        ):
+            with self.subTest(stalls=stalls, uptime=uptime, paused=paused):
                 result = subprocess.run(
                     [shell],
                     input=(
                         "sleep() { :; }\n"
                         f"cat() {{ printf '%s\\n' '{stalls}'; }}\n"
                         f"cut() {{ printf '%s\\n' '{uptime}'; }}\n"
+                        "nvx_time_probe() {\n"
+                        "    printf 'CLOCK_MONOTONIC      10.250000000\\n'\n"
+                        f"    printf 'CLOCK_BOOTTIME       {10 + int(paused)}"
+                        ".750000000\\n'\n"
+                        "}\n"
                         'nvx_exit() { printf "NVX-EXIT %s\\n" "$1"; }\n' + script
                     ),
                     text=True,
@@ -392,23 +402,29 @@ class TimeRestoreTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertIn(f"NVX-EXIT {expected}", result.stdout)
+                self.assertIn(
+                    f"NVX-RESTORE-DOWNTIME stalls={stalls} uptime_s={uptime} "
+                    f"paused_s={paused}",
+                    result.stdout,
+                )
                 self.assertEqual(
                     "NVX-RESTORE-DOWNTIME-OK" in result.stdout.splitlines(),
                     expected == 0,
                 )
 
-    # A restore after a simulated year: the hook's seconds, a TSC rate whose kHz
-    # truncate 476 Hz, the frequency correction that the guest held before the
-    # capture, which it held at the declared rate through it, and how far, in
-    # ns, the monotonic and boot-time clocks stand short of the downtime, as the
-    # kernel's multiplier truncates the declared rate.
+    # A restore after a simulated year: the hook's seconds, the real downtime
+    # and the seconds that the guest ran between its reads of its clocks, the
+    # seconds since the capture started, which bound the real downtime, and
+    # the frequency correction that the guest held before the capture.
     _YEAR_SIMULATED = 31_535_910
 
-    _YEAR_TSC_HZ = 2_299_999_476
+    _YEAR_DOWNTIME_SECONDS = 70
 
-    _YEAR_FREQUENCY_PPB = 55_300
+    _YEAR_RUN_SECONDS = 3
 
-    _YEAR_SHORT_NS = 1_735_000_000
+    _YEAR_REAL_SECONDS = 80
+
+    _YEAR_FREQUENCY_PPB = 155_300
 
     @staticmethod
     def _seconds(nanoseconds: int) -> str:
@@ -419,27 +435,31 @@ class TimeRestoreTests(unittest.TestCase):
         prints it, and the host's UTC once it arrived."""
         second = 1_000_000_000
         simulated = self._YEAR_SIMULATED * second
-        raw = simulated * self._YEAR_TSC_HZ // 2_299_999_000
-        held = simulated - self._YEAR_SHORT_NS
-        real = 73 * second
+        downtime = simulated + self._YEAR_DOWNTIME_SECONDS * second
+        run = self._YEAR_RUN_SECONDS * second
+        # The realtime clock, back on host UTC, counts the real downtime and
+        # the run; the monotonic clocks only the run, raw monotonic time
+        # without the frequency correction; and boot time the run and the
+        # whole downtime, which the repair added to it.
+        real = self._YEAR_DOWNTIME_SECONDS * second + run
+        raw_run = run - run * self._YEAR_FREQUENCY_PPB // second
         realtime = 1_794_375_529_848_200_279
         monotonic = 1_683_905_063
-        boottime = 1_683_910_779
         raw_before = 1_500_000_000
-        step_realtime = realtime + real - 2_280_000_000
-        boottime_after = boottime + real + held
-        stepped = boottime_after - (realtime + real - step_realtime)
+        boottime = 1_683_910_779
+        boottime_after = boottime + run + downtime
         report = {
             "stalls": "0",
-            "timer_s": f"{(stepped + 5_000_000) // 10_000_000 / 100:.2f}",
-            "uptime_s": f"{(boottime_after + 999_999_999) // second}.00",
+            "timer_s": "none",
+            "uptime_s": f"{boottime_after // second}."
+            f"{boottime_after % second // 10_000_000:02d}",
             "realtime_before": self._seconds(realtime),
             "monotonic_before": self._seconds(monotonic),
             "monotonic_raw_before": self._seconds(raw_before),
             "boottime_before": self._seconds(boottime),
             "realtime_after": self._seconds(realtime + real),
-            "monotonic_after": self._seconds(monotonic + real + held),
-            "monotonic_raw_after": self._seconds(raw_before + real + raw),
+            "monotonic_after": self._seconds(monotonic + run),
+            "monotonic_raw_after": self._seconds(raw_before + raw_run),
             "boottime_after": self._seconds(boottime_after),
             "ticks_before": "100",
             "ticks_frozen": "100",
@@ -447,10 +467,11 @@ class TimeRestoreTests(unittest.TestCase):
             "usage_before": "1008498",
             "usage_frozen": "1008498",
             "usage_thawed": "2015162",
-            "downtime_ns": str(simulated + 70 * second),
+            "downtime_ns": str(downtime),
             "downtime_source": "monotonic",
-            "step_realtime_ns": str(step_realtime),
-            "tsc_hz": str(self._YEAR_TSC_HZ),
+            # The repair stepped realtime back by the simulated downtime that
+            # it added, and by the guest's few milliseconds ahead of host UTC.
+            "step_ns": str(-simulated - 2_280_000),
             "frequency_ppb": str(self._YEAR_FREQUENCY_PPB),
             "reaped_ticks": "212",
             "kernel_warnings": "0",
@@ -461,67 +482,54 @@ class TimeRestoreTests(unittest.TestCase):
         return microvm_tests.check_simulated_year(
             report,
             simulated_seconds=self._YEAR_SIMULATED,
+            real_seconds=self._YEAR_REAL_SECONDS,
             source="monotonic",
             host_utc_ns=host_utc_ns,
         )
 
-    def test_simulated_year_check_accepts_clocks_at_their_rates(self):
+    def test_simulated_year_check_accepts_clocks_that_count_it_as_a_suspend(self):
         report, host_utc_ns = self._year_report()
-        summary = self._check_year(report, host_utc_ns)
-        # Raw time counts the TSC at the declared rate to the kHz, 476 Hz slow,
-        # and the monotonic and boot-time clocks the downtime itself, whatever
-        # frequency correction the guest held before the capture.
-        self.assertTrue(
-            summary.startswith(
-                "downtime 31535980000000000 ns; beyond the simulated downtime, "
-                "monotonic_raw +6526565081 ns, monotonic -1735000000 ns, "
-                "boottime -1735000000 ns at 2299999476 Hz, after 55300 ppb "
-                "before the capture; timer "
-            ),
-            summary,
-        )
-        self.assertTrue(
-            summary.endswith(
-                "frozen workload +0 ticks and +0 us, then +101 ticks and "
-                "+1006664 us in a second; the console shell's reaped children, "
-                "among them the capture's requester, 212 ticks"
-            ),
-            summary,
+        # Boot time counts the whole downtime, and the monotonic clocks none
+        # of it, whatever frequency correction the guest held before the
+        # capture: raw monotonic time, which runs without it, falls behind
+        # only over the guest's run.
+        self.assertEqual(
+            self._check_year(report, host_utc_ns),
+            "downtime 31535980000000000 ns; against what the downtime gives them, "
+            "monotonic_raw -465900 ns, monotonic +0 ns, boottime +0 ns, after "
+            "155300 ppb before the capture; repair step -31535910002280000 ns; "
+            "frozen workload +0 ticks and +0 us, then +101 ticks and +1006664 us "
+            "in a second; the console shell's reaped children, among them the "
+            "capture's requester, 212 ticks",
         )
 
-    def test_simulated_year_check_bounds_the_monotonic_clocks_by_the_multiplier(self):
-        # The monotonic and boot-time clocks may stand a second and 1 ppm of the
-        # simulated downtime from it, as the kernel's multiplier truncates the
-        # declared rate, but no farther.
+    def test_simulated_year_check_bounds_each_clock_by_a_second(self):
+        # Each clock may stand a second from what the downtime gives it
+        # against realtime, but no farther.
         second = 1_000_000_000
         report, host_utc_ns = self._year_report()
         simulated = self._YEAR_SIMULATED * second
+        downtime = int(report["downtime_ns"])
         real = microvm_tests._clock_ns(
             report["realtime_after"]
         ) - microvm_tests._clock_ns(report["realtime_before"])
-        limit = second + simulated // 1_000_000
-        for clock in ("monotonic", "boottime"):
-            before = microvm_tests._clock_ns(report[f"{clock}_before"])
+        for clock, gain in (
+            ("monotonic_raw", simulated - downtime),
+            ("monotonic", simulated - downtime),
+            ("boottime", simulated),
+        ):
+            exact = microvm_tests._clock_ns(report[f"{clock}_before"]) + real + gain
             for error, accepted in (
-                (limit, True),
-                (-limit, True),
-                (limit + 1, False),
-                (-limit - 1, False),
+                (second, True),
+                (-second, True),
+                (second + 1, False),
+                (-second - 1, False),
             ):
                 with self.subTest(clock=clock, error=error):
                     shifted = {
                         **report,
-                        f"{clock}_after": self._seconds(
-                            before + real + simulated + error
-                        ),
+                        f"{clock}_after": self._seconds(exact + error),
                     }
-                    if clock == "boottime":
-                        # The timer's delay counts from the boot-time clock.
-                        shifted["timer_s"] = self._seconds(
-                            microvm_tests._clock_ns(report["timer_s"])
-                            + error
-                            + self._YEAR_SHORT_NS
-                        )
                     if accepted:
                         self._check_year(shifted, host_utc_ns)
                     else:
@@ -534,9 +542,14 @@ class TimeRestoreTests(unittest.TestCase):
         second = 1_000_000_000
         report, host_utc_ns = self._year_report()
         simulated = self._YEAR_SIMULATED * second
-        before = microvm_tests._clock_ns(report["monotonic_before"])
+        downtime = int(report["downtime_ns"])
         realtime = microvm_tests._clock_ns(report["realtime_after"])
-        stepped = microvm_tests._clock_ns(report["timer_s"])
+
+        def shifted(clock: str, nanoseconds: int) -> str:
+            return self._seconds(
+                microvm_tests._clock_ns(report[f"{clock}_after"]) + nanoseconds
+            )
+
         cases: list[tuple[dict[str, str], int, str]] = [
             ({"stalls": "1"}, host_utc_ns, "rcu_stall_count is 1"),
             (
@@ -551,59 +564,42 @@ class TimeRestoreTests(unittest.TestCase):
             ),
             ({"downtime_ns": str(simulated - 1)}, host_utc_ns, "the downtime is "),
             (
-                {"downtime_ns": str(365 * 86_400 * second + 1)},
+                {"downtime_ns": str(simulated + self._YEAR_REAL_SECONDS * second + 1)},
                 host_utc_ns,
                 "the downtime is ",
             ),
-            # Monotonic time that advanced at the frequency correction that the
-            # guest held before the capture, as when its kernel counts the
-            # downtime at it, not at the declared rate: 55 ppm of a year.
+            # Monotonic clocks that counted the downtime, as boot time does.
             (
-                {
-                    "monotonic_after": self._seconds(
-                        before
-                        + 73 * second
-                        + simulated
-                        + simulated * self._YEAR_FREQUENCY_PPB // second
-                    )
-                },
+                {"monotonic_after": shifted("monotonic", downtime)},
                 host_utc_ns,
                 "monotonic time advanced ",
             ),
             (
-                {
-                    "monotonic_raw_after": self._seconds(
-                        microvm_tests._clock_ns(report["monotonic_raw_after"])
-                        + 20 * second
-                    )
-                },
+                {"monotonic_raw_after": shifted("monotonic_raw", downtime)},
                 host_utc_ns,
                 "monotonic_raw time advanced ",
             ),
+            # Boot time without the simulated downtime.
             (
-                {
-                    "boottime_after": self._seconds(
-                        microvm_tests._clock_ns(report["boottime_after"]) - 200 * second
-                    )
-                },
+                {"boottime_after": shifted("boottime", -simulated)},
                 host_utc_ns,
                 "boottime time advanced ",
             ),
             # Realtime a simulated year ahead of host UTC, unrepaired.
             ({}, realtime - simulated, "realtime stands "),
-            ({"timer_s": "none"}, host_utc_ns, "the timer armed before the capture"),
             (
-                {"timer_s": self._seconds(stepped + 11 * second)},
+                {"step_ns": "0"},
                 host_utc_ns,
-                "the timer fired 1",
+                "the repair stepped realtime by 0 ns, not back by the simulated "
+                "downtime that it added, 31535910000000000 ns",
             ),
+            # The monotonic clock's timer expired: it counted the downtime.
             (
-                {"timer_s": self._seconds(stepped - 11 * second)},
+                {"timer_s": "31535983.95"},
                 host_utc_ns,
-                "ns before the restore's step",
+                "the one-hour timer armed on the monotonic clock before the capture "
+                "fired at uptime 31535983.95 s",
             ),
-            # A timer that fired before the capture, an hour too soon.
-            ({"timer_s": "1.00"}, host_utc_ns, "ns before the restore's step"),
             (
                 {"usage_frozen": str(1008498 + simulated // 1000)},
                 host_utc_ns,
@@ -626,7 +622,7 @@ class TimeRestoreTests(unittest.TestCase):
                 "the console shell's reaped children, among them the capture's "
                 "requester, used 3153591212 ticks",
             ),
-            ({"tsc_hz": "fast"}, host_utc_ns, "the report is malformed"),
+            ({"step_ns": "fast"}, host_utc_ns, "the report is malformed"),
         ]
         for changes, utc, message in cases:
             with self.subTest(changes=changes, message=message):
@@ -736,7 +732,6 @@ class TimeRestoreTests(unittest.TestCase):
             year / "dmesg": "2\n",
             year / "frequency": f"{report['frequency_ppb']}\n",
             year / "clock": clock_report("before"),
-            year / "timer": f"{report['timer_s']}\n",
             root / "clock-after": clock_report("after"),
             workload / "cpu.stat": f"usage_usec {report['usage_frozen']}\n",
             root / "proc" / "42" / "stat": f"42 (sh) R {'0 ' * 10}"
@@ -746,12 +741,17 @@ class TimeRestoreTests(unittest.TestCase):
             f"{int(report['reaped_ticks']) - 5} 5 0\n",
             root / "rcu_stall_count": f"{report['stalls']}\n",
             root / "uptime": f"{report['uptime_s']} 1.0\n",
+            # The repair's step, beside the realtime clock's at it, which the
+            # report does not read.
             root / "state": "generation=1\n"
-            f"tsc_hz={report['tsc_hz']}\n"
-            f"last_step_realtime_ns={report['step_realtime_ns']}\n"
+            f"last_step_ns={report['step_ns']}\n"
+            "last_step_realtime_ns=1794375602848200279\n"
             f"last_downtime_ns={report['downtime_ns']}\n"
             f"last_downtime_source={report['downtime_source']}\n",
         }
+        # The capture's timer writes the uptime at which it fired, if it did.
+        if report["timer_s"] != "none":
+            files[year / "timer"] = f"{report['timer_s']}\n"
         for path, text in files.items():
             path.write_bytes(text.encode())
         posix = root.as_posix()
@@ -779,10 +779,12 @@ class TimeRestoreTests(unittest.TestCase):
             "}; }\n"
             "kill() { :; }\n"
             f"nvx_time_probe() {{ cat '{posix}/clock-after'; }}\n"
-            # Two lines before the capture, then one of the time ABI's own
-            # records, which the scan skips, and the warning, if any.
-            "dmesg() { printf '%s' '[ 1.0] boot\n[ 2.0] rcu: stall suppressed\n"
-            "[ 9.0] NVX-TIME-ABI: rcu stall release\n"
+            # Two lines before the capture, the second a warning that the scan
+            # does not count, then a record of the time ABI's own that names a
+            # stall, which it skips, and the warning, if any.
+            "dmesg() { printf '%s' '[ 1.0] boot\n"
+            "[ 2.0] WARNING: CPU: 0 at kernel/time/clocksource.c\n"
+            "[ 9.0] NVX-TIME-ABI: no stall\n"
             + "".join(f"[ 9.0] {line}\n" for line in warning.splitlines())
             + "'; }\n"
             'nvx_exit() { printf "NVX-EXIT %s\\n" "$1"; }\n'

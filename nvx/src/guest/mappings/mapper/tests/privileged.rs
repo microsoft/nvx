@@ -41,7 +41,7 @@ impl Scene {
             report("skipped: the test needs root");
             return None;
         }
-        sys::enter_private_mount_namespace().unwrap();
+        sys::tests::enter_private_mount_namespace().unwrap();
         let directory = tempfile::tempdir().unwrap();
         let base = directory.path().canonicalize().unwrap();
         let scene = Self {

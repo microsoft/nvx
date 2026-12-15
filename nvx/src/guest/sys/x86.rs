@@ -119,6 +119,8 @@ pub(crate) mod cpuid {
     pub(crate) const HYPERV_EAX_HYPERCALL: u32 = 5;
     /// Hyper-V features EAX bit of the virtual-processor index MSR.
     pub(crate) const HYPERV_EAX_VP_INDEX: u32 = 6;
+    /// Hyper-V features EAX bit of the reference TSC page's MSR.
+    pub(crate) const HYPERV_EAX_ACCESS_REFERENCE_TSC: u32 = 9;
     /// Hyper-V features EAX bit of the TSC and APIC frequency MSRs.
     pub(crate) const HYPERV_EAX_ACCESS_FREQUENCY: u32 = 11;
     /// Hyper-V features EAX bit of the TSC invariant-control MSR.
@@ -218,6 +220,11 @@ pub(crate) mod msr {
     pub(crate) const HV_VP_INDEX: u32 = 0x4000_0002;
     /// Hyper-V's `HV_X64_MSR_TIME_REF_COUNT`.
     pub(crate) const HV_TIME_REF_COUNT: u32 = 0x4000_0020;
+    /// Hyper-V's `HV_X64_MSR_REFERENCE_TSC`: the reference TSC page's guest physical page number
+    /// and its enable bit.
+    pub(crate) const HV_REFERENCE_TSC: u32 = 0x4000_0021;
+    /// The enable bit of `HV_X64_MSR_REFERENCE_TSC`.
+    pub(crate) const HV_REFERENCE_TSC_ENABLE: u64 = 1;
     /// Hyper-V's `HV_X64_MSR_TSC_FREQUENCY`.
     pub(crate) const HV_TSC_FREQUENCY: u32 = 0x4000_0022;
     /// Hyper-V's `HV_X64_MSR_APIC_FREQUENCY`.

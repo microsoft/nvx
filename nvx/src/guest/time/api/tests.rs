@@ -11,7 +11,9 @@ use crate::guest::time::NSEC_PER_MSEC;
 use crate::guest::time::decoders::{HostClock, PACKET_DNS_SIZE};
 use crate::guest::time::state::HostClockStatus;
 use crate::guest::time::system::PORTB_TIME_WINDOW;
-use crate::guest::time::system::tests::{FakeOps, isolated_time_test, sample_input, sample_tsc};
+use crate::guest::time::system::tests::{
+    FakeOps, isolated_time_test, sample_input, sample_reference,
+};
 use crate::protocol::status;
 
 impl Restore {
@@ -175,14 +177,13 @@ fn errors_print_the_diagnostics_of_nvx_time() {
 
 #[test]
 fn an_expired_preparation_deadline_does_not_wait_for_boot_checks() {
-    let (error, suppressed) = TimeAbi::report_only()
+    let error = TimeAbi::report_only()
         .pre_capture_until(Instant::now())
         .unwrap_err();
     assert!(matches!(
         error,
         PreCaptureError::BootChecks(TimeError::Deadline)
     ));
-    assert!(!suppressed);
     assert_eq!(sys::check_released(), Ok(()));
 }
 
@@ -298,53 +299,31 @@ fn a_failed_revocation_fails_the_call_and_every_later_one_until_a_revocation_suc
 }
 
 #[test]
-fn a_preparation_that_may_leave_port_permission_fails_with_its_suppression() {
+fn a_preparation_that_may_leave_port_permission_fails_with_the_revocation() {
     let revoke = Err(PortError::Revoke(Errno::ENOMEM));
-    // A preparation that suppressed the detectors holds their suppression.
-    let error = released_preparation(Ok(()), revoke, None).unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            PreCaptureError::PortRelease {
-                error: TimeError::PortRelease(source),
-                suppressed: true,
-            } if has_errno(source, Errno::ENOMEM)
-        ),
-        "{error:?}"
-    );
-    assert!(error.holds_suppression());
-    // One that kept the record of the settings that it could not restore holds it too.
-    let kept = Err(PreCaptureError::Unrestored(Errno::EIO));
-    let error = released_preparation(kept, revoke, None).unwrap_err();
-    assert!(error.holds_suppression(), "{error:?}");
-    // One that left the settings as they were holds nothing.
-    for failed in [
-        PreCaptureError::Pending,
-        PreCaptureError::Suppression(Errno::EIO),
+    for result in [
+        Ok(()),
+        Err(PreCaptureError::BootChecks(TimeError::Deadline)),
+        Err(PreCaptureError::CaptureChecks(TimeError::Deadline)),
     ] {
-        let error = released_preparation(Err(failed), revoke, None).unwrap_err();
+        let case = format!("{result:?}");
+        let error = released_preparation(result, revoke, None).unwrap_err();
         assert!(
             matches!(
-                error,
-                PreCaptureError::PortRelease {
-                    suppressed: false,
-                    ..
-                }
+                &error,
+                PreCaptureError::PortRelease(TimeError::PortRelease(source))
+                    if has_errno(source, Errno::ENOMEM)
             ),
-            "{error:?}"
+            "{case}: {error:?}"
         );
-        assert!(!error.holds_suppression());
     }
     // Without port permission, the preparation's result stands.
     released_preparation(Ok(()), Ok(()), None).unwrap();
-    let error = released_preparation(Err(PreCaptureError::Pending), Ok(()), None).unwrap_err();
-    assert!(matches!(error, PreCaptureError::Pending), "{error:?}");
-    assert!(!error.holds_suppression());
-    let kept = Err(PreCaptureError::Unrestored(Errno::EIO));
+    let failed = Err(PreCaptureError::CaptureChecks(TimeError::Deadline));
+    let error = released_preparation(failed, Ok(()), None).unwrap_err();
     assert!(
-        released_preparation(kept, Ok(()), None)
-            .unwrap_err()
-            .holds_suppression()
+        matches!(error, PreCaptureError::CaptureChecks(TimeError::Deadline)),
+        "{error:?}"
     );
 }
 
@@ -379,15 +358,12 @@ fn strict_preparation_keeps_its_first_diagnostic_revocation_after_a_successful_r
         (violation.status(), violation.code(), violation.detail()),
         (193, "G_CONFORMANCE_C12", "first")
     );
-    let (error, suppressed) = finished_preparation(&runtime, Ok(())).unwrap_err();
-    assert!(suppressed);
+    let error = finished_preparation(&runtime, Ok(())).unwrap_err();
     assert!(
         matches!(
             &error,
-            PreCaptureError::PortRelease {
-                error: TimeError::PortRelease(source),
-                suppressed: true,
-            } if has_errno(source, Errno::ENOMEM)
+            PreCaptureError::PortRelease(TimeError::PortRelease(source))
+                if has_errno(source, Errno::ENOMEM)
         ),
         "{error:?}"
     );
@@ -419,15 +395,12 @@ fn strict_preparation_keeps_a_partial_grants_failed_rollback_after_a_successful_
         b"later release",
     );
     assert_eq!(sys::check_released(), Ok(()));
-    let (error, suppressed) = finished_preparation(&runtime, Ok(())).unwrap_err();
-    assert!(suppressed);
+    let error = finished_preparation(&runtime, Ok(())).unwrap_err();
     assert!(
         matches!(
             &error,
-            PreCaptureError::PortRelease {
-                error: TimeError::PortRelease(source),
-                suppressed: true,
-            } if has_errno(source, Errno::ENOMEM)
+            PreCaptureError::PortRelease(TimeError::PortRelease(source))
+                if has_errno(source, Errno::ENOMEM)
         ),
         "{error:?}"
     );
@@ -453,15 +426,12 @@ fn strict_preparation_keeps_a_samples_failed_revocation_after_successful_diagnos
         b"sample release",
     );
     assert_eq!(sys::check_released(), Ok(()));
-    let (error, suppressed) = finished_preparation(&runtime, Ok(())).unwrap_err();
-    assert!(suppressed);
+    let error = finished_preparation(&runtime, Ok(())).unwrap_err();
     assert!(
         matches!(
             &error,
-            PreCaptureError::PortRelease {
-                error: TimeError::PortRelease(source),
-                suppressed: true,
-            } if has_errno(source, Errno::ENOMEM)
+            PreCaptureError::PortRelease(TimeError::PortRelease(source))
+                if has_errno(source, Errno::ENOMEM)
         ),
         "{error:?}"
     );
@@ -501,7 +471,7 @@ fn a_bounded_capture_keeps_a_dropped_revocation_before_repair_diagnostics() {
 }
 
 #[test]
-fn strict_preparation_keeps_the_boot_failure_stage_and_suppression_ownership() {
+fn strict_preparation_keeps_the_boot_failure_stage() {
     let violation = Violation::of_missing_daemon();
     let boot = Err(PreCaptureError::BootChecks(TimeError::Violation(
         violation.clone(),
@@ -518,13 +488,7 @@ fn strict_preparation_keeps_the_boot_failure_stage_and_suppression_ownership() {
         Some(Violation::of_missing_daemon()),
     )
     .unwrap_err();
-    assert!(matches!(
-        failure,
-        PreCaptureError::PortRelease {
-            suppressed: true,
-            ..
-        }
-    ));
+    assert!(matches!(failure, PreCaptureError::PortRelease(_)));
 }
 
 /// Returns the outcome of a cold boot that accepted no sample.
@@ -760,7 +724,7 @@ fn restore_input_with(
     let sample = sample_input(
         generation,
         FakeOps::REALTIME_NS as u64,
-        sample_tsc(0),
+        sample_reference(0),
         400,
         HostClock::default(),
     );
@@ -827,6 +791,10 @@ fn repair_restore_records_the_clock_step_and_returns_the_restore() {
             state_store(&initial).unwrap();
             let (mut packet, sample) = repair_input();
             let (result, mut sample) = sample.unwrap();
+            // The sample paired host UTC with the wall clock before the downtime's injection,
+            // which moves the wall clock 5 ms of the 5.0002 ms by which it was behind.
+            assert_eq!(sample.theta, 200);
+            sample.theta += 5_000_000;
             sample.frequency = 6_553_600;
             sample.host.correction = 6_553_600;
             packet.header.flags = decoders::PACKET_MEMORY_TARGET | decoders::PACKET_ACTIVATION;
@@ -871,11 +839,18 @@ fn repair_restore_records_the_clock_step_and_returns_the_restore() {
                 Some([7; Seed::LENGTH])
             );
             assert_eq!(
+                ops.injections.lock().unwrap().as_slice(),
+                [(
+                    GenerationId::from_bytes([7; GenerationId::LENGTH]),
+                    5_000_000
+                )]
+            );
+            assert_eq!(
                 ops.adjustments.lock().unwrap().as_slice(),
                 [
                     ClockAdjustment::Step {
                         seconds: 0,
-                        nanoseconds: 50,
+                        nanoseconds: 200,
                     },
                     ClockAdjustment::Frequency(FrequencyHold {
                         scaled_ppm: 6_553_600,
@@ -888,7 +863,7 @@ fn repair_restore_records_the_clock_step_and_returns_the_restore() {
             assert_eq!((runtime.generation(), state.generation), (1, 1));
             assert_eq!(state.discontinuities, 3);
             assert_eq!(state.last_discontinuity, Discontinuity::Restore);
-            assert_eq!((state.last_step_ns, state.offset_ns), (50, 50));
+            assert_eq!((state.last_step_ns, state.offset_ns), (200, 200));
             assert!((realtime_min..=realtime_max).contains(&state.last_step_realtime_ns));
             assert_eq!(state.last_downtime_ns, 5_000_000);
             assert_eq!(state.last_downtime_source, DowntimeSource::Monotonic);
@@ -989,12 +964,54 @@ fn repair_restore_rejects_unusable_time_samples_before_adjusting_the_clock() {
                     console.contains(code) && console.contains("phase=restore"),
                     "{console}"
                 );
+                assert!(ops.injections.lock().unwrap().is_empty());
                 assert!(ops.adjustments.lock().unwrap().is_empty());
                 let state = state_load().unwrap();
                 assert_eq!(
                     (state.generation, state.discontinuities, state.samples),
                     (0, 0, 0)
                 );
+            }
+        },
+    );
+}
+
+#[test]
+fn repair_restore_reports_a_refused_injection_before_adjusting_the_clock() {
+    isolated_time_test(
+        "guest::time::api::tests::repair_restore_reports_a_refused_injection_before_adjusting_the_clock",
+        || {
+            for error in [Errno::EALREADY, Errno::ERANGE, Errno::ENOENT] {
+                state_store(&TimeState::default()).unwrap();
+                let (packet, sample) = repair_input();
+                let mut ops = FakeOps::new([]);
+                ops.injection_error = Some(error);
+                let runtime = Runtime::new(&ops, true);
+                let failure = repair_restore(
+                    &runtime,
+                    PacketRead::Packet(Ok((packet, sample))),
+                    repair_target(),
+                    clock_ns(sys::Clock::Monotonic),
+                )
+                .unwrap_err();
+                let TimeError::Violation(violation) = failure else {
+                    panic!("{failure:?}");
+                };
+                assert_eq!(
+                    (violation.status(), violation.code()),
+                    (status::TIME_REPAIR, "G_REPAIR_CLOCK")
+                );
+                assert_eq!(
+                    violation.detail(),
+                    format!("inject the downtime: {}", error.desc())
+                );
+                assert!(ops.adjustments.lock().unwrap().is_empty());
+                let state = state_load().unwrap();
+                assert_eq!(
+                    (state.generation, state.discontinuities, state.samples),
+                    (0, 0, 0)
+                );
+                assert!(!state.synchronized);
             }
         },
     );
@@ -1029,7 +1046,7 @@ fn repair_restore_reports_a_failed_clock_step_without_recording_a_restore() {
                 ops.adjustments.lock().unwrap().as_slice(),
                 [ClockAdjustment::Step {
                     seconds: 0,
-                    nanoseconds: 50
+                    nanoseconds: 200
                 }]
             );
             let state = state_load().unwrap();
@@ -1187,11 +1204,13 @@ fn restore_finish_requires_readable_state_and_a_writable_restore_record() {
 }
 
 /// Private processor lists and stall-detector settings for capture preparation.
-fn preparation_files() -> [sys::TmpfsMount<'static>; 4] {
-    let kernel = sys::TmpfsMount::mount(c"nvx-test", c"/sys/kernel", c"mode=0755").unwrap();
-    let devices = sys::TmpfsMount::mount(c"nvx-test", c"/sys/devices", c"mode=0755").unwrap();
-    let settings = sys::TmpfsMount::mount(c"nvx-test", c"/proc/sys/kernel", c"mode=0755").unwrap();
-    let modules = sys::TmpfsMount::mount(c"nvx-test", c"/sys/module", c"mode=0755").unwrap();
+fn preparation_files() -> [sys::tests::TmpfsMount<'static>; 4] {
+    let kernel = sys::tests::TmpfsMount::mount(c"nvx-test", c"/sys/kernel", c"mode=0755").unwrap();
+    let devices =
+        sys::tests::TmpfsMount::mount(c"nvx-test", c"/sys/devices", c"mode=0755").unwrap();
+    let settings =
+        sys::tests::TmpfsMount::mount(c"nvx-test", c"/proc/sys/kernel", c"mode=0755").unwrap();
+    let modules = sys::tests::TmpfsMount::mount(c"nvx-test", c"/sys/module", c"mode=0755").unwrap();
     fs::create_dir_all("/sys/devices/system/cpu").unwrap();
     fs::write("/sys/devices/system/cpu/possible", b"0\n").unwrap();
     fs::write("/sys/devices/system/cpu/online", b"0\n").unwrap();
@@ -1208,7 +1227,7 @@ fn preparation_files() -> [sys::TmpfsMount<'static>; 4] {
     fs::write("/run/nvx/time/daemon.pid", std::process::id().to_string()).unwrap();
     let mut state = TimeState::default();
     state.generation = 7;
-    state.tsc_hz = FakeOps::TSC_HZ;
+    state.tsc_hz = 2_000_000_000;
     state.lapic_hz = 100_000_000;
     state.check_mut(Phase::Boot).unwrap().status = Some(CheckStatus::Ok);
     state_store(&state).unwrap();
@@ -1219,8 +1238,14 @@ fn preparation_files() -> [sys::TmpfsMount<'static>; 4] {
 fn preparation_ops() -> FakeOps {
     let mut ops = FakeOps::new([]);
     for (path, text) in [
-        (kernel::CURRENT_CLOCKSOURCE, b"tsc\n".as_slice()),
-        (kernel::AVAILABLE_CLOCKSOURCES, b"tsc\n".as_slice()),
+        (
+            kernel::CURRENT_CLOCKSOURCE,
+            b"hyperv_clocksource_tsc_page\n".as_slice(),
+        ),
+        (
+            kernel::AVAILABLE_CLOCKSOURCES,
+            b"hyperv_clocksource_tsc_page\n".as_slice(),
+        ),
         (
             kernel::TIMER_LIST,
             b"Tick Device: mode: 1\nPer CPU device: 0\nClock Event Device: lapic\n\
@@ -1233,10 +1258,17 @@ fn preparation_ops() -> FakeOps {
     ops
 }
 
+/// Asserts that the stall detectors keep the settings that [`preparation_files`] wrote.
+fn assert_detectors_enabled() {
+    assert_eq!(sys::read_number::<i64>(kernel::RCU_STALL_SUPPRESS), Ok(0));
+    assert_eq!(sys::read_number::<i64>(kernel::SOFT_WATCHDOG), Ok(1));
+    assert_eq!(sys::read_number::<i64>(kernel::HUNG_TASK_TIMEOUT), Ok(120));
+}
+
 #[test]
-fn pre_capture_saves_settings_records_checks_and_rejects_a_second_preparation() {
+fn pre_capture_records_its_checks_and_leaves_the_clocks_and_detectors_alone() {
     isolated_time_test(
-        "guest::time::api::tests::pre_capture_saves_settings_records_checks_and_rejects_a_second_preparation",
+        "guest::time::api::tests::pre_capture_records_its_checks_and_leaves_the_clocks_and_detectors_alone",
         || {
             let _files = preparation_files();
             let mut ops = preparation_ops();
@@ -1256,22 +1288,6 @@ fn pre_capture_saves_settings_records_checks_and_rejects_a_second_preparation() 
             let cpu_max_us = (cpu_time_ns() - cpu_start) / NSEC_PER_USEC;
             let elapsed_max_us = (clock_ns(sys::Clock::Monotonic) - elapsed_start) / NSEC_PER_USEC;
             assert_eq!(runtime.generation(), 7);
-            assert_eq!(sys::read_number::<i64>(kernel::RCU_STALL_SUPPRESS), Ok(1));
-            assert_eq!(sys::read_number::<i64>(kernel::SOFT_WATCHDOG), Ok(0));
-            assert_eq!(sys::read_number::<i64>(kernel::HUNG_TASK_TIMEOUT), Ok(0));
-            let saved = fs::read("/run/nvx/time-suppression").unwrap();
-            for (path, value) in [
-                (kernel::RCU_STALL_SUPPRESS, 0),
-                (kernel::SOFT_WATCHDOG, 1),
-                (kernel::HUNG_TASK_TIMEOUT, 120),
-            ] {
-                let line = format!("{}={value}\n", path.to_str().unwrap());
-                assert!(
-                    saved
-                        .windows(line.len())
-                        .any(|bytes| bytes == line.as_bytes())
-                );
-            }
             let state = state_load().unwrap();
             let check = state.check(Phase::Capture).unwrap();
             assert_eq!(check.status, Some(CheckStatus::Ok));
@@ -1286,15 +1302,14 @@ fn pre_capture_saves_settings_records_checks_and_rejects_a_second_preparation() 
                 "cpu_us: {} outside 1000..={cpu_max_us}",
                 check.cpu_us
             );
-            assert!(matches!(
-                pre_capture(&runtime),
-                Err(PreCaptureError::Pending)
-            ));
-            assert_eq!(fs::read("/run/nvx/time-suppression").unwrap(), saved);
-            system::suppression_restore(false).unwrap();
-            assert_eq!(sys::read_number::<i64>(kernel::RCU_STALL_SUPPRESS), Ok(0));
-            assert_eq!(sys::read_number::<i64>(kernel::SOFT_WATCHDOG), Ok(1));
-            assert_eq!(sys::read_number::<i64>(kernel::HUNG_TASK_TIMEOUT), Ok(120));
+            // A capture stops guest time and a restore resumes it from there, so the
+            // preparation neither suppresses a stall detector nor holds the clock's rate, and
+            // holds nothing that would refuse another preparation.
+            assert_detectors_enabled();
+            assert!(ops.adjustments.lock().unwrap().is_empty());
+            pre_capture(&runtime).unwrap();
+            assert_detectors_enabled();
+            assert!(ops.adjustments.lock().unwrap().is_empty());
             assert!(ops.console.lock().unwrap().is_empty());
         },
     );
@@ -1322,10 +1337,7 @@ fn pre_capture_failed_checks_leave_the_detectors_enabled() {
                     panic!("{error:?}");
                 };
                 assert_eq!(violation.code(), "G_CONFORMANCE_C6");
-                assert!(!Path::new("/run/nvx/time-suppression").exists());
-                assert_eq!(sys::read_number::<i64>(kernel::RCU_STALL_SUPPRESS), Ok(0));
-                assert_eq!(sys::read_number::<i64>(kernel::SOFT_WATCHDOG), Ok(1));
-                assert_eq!(sys::read_number::<i64>(kernel::HUNG_TASK_TIMEOUT), Ok(120));
+                assert_detectors_enabled();
                 assert_eq!(ops.power.load(Ordering::Relaxed), 0);
             }
         },
@@ -1350,32 +1362,8 @@ fn pre_capture_stops_waiting_for_pending_boot_checks_at_its_deadline() {
                 PreCaptureError::BootChecks(TimeError::Deadline)
             ));
             assert!(Instant::now() >= runtime.deadline.unwrap());
-            assert!(!Path::new("/run/nvx/time-suppression").exists());
-            assert_eq!(sys::read_number::<i64>(kernel::RCU_STALL_SUPPRESS), Ok(0));
+            assert_detectors_enabled();
             assert!(ops.console.lock().unwrap().is_empty());
-        },
-    );
-}
-
-#[test]
-fn pre_capture_reports_a_missing_required_detector_without_saving_suppression() {
-    isolated_time_test(
-        "guest::time::api::tests::pre_capture_reports_a_missing_required_detector_without_saving_suppression",
-        || {
-            let _files = preparation_files();
-            fs::remove_file(Path::new(kernel::RCU_STALL_SUPPRESS.to_str().unwrap())).unwrap();
-            let ops = preparation_ops();
-            let runtime = Runtime::new(&ops, false).strict();
-            let error = pre_capture(&runtime).unwrap_err();
-            assert!(matches!(error, PreCaptureError::Suppression(Errno::ENOENT)));
-            assert!(!error.holds_suppression());
-            assert!(!Path::new("/run/nvx/time-suppression").exists());
-            assert_eq!(sys::read_number::<i64>(kernel::SOFT_WATCHDOG), Ok(1));
-            assert_eq!(sys::read_number::<i64>(kernel::HUNG_TASK_TIMEOUT), Ok(120));
-            assert_ne!(
-                state_load().unwrap().check(Phase::Capture).unwrap().status,
-                Some(CheckStatus::Ok)
-            );
         },
     );
 }
@@ -1396,12 +1384,11 @@ fn holds(directory: &Path, secret: &[u8]) -> bool {
     })
 }
 
-/// Captures through the fakes, in the in-memory mode and then in the file mode, a restore,
-/// then a VM that continues, and then a hold that the kernel refuses, on a tmpfs at `/run` in a
-/// mount namespace of the process's own.
+/// Captures through the fakes, in the in-memory mode and then in the file mode, a restore and
+/// then a VM that continues, on a tmpfs at `/run` in a mount namespace of the process's own.
 fn capture_in_each_mode() {
-    sys::enter_private_mount_namespace().unwrap();
-    let _run = sys::TmpfsMount::mount(c"nvx-test", c"/run", c"mode=0755").unwrap();
+    sys::tests::enter_private_mount_namespace().unwrap();
+    let _run = sys::tests::TmpfsMount::mount(c"nvx-test", c"/run", c"mode=0755").unwrap();
     system::make_runtime_directories();
     state_store(&TimeState::default()).unwrap();
     let previous = GenerationId::from_bytes([1; GenerationId::LENGTH]);
@@ -1450,8 +1437,8 @@ fn capture_in_each_mode() {
         estimated_error_us: 2,
         status: 0x2081,
     };
-    // Returns the capture's outcome, what it wrote to the kernel log and the console, and its
-    // adjustments of the clock.
+    // Returns the capture's outcome, what it wrote to the kernel log and the console, its
+    // adjustments of the clock, and its injections of downtime.
     let capture_with = |input: Vec<u32>, request| {
         let ops = FakeOps::new(input);
         *ops.discipline.lock().unwrap() = found;
@@ -1459,35 +1446,24 @@ fn capture_in_each_mode() {
         let mut logged = ops.kernel_log.lock().unwrap().clone();
         logged.extend_from_slice(&ops.console.lock().unwrap());
         let adjustments = ops.adjustments.lock().unwrap().clone();
-        (outcome, logged, adjustments)
-    };
-    // Every request first holds the clock at the declared rate, which the fake's 2 GHz is the
-    // kernel's own, without the correction that it found, and keeps the status and the error
-    // estimates that it found.
-    let held = FrequencyHold {
-        scaled_ppm: 0,
-        maximum_error_us: 40,
-        estimated_error_us: 2,
-    };
-    let pin = ClockAdjustment::Pin {
-        hold: held,
-        status: 0x2081,
+        let injections = ops.injections.lock().unwrap().clone();
+        (outcome, logged, adjustments, injections)
     };
 
     // The in-memory mode returns the entropy as the restore's seed, and writes no file.
     let request = CaptureRequest::in_memory(ScratchPolicy::Fresh, previous);
-    let (CaptureOutcome::Restored(mut restore), logged, adjustments) =
+    let (CaptureOutcome::Restored(mut restore), logged, adjustments, injections) =
         capture_with(restore_input(1, &entropy), request)
     else {
         panic!("the in-memory capture restored nothing");
     };
     assert_eq!(logged, b"");
-    // The repair of the restore reads the clock's frequency, which it pairs its time sample at,
-    // and holds the host's correction after its step, as it did before.
-    assert_eq!(adjustments[..2], [ClockAdjustment::Query, pin]);
+    // The request leaves the clock's discipline alone. The repair of the restore reads the
+    // clock's frequency, at which it pairs its time sample, injects the packet's downtime, of
+    // the new VM generation ID, and then steps the clock and holds the host's correction.
     assert!(
         matches!(
-            adjustments[2..],
+            adjustments[..],
             [
                 ClockAdjustment::Query,
                 ClockAdjustment::Step { .. },
@@ -1496,28 +1472,23 @@ fn capture_in_each_mode() {
         ),
         "{adjustments:?}"
     );
+    assert_eq!(injections, [(restore.generation_id(), 0)]);
     let id = restore.generation_id().to_bytes();
     assert_eq!(id[..], entropy[..GenerationId::LENGTH]);
     assert_eq!(restore.take_seed().map(|seed| *seed.bytes()), Some(entropy));
     assert_eq!(restore.activation_record(), None);
     assert!(!path.exists() && !holds(Path::new("/run"), secret));
     let request = CaptureRequest::in_memory(ScratchPolicy::Fresh, previous);
-    let (outcome, _, adjustments) = capture_with(vec![0], request);
+    let (outcome, _, adjustments, injections) = capture_with(vec![0], request);
     assert!(matches!(outcome, CaptureOutcome::Continued), "{outcome:?}");
-    // A VM that continues resumes the frequency correction that it found.
-    assert_eq!(
-        adjustments,
-        [
-            ClockAdjustment::Query,
-            pin,
-            ClockAdjustment::SetFrequency(found.scaled_ppm),
-        ]
-    );
+    // A VM that continues keeps its clock as it was.
+    assert!(adjustments.is_empty(), "{adjustments:?}");
+    assert!(injections.is_empty(), "{injections:?}");
 
     // The file mode, which the tools keep, writes the entropy to a file that only its owner
     // may read and write, and the restore holds no seed.
     let request = CaptureRequest::new(ScratchPolicy::Paired, previous, path.to_owned());
-    let (CaptureOutcome::Restored(mut restore), logged, _) =
+    let (CaptureOutcome::Restored(mut restore), logged, ..) =
         capture_with(restore_input(2, &entropy), request)
     else {
         panic!("the file mode's capture restored nothing");
@@ -1529,49 +1500,19 @@ fn capture_in_each_mode() {
     assert_eq!(mode & 0o7777, 0o600);
     // A VM that continues has the file removed.
     let request = CaptureRequest::new(ScratchPolicy::Fresh, previous, path.to_owned());
-    let (outcome, _, _) = capture_with(vec![0], request);
+    let (outcome, ..) = capture_with(vec![0], request);
     assert!(matches!(outcome, CaptureOutcome::Continued), "{outcome:?}");
     assert!(!path.exists());
 
     // A restore whose packet ends with an activation record hands the record over, undecoded.
     let record = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5];
     let request = CaptureRequest::in_memory(ScratchPolicy::Fresh, previous);
-    let (CaptureOutcome::Restored(restore), _, _) =
+    let (CaptureOutcome::Restored(restore), ..) =
         capture_with(restore_input_with(3, &entropy, Some(&record)), request)
     else {
         panic!("the capture with an activation record restored nothing");
     };
     assert_eq!(restore.activation_record(), Some(&record[..]));
-
-    // A kernel that refuses the hold fails the request before it writes the snapshot port, and
-    // the failure's event reaches the debug console in a port transaction of its own.
-    let mut ops = FakeOps::new([]);
-    ops.adjust_error = Some(Errno::EPERM);
-    let mut runtime = Runtime::new(&ops, true);
-    let request = CaptureRequest::new(ScratchPolicy::Fresh, previous, path.to_owned());
-    let error = capture(&mut runtime, request).unwrap_err();
-    let TimeError::Violation(violation) = &error else {
-        panic!("{error:?}");
-    };
-    assert_eq!(
-        (violation.status(), violation.code()),
-        (status::TIME_CONFORMANCE, "G_CONFORMANCE_C10")
-    );
-    assert_eq!(
-        violation.detail(),
-        format!(
-            "cannot hold the clock at the declared rate: adjtimex: {}",
-            Errno::EPERM.desc()
-        )
-    );
-    let output = ops.output.lock().unwrap();
-    assert!(
-        output.iter().all(|&(port, _)| port == Port::PortbData),
-        "{output:?}"
-    );
-    let event = String::from_utf8(output.iter().map(|&(_, byte)| byte).collect()).unwrap();
-    assert!(event.contains("G_CONFORMANCE_C10"), "{event}");
-    assert!(!path.exists());
 }
 
 #[test]
@@ -1603,8 +1544,8 @@ fn privileged_captures_hand_over_the_entropy_in_their_mode() {
 /// and then in report-only mode, on a tmpfs at `/run` in a mount namespace of the process's
 /// own.
 fn cold_boot_in_strict_and_report_only_mode() {
-    sys::enter_private_mount_namespace().unwrap();
-    let _run = sys::TmpfsMount::mount(c"nvx-test", c"/run", c"mode=0755").unwrap();
+    sys::tests::enter_private_mount_namespace().unwrap();
+    let _run = sys::tests::TmpfsMount::mount(c"nvx-test", c"/run", c"mode=0755").unwrap();
     // Port B offers no time-sample window, so the initial sample fails check C12.
     let ops = FakeOps::new([0]);
     let runtime = Runtime::new(&ops, false).strict();
@@ -1645,7 +1586,13 @@ fn cold_boot_in_strict_and_report_only_mode() {
     let utc_ns = FakeOps::REALTIME_NS as u64 + 1_000;
     let window = |pairing_ns| {
         std::iter::once(u32::from(PORTB_TIME_WINDOW))
-            .chain(sample_input(0, utc_ns, sample_tsc(0), pairing_ns, host))
+            .chain(sample_input(
+                0,
+                utc_ns,
+                sample_reference(0),
+                pairing_ns,
+                host,
+            ))
             .collect::<Vec<_>>()
     };
     let ops = FakeOps::new(window(150_000));
@@ -1653,7 +1600,7 @@ fn cold_boot_in_strict_and_report_only_mode() {
     assert_eq!((boot.synchronized(), boot.failures), (false, 1));
     let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
     assert!(
-        console.contains("time sample uncertainty 151026 ns exceeds 100000 ns"),
+        console.contains("time sample uncertainty 151201 ns exceeds 100000 ns"),
         "{console}"
     );
     // A sample within the bound steps the wall clock to host UTC, holds the frequency that
@@ -1668,7 +1615,7 @@ fn cold_boot_in_strict_and_report_only_mode() {
             ClockAdjustment::Query,
             ClockAdjustment::Step {
                 seconds: 0,
-                nanoseconds: 1_050,
+                nanoseconds: 1_200,
             },
             ClockAdjustment::Frequency(FrequencyHold {
                 scaled_ppm: 13_107_200,
@@ -1681,7 +1628,7 @@ fn cold_boot_in_strict_and_report_only_mode() {
     assert!(state.synchronized);
     assert_eq!(
         (state.samples, state.offset_ns, state.uncertainty_ns),
-        (1, 1_050, 1_426)
+        (1, 1_200, 1_601)
     );
     assert_eq!(
         (state.frequency_ppb, state.frequency_limited),

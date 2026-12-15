@@ -31,7 +31,6 @@ PACKET_MEMORY_TARGET=2
 PACKET_ACK_REQUIRED=4
 container_frozen=false
 scratch_frozen=false
-stall_detectors_suppressed=false
 post_restore_pending=false
 restore_new_cpus=none
 mkdir -p "$runtime"
@@ -64,11 +63,6 @@ cleanup() {
         echo 0 >"$container_cgroup/cgroup.freeze" 2>/dev/null ||
             fail_closed "failed to thaw the workload cgroup"
         container_frozen=false
-    fi
-    if [ "$stall_detectors_suppressed" = true ]; then
-        /sbin/nvx-time cancel-capture ||
-            fail_closed "failed to restore the stall detectors"
-        stall_detectors_suppressed=false
     fi
     exit "$status"
 }
@@ -313,7 +307,7 @@ read_writeback_stats() {
             exec cat "$@"' nvx-snapshot "$@"
 }
 
-# Guest preparation step 4 (doc/design/5.3-snapshot-protocol.md): writes back
+# Guest preparation step 3 (doc/design/5.3-snapshot-protocol.md): writes back
 # the pages that shared mappings dirtied on the host shares and waits for the
 # writes, so that no snapshot holds data that a restore would write to a live
 # host file (doc/design/3.6-host-filesystem.md). Linux marks FUSE superblocks
@@ -635,12 +629,10 @@ elif [ "$scratch_policy" = fresh ]; then
     exit 1
 fi
 
-# Guest preparation steps 1 and 2 (doc/design/5.3-snapshot-protocol.md): the
-# capture checks and the stall-detector suppression. They never wait, though
-# nvx-time first lets pending boot checks finish: they start the daemon that
-# the capture checks require.
+# Guest preparation (doc/design/5.3-snapshot-protocol.md): the capture checks.
+# They never wait, though nvx-time first lets pending boot checks finish: they
+# start the daemon that the capture checks require.
 /sbin/nvx-time pre-capture || exit 1
-stall_detectors_suppressed=true
 
 if [ "$has_scratch" = true ] && [ "$scratch_policy" = paired ]; then
     if [ ! -w "$container_cgroup/cgroup.freeze" ] ||
@@ -678,8 +670,7 @@ fi
 write_back_host_shares || exit 1
 
 # A successful capture terminates the source before nvx-time's request
-# returns. On a rejected capture, the trap thaws every guest-owned barrier
-# and then restores the stall detectors.
+# returns. On a rejected capture, the trap thaws every guest-owned barrier.
 if [ "$scratch_policy" = fresh ]; then
     capture_request=0
 else
@@ -700,10 +691,9 @@ set -- $capture_metadata
 case "${1:-}" in
     0) ;;
     1)
-        stall_detectors_suppressed=false
         shift
         post_restore "$@"
         ;;
-    2) stall_detectors_suppressed=false ;;
+    2) ;;
     *) fail_closed "snapshot capture metadata is invalid" ;;
 esac

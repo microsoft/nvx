@@ -134,10 +134,13 @@ fn parse_run_in(
 }
 
 /// The options of every run, before those of its boot or restore.
-const RUN: [&str; 7] = [
+const RUN: [&str; 10] = [
     "--single-process",
     "--machine",
     "microvm",
+    "--x-time-abi-reftime",
+    "--guest-crash-action",
+    "exit:196",
     "--processors",
     "4",
     "--hypervisor",
@@ -380,7 +383,7 @@ fn runs_refuse_what_their_boot_or_restore_does_not_take() {
         assert_eq!(options.err().as_deref(), Some(message), "{arguments:?}");
     }
     let mut missing = RUN.to_vec();
-    missing.truncate(3);
+    missing.truncate(6);
     missing.extend(["--hypervisor", "kvm", "--memory", "128M"]);
     missing.extend(CONSOLE);
     let (_temporary, options) = parse_run(&missing);
@@ -388,6 +391,39 @@ fn runs_refuse_what_their_boot_or_restore_does_not_take() {
         options.err().as_deref(),
         Some("--processors must be given exactly once")
     );
+    // NVX runs every microVM in the time ABI's reference-time mode, and ends the VM of a guest
+    // whose kernel crashes, rather than leaving it halted.
+    let cold = boot(&[]);
+    let without = |removed: &[&str]| -> Vec<&str> {
+        cold.iter()
+            .copied()
+            .filter(|argument| !removed.contains(argument))
+            .collect()
+    };
+    let halting: Vec<&str> = cold
+        .iter()
+        .map(|&argument| {
+            if argument == "exit:196" {
+                "halt"
+            } else {
+                argument
+            }
+        })
+        .collect();
+    for (arguments, message) in [
+        (
+            without(&["--x-time-abi-reftime"]),
+            "--x-time-abi-reftime is required",
+        ),
+        (
+            without(&["--guest-crash-action", "exit:196"]),
+            "--guest-crash-action must be given exactly once",
+        ),
+        (halting, "--guest-crash-action must be exit:196, not halt"),
+    ] {
+        let (_temporary, options) = parse_run(&arguments);
+        assert_eq!(options.err().as_deref(), Some(message), "{arguments:?}");
+    }
 }
 
 /// Returns the manifest of a snapshot whose machine contract holds `attachments`, each the stable
@@ -715,6 +751,9 @@ fn runs_refuse_the_cli_tokens_that_their_guest_refuses() {
 const CAPTURE: &[&str] = &[
     "--machine",
     "microvm",
+    "--x-time-abi-reftime",
+    "--guest-crash-action",
+    "exit:196",
     "--microvm-sandbox-block",
     "distro:file:{dir}/placeholder,ro",
     "--microvm-sandbox-block",
@@ -997,7 +1036,11 @@ fn captures_refuse_what_a_template_does_not_take() {
         .unwrap();
     unbounded.drain(at..at + 2);
     let mut without_blocks = CAPTURE.to_vec();
-    without_blocks.drain(2..6);
+    let at = without_blocks
+        .iter()
+        .position(|given| *given == "--microvm-sandbox-block")
+        .unwrap();
+    without_blocks.drain(at..at + 4);
     let invalid_generation = "invalid --snapshot-generation-id";
     let capacity = "--memory-capacity must be a multiple of 128 MiB no smaller than --memory";
     let cases: Vec<(Vec<&str>, String)> = vec![

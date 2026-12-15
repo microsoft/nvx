@@ -50,9 +50,7 @@ pub(crate) use self::private::{check_store_dir, create_store_dir, rename_no_repl
 // processes that they start, read a process's start time on Windows.
 #[cfg(any(test, feature = "cli"))]
 pub(crate) use self::process::process_start_time;
-pub(crate) use self::process::{
-    ProcessHandle, boot_id, host_id, monotonic_ns, open_process, own_bytes_read,
-};
+pub(crate) use self::process::{ProcessHandle, boot_id, open_process, own_bytes_read};
 pub(crate) use self::spawn::{LaunchedProcess, SpawnMode, spawn_with_stdio};
 
 /// Encodes `value` as a NUL-terminated UTF-16 string for Win32.

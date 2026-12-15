@@ -279,11 +279,18 @@ class SnapshotStorageTests(unittest.TestCase):
 
         helpers_start = snapshot.index("console_status() {")
         cleanup_end = snapshot.index("\n}\n", snapshot.index("cleanup() {")) + 3
+        helpers = snapshot[helpers_start:cleanup_end]
+        self.assertEqual(helpers.count('    exit "$status"'), 1)
         helpers = (
-            snapshot[helpers_start:cleanup_end]
-            .replace(">/dev/console", '>>"$root/console"')
+            helpers.replace(">/dev/console", '>>"$root/console"')
             .replace("/sbin/nvx-exit", "nvx_exit")
             .replace("/sbin/nvx-time", "nvx_time")
+            # The trap records the workload's freezer as it leaves it.
+            .replace(
+                '    exit "$status"',
+                '    printf \'%s\\n\' "freeze=$(cat "$container_cgroup/cgroup.freeze")" '
+                '>>"$root/calls"\n    exit "$status"',
+            )
         )
         status, stderr, calls = self._run_host_share_write_back(
             _ONE_SHARE_MOUNTINFO,
@@ -295,7 +302,6 @@ class SnapshotStorageTests(unittest.TestCase):
                 'echo 1 >"$container_cgroup/cgroup.freeze"\n'
                 "container_frozen=true\n"
                 "scratch_frozen=true\n"
-                "stall_detectors_suppressed=true\n"
                 "post_restore_pending=false\n"
                 "fsfreeze() {\n"
                 '    printf \'%s\\n\' "fsfreeze $1" >>"$root/calls"\n'
@@ -315,19 +321,14 @@ class SnapshotStorageTests(unittest.TestCase):
                 "nvx_time capture\n"
             ),
         )
-        # The guest requests no capture, thaws the scratch filesystem and then
-        # the workload, and only then restores the stall detectors.
+        # The guest requests no capture, and thaws the scratch filesystem and
+        # then the workload.
         self.assertEqual(
             (status, stderr),
             (1, "nvx-snapshot: cannot read the writeback lists of the host shares\n"),
         )
         self.assertEqual(
-            calls,
-            [
-                f"stats {_ONE_SHARE_STATS}",
-                "fsfreeze -u",
-                "nvx-time cancel-capture freeze=0",
-            ],
+            calls, [f"stats {_ONE_SHARE_STATS}", "fsfreeze -u", "freeze=0"]
         )
 
     def test_platform_zero_fill_script_digests_the_reads_around_the_image_end(self):

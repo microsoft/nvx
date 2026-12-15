@@ -364,7 +364,7 @@ fn privileged_exec_is_born_in_the_requested_cgroup_with_or_without_namespaces() 
             use nix::mount::{MsFlags, mount, umount};
             use std::fs;
 
-            sys::enter_private_mount_namespace().unwrap();
+            sys::tests::enter_private_mount_namespace().unwrap();
             let root = tempfile::tempdir().unwrap();
             mount(
                 Some("cgroup2"),
@@ -766,7 +766,7 @@ fn privileged_isolated_exec_has_its_own_proc_and_namespaces_or_never_execs() {
         "privileged_isolated_exec_has_its_own_proc_and_namespaces_or_never_execs",
         || {
             // Only the test's mount namespace participates in these two shared peer groups.
-            sys::enter_private_mount_namespace().unwrap();
+            sys::tests::enter_private_mount_namespace().unwrap();
             for path in [c"/", c"/sys"] {
                 sys::mount(None, path, None, sys::MountFlags::MS_SHARED, None).unwrap();
             }

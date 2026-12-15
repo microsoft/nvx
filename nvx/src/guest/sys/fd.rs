@@ -240,31 +240,6 @@ pub(crate) fn create_pipe() -> Result<(FileDescriptor, FileDescriptor), Errno> {
         .map(|(reader, writer)| (FileDescriptor(reader), FileDescriptor(writer)))
 }
 
-/// Makes the null device the standard input, output, and error, and closes every other
-/// descriptor, best effort, in a forked child that may outlive its parent's interest in it. The
-/// child then holds none of the parent's descriptors, such as the writer of a pipe, whose
-/// reader would not see its end of file until the child ended. Without an `exec`, the child
-/// holds the close-on-exec descriptors too. Linux 5.9 or later closes them.
-///
-/// The calling process must not use, or drop, a descriptor that it held before the call: it
-/// runs only code that opens its own, and then ends with
-/// [`exit_immediately`](super::exit_immediately).
-#[cfg(target_arch = "x86_64")]
-pub(crate) fn close_inherited_descriptors() {
-    /// The first descriptor after the standard streams.
-    const FIRST: nix::libc::c_uint = 3;
-    let flags = OpenFlags::O_RDWR | OpenFlags::O_CLOEXEC;
-    if let Ok(null) = open(super::kernel::NULL_DEVICE, flags, Mode::empty()) {
-        let _ = nix::unistd::dup2_stdin(null.borrowed());
-        let _ = nix::unistd::dup2_stdout(null.borrowed());
-        let _ = nix::unistd::dup2_stderr(null.borrowed());
-    }
-    // SAFETY: `close_range` takes three integers and dereferences nothing. No owner of a
-    // descriptor that it closes runs again, as the caller guarantees.
-    let _ =
-        unsafe { nix::libc::syscall(nix::libc::SYS_close_range, FIRST, nix::libc::c_uint::MAX, 0) };
-}
-
 /// Creates `path` as a directory with `mode`.
 pub(crate) fn create_directory(path: &CStr, mode: Mode) -> Result<(), Errno> {
     nix::unistd::mkdir(path, mode)
@@ -351,10 +326,10 @@ pub(crate) fn try_lock_directory(path: &CStr) -> Result<FileLock, Errno> {
 }
 
 /// A file that this process creates, which dropping the owner closes and removes unless the
-/// process [keeps](Self::keep) or [renames](Self::rename) it first.
+/// process [renames](Self::rename) it first.
 #[derive(Debug)]
 pub(crate) struct CreatedFile<'a> {
-    /// The file's path, until the process keeps or renames the file.
+    /// The file's path, until the process renames the file.
     path: Option<&'a CStr>,
     /// The file's write-only descriptor, until the file closes.
     descriptor: Option<FileDescriptor>,
@@ -391,12 +366,6 @@ impl<'a> CreatedFile<'a> {
             .map_or(Err(Errno::EBADF), FileDescriptor::sync)
     }
 
-    /// Closes the file and keeps it, even when closing fails, which it reports.
-    pub(crate) fn keep(mut self) -> Result<(), Errno> {
-        self.path = None;
-        self.descriptor.take().map_or(Ok(()), FileDescriptor::close)
-    }
-
     /// Closes the file and renames it to `destination`, which it replaces atomically. When
     /// either step fails, the file is removed.
     pub(crate) fn rename(mut self, destination: &CStr) -> Result<(), Errno> {
@@ -411,7 +380,7 @@ impl<'a> CreatedFile<'a> {
 }
 
 impl Drop for CreatedFile<'_> {
-    /// Closes the file, and removes it unless the process kept or renamed it, best effort.
+    /// Closes the file, and removes it unless the process renamed it, best effort.
     fn drop(&mut self) {
         drop(self.descriptor.take());
         if let Some(path) = self.path {

@@ -67,8 +67,10 @@ pub(crate) const MICROVM_ABI_VERSION: u32 = 1;
 /// repair after a restore. It must match `TIME_ABI_VERSION` in OpenVMM's
 /// `vmm_core/virt/src/time_abi/mod.rs`, which the ignored test `tests/openvmm_vectors.rs` checks.
 ///
-/// Version 1 pairs each time sample's host UTC with the guest TSC on the host, and publishes the
-/// host's clock correction with it, which the guest applies instead of estimating it.
+/// Version 1, in the reference-time mode that NVX runs, gives the guest the Hyper-V reference TSC
+/// page as its only clock, pairs each time sample's host UTC with the guest's reference time, and
+/// publishes the host's clock correction with it, which the guest applies instead of estimating
+/// it. A capture records the reference time at its anchor, from which a restore resumes it.
 pub(crate) const TIME_ABI_VERSION: u32 = 1;
 
 /// The type of the root of a snapshot's saved state.
@@ -189,22 +191,26 @@ impl HostClock {
     }
 }
 
-/// The complete time contract of a capture, retained by its manifest and snapshot key. Its
-/// rates contribute to the key's compatibility identity; its capture anchor, host, boot and
-/// lineage do not, so captures with different anchors can share that identity.
+/// The complete time contract of a capture in the time ABI's reference-time mode, retained by its
+/// manifest and snapshot key. Its LAPIC timer rate contributes to the key's compatibility
+/// identity; its guest TSC rate, capture anchor, host, boot and lineage do not, so captures with
+/// different anchors, and on hosts of different TSC rates, can share that identity.
 ///
-/// A restore uses the anchor to measure how long the capture has been down: on the same host
-/// boot, by the host's monotonic clock, and otherwise by UTC.
+/// A restore resumes the guest's reference time and TSCs from their values at the anchor, and
+/// measures how long the capture has been down, which the guest adds to its boot time and wall
+/// clock: on the same host boot, by the host's monotonic clock, and otherwise by UTC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimeContract {
-    /// The declared TSC rate of the snapshot's lineage, in Hz.
+    /// The rate at which the guest's TSC ran at its cold boot, in Hz, as the guest calibrated it.
+    /// It serves diagnosis only: a restore runs the TSCs at the restoring host's rate, which the
+    /// reference TSC page hides from the guest's clocks.
     pub tsc_frequency_hz: u64,
-    /// The tolerance of the TSC rate of a restoring host, in parts per million.
-    pub tsc_tolerance_ppm: u32,
     /// The rate of the LAPIC timer, in Hz.
     pub apic_frequency_hz: u64,
     /// The TSC of the first virtual processor at the capture anchor.
     pub capture_tsc: u64,
+    /// The partition's reference time at the capture anchor, in 100 ns units.
+    pub capture_reference_time: u64,
     /// The host's UTC at the capture anchor, in nanoseconds since the Unix epoch.
     pub capture_utc_ns: u64,
     /// The host's monotonic time at the capture anchor, in nanoseconds, on
@@ -220,9 +226,6 @@ pub struct TimeContract {
     /// The time lineage counter: the generation counter of the captured VM process, which each
     /// restore of the snapshot increments.
     pub lineage: u32,
-    /// The host's monotonic time from the cut of the saved VM time to the capture anchor, in
-    /// nanoseconds, or `None` for zero, which the manifest's encoding omits.
-    pub cut_to_anchor_ns: Option<u64>,
 }
 
 /// The CPU profile of a capture: its ID, `VENDOR.GENERATION.vREVISION`, the digest of its
@@ -277,17 +280,6 @@ pub(super) fn parse_profile_id(id: &str) -> Option<(String, String, u32)> {
         generation.to_owned(),
         digits.parse().ok()?,
     ))
-}
-
-/// The declared rates of a capture's time contract.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct Rates {
-    /// The declared TSC rate, in Hz.
-    pub(super) tsc_hz: u64,
-    /// The rate of the LAPIC timer, in Hz.
-    pub(super) apic_hz: u64,
-    /// The rate policy: the tolerance of a restoring host's TSC rate, in parts per million.
-    pub(super) tolerance_ppm: u32,
 }
 
 /// The processor topology of a machine.
@@ -554,8 +546,8 @@ pub(super) struct Machine {
     pub(super) cpu: CpuProfile,
     /// The processor topology.
     pub(super) topology: Topology,
-    /// The declared rates of the time contract.
-    pub(super) rates: Rates,
+    /// The rate of the LAPIC timer that the time contract declares, in Hz.
+    pub(super) apic_hz: u64,
     /// The processor capacity.
     pub(super) processors: u32,
     /// The processors online at boot, or 0 when a restore activates none.
@@ -615,8 +607,8 @@ impl Machine {
                 self.boot_processors
             ));
         }
-        if self.rates.tsc_hz == 0 || self.rates.apic_hz == 0 {
-            return Some("declares no TSC or LAPIC timer rate".to_owned());
+        if self.apic_hz == 0 {
+            return Some("declares no LAPIC timer rate".to_owned());
         }
         if let Some(problem) = self.memory.problem() {
             return Some(problem);
@@ -1268,11 +1260,7 @@ fn check_contract(
         hypervisor,
         cpu,
         topology: raw.topology,
-        rates: Rates {
-            tsc_hz: time.tsc_frequency_hz,
-            apic_hz: time.apic_frequency_hz,
-            tolerance_ppm: time.tsc_tolerance_ppm,
-        },
+        apic_hz: time.apic_frequency_hz,
         processors: vp_count,
         boot_processors: raw.boot_online_vp_count,
         memory: Memory {

@@ -77,16 +77,15 @@ pub fn finish_capture(
         "stateLen": manifest.state_len(),
         "time": {
             "tscFrequencyHz": time.tsc_frequency_hz,
-            "tscTolerancePpm": time.tsc_tolerance_ppm,
             "apicFrequencyHz": time.apic_frequency_hz,
             "captureTsc": time.capture_tsc,
+            "captureReferenceTime": time.capture_reference_time,
             "captureUtcNs": time.capture_utc_ns,
             "captureMonotonicNs": time.capture_monotonic_ns,
             "hostClock": time.host_clock.as_str(),
             "hostId": hex(&time.host_id),
             "bootId": time.boot_id,
             "lineage": time.lineage,
-            "cutToAnchorNs": time.cut_to_anchor_ns,
         },
     });
     let description = serde_json::to_vec_pretty(&description).map_err(|error| {

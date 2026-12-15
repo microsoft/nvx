@@ -1,4 +1,4 @@
-//! Strict snapshot directories, compatibility keys, manifests and restore-time eligibility.
+//! Strict snapshot directories, compatibility keys, and manifests.
 //!
 //! [`Snapshot::open`] checks the one snapshot format without reading its informational
 //! description. The caller keeps the directory and its entries private and immutable while
@@ -8,9 +8,10 @@
 //! description without publishing or removing any VM-directory entry.
 //!
 //! [`SnapshotKey`] derives a compatibility key from a capture's context and manifest.
-//! [`SnapshotManifest::read`] reads the manifest that OpenVMM wrote, and
-//! [`TimeContract::eligibility`] checks its restore window at a [`HostTime`].
-//! [`Snapshot::accepts`] checks a requested VM against that verified metadata.
+//! [`SnapshotManifest::read`] reads the manifest that OpenVMM wrote, with its [`TimeContract`].
+//! [`Snapshot::accepts`] checks a requested VM against that verified metadata. No time refuses a
+//! restore: whatever the downtime, the restore resumes the guest's clocks from the capture, and
+//! the guest adds the downtime to its boot time and wall clock.
 //!
 //! # Canonical encoding
 //!
@@ -33,7 +34,6 @@
 
 mod canonical;
 mod capture;
-pub(super) mod eligibility;
 pub(super) mod key;
 pub(super) mod manifest;
 #[cfg(test)]
@@ -59,7 +59,6 @@ use crate::{Error, Result};
 
 pub(super) use self::capture::check_snapshot;
 pub use self::capture::{CapturedSnapshot, finish_capture};
-pub use self::eligibility::{Downtime, DowntimeSource, Eligibility, HostTime, MAX_DOWNTIME_NS};
 pub use self::key::{Invariants, KeyIdentity, SnapshotKey};
 pub use self::manifest::{
     BlockGeometry, HostClock, MANIFEST_NAME, MAX_MANIFEST_LEN, SnapshotManifest, TimeContract,
@@ -215,7 +214,7 @@ impl Snapshot {
         Ok(())
     }
 
-    /// Checks whether this snapshot can restore `config` under `runtime` at `now`.
+    /// Checks whether this snapshot can restore `config` under `runtime`.
     ///
     /// Requires a layered root, processors from the effective boot count to capacity in
     /// counts of 1, 2, 4 or 8, and memory from boot to capacity in multiples of 128 MiB.
@@ -237,9 +236,8 @@ impl Snapshot {
     /// The caller keeps the snapshot private and immutable, as [`open`](Self::open) requires.
     ///
     /// Fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for a compatibility
-    /// refusal, with [`ErrorKind::Unavailable`](crate::ErrorKind::Unavailable) for an ineligible
-    /// time contract, and with [`ErrorKind::Io`](crate::ErrorKind::Io) for disk I/O failures.
-    pub fn accepts(&self, config: &VmConfig, runtime: &Runtime, now: &HostTime) -> Result<()> {
+    /// refusal, and with [`ErrorKind::Io`](crate::ErrorKind::Io) for disk I/O failures.
+    pub fn accepts(&self, config: &VmConfig, runtime: &Runtime) -> Result<()> {
         self.accepts_configuration(config)?;
         self.accepts_hypervisor(runtime.hypervisor)?;
         let profile = self.key.cpu_profile();
@@ -257,18 +255,12 @@ impl Snapshot {
                 differing_parts(&self.key.runtime().differences(&runtime.identity))
             )));
         }
-        let eligibility = self.manifest.time().eligibility(now);
-        if !eligibility.is_eligible() {
-            return Err(Error::unavailable(format!(
-                "snapshot time contract is {eligibility}"
-            )));
-        }
         Ok(())
     }
 
     /// Checks whether this snapshot can restore `config` as [`accepts`](Self::accepts) checks it,
-    /// but for the runtime and the time: what `config` and the snapshot decide alone, which every
-    /// restore of `config` decides alike, under any runtime and at any time. These are the root,
+    /// but for the runtime: what `config` and the snapshot decide alone, which every restore of
+    /// `config` decides alike, under any runtime. These are the root,
     /// the processors, the memory, the image, the scratch, the NIC, and the boot console.
     ///
     /// Reads only the requested image and scratch metadata. Fails as [`accepts`](Self::accepts)

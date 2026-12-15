@@ -220,7 +220,9 @@ The Alpine initramfs is the one that `nvx sandbox` boots: with
 `nvx-init`, which initializes the sandbox's layered root and serves its managed
 control session. `nvx-time-probe` measures TSC and
 clock read latency, reports the guest's clock, clocksource, TSC flags, and
-hypervisor identity, and runs the cross-vCPU warp test that the
+hypervisor identity, and runs the cross-vCPU warp test, of the TSC or, with
+`--clock reference`, of reference time through the Hyper-V reference TSC page,
+that the
 [time ABI](design/3.2-clock-and-time.md#327-cross-processor-consistency) uses to enforce its 1 µs
 skew bound. `nvx-time` implements the time ABI's
 [guest obligations](design/3.2-clock-and-time.md#3210-guest-obligations): the conformance
@@ -257,11 +259,18 @@ verified and patched source under `.cache/linux`, uses `O=build/linux`, runs
 `olddefconfig`, stops unless the generated config passes the
 [kernel configuration checks](#kernel-configuration-checks) and is the one that
 the [kernel feature inventory](#kernel-configuration) generates, and exports it
-as `build/vmlinux.config`. The time-ABI settings keep `CONFIG_HYPERVISOR_GUEST`
-and `CONFIG_PARAVIRT` on and `CONFIG_HYPERV`, `CONFIG_KVM_GUEST`, and
-`CONFIG_CPU_FREQ` off. The guest identifies the
-hypervisor only through the time ABI's Hyper-V identity, so the KVM guest code,
-kvmclock, and the haltpoll idle driver would be dead code. Without cpufreq,
+as `build/vmlinux.config`. The time-ABI settings keep `CONFIG_HYPERVISOR_GUEST`,
+`CONFIG_PARAVIRT`, `CONFIG_HYPERV`, and `CONFIG_NVX_SLEEP_INJECTION` on and
+`CONFIG_HYPERV_VMBUS`, `CONFIG_KVM_GUEST`, and `CONFIG_CPU_FREQ` off. The guest
+keeps time with the hypervisor's Hyper-V reference TSC page, and the microVM
+has no VMBus devices. Patches 0006 to 0009 fit Linux's Hyper-V guest support to
+the time ABI's partition profile, which withholds the reference counter, the
+VP assist page, and the synthetic timers: the guest panics on an invalid page
+rather than read the counter, never enables the VP assist page or synthetic
+timers, and can add a restore's downtime to boot time and the wall clock
+through `/sys/kernel/nvx/sleep_injection`. The guest identifies the hypervisor
+only through the Hyper-V identity, so the KVM guest code, kvmclock, and the
+haltpoll idle driver would be dead code. Without cpufreq,
 `intel_pstate` cannot probe MSRs the microVM does not implement, so no `#GP`
 traces are printed with interrupts disabled during boot. `CONFIG_SCHED_MC_PRIO`
 is off as well because it selects both cpufreq and `intel_pstate`. Production
@@ -392,8 +401,8 @@ host, which remains supported.
 The inventory was built from the configuration that CI's kernel build
 resolved before it existed, which set 1,131 symbols, 1,055 of them `y` and
 503 with a prompt: it keeps what an NVX component, contract, or workload
-needs, and leaves the rest off (#344). The generated configuration sets 781
-symbols: 173 inventory settings and 608 derived ones, 53 of which have a
+needs, and leaves the rest off (#344). The generated configuration sets 787
+symbols: 175 inventory settings and 612 derived ones, 53 of which have a
 prompt. The checked-in file had also drifted from what `olddefconfig`
 resolved: it omitted 130 symbols that the build set, such as the wireless and
 Ethernet vendor menus, and listed four that the build never set, among them
@@ -464,7 +473,7 @@ rationales say why NVX needs them.
 | Sandbox | `block-storage`, `sandbox-filesystems`, `sandbox-isolation`, `guest-internal-networking`, `unix-sockets`: virtio-blk with GPT partitions; ext4; EROFS with zstd compression; overlayfs that does not always follow redirects; tmpfs extended attributes; memory, PID, and writeback cgroups; BPF and cgroup BPF; seccomp filters; mount, PID, and UTS namespaces without user namespaces; Unix-domain sockets; network namespaces and veth | Layer EROFS over an ext4 scratch or tmpfs upper in nvx-init's [layered root](design/4.1-guest-filesystem-and-image-model.md#411-layered-sandbox-root), let workloads filter their system calls with seccomp, and keep the namespaces, cgroups, and cgroup BPF that root programs in a guest may use |
 | Network | `network`: IPv4 with TCP socket diagnostics; IPv6 without the SIT tunnel driver; virtio-net | Configure the dual-stack NIC of the [portable network profile](design/3.5-network.md); SIT would add an `sit0` device that decapsulates IPv6 from IPv4 packets |
 | Shared interrupt status | `shared-interrupt-status`: `CONFIG_VIRTIO_MMIO_SHARED_STATUS` from the kernel patches | Read [shared virtio interrupt status](design/2.4-interrupt-and-io-architecture.md#244-shared-interrupt-status) |
-| Time ABI | `time-abi`: hypervisor-guest and paravirtualization support on; Hyper-V, KVM guest, and cpufreq off; tickless idle at 100 Hz with high-resolution timers; the RCU stall timeouts; a 256 KiB log buffer | Meet the [time ABI](design/3.2-clock-and-time.md), as described above |
+| Time ABI | `time-abi`: hypervisor-guest, paravirtualization, and Hyper-V guest support on, with the Hyper-V timer and the downtime injection of patch 0009; VMBus, KVM guest, and cpufreq off; tickless idle at 100 Hz with high-resolution timers; the RCU stall timeouts; a 256 KiB log buffer | Meet the [time ABI](design/3.2-clock-and-time.md), as described above |
 | Hardening | `hardening`: strict kernel and module RWX with read-only executable memory, the ITS mitigation, an empty modprobe path, trimmed symbol exports, the boot-time W+X audit, stack protection, and no option built as a module | Keep runtime code read-only, as described above |
 | Watchdogs | Soft-lockup and hung-task detectors off, or on in the [CI debug kernel](#ci-debug-kernel) | Keep the detectors out of production kernels |
 

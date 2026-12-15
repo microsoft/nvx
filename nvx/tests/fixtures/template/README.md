@@ -16,14 +16,15 @@ Both are platform-tier captures for clones of microVM ABI version 1, whose
 devices offer no access-platform, whose consoles offer no size, and whose
 virtio devices interrupt on IOAPIC inputs past the ISA IRQs, after the
 invariant configuration alone, with OpenVMM's test records of the time
-contract, of time ABI version 1, and of the CPU profile `intel.icelake-sp.v1`.
+contract of time ABI version 1's reference-time mode, and of the CPU profile
+`intel.icelake-sp.v1`.
 
 ## How they were made
 
 [`generate.rs`](generate.rs) builds each manifest as a capture does, with
 `microvm_machine_contract` of OpenVMM's `openvmm_helpers`, checks it with
 OpenVMM's own validation, and encodes it with `mesh`. It wrote these files at
-OpenVMM commit `ecbe4a15786f6d40afab12213b11006975408f85`.
+OpenVMM commit `bddeced590760db07f89ab1b45f9038da9a28d2c`.
 
 To write them again, as when a new version of the snapshot format, the time
 ABI, or the microVM ABI retires these, append `generate.rs` to

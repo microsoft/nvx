@@ -45,16 +45,15 @@ fn a_templates_manifest_is_read_whole() {
         manifest.time(),
         &TimeContract {
             tsc_frequency_hz: 2_100_000_000,
-            tsc_tolerance_ppm: 250,
             apic_frequency_hz: 200_000_000,
             capture_tsc: 12_345_678,
+            capture_reference_time: 987_654_321,
             capture_utc_ns: 1_700_000_000_000_000_000,
             capture_monotonic_ns: 123_000_000_000,
             host_clock: HostClock::LinuxBoottime,
             host_id: [1; 16],
             boot_id: BootId::from_bytes([2; 16]),
             lineage: 3,
-            cut_to_anchor_ns: Some(200),
         }
     );
     let machine = &manifest.machine;
@@ -71,14 +70,7 @@ fn a_templates_manifest_is_read_whole() {
             apic_ids: vec![0, 1],
         }
     );
-    assert_eq!(
-        machine.rates,
-        Rates {
-            tsc_hz: 2_100_000_000,
-            apic_hz: 200_000_000,
-            tolerance_ppm: 250,
-        }
-    );
+    assert_eq!(machine.apic_hz, 200_000_000);
     assert_eq!((machine.processors, machine.boot_processors), (2, 0));
     assert_eq!(
         machine.memory,
@@ -321,6 +313,18 @@ fn other_versions_of_the_format_are_unsupported() {
             &format!("has a time contract of time ABI version {version}"),
         );
     }
+    // A time contract of the time ABI's raw-TSC mode, which records no reference time, is
+    // refused, so that its snapshot is captured again.
+    assert_refused(
+        |spec| {
+            let time = spec.time();
+            time.reference_time = None;
+            time.tolerance_ppm = 250;
+            time.cut_to_anchor_ns = Some(200);
+        },
+        unsupported,
+        "has a time contract of the time ABI's raw-TSC mode",
+    );
     // A manifest of another version is reported as such, even with fields that this build does
     // not know.
     let mut spec = ManifestSpec::template();
@@ -768,11 +772,21 @@ fn manifests_of_invalid_machines_are_refused() {
         ),
         (
             |spec| spec.time().tsc_hz = 0,
-            "declares no TSC or LAPIC timer rate",
+            "has a time contract that declares no TSC or LAPIC timer rate",
         ),
         (
             |spec| spec.time().apic_hz = 0,
-            "declares no TSC or LAPIC timer rate",
+            "has a time contract that declares no TSC or LAPIC timer rate",
+        ),
+        (
+            |spec| spec.time().tolerance_ppm = 250,
+            "has a time contract of the reference-time mode with a TSC rate tolerance or a \
+             VM-time cut",
+        ),
+        (
+            |spec| spec.time().cut_to_anchor_ns = Some(200),
+            "has a time contract of the reference-time mode with a TSC rate tolerance or a \
+             VM-time cut",
         ),
         (
             |spec| spec.contract().devices[2].order = 7,

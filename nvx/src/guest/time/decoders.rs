@@ -14,6 +14,7 @@ use crate::guest::kernel_text::{
 };
 use crate::guest::parse::parse_decimal;
 use crate::guest::reseed::Seed;
+use crate::guest::sys::reference::REFERENCE_CLOCKSOURCE;
 use crate::guest::sys::x86::{CpuidResult, cpuid};
 use crate::guest::sys::{ClockAdjustment, FrequencyHold};
 use crate::protocol::cmdline::{self, Parameter};
@@ -89,8 +90,6 @@ const SAMPLE_VERSION: u8 = 1;
 const SAMPLE_TEST_HOOKS: u8 = 0x08;
 /// The encoding of an unknown bound in a time sample.
 const SAMPLE_UNKNOWN: u32 = u32::MAX;
-/// Maximum signed restore rate deviation, equivalent to 250 ppm.
-const RATE_DEVIATION_LIMIT: i32 = 16_384_000;
 /// One part per million in Linux's frequency correction, which `adjtimex` scales by 2^16.
 const SCALED_PPM: i64 = 1 << 16;
 /// One, in Linux's frequency unit: a million parts per million, scaled by 2^16.
@@ -99,20 +98,17 @@ const SCALED_ONE: i128 = SCALED_PPM as i128 * 1_000_000;
 const PPB_PER_PPM: i64 = 1000;
 /// Linux's limit of the frequency correction, 500 ppm.
 const FREQUENCY_LIMIT: i64 = 500 * SCALED_PPM;
-/// Hz in a kHz, the unit to which Linux reads the TSC rate from the frequency MSR.
-const HZ_PER_KHZ: u64 = 1000;
-/// The time ABI's bound on the skew between any two processors' TSCs, in nanoseconds, by which a
-/// sample's guest TSC, of the first processor, may lie outside the reading processor's reads.
+/// Nanoseconds in one tick of reference time, which counts in 100 ns units, as the Hyper-V
+/// reference TSC page gives it, and to which the kernel's clocksource counts it exactly.
+pub(crate) const NSEC_PER_REFERENCE_TICK: i64 = 100;
+/// The time ABI's bound on the skew between any two processors' clocks, in nanoseconds, by which
+/// a sample's reference time, which the host pairs with the first processor's, may lie outside
+/// the reading processor's reads.
 const SKEW_BOUND_NS: u64 = 1000;
 /// The most, in parts per million, by which the realtime clock's rate may differ from its
 /// frequency correction's while the kernel slews an offset below the step threshold at the fast
 /// time constant: 128 ms per 2^6 seconds.
 const SLEW_RATE_PPM: i128 = 2000;
-/// Seconds in a day.
-const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
-/// Maximum accepted downtime, inclusive: 365 days, the fixed duration of 31,536,000 seconds
-/// rather than a calendar year, which OpenVMM's time ABI also accepts.
-const DOWNTIME_LIMIT_NS: u64 = 365 * SECONDS_PER_DAY * NSEC_PER_SEC as u64;
 /// kHz in a MHz, which scale the whole MHz of `/proc/cpuinfo`.
 const KHZ_PER_MHZ: u64 = 1000;
 /// Offset magnitude at or above which correction steps the clock.
@@ -201,10 +197,9 @@ pub(crate) enum PacketError {
     NetworkByte(u8),
     /// The generation is zero.
     ZeroGeneration,
-    /// The rate deviation exceeds 250 ppm.
-    RateDeviation(i32),
-    /// The downtime exceeds 365 days.
-    Downtime(u64),
+    /// The reserved field, which held a rate deviation before the time ABI's reference-time
+    /// mode, is not zero.
+    Reserved(i32),
     /// The packet ends before the memory ranges, the entropy, and the DNS server that its header
     /// gives.
     IncompleteBody,
@@ -249,14 +244,9 @@ impl Display for PacketError {
                 "restore packet network byte 0x{byte:02x} is invalid"
             ),
             Self::ZeroGeneration => formatter.write_str("restore packet generation is 0"),
-            Self::RateDeviation(deviation) => write!(
-                formatter,
-                "restore packet rate deviation {deviation} exceeds the 250 ppm tolerance"
-            ),
-            Self::Downtime(downtime) => write!(
-                formatter,
-                "restore packet downtime {downtime} ns exceeds the 365-day limit"
-            ),
+            Self::Reserved(value) => {
+                write!(formatter, "restore packet reserved field is {value}")
+            }
             Self::IncompleteBody => formatter.write_str("restore packet body is incomplete"),
             Self::Range(index) => write!(formatter, "restore memory range {index} is invalid"),
             Self::DnsServer => formatter.write_str("restore packet DNS server is invalid"),
@@ -285,9 +275,8 @@ pub(crate) struct PacketHeader {
     pub(crate) network: Option<u8>,
     /// New VM generation.
     pub(crate) generation: u32,
-    /// Host rate deviation in signed scaled parts per million.
-    pub(crate) rate_deviation: i32,
-    /// Restore downtime in nanoseconds.
+    /// Restore downtime in nanoseconds: the host's downtime, or zero for a negative one, which
+    /// repair adds to boot time and the wall clock.
     pub(crate) downtime_ns: u64,
 }
 
@@ -297,13 +286,14 @@ impl PacketHeader {
         let mut fields = Fields::new(bytes, PacketError::IncompleteHeader);
         let magic: [u8; 3] = fields.bytes()?;
         let [version, flags, online_vp_count, range_count, network] = fields.bytes()?;
+        let generation = fields.u32()?;
+        let reserved = fields.i32()?;
         let header = Self {
             flags,
             online_vp_count,
             range_count,
             network: (flags & PACKET_NETWORK != 0).then_some(network),
-            generation: fields.u32()?,
-            rate_deviation: fields.i32()?,
+            generation,
             downtime_ns: fields.u64()?,
         };
         if magic != PACKET_MAGIC {
@@ -334,11 +324,8 @@ impl PacketHeader {
         if header.generation == 0 {
             return Err(PacketError::ZeroGeneration);
         }
-        if !(-RATE_DEVIATION_LIMIT..=RATE_DEVIATION_LIMIT).contains(&header.rate_deviation) {
-            return Err(PacketError::RateDeviation(header.rate_deviation));
-        }
-        if header.downtime_ns > DOWNTIME_LIMIT_NS {
-            return Err(PacketError::Downtime(header.downtime_ns));
+        if reserved != 0 {
+            return Err(PacketError::Reserved(reserved));
         }
         Ok(header)
     }
@@ -500,14 +487,14 @@ pub(crate) enum TimeSampleError {
     Status(u8),
     /// The UTC time is zero or does not fit the clocks' signed nanoseconds.
     Utc(u64),
-    /// The sample's guest TSC lies outside the guest's reads of its TSC around the sample's
-    /// latch, by more than the sample's pairing uncertainty and the skew bound allow.
-    Tsc {
-        /// The sample's guest TSC.
-        tsc: u64,
-        /// The guest's TSC before the latch.
+    /// The sample's reference time lies outside the guest's reads of reference time around the
+    /// sample's latch, by more than the sample's pairing uncertainty and the skew bound allow.
+    Reference {
+        /// The sample's reference time, in 100 ns units.
+        reference_time: u64,
+        /// The guest's reference time before the latch.
         before: u64,
-        /// The guest's TSC after the latch.
+        /// The guest's reference time after the latch.
         after: u64,
     },
 }
@@ -524,9 +511,14 @@ impl Display for TimeSampleError {
             ),
             Self::Status(status) => write!(formatter, "time sample host status is {status}"),
             Self::Utc(utc) => write!(formatter, "time sample UTC {utc} is invalid"),
-            Self::Tsc { tsc, before, after } => write!(
+            Self::Reference {
+                reference_time,
+                before,
+                after,
+            } => write!(
                 formatter,
-                "time sample TSC {tsc} is outside the guest's reads {before} to {after}"
+                "time sample reference time {reference_time} is outside the guest's reads \
+                 {before} to {after}"
             ),
         }
     }
@@ -539,11 +531,11 @@ impl std::error::Error for TimeSampleError {}
 pub(crate) struct HostClock {
     /// The status of host UTC.
     pub(crate) status: HostClockStatus,
-    /// A counter that changes when host UTC steps, the host resumes from a suspension, or the
-    /// guest TSC's offset from the host's changes.
+    /// A counter that changes when host UTC steps, the host resumes from a suspension, or a
+    /// capture rolls back.
     pub(crate) disruption: u32,
-    /// How fast host UTC runs against the guest TSC counted at the declared rate, minus one, in
-    /// parts per million scaled by 2^16.
+    /// How fast host UTC runs against reference time, minus one, in parts per million scaled by
+    /// 2^16.
     pub(crate) correction: i64,
     /// A bound on the error of `correction`, in parts per million scaled by 2^16, if the host
     /// knows one.
@@ -566,7 +558,7 @@ impl HostClock {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// One host time sample: host UTC paired with the guest TSC, and the discipline of host UTC.
+/// One host time sample: host UTC paired with reference time, and the discipline of host UTC.
 pub(crate) struct TimeSample {
     /// Sample feature/test flags.
     pub(crate) flags: u8,
@@ -574,9 +566,9 @@ pub(crate) struct TimeSample {
     pub(crate) generation: u32,
     /// Host UTC at the latch, in nanoseconds since the Unix epoch.
     pub(crate) utc_ns: u64,
-    /// The guest TSC, of the first processor, at the instant of `utc_ns`.
-    pub(crate) tsc: u64,
-    /// The most the instants of `tsc` and `utc_ns` can differ, in nanoseconds.
+    /// The partition's reference time, in 100 ns units, at the instant of `utc_ns`.
+    pub(crate) reference_time: u64,
+    /// The most the instants of `reference_time` and `utc_ns` can differ, in nanoseconds.
     pub(crate) pairing_ns: u32,
     /// The discipline of host UTC.
     pub(crate) host: HostClock,
@@ -589,7 +581,7 @@ impl TimeSample {
         let [version, flags, status, reserved] = fields.bytes()?;
         let generation = fields.u32()?;
         let utc_ns = fields.u64()?;
-        let tsc = fields.u64()?;
+        let reference_time = fields.u64()?;
         let pairing_ns = fields.u32()?;
         let disruption = fields.u32()?;
         let correction = fields.i64()?;
@@ -610,7 +602,7 @@ impl TimeSample {
             flags,
             generation,
             utc_ns,
-            tsc,
+            reference_time,
             pairing_ns,
             host: HostClock {
                 status,
@@ -630,28 +622,21 @@ impl TimeSample {
 }
 
 /// The guest's reads around the latch of one time sample, with which it pairs the sample's
-/// guest TSC with its realtime clock.
+/// reference time with its realtime clock. Reference time counts in 100 ns units, to which each
+/// read rounds down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GuestReads {
-    /// The TSC right before the selector write that latched the sample.
+    /// Reference time right before the selector write that latched the sample.
     pub(crate) before: u64,
-    /// The TSC right after the selector write.
+    /// Reference time right after the selector write.
     pub(crate) after: u64,
     /// The realtime clock, in nanoseconds, read right after the selector write.
     pub(crate) realtime_ns: i64,
-    /// The TSC at the realtime read: the midpoint of the TSC reads around it.
-    pub(crate) realtime_tsc: u64,
-    /// Half the TSC cycles between the TSC reads around the realtime read.
-    pub(crate) realtime_half_cycles: u64,
-}
-
-/// The rates with which the guest's realtime clock counts its TSC.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ClockRates {
-    /// The declared TSC rate `F`, in Hz, which the frequency MSR reports.
-    pub(crate) tsc_hz: u64,
-    /// The kernel's frequency correction, in parts per million scaled by 2^16.
-    pub(crate) frequency: i64,
+    /// Reference time at the realtime read: the midpoint of the reads of reference time around
+    /// it.
+    pub(crate) realtime_reference: u64,
+    /// Half the ticks of reference time between the reads around the realtime read.
+    pub(crate) realtime_half_ticks: u64,
 }
 
 /// Divides `numerator` by the positive `denominator`, rounding to the nearest, half away from
@@ -675,47 +660,44 @@ fn saturate(value: i128) -> i64 {
     value.clamp(i64::MIN.into(), i64::MAX.into()) as i64
 }
 
-/// Returns the rate at which the kernel counts the TSC for the declared rate `tsc_hz`: Linux
-/// reads the frequency MSR to the kHz.
-pub(crate) const fn kernel_tsc_hz(tsc_hz: u64) -> u64 {
-    tsc_hz / HZ_PER_KHZ * HZ_PER_KHZ
-}
-
-/// Pairs `sample` with the guest's realtime clock through `reads`, taken at `rates`, and returns
-/// the offset of host UTC from the guest's realtime clock at the sample's guest TSC, `theta`,
-/// and its uncertainty, `epsilon`, both in nanoseconds.
+/// Pairs `sample` with the guest's realtime clock through `reads`, which the kernel counts with
+/// the frequency correction `frequency`, and returns the offset of host UTC from the guest's
+/// realtime clock at the sample's reference time, `theta`, and its uncertainty, `epsilon`, both
+/// in nanoseconds.
 ///
-/// The sample's guest TSC must lie between the reads around the latch, give or take the sample's
-/// pairing uncertainty and the skew bound, since the host reads its UTC while it handles the
-/// selector write. The guest's realtime clock at that TSC extrapolates its read after the latch
-/// at the kernel's rate, and `epsilon` adds to the host's pairing uncertainty the cross-CPU skew
-/// bound, half the reads around the realtime read, and what a slew can change the rate by over
-/// the extrapolation.
+/// The sample's reference time must lie between the reads around the latch, give or take the
+/// sample's pairing uncertainty and the skew bound, since the host reads its UTC while it handles
+/// the selector write. The guest's realtime clock at that reference time extrapolates its read
+/// after the latch, which the kernel counts from reference time, exactly 100 ns a tick, with its
+/// frequency correction. `epsilon` adds to the host's pairing uncertainty the cross-CPU skew
+/// bound, half the ticks between the reads around the realtime read and the tick to which each
+/// read of reference time rounds down, and what a slew can change the rate by over the
+/// extrapolation.
 pub(crate) fn pair_sample(
     sample: &TimeSample,
     reads: &GuestReads,
-    rates: ClockRates,
+    frequency: i64,
 ) -> Result<(i64, i64), TimeSampleError> {
-    const NSEC: i128 = NSEC_PER_SEC as i128;
-    let tsc_hz = i128::from(rates.tsc_hz.max(1));
-    let kernel_hz = i128::from(kernel_tsc_hz(rates.tsc_hz).max(HZ_PER_KHZ));
+    const TICK_NS: i128 = NSEC_PER_REFERENCE_TICK as i128;
     let pairing = i128::from(sample.pairing_ns);
-    let tolerance = divide_up((pairing + i128::from(SKEW_BOUND_NS)) * tsc_hz, NSEC);
-    let tsc = i128::from(sample.tsc);
-    if tsc < i128::from(reads.before) - tolerance || tsc > i128::from(reads.after) + tolerance {
-        return Err(TimeSampleError::Tsc {
-            tsc: sample.tsc,
+    let tolerance = divide_up(pairing + i128::from(SKEW_BOUND_NS), TICK_NS);
+    let reference = i128::from(sample.reference_time);
+    if reference < i128::from(reads.before) - tolerance
+        || reference > i128::from(reads.after) + tolerance
+    {
+        return Err(TimeSampleError::Reference {
+            reference_time: sample.reference_time,
             before: reads.before,
             after: reads.after,
         });
     }
     // The kernel's correction never exceeds its limit, which bounds the arithmetic.
-    let frequency = i128::from(rates.frequency.clamp(-FREQUENCY_LIMIT, FREQUENCY_LIMIT));
-    let elapsed = divide_rounded((i128::from(reads.realtime_tsc) - tsc) * NSEC, kernel_hz);
+    let frequency = i128::from(frequency.clamp(-FREQUENCY_LIMIT, FREQUENCY_LIMIT));
+    let elapsed = (i128::from(reads.realtime_reference) - reference) * TICK_NS;
     let extrapolated = elapsed + divide_rounded(elapsed * frequency, SCALED_ONE);
     let realtime = i128::from(reads.realtime_ns) - extrapolated;
     let theta = i128::from(sample.utc_ns) - realtime;
-    let local = divide_up(i128::from(reads.realtime_half_cycles) * NSEC, kernel_hz);
+    let local = (i128::from(reads.realtime_half_ticks) + 1) * TICK_NS;
     let slew = divide_up(extrapolated.abs() * SLEW_RATE_PPM, 1_000_000);
     Ok((
         saturate(theta),
@@ -724,21 +706,14 @@ pub(crate) fn pair_sample(
 }
 
 /// Returns the frequency correction, in parts per million scaled by 2^16, that runs the wall
-/// clock at host UTC's rate when host UTC runs `correction` faster than the TSC counted at the
-/// declared rate `tsc_hz`, and whether Linux's ±500 ppm limit clamped it.
+/// clock at host UTC's rate when host UTC runs `correction` faster than reference time, and
+/// whether Linux's ±500 ppm limit clamped it.
 ///
-/// The kernel counts the TSC at `F_k`, the declared rate `F` to the kHz, so the correction is
-/// `(1 + correction) * F_k / F - 1`, rounded to the nearest.
-pub(crate) fn guest_frequency(correction: i64, tsc_hz: u64) -> (i64, bool) {
-    let tsc_hz_wide = i128::from(tsc_hz.max(1));
-    // A correction beyond 100% is beyond the limit too, which bounds the arithmetic.
-    let correction = i128::from(correction).clamp(-SCALED_ONE, SCALED_ONE);
-    let numerator =
-        (SCALED_ONE + correction) * i128::from(kernel_tsc_hz(tsc_hz)) - SCALED_ONE * tsc_hz_wide;
-    let frequency = divide_rounded(numerator, tsc_hz_wide);
-    let limit = i128::from(FREQUENCY_LIMIT);
-    let held = frequency.clamp(-limit, limit);
-    (held as i64, held != frequency)
+/// The kernel counts reference time exactly, 100 ns a tick, so the correction is the host's
+/// own, held at the limit.
+pub(crate) fn guest_frequency(correction: i64) -> (i64, bool) {
+    let held = correction.clamp(-FREQUENCY_LIMIT, FREQUENCY_LIMIT);
+    (held, held != correction)
 }
 
 /// Converts Linux scaled-ppm frequency into rounded parts per billion.
@@ -825,7 +800,14 @@ struct WatchRule {
     all: &'static [&'static str],
     /// Alternative substrings of which at least one must occur.
     any: &'static [&'static str],
+    /// Substrings of which none may occur.
+    none: &'static [&'static str],
 }
+
+/// The message with which Linux marks the TSC unstable on Hyper-V without the invariant-TSC
+/// control, which the time ABI withholds: the expected record of a guest whose clock is the
+/// reference TSC page, and the only TSC instability that the ABI admits.
+const HYPERV_TSC_UNSTABLE: &str = "Marking TSC unstable due to running on Hyper-V";
 
 /// Ordered kernel-message rules used by the runtime watcher.
 const WATCH_RULES: &[WatchRule] = &[
@@ -833,6 +815,7 @@ const WATCH_RULES: &[WatchRule] = &[
         code: ViolationCode::TscUnstable,
         all: &["Marking TSC unstable due to "],
         any: &[],
+        none: &[HYPERV_TSC_UNSTABLE],
     },
     WatchRule {
         code: ViolationCode::ClocksourceUnstable,
@@ -841,11 +824,13 @@ const WATCH_RULES: &[WatchRule] = &[
             " unstable due to frequency skew",
         ],
         any: &[],
+        none: &[],
     },
     WatchRule {
         code: ViolationCode::ClocksourceSwitch,
         all: &["clocksource: Switched to clocksource "],
         any: &[],
+        none: &[],
     },
     WatchRule {
         code: ViolationCode::ClocksourceSkew,
@@ -854,6 +839,7 @@ const WATCH_RULES: &[WatchRule] = &[
             " unstable due to inter CPU skew",
         ],
         any: &[],
+        none: &[],
     },
     WatchRule {
         code: ViolationCode::TscWarp,
@@ -863,11 +849,13 @@ const WATCH_RULES: &[WatchRule] = &[
             "cycles TSC warp between CPUs",
             "TSC warped randomly between CPUs",
         ],
+        none: &[],
     },
     WatchRule {
         code: ViolationCode::TscAdjust,
         all: &["TSC ADJUST"],
         any: &[],
+        none: &[],
     },
     WatchRule {
         code: ViolationCode::RcuStall,
@@ -877,6 +865,7 @@ const WATCH_RULES: &[WatchRule] = &[
             " self-detected stall on CPU",
             " detected expedited stalls",
         ],
+        none: &[],
     },
     WatchRule {
         code: ViolationCode::RcuStarved,
@@ -885,16 +874,19 @@ const WATCH_RULES: &[WatchRule] = &[
             " kthread starved for ",
             " kthread timer wakeup didn't happen for ",
         ],
+        none: &[],
     },
     WatchRule {
         code: ViolationCode::SoftLockup,
         all: &["watchdog: BUG: soft lockup - CPU#"],
         any: &[],
+        none: &[],
     },
     WatchRule {
         code: ViolationCode::HardLockup,
         all: &["Watchdog detected hard LOCKUP"],
         any: &[],
+        none: &[],
     },
     WatchRule {
         code: ViolationCode::HungTask,
@@ -903,16 +895,25 @@ const WATCH_RULES: &[WatchRule] = &[
             " blocked for more than ",
             " blocked in I/O wait for more than ",
         ],
+        none: &[],
     },
     WatchRule {
         code: ViolationCode::UncheckedMsr,
         all: &["unchecked MSR access error"],
         any: &[],
+        none: &[],
     },
     WatchRule {
         code: ViolationCode::ApicIdMismatch,
         all: &["APIC ID mismatch"],
         any: &[],
+        none: &[],
+    },
+    WatchRule {
+        code: ViolationCode::ReferencePageInvalid,
+        all: &["Hyper-V: the reference TSC page is invalid"],
+        any: &[],
+        none: &[],
     },
 ];
 
@@ -925,7 +926,9 @@ pub(crate) fn match_watch_rule(message: &[u8]) -> Option<ViolationCode> {
     WATCH_RULES
         .iter()
         .find(|rule| {
-            rule.all.iter().all(contains) && (rule.any.is_empty() || rule.any.iter().any(contains))
+            rule.all.iter().all(contains)
+                && (rule.any.is_empty() || rule.any.iter().any(contains))
+                && !rule.none.iter().any(contains)
         })
         .map(|rule| rule.code)
 }
@@ -937,6 +940,8 @@ pub(crate) struct BootLog {
     hypervisor: bool,
     /// Whether the required Hyper-V privilege flags were observed.
     privileges: bool,
+    /// Whether the kernel marked the TSC unstable for running on Hyper-V.
+    tsc_unstable: bool,
     /// Whether the expected LAPIC frequency line was observed.
     lapic: bool,
     /// The clocksource that the last clocksource switch selected.
@@ -950,11 +955,12 @@ pub(crate) struct BootLog {
 impl BootLog {
     /// Incorporates one kernel message into the accumulated verdict.
     pub(crate) fn add(&mut self, message: &[u8]) {
-        const FORBIDDEN: [&[u8]; 4] = [
+        const FORBIDDEN: [&[u8]; 5] = [
             b"Fast TSC calibration",
             b"Refined TSC clocksource calibration",
             b"kvm-clock",
             b"APIC timer: using supplied frequency",
+            b"stimer setup failed",
         ];
         const LAPIC_RATES: [&[u8]; 2] = [
             b"Hyper-V: LAPIC Timer Frequency: 0x989680",
@@ -971,7 +977,8 @@ impl BootLog {
         }
         self.hypervisor |=
             kernel_text::contains(message, b"Hypervisor detected: Microsoft Hyper-V");
-        self.privileges |= kernel_text::contains(message, b"Hyper-V: privilege flags low 0x8860,");
+        self.privileges |= kernel_text::contains(message, b"Hyper-V: privilege flags low 0xa60,");
+        self.tsc_unstable |= !own && message.ends_with(HYPERV_TSC_UNSTABLE.as_bytes());
         self.lapic |= LAPIC_RATES.iter().any(|record| message.ends_with(record));
         if let Some(start) = kernel_text::find(message, SWITCHED) {
             let name = &message[start + SWITCHED.len()..];
@@ -1001,14 +1008,17 @@ impl BootLog {
         } else if !self.hypervisor {
             Err(b"no 'Hypervisor detected: Microsoft Hyper-V'".to_vec())
         } else if !self.privileges {
-            Err(b"no 'Hyper-V: privilege flags low 0x8860,'".to_vec())
+            Err(b"no 'Hyper-V: privilege flags low 0xa60,'".to_vec())
+        } else if !self.tsc_unstable {
+            Err([b"no '".as_slice(), HYPERV_TSC_UNSTABLE.as_bytes(), b"'"].concat())
         } else if !self.lapic {
             Err(b"no 'Hyper-V: LAPIC Timer Frequency' of 1 GHz or 200 MHz".to_vec())
-        } else if self.last_switch.as_deref() != Some(b"tsc") {
+        } else if self.last_switch.as_deref() != Some(REFERENCE_CLOCKSOURCE) {
             Err([
                 b"last clocksource switch is to '".as_slice(),
                 self.last_switch.as_deref().unwrap_or_default(),
-                b"', not tsc",
+                b"', not ",
+                REFERENCE_CLOCKSOURCE,
             ]
             .concat())
         } else {
@@ -1149,22 +1159,25 @@ fn parse_khz(value: &str) -> Option<u64> {
 
 /// Records every CPU's rate from `/proc/cpuinfo`, and, with `flags`, validates the selected
 /// CPUs' feature flags and their presence. The first failure ends the scan.
+///
+/// The kernel never trusts the TSC as a clock without the invariant-TSC control, which the time
+/// ABI withholds, so a CPU must lack `tsc_reliable`, while the invariant TSC of the CPU time bits
+/// still gives it `constant_tsc` and `nonstop_tsc`, and the frequency MSRs `tsc_known_freq`.
 pub(crate) fn check_cpuinfo(
     text: &[u8],
     selected: CpuMask,
     flags: bool,
 ) -> (CpuInfo, Result<(), String>) {
-    const REQUIRED: [&str; 8] = [
+    const REQUIRED: [&str; 7] = [
         "tsc",
         "constant_tsc",
         "nonstop_tsc",
         "tsc_known_freq",
-        "tsc_reliable",
         "rdtscp",
         "hypervisor",
         "arat",
     ];
-    const FORBIDDEN: [&str; 2] = ["tsc_deadline_timer", "tsc_adjust"];
+    const FORBIDDEN: [&str; 3] = ["tsc_deadline_timer", "tsc_adjust", "tsc_reliable"];
     let text = String::from_utf8_lossy(text);
     let mut info = CpuInfo::default();
     let mut seen = CpuMask::EMPTY;
@@ -1217,7 +1230,8 @@ pub(crate) fn check_cpuinfo(
 /// `tsc_early_khz`, by its name too; `notsc` and `apicpmtimer`, whose `__setup` handlers
 /// mark the TSC unstable, the second by calling the first, and which the kernel matches with
 /// every parameter that starts with either; and `tsc=unstable`, an `hpet=` list with an option that
-/// starts with `force`, as `hpet_setup` reads it, and a clocksource override other than `tsc`, by
+/// starts with `force`, as `hpet_setup` reads it, and a clocksource override other than the
+/// reference TSC page, `hyperv_clocksource_tsc_page`, the time ABI's only clocksource, by
 /// `clocksource=` or by its deprecated alias `clock=`, which `boot_override_clock` hands to the
 /// same override, as `acpi_pm` for `pmtmr`, whose `__setup` handlers take the values. Names match
 /// whether they spell a dash or an underscore. The diagnostic quotes the parameter as the kernel
@@ -1256,7 +1270,7 @@ pub(crate) fn check_cmdline(text: &[u8]) -> Result<(), Vec<u8>> {
             })
             || CLOCKSOURCE_OVERRIDES
                 .iter()
-                .any(|name| value(name).is_some_and(|source| source != b"tsc"))
+                .any(|name| value(name).is_some_and(|source| source != REFERENCE_CLOCKSOURCE))
     };
     let command_line = text.strip_suffix(b"\n").unwrap_or(text);
     match cmdline::parameters(command_line).find(forbidden) {
@@ -1273,30 +1287,32 @@ pub(crate) fn check_cmdline(text: &[u8]) -> Result<(), Vec<u8>> {
     }
 }
 
-/// Validates the current clocksource, the first line of `current`, and the available ones.
+/// Validates the current clocksource, the first line of `current`, and the available ones: the
+/// reference TSC page must be the current clocksource and the only available one, but for the
+/// jiffies, which the kernel never selects while another clocksource exists.
 pub(crate) fn check_clocksource(current: &[u8], available: &[u8]) -> Result<(), Vec<u8>> {
     let current = current
         .split(|&byte| byte == b'\n')
         .next()
         .unwrap_or_default();
-    if current != b"tsc" {
+    if current != REFERENCE_CLOCKSOURCE {
         return Err([b"current clocksource is ".as_slice(), current].concat());
     }
-    let mut tsc = false;
+    let mut page = false;
     for name in available
         .split(|&byte| matches!(byte, b' ' | b'\n'))
         .filter(|name| !name.is_empty())
     {
         match name {
-            b"tsc" => tsc = true,
+            REFERENCE_CLOCKSOURCE => page = true,
             b"refined-jiffies" | b"jiffies" => {}
             _ => return Err([b"clocksource ".as_slice(), name, b" is available"].concat()),
         }
     }
-    if tsc {
+    if page {
         Ok(())
     } else {
-        Err(b"tsc is not an available clocksource".to_vec())
+        Err([REFERENCE_CLOCKSOURCE, b" is not an available clocksource"].concat())
     }
 }
 

@@ -32,7 +32,7 @@
 //!   finish of a capture, [`finish_capture`](snapshot::finish_capture), the compatibility key,
 //!   [`SnapshotKey`](snapshot::SnapshotKey), derived from a capture's context and
 //!   [`SnapshotManifest`](snapshot::SnapshotManifest), the strict manifest reader, and the
-//!   capture's public time and eligibility information.
+//!   capture's public time contract, [`TimeContract`](snapshot::TimeContract).
 //! - [`restore`] orders a caller-driven guest restore to Ready without I/O or a clock, and listens
 //!   for OpenVMM's restore-ready event from the held VM process.
 //! - [`process`] names processes by verified references: their ID, start time, and host boot,

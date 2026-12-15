@@ -15,16 +15,14 @@ struct CaptureSystem {
     original_deadline: Instant,
     /// The calling namespace's mount table.
     table: Vec<u8>,
-    /// The next preparation's result and suppression ownership.
-    preparation: Option<Result<(), (PreCaptureError, bool)>>,
+    /// The next preparation's result.
+    preparation: Option<Result<(), PreCaptureError>>,
     /// The next generation read.
     generation: Option<Result<GenerationId, TimeError>>,
     /// The next request's outcome.
     outcome: Option<Result<CaptureOutcome, TimeError>>,
     /// A failure before the request begins.
     preflight_error: Option<TimeError>,
-    /// Whether detector restoration fails.
-    release_fails: bool,
     /// Whether the generation read deliberately completes after the deadline.
     expire_generation: bool,
     /// Whether the unbounded request deliberately completes after the original deadline.
@@ -45,7 +43,6 @@ impl CaptureSystem {
             generation: Some(Ok(GenerationId::from_bytes([7; GenerationId::LENGTH]))),
             outcome: Some(Ok(CaptureOutcome::Continued)),
             preflight_error: None,
-            release_fails: false,
             expire_generation: false,
             expire_request: false,
             expire_preflight: false,
@@ -68,21 +65,10 @@ impl System for CaptureSystem {
         panic!("this fixture has no block-backed mounts");
     }
 
-    fn pre_capture_until(&mut self, deadline: Instant) -> Result<(), (PreCaptureError, bool)> {
+    fn pre_capture_until(&mut self, deadline: Instant) -> Result<(), PreCaptureError> {
         assert_eq!(self.deadline, Some(deadline));
         self.calls.push("prepare");
         self.preparation.take().expect("preparation runs once")
-    }
-
-    fn cancel_capture(&mut self) -> Result<(), Vec<u8>> {
-        self.calls.push("release");
-        sys::FileLock::check_deadline(self.deadline)
-            .map_err(|error| error.desc().as_bytes().to_vec())?;
-        if self.release_fails {
-            Err(b"detector restore failed".to_vec())
-        } else {
-            Ok(())
-        }
     }
 
     fn generation_id(&mut self) -> Result<GenerationId, TimeError> {
@@ -190,148 +176,90 @@ fn fresh_capture_orders_the_existing_steps_and_does_not_deadline_the_request() {
             "generation",
             "unbounded",
             "request",
-            "release",
         ]
     );
 }
 
 #[test]
-fn a_pre_request_failure_resumes_only_after_its_detector_restoration_succeeds() {
-    for release_fails in [false, true] {
-        let deadline = Instant::now() + Duration::from_secs(1);
-        let mut system = CaptureSystem::new(deadline);
-        system.generation = Some(Err(TimeError::GenerationIdUnavailable));
-        system.release_fails = release_fails;
-        let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
-        if release_fails {
-            assert_eq!(failure.stage, CaptureStage::Release);
-            assert_eq!(
-                failure.disposition,
-                Disposition::MustEnd {
-                    status: status::TIME_REPAIR
-                }
-            );
-        } else {
-            assert_eq!(failure.stage, CaptureStage::GenerationId);
-            assert_eq!(failure.disposition, Disposition::Resumed);
-        }
-        assert_eq!(system.calls.last(), Some(&"release"));
-        assert!(!system.calls.contains(&"request"));
-    }
+fn a_pre_request_failure_resumes_the_guest() {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut system = CaptureSystem::new(deadline);
+    system.generation = Some(Err(TimeError::GenerationIdUnavailable));
+    let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
+    assert_eq!(failure.stage, CaptureStage::GenerationId);
+    assert_eq!(failure.disposition, Disposition::Resumed);
+    assert_eq!(system.calls.last(), Some(&"generation"));
+    assert!(!system.calls.contains(&"request"));
 }
 
 #[test]
-fn a_failed_time_preparation_names_its_stage_and_restores_the_detectors_that_it_holds() {
-    // Each failure, its stage, the error number of its cause, and whether the time ABI holds the
-    // detectors' suppression.
-    let cases = [
+fn a_failed_time_preparation_names_its_stage() {
+    for (error, stage) in [
         (
             PreCaptureError::BootChecks(TimeError::PortAccess(Errno::EPERM.into())),
             CaptureStage::BootChecks,
-            None,
-            false,
         ),
         (
             PreCaptureError::CaptureChecks(TimeError::StateUnavailable),
             CaptureStage::CaptureChecks,
-            None,
-            false,
         ),
         (
-            PreCaptureError::Pending,
-            CaptureStage::Suppression,
-            None,
-            false,
+            PreCaptureError::CaptureChecks(TimeError::Deadline),
+            CaptureStage::CaptureChecks,
         ),
-        (
-            PreCaptureError::Suppression(Errno::EROFS),
-            CaptureStage::Suppression,
-            Some(Errno::EROFS),
-            false,
-        ),
-        (
-            PreCaptureError::Unrestored(Errno::EIO),
-            CaptureStage::Suppression,
-            Some(Errno::EIO),
-            true,
-        ),
-    ];
-    for (error, stage, errno, held) in cases {
+    ] {
         let case = format!("{error:?}");
-        let pending = matches!(error, PreCaptureError::Pending);
         let deadline = Instant::now() + Duration::from_secs(1);
         let mut system = CaptureSystem::new(deadline);
-        system.preparation = Some(Err((error, held)));
+        system.preparation = Some(Err(error));
         let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
         assert_eq!(failure.stage, stage, "{case}");
-        match (&failure.cause, errno) {
-            (CaptureCause::Pending, None) if pending => {}
-            (CaptureCause::Time(_), None) if !pending => {}
-            (CaptureCause::Io(cause), Some(errno))
-                if cause.raw_os_error() == Some(errno as i32) => {}
-            _ => panic!("{case}: {failure:?}"),
-        }
+        assert!(matches!(failure.cause, CaptureCause::Time(_)), "{case}");
         assert_eq!(failure.disposition, Disposition::Resumed, "{case}");
-        // The capture restores the detectors' settings that the time ABI holds, or nothing.
-        let mut expected = vec!["mounts", "window", "window", "prepare"];
-        if held {
-            expected.push("release");
-        }
-        assert_eq!(system.calls, expected, "{case}");
+        assert_eq!(
+            system.calls,
+            ["mounts", "window", "window", "prepare"],
+            "{case}"
+        );
     }
 }
 
 #[test]
-fn final_capture_preflight_keeps_the_deadline_and_resumes_only_after_rollback() {
-    for release_fails in [false, true] {
-        let deadline = Instant::now() + Duration::from_secs(1);
-        let mut system = CaptureSystem::new(deadline);
-        system.preflight_error = Some(TimeError::PortLock(io::Error::from_raw_os_error(
-            Errno::EACCES as i32,
-        )));
-        system.release_fails = release_fails;
-        let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
-        assert_eq!(system.deadline, Some(deadline));
-        assert!(!system.calls.contains(&"request"));
-        assert_eq!(system.calls.last(), Some(&"release"));
-        if release_fails {
-            assert_eq!(failure.stage, CaptureStage::Release);
-            assert_eq!(
-                failure.disposition,
-                Disposition::MustEnd {
-                    status: status::TIME_REPAIR
-                }
-            );
-        } else {
-            assert_eq!(failure.stage, CaptureStage::CaptureChecks);
-            assert_eq!(failure.disposition, Disposition::Resumed);
-            assert!(matches!(
-                failure.cause,
-                CaptureCause::Time(TimeError::PortLock(_))
-            ));
-        }
-    }
+fn final_capture_preflight_keeps_the_deadline_and_resumes_the_guest() {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut system = CaptureSystem::new(deadline);
+    system.preflight_error = Some(TimeError::PortLock(io::Error::from_raw_os_error(
+        Errno::EACCES as i32,
+    )));
+    let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
+    assert_eq!(system.deadline, Some(deadline));
+    assert!(!system.calls.contains(&"request"));
+    assert_eq!(failure.stage, CaptureStage::CaptureChecks);
+    assert_eq!(failure.disposition, Disposition::Resumed);
+    assert!(matches!(
+        failure.cause,
+        CaptureCause::Time(TimeError::PortLock(_))
+    ));
 }
 
 #[test]
-fn final_capture_preflight_expiry_never_requests_or_extends_rollback() {
+fn final_capture_preflight_expiry_never_requests_capture() {
     let deadline = Instant::now() + Duration::from_millis(20);
     let mut system = CaptureSystem::new(deadline);
     system.expire_preflight = true;
     let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
     assert_eq!(system.deadline, Some(deadline));
     assert!(!system.calls.contains(&"request"));
-    assert_eq!(failure.stage, CaptureStage::Release);
-    assert_eq!(
-        failure.disposition,
-        Disposition::MustEnd {
-            status: status::TIME_REPAIR
-        }
-    );
+    assert_eq!(failure.stage, CaptureStage::CaptureChecks);
+    assert!(matches!(
+        failure.cause,
+        CaptureCause::Time(TimeError::Deadline)
+    ));
+    assert_eq!(failure.disposition, Disposition::Resumed);
 }
 
 #[test]
-fn strict_time_status_is_retained_when_detector_rollback_also_fails() {
+fn strict_time_status_is_retained() {
     for violation in [
         Violation::of_missing_daemon(),
         Violation::of_repair("repair failed"),
@@ -339,20 +267,18 @@ fn strict_time_status_is_retained_when_detector_rollback_also_fails() {
         let status = violation.status();
         let deadline = Instant::now() + Duration::from_secs(1);
         let mut system = CaptureSystem::new(deadline);
-        system.preparation = Some(Err((
-            PreCaptureError::CaptureChecks(TimeError::Violation(violation)),
-            true,
-        )));
-        system.release_fails = true;
+        system.preparation = Some(Err(PreCaptureError::CaptureChecks(TimeError::Violation(
+            violation,
+        ))));
         let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
         assert_eq!(failure.disposition, Disposition::MustEnd { status });
-        assert_eq!(failure.stage, CaptureStage::Release);
+        assert_eq!(failure.stage, CaptureStage::CaptureChecks);
         assert!(!system.calls.contains(&"generation"));
     }
 }
 
 #[test]
-fn port_release_is_fatal_and_keeps_its_cause_at_each_time_stage_despite_rollback_failure() {
+fn port_release_is_fatal_and_keeps_its_cause_at_each_time_stage() {
     for stage in [
         CaptureStage::CaptureChecks,
         CaptureStage::GenerationId,
@@ -363,19 +289,12 @@ fn port_release_is_fatal_and_keeps_its_cause_at_each_time_stage_despite_rollback
         let port = || TimeError::PortRelease(Errno::ENOMEM.into());
         match stage {
             CaptureStage::CaptureChecks => {
-                system.preparation = Some(Err((
-                    PreCaptureError::PortRelease {
-                        error: port(),
-                        suppressed: true,
-                    },
-                    true,
-                )));
+                system.preparation = Some(Err(PreCaptureError::PortRelease(port())));
             }
             CaptureStage::GenerationId => system.generation = Some(Err(port())),
             CaptureStage::Capture => system.outcome = Some(Err(port())),
             _ => unreachable!(),
         }
-        system.release_fails = true;
         let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
         assert_eq!(failure.stage, stage);
         assert!(
@@ -388,12 +307,11 @@ fn port_release_is_fatal_and_keeps_its_cause_at_each_time_stage_despite_rollback
                 status: status::TIME_REPAIR
             }
         );
-        assert_eq!(system.calls.last(), Some(&"release"));
     }
 }
 
 #[test]
-fn an_expired_pre_request_deadline_prevents_capture_and_does_not_extend_rollback() {
+fn an_expired_pre_request_deadline_prevents_capture() {
     let deadline = Instant::now();
     let mut system = CaptureSystem::new(deadline);
     let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
@@ -405,15 +323,12 @@ fn an_expired_pre_request_deadline_prevents_capture_and_does_not_extend_rollback
     let mut system = CaptureSystem::new(deadline);
     system.expire_generation = true;
     let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
-    assert_eq!(failure.stage, CaptureStage::Release);
-    assert_eq!(
-        failure.disposition,
-        Disposition::MustEnd {
-            status: status::TIME_REPAIR
-        }
-    );
+    assert_eq!(failure.stage, CaptureStage::GenerationId);
+    assert!(matches!(failure.cause, CaptureCause::Io(ref error)
+        if error.raw_os_error() == Some(Errno::ETIMEDOUT as i32)));
+    assert_eq!(failure.disposition, Disposition::Resumed);
     assert!(!system.calls.contains(&"request"));
-    assert_eq!(system.calls.last(), Some(&"release"));
+    assert_eq!(system.calls.last(), Some(&"generation"));
 }
 
 #[test]
@@ -433,20 +348,12 @@ fn a_fresh_restore_refuses_even_an_otherwise_empty_network_policy() {
             status: status::TIME_REPAIR
         }
     );
-    assert_eq!(system.calls.last(), Some(&"release"));
+    assert_eq!(system.calls.last(), Some(&"request"));
 }
 
 #[test]
-fn a_pending_capture_is_not_released_and_an_unseeded_restore_must_end() {
+fn an_unseeded_restore_must_end() {
     let deadline = Instant::now() + Duration::from_secs(2);
-    let mut system = CaptureSystem::new(deadline);
-    system.preparation = Some(Err((PreCaptureError::Pending, false)));
-    let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
-    assert!(matches!(failure.cause, CaptureCause::Pending));
-    assert_eq!(failure.disposition, Disposition::Resumed);
-    assert!(!system.calls.contains(&"release"));
-    assert!(!system.calls.contains(&"request"));
-
     let mut system = CaptureSystem::new(deadline);
     system.outcome = Some(Ok(CaptureOutcome::Restored(Restore::to(
         GenerationId::from_bytes([8; GenerationId::LENGTH]),
@@ -465,30 +372,18 @@ fn a_pending_capture_is_not_released_and_an_unseeded_restore_must_end() {
 }
 
 #[test]
-fn request_and_release_failures_never_report_that_the_guest_resumed() {
-    for release_fails in [false, true] {
-        let deadline = Instant::now() + Duration::from_secs(1);
-        let mut system = CaptureSystem::new(deadline);
-        system.release_fails = release_fails;
-        if !release_fails {
-            system.outcome = Some(Err(TimeError::StateUnavailable));
+fn a_request_failure_never_reports_that_the_guest_resumed() {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut system = CaptureSystem::new(deadline);
+    system.outcome = Some(Err(TimeError::StateUnavailable));
+    let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
+    assert_eq!(failure.stage, CaptureStage::Capture);
+    assert_eq!(
+        failure.disposition,
+        Disposition::MustEnd {
+            status: status::TIME_REPAIR
         }
-        let failure = capture_with(&mut system, &capture_devices(), deadline).unwrap_err();
-        assert_eq!(
-            failure.stage,
-            if release_fails {
-                CaptureStage::Release
-            } else {
-                CaptureStage::Capture
-            }
-        );
-        assert_eq!(
-            failure.disposition,
-            Disposition::MustEnd {
-                status: status::TIME_REPAIR
-            }
-        );
-    }
+    );
 }
 
 #[test]
@@ -503,7 +398,6 @@ fn a_mount_refusal_never_prepares_or_requests_capture() {
     );
     assert_eq!(failure.disposition, Disposition::Resumed);
     assert!(!system.calls.contains(&"prepare"));
-    assert!(!system.calls.contains(&"release"));
 }
 
 /// Returns the line that the kernel writes for a mount of `filesystem` from `source` at

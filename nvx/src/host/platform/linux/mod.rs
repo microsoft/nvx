@@ -43,9 +43,7 @@ pub(crate) use self::private::{rename_no_replace, restore_private_file_mode};
 // tests, which name the processes that they start, read a process's start time.
 #[cfg(any(test, feature = "cli"))]
 pub(crate) use self::process::process_start_time;
-pub(crate) use self::process::{
-    ProcessHandle, boot_id, host_id, monotonic_ns, open_process, own_bytes_read, pin_child,
-};
+pub(crate) use self::process::{ProcessHandle, boot_id, open_process, own_bytes_read, pin_child};
 pub(crate) use self::spawn::detach;
 #[cfg(feature = "cli")]
 pub(crate) use self::spawn::inherit_only;

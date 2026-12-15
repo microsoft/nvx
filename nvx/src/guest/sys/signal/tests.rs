@@ -1,7 +1,5 @@
 //! Checks of signal descriptors in this test's thread.
 
-use std::time::Instant;
-
 use super::*;
 
 /// Makes the kernel reap the calling process's children on its own, which the `SIG_IGN`
@@ -154,26 +152,4 @@ fn a_write_takes_back_its_own_sigpipe_beside_one_pending_for_the_process() {
             );
         }
     }
-}
-
-#[test]
-fn a_child_signal_wait_times_out_and_restores_the_mask() {
-    // A child that another test thread forks would end the wait early with its `SIGCHLD`.
-    if crate::guest::sys::tests::isolate_process_test(
-        "NVX_CHILD_SIGNAL_WAIT_TEST_CHILD",
-        "guest::sys::signal::tests::a_child_signal_wait_times_out_and_restores_the_mask",
-    ) {
-        return;
-    }
-    let before = SigSet::thread_get_mask().unwrap();
-    let wait = ChildSignalWait::new().unwrap();
-    assert!(SigSet::thread_get_mask().unwrap().contains(Signal::SIGCHLD));
-    let start = Instant::now();
-    wait.wait(Duration::from_millis(5));
-    assert!(start.elapsed() >= Duration::from_millis(5));
-    wait.restore().unwrap();
-    assert_eq!(
-        SigSet::thread_get_mask().unwrap().contains(Signal::SIGCHLD),
-        before.contains(Signal::SIGCHLD)
-    );
 }

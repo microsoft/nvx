@@ -88,6 +88,7 @@ directory. For Linux/KVM:
 ./bin/openvmm \
   --single-process \
   --machine microvm \
+  --x-time-abi-reftime \
   --processors 1 \
   --hypervisor kvm \
   --memory 128M \
@@ -102,6 +103,7 @@ For Windows/WHP in PowerShell:
 .\bin\openvmm.exe `
   --single-process `
   --machine microvm `
+  --x-time-abi-reftime `
   --processors 1 `
   --hypervisor whp `
   --memory 128M `
@@ -111,7 +113,15 @@ For Windows/WHP in PowerShell:
 ```
 
 `--virtio-console console` attaches the guest's console, the boot console
-`hvc1`, to the terminal, as `nvx run` does.
+`hvc1`, to the terminal, as `nvx run` does. `--x-time-abi-reftime` runs the
+[time ABI](design/3.2-clock-and-time.md) in its reference-time mode, whose
+guest clock is the Hyper-V reference TSC page, as `nvx` runs every microVM:
+NVX's guest checks that mode, and powers off with status 193 without it. A
+restore needs it too, since a snapshot restores only in its capture's mode.
+A guest kernel panic, such as the time ABI's stop on an invalid reference TSC
+page, reboots by a triple fault, on which OpenVMM halts the VM and runs on;
+add `--guest-crash-action exit:196` to end OpenVMM with status 196 instead, as
+`nvx` does.
 For Linux/MSHV, use the `linux-mshv` archive and replace `kvm` with `mshv`.
 If the artifacts are already installed in the repository layout, use
 `openvmm/target/release/openvmm[.exe]`, `build/vmlinux`, and
@@ -129,6 +139,7 @@ Direct OpenVMM launches accept generic directional network defaults:
 ./bin/openvmm \
   --single-process \
   --machine microvm \
+  --x-time-abi-reftime \
   --hypervisor kvm \
   --memory 128M \
   --kernel guest/vmlinux \
@@ -164,6 +175,7 @@ allow/deny options:
 ./bin/openvmm \
   --single-process \
   --machine microvm \
+  --x-time-abi-reftime \
   --hypervisor kvm \
   --memory 128M \
   --kernel guest/vmlinux \
@@ -342,6 +354,7 @@ controlled from ordinary egress:
 ./bin/openvmm \
   --single-process \
   --machine microvm \
+  --x-time-abi-reftime \
   --hypervisor kvm \
   --memory 128M \
   --kernel guest/vmlinux \
@@ -386,7 +399,7 @@ additions:
 | `--memory-mib N` | `--memory NM` |
 | `--mount` | `--mount-aggregate /run/nvx/hostfs/root`, with one `--mount-child` for each outermost mapped directory and each mapped file outside them, and `--mount-write` for a read-write `--mount` inside a read-only one; see [virtio-fs host mapping](#virtio-fs-host-mapping) |
 | `--cmdline TEXT` | `--cmdline` with `TEXT` among the tokens of the guest's view, mode, and shares, which NVX renders |
-| Every cold boot | `--virtio-console listen=ENDPOINT`, whose client, `nvx run`, connects the guest's console, the boot console `hvc1`, to the terminal, and the `--microvm-control-console`, `--microvm-control-auth-stdin`, `--microvm-report`, and `--guest-shutdown-action exit` that every launch of NVX passes |
+| Every cold boot | `--virtio-console listen=ENDPOINT`, whose client, `nvx run`, connects the guest's console, the boot console `hvc1`, to the terminal, and the `--microvm-control-console`, `--microvm-control-auth-stdin`, `--microvm-report`, `--guest-shutdown-action exit`, and `--guest-crash-action exit:196` that every launch of NVX passes |
 | `--dry-run` | No equivalent; this only prints the generated command |
 
 `nvx run --restore-snapshot NAME --store-dir PATH --state-dir PATH` restores
@@ -410,6 +423,7 @@ snapshot of a boot with `--virtio-console console`:
 ./bin/openvmm \
   --single-process \
   --machine microvm \
+  --x-time-abi-reftime \
   --processors 8 \
   --hypervisor kvm \
   --restore-snapshot /var/lib/nvx/snapshot \
@@ -483,6 +497,7 @@ and UDP port on which the guest listens, without a port list:
 ./bin/openvmm \
   --single-process \
   --machine microvm \
+  --x-time-abi-reftime \
   --hypervisor kvm \
   --memory 128M \
   --kernel guest/vmlinux \
@@ -550,6 +565,7 @@ to host loopback, without a port list:
 ./bin/openvmm \
   --single-process \
   --machine microvm \
+  --x-time-abi-reftime \
   --hypervisor kvm \
   --memory 128M \
   --kernel guest/vmlinux \
@@ -621,6 +637,7 @@ checks against that digest before the guest runs:
 ./bin/openvmm \
   --single-process \
   --machine microvm \
+  --x-time-abi-reftime \
   --processors 1 \
   --hypervisor kvm \
   --restore-snapshot /var/lib/nvx/snapshot \
@@ -652,6 +669,7 @@ explicit `--host-loopback allow`, and forwards, for example:
 ./bin/openvmm \
   --single-process \
   --machine microvm \
+  --x-time-abi-reftime \
   --processors 1 \
   --hypervisor kvm \
   --restore-snapshot /var/lib/nvx/template \
@@ -700,6 +718,7 @@ policy of its own with `--restore-network-policy`, for example:
 ./bin/openvmm \
   --single-process \
   --machine microvm \
+  --x-time-abi-reftime \
   --hypervisor kvm \
   --restore-snapshot /var/lib/nvx/template \
   --microvm-sandbox-block distro:file:/var/lib/nvx/image.erofs,ro \
@@ -736,6 +755,7 @@ and its `--mount-child` options, for example:
 ./bin/openvmm \
   --single-process \
   --machine microvm \
+  --x-time-abi-reftime \
   --hypervisor kvm \
   --restore-snapshot /var/lib/nvx/template \
   --microvm-sandbox-block distro:file:/var/lib/nvx/image.erofs,ro \
@@ -792,6 +812,7 @@ host-readiness endpoint:
 ./bin/openvmm \
   --single-process \
   --machine microvm \
+  --x-time-abi-reftime \
   --processors 8 \
   --hypervisor kvm \
   --restore-snapshot /var/lib/nvx/snapshot \

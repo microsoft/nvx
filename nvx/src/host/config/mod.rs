@@ -26,6 +26,7 @@ use crate::protocol::maps::HostMap;
 use crate::protocol::root::{
     ImageFormat, Journal, OverlayMode, RAM_UPPER_CAPS, RootImage, RootLayout, RootUpper,
 };
+use crate::protocol::status;
 use crate::protocol::view::{self, MAX_HOSTNAME_BYTES, View};
 
 pub(in crate::host) use self::command_line::check_argument_nuls;
@@ -740,11 +741,16 @@ impl VmConfig {
 
     /// Renders only the configuration's devices, for a `restore` or a cold boot; no runtime or
     /// output name is needed.
+    ///
+    /// The microVM runs OpenVMM's time ABI in its reference-time mode, whose clock is the Hyper-V
+    /// reference TSC page, which `--x-time-abi-reftime` selects for a cold boot and requires of a
+    /// restore, whose snapshot a capture in that mode took.
     fn device_arguments(&self, restore: bool) -> Result<Vec<OsString>> {
         let capture = self.boot.as_ref().and_then(|boot| boot.capture.as_ref());
         let mut arguments = vec![
             "--machine".into(),
             "microvm".into(),
+            "--x-time-abi-reftime".into(),
             "--processors".into(),
             capture
                 .map_or(u64::from(self.processors), |capture| {
@@ -1174,6 +1180,13 @@ pub(in crate::host) fn runtime_arguments(runtime: &Runtime) -> Result<Vec<OsStri
         GuestPowerAction::Reset => "reset",
     };
     arguments.extend(["--guest-shutdown-action".into(), shutdown.into()]);
+    // A guest whose kernel panics reboots by a triple fault, on which OpenVMM would halt the VM
+    // and run on: the time ABI's clock stops the guest so when the hypervisor invalidates the
+    // reference TSC page. End the VM instead, with the status reserved for a guest crash.
+    arguments.extend([
+        "--guest-crash-action".into(),
+        format!("exit:{}", status::GUEST_CRASH).into(),
+    ]);
     if let Some(timeout) = runtime.options.control_auth_timeout {
         /// Bounds the control authentication wait rendered as `--microvm-control-auth-timeout-ms`
         /// to its accepted maximum of 60000 milliseconds.
