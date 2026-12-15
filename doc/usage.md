@@ -1402,8 +1402,11 @@ python3 scripts/nvx.py test-microvm
 
 Runs NVX-owned Linux, SMP, virtio, sandbox, and snapshot correctness scenarios
 against the public OpenVMM CLI. Repeat `--scenario` to select a subset; without
-it, every scenario supported by the selected guest runs, except `smp-lapic`,
-which runs only when named: it repeats `smp` and also asserts that every CPU
+it, every scenario supported by the selected guest runs, except
+`restore-tsc-rate` and `smp-lapic`, which run only when named:
+`restore-tsc-rate` restores a snapshot at another TSC rate through a KVM test
+hook that leaves the reference TSC page off KVM's clock on some nested hosts
+(see [CI](ci.md)), and `smp-lapic` repeats `smp` and also asserts that every CPU
 uses the one-shot counting LAPIC. `managed-exec-config`, `sandbox-lifecycle`,
 `sandbox-proxy-only`, `sandbox-ram-upper`, and `sandbox-gpt-layer`, the public
 sandbox scenarios, drive the public `nvx sandbox` lifecycle commands (see

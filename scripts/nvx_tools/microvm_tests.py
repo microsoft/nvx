@@ -250,8 +250,11 @@ DEBUG_KERNEL_SCENARIOS = (
 # Scenarios that run only when named, never in a default suite. The time ABI
 # hides TSC-deadline on every backend, so `smp` already runs on the one-shot
 # counting LAPIC; `smp-lapic` repeats it and asserts the counting-LAPIC facts,
-# for explicit local use (#286).
-MICROVM_EXPLICIT_SCENARIOS = ("smp-lapic",)
+# for explicit local use (#286). `restore-tsc-rate` scales the guest TSC through
+# KVM_SET_TSC_KHZ, which a restore never otherwise does, and which on some
+# nested KVM hosts, such as CI's Xeon 8573C runners, leaves the reference TSC
+# page milliseconds off KVM's clock, though at the new rate.
+MICROVM_EXPLICIT_SCENARIOS = ("restore-tsc-rate", "smp-lapic")
 SMP_LAPIC_COUNTING_MARKER = b"NVX-SMP-LAPIC-COUNTING-OK"
 MICROVM_PROCESSOR_COUNTS = (1, 2, 4, 8)
 MICROVM_TEST_SCRIPTS_DIR = Path(__file__).with_name("microvm_test_scripts")
@@ -851,6 +854,57 @@ GUEST_CRASH_EXIT_STATUS = 196
 GUEST_CRASH_ARGUMENTS = ("--guest-crash-action", f"exit:{GUEST_CRASH_EXIT_STATUS}")
 TRIPLE_FAULT_LOG_FILTER = "off,vmm_core::partition_unit::vp_set=error"
 TRIPLE_FAULT_RECORD = re.compile(r"vmm_core::partition_unit::vp_set:\s+triple fault\b")
+# The restore-tsc-rate scenario (doc/ci.md) restores a snapshot with OpenVMM's
+# dest-rate-offset-ppm test hook, which runs every vCPU's TSC this many ppm off
+# the destination's rate, through KVM_SET_TSC_KHZ, eight times the 250 ppm
+# within which KVM leaves a requested rate unscaled, and then as far the other
+# way. MSHV and WHP, which cannot run the guest TSC at another rate than their
+# hypervisor's, refuse the hook with E_TEST_HOOK.
+RESTORE_TSC_RATE_PPM = 2_000
+RESTORE_TSC_RATE_PROCESSORS = 2
+RESTORE_TSC_RATE_REFUSAL = b"fatal error: [E_TEST_HOOK] "
+RESTORE_TSC_RATE_REFUSAL_DETAIL = b"cannot run the guest TSC at another rate"
+RESTORE_TSC_RATE_PREFIX = "NVX-RESTORE-TSC-RATE: "
+RESTORE_TSC_RATE_SAMPLE_PREFIX = "NVX-RESTORE-TSC-RATE-SAMPLE: "
+RESTORE_TSC_RATE_MEASURE_MS = 1_000
+# The most times that the guest's report measures its TSC's rate against its
+# raw monotonic clock while the rate lies more than
+# RESTORE_TSC_RATE_MEASURED_PPM from its TSC rate MSR's: a vCPU descheduled
+# between its reads of the clock and of the TSC at either end of the
+# measurement skews it by the time that it lost, 100 ppm for each 100 us of a
+# 1 s measurement, while a reference TSC page that kept the TSC's old rate puts
+# every measurement the hook's offset away.
+RESTORE_TSC_RATE_MEASUREMENTS = 3
+RESTORE_TSC_RATE_SPACING_SECONDS = 5
+# The most windows of two time samples that the guest's report takes: it
+# retries one with a sample that failed to pair, or that it read reference
+# time around more than RESTORE_TSC_RATE_BRACKET_TICKS apart, as a descheduled
+# vCPU does, since the sample's latch lies anywhere in between, and one between
+# whose samples host UTC's disruption counter changed or the host's time
+# service updated host UTC, which may step or slew it by more than
+# RESTORE_TSC_RATE_HOST_PPM.
+RESTORE_TSC_RATE_ATTEMPTS = 3
+# The widest bracket, in reference-time ticks, of reads of reference time
+# around a time sample that the rate check uses: 1 ms, so that two such
+# brackets 5 s apart widen its allowance by at most 200 ppm, a tenth of the
+# hook's offset. The port write that latches a sample exits to OpenVMM, which
+# CI's nested runners bracket within 0.1 to 0.4 ms.
+RESTORE_TSC_RATE_BRACKET_TICKS = 10_000
+# How far, in ppm, the TSC's rate that the guest measures against its raw
+# monotonic clock may be from its TSC rate MSR's: a reference TSC page that
+# still counted the TSC at its rate before the restore would put the
+# measurement the hook's offset away.
+RESTORE_TSC_RATE_MEASURED_PPM = 100
+# How far, in ppm, the guest's reference time may run between the samples from
+# host UTC's published correction against it, beyond the uncertainty of the
+# samples' latches: half the hook's offset, which a reference TSC page that
+# kept the TSC's old rate would add. Between updates by the host's time
+# service, its slew of host UTC is far less.
+RESTORE_TSC_RATE_HOST_PPM = RESTORE_TSC_RATE_PPM // 2
+# OpenVMM's records of the time ABI rates of a restore's partition, and of the
+# clock of its restore, whose fields hold the TSC rates.
+TIME_ABI_RATES_RECORD = "time ABI reference-time rates "
+TIME_ABI_RESTORE_CLOCK_RECORD = "time ABI reference-time restore clock "
 # One line per test-microvm run that sums up the time ABI evidence in its guest
 # logs, which CI uploads only for failed jobs.
 TIME_ABI_EVIDENCE_PREFIX = "NVX-TIME-ABI-EVIDENCE: "
@@ -907,7 +961,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         choices=(*MICROVM_TEST_SCENARIOS, *MICROVM_EXPLICIT_SCENARIOS),
         help=(
             "scenario to run; repeat to select multiple (default: all but "
-            "smp-lapic, which runs only when named)"
+            "restore-tsc-rate and smp-lapic, which run only when named)"
         ),
     )
     parser.add_argument(
@@ -4186,7 +4240,7 @@ def run_time_abi_conformance(
 
 def _negative_report(output: str, prefix: str, *, context: str) -> dict[str, str]:
     """Return the fields of the one report line that starts with ``prefix``
-    in a negative scenario's guest ``output``."""
+    in the guest ``output`` of a negative scenario, or of restore-tsc-rate."""
     reports = [
         line.removesuffix("\r").removeprefix(prefix)
         for line in output.splitlines()
@@ -4453,6 +4507,297 @@ def run_time_invalid_page(
         )
         _check_restore_warp(output, processors=1, context=context)
         _check_restore_status(output, restore_command, processors=1, context=context)
+
+
+def restore_tsc_rate_script() -> str:
+    """Return the restore-tsc-rate scenario's guest report (restore-tsc-rate.sh.in)."""
+    return _render_script(
+        "restore-tsc-rate.sh.in",
+        MEASURE_MS=str(RESTORE_TSC_RATE_MEASURE_MS),
+        MEASUREMENTS=str(RESTORE_TSC_RATE_MEASUREMENTS),
+        MEASURED_PPM=str(RESTORE_TSC_RATE_MEASURED_PPM),
+        SPACING_SECONDS=str(RESTORE_TSC_RATE_SPACING_SECONDS),
+        ATTEMPTS=str(RESTORE_TSC_RATE_ATTEMPTS),
+        BRACKET_TICKS=str(RESTORE_TSC_RATE_BRACKET_TICKS),
+        MAX_ERROR_GROWTH_US=str(LINUX_MAX_ERROR_GROWTH_US),
+        PREFIX=RESTORE_TSC_RATE_PREFIX,
+        SAMPLE_PREFIX=RESTORE_TSC_RATE_SAMPLE_PREFIX,
+    )
+
+
+def _openvmm_record(text: str, message: str, *, context: str) -> dict[str, int]:
+    """Return the integer fields of the last OpenVMM log record ``message`` in
+    ``text``, which OpenVMM writes in hexadecimal or in decimal."""
+    records = [
+        line.split(message, 1)[1] for line in text.splitlines() if message in line
+    ]
+    if not records:
+        raise RuntimeError(f"{context}: OpenVMM logged no {message.strip()!r} record")
+    fields: dict[str, int] = {}
+    for token in records[-1].split():
+        name, separator, value = token.partition("=")
+        if separator:
+            with suppress(ValueError):
+                fields[name] = int(value, 0)
+    return fields
+
+
+def _restore_tsc_rate_samples(text: str, *, context: str) -> list[dict[str, str]]:
+    """Return the two time samples of the restore-tsc-rate guest report, in order."""
+    samples: list[dict[str, str]] = []
+    for line in text.splitlines():
+        if line.startswith(RESTORE_TSC_RATE_SAMPLE_PREFIX):
+            try:
+                samples.append(
+                    parse_fields(line.removeprefix(RESTORE_TSC_RATE_SAMPLE_PREFIX))
+                )
+            except ValueError as error:
+                raise RuntimeError(f"{context}: malformed sample: {error}") from error
+    if [sample.get("index") for sample in samples] != ["1", "2"]:
+        raise RuntimeError(
+            f"{context}: the guest printed {len(samples)} time samples, not samples "
+            "1 and 2"
+        )
+    return samples
+
+
+def check_restore_tsc_rate(output: bytes, *, ppm: int, context: str) -> str:
+    """Check a restore of the restore-tsc-rate scenario at a TSC rate ``ppm``
+    off the destination's, and return a summary of it.
+
+    OpenVMM must have run the restored VP 0's TSC at the destination's rate,
+    which its record of the partition's rates gives, scaled by ``ppm`` to the
+    kHz, as KVM_SET_TSC_KHZ takes it, and the guest's TSC rate MSR must report
+    that rate. The guest must measure its TSC at that rate against its raw
+    monotonic clock, within RESTORE_TSC_RATE_MEASURED_PPM, in one of up to
+    RESTORE_TSC_RATE_MEASUREMENTS measurements, so that its reference TSC page
+    counts the TSC at its new rate. Both of its time samples must pair with its
+    clocks, which needs its reference time to agree with OpenVMM's, which counts
+    KVM's clock on KVM whatever the guest TSC does, each within reads of its
+    reference time at most RESTORE_TSC_RATE_BRACKET_TICKS apart, and host UTC's
+    disruption counter must hold between them. Between them, its reference time
+    must run at host UTC's published correction, within
+    RESTORE_TSC_RATE_HOST_PPM beyond the uncertainty of the samples' latches,
+    half of each bracket: OpenVMM reads host UTC while it latches a sample,
+    within the port write that the guest brackets. When it does not, and the
+    host's time service updated host UTC between the samples, which may begin a
+    slew that neither sample's correction shows, the guest's last window is
+    inconclusive rather than the rate wrong.
+    """
+    text = ANSI_ESCAPE_PATTERN.sub("", output.decode("utf-8", "replace"))
+    rates = _openvmm_record(text, TIME_ABI_RATES_RECORD, context=context)
+    clock = _openvmm_record(text, TIME_ABI_RESTORE_CLOCK_RECORD, context=context)
+    report = _negative_report(text, RESTORE_TSC_RATE_PREFIX, context=context)
+    first, second = _restore_tsc_rate_samples(text, context=context)
+    try:
+        native_hz = rates["tsc_hz"]
+        resumed_hz = clock["tsc_hz"]
+        msr_hz = int(report["msr_tsc_hz"])
+        measured_hz = int(report["measured_tsc_hz"])
+        measurements = int(report["measurements"])
+        kernel_hz = int(report["kernel_tsc_hz"])
+    except (KeyError, ValueError) as error:
+        raise RuntimeError(f"{context}: malformed report: {error!r}") from error
+    expected_hz = (
+        native_hz
+        if ppm == 0
+        else native_hz // 1_000 * (1_000_000 + ppm) // 1_000_000 * 1_000
+    )
+    problems: list[str] = []
+    if resumed_hz != expected_hz:
+        problems.append(
+            f"OpenVMM ran VP 0's TSC at {resumed_hz} Hz, not the {expected_hz} Hz "
+            f"of the destination's {native_hz} Hz {ppm:+} ppm"
+        )
+    if msr_hz != resumed_hz:
+        problems.append(
+            f"the guest's TSC rate MSR reads {msr_hz} Hz, not the {resumed_hz} Hz "
+            "at which OpenVMM ran its TSC"
+        )
+    measured_ppm = (measured_hz / msr_hz - 1) * 1e6 if msr_hz > 0 else math.inf
+    if not abs(measured_ppm) <= RESTORE_TSC_RATE_MEASURED_PPM:
+        problems.append(
+            f"the guest measured its TSC at {measured_hz} Hz against its raw "
+            f"monotonic clock, {measured_ppm:+.1f} ppm off its TSC rate MSR's "
+            f"{msr_hz} Hz, beyond {RESTORE_TSC_RATE_MEASURED_PPM} ppm, in "
+            f"{measurements} measurement{'' if measurements == 1 else 's'}"
+        )
+    for index, sample in enumerate((first, second), 1):
+        failed = _failed_sample(sample)
+        if failed is not None:
+            problems.append(
+                f"time sample {index} did not pair with the guest's clocks: {failed}"
+            )
+    if problems:
+        raise RuntimeError(f"{context}: " + "; ".join(problems))
+    try:
+        brackets = [int(s["after"]) - int(s["before"]) for s in (first, second)]
+        # The guest's reference time at each sample: the midpoint of its reads
+        # of the reference TSC page around the sample's latch, which lies
+        # anywhere between them.
+        midpoints = [(int(s["before"]) + int(s["after"])) / 2 for s in (first, second)]
+        elapsed_ns = (midpoints[1] - midpoints[0]) * REFERENCE_TIME_TICK_NS
+        utc_ns = int(second["utc_ns"]) - int(first["utc_ns"])
+        published_ppm = sum(int(s["correction"]) for s in (first, second)) / 2 / 65_536
+        epsilon_ns = max(int(s["epsilon_ns"]) for s in (first, second))
+    except (KeyError, ValueError) as error:
+        raise RuntimeError(f"{context}: malformed sample: {error!r}") from error
+    if max(brackets) > RESTORE_TSC_RATE_BRACKET_TICKS:
+        raise RuntimeError(
+            f"{context}: the guest read its reference time {max(brackets)} ticks "
+            f"apart around a time sample, beyond the {RESTORE_TSC_RATE_BRACKET_TICKS} "
+            f"that the rate check allows, in {RESTORE_TSC_RATE_ATTEMPTS} attempts"
+        )
+    disruptions = (first.get("disruption"), second.get("disruption"))
+    if disruptions[0] is None or disruptions[0] != disruptions[1]:
+        raise RuntimeError(
+            f"{context}: host UTC's disruption counter went from {disruptions[0]} to "
+            f"{disruptions[1]} between the time samples, so they can't time the rate, "
+            f"in {RESTORE_TSC_RATE_ATTEMPTS} attempts"
+        )
+    if elapsed_ns <= 0:
+        raise RuntimeError(
+            f"{context}: the guest's reference time did not advance between the samples"
+        )
+    guest_ppm = (utc_ns / elapsed_ns - 1) * 1e6
+    limit_ppm = (
+        RESTORE_TSC_RATE_HOST_PPM
+        + sum(brackets) / 2 * REFERENCE_TIME_TICK_NS / elapsed_ns * 1e6
+    )
+    if not abs(guest_ppm - published_ppm) <= limit_ppm:
+        mismatch = (
+            f"host UTC ran at {guest_ppm:+.1f} ppm against the guest's reference time "
+            f"in {elapsed_ns / 1e9:.1f} s, not at its published correction of "
+            f"{published_ppm:+.1f} ppm, within {limit_ppm:.1f} ppm"
+        )
+        update = _time_service_update(first, second)
+        if update is not None:
+            raise RuntimeError(
+                f"{context}: {update}, and {mismatch}, in "
+                f"{RESTORE_TSC_RATE_ATTEMPTS} attempts"
+            )
+        raise RuntimeError(f"{context}: {mismatch}")
+    return (
+        f"{context}: OpenVMM ran the guest TSC at {resumed_hz} Hz, "
+        f"{(resumed_hz / native_hz - 1) * 1e6:+.1f} ppm off the destination's "
+        f"{native_hz} Hz, which the guest's TSC rate MSR reads; the guest measured "
+        f"{measured_hz} Hz against its raw monotonic clock ({measured_ppm:+.1f} ppm), "
+        f"its time samples paired within {epsilon_ns} ns, host UTC ran at "
+        f"{guest_ppm:+.1f} ppm against its reference time (published "
+        f"{published_ppm:+.1f} ppm), and its kernel keeps the {kernel_hz} Hz that it "
+        "calibrated at its cold boot"
+    )
+
+
+def check_restore_tsc_rate_refusal(
+    returncode: int, output: bytes, *, context: str
+) -> None:
+    """Check that OpenVMM refused the dest-rate-offset-ppm hook of a restore
+    with E_TEST_HOOK, before the restored guest ran: MSHV and WHP cannot run
+    the guest TSC at another rate than their hypervisor's."""
+    problems: list[str] = []
+    if returncode == 0:
+        problems.append("OpenVMM exited with status 0")
+    if (
+        RESTORE_TSC_RATE_REFUSAL not in output
+        or RESTORE_TSC_RATE_REFUSAL_DETAIL not in output
+    ):
+        problems.append(
+            f"OpenVMM's output lacks {RESTORE_TSC_RATE_REFUSAL.decode().strip()!r} "
+            f"and {RESTORE_TSC_RATE_REFUSAL_DETAIL.decode()!r}"
+        )
+    if RESTORE_MARKER in _output_lines(output):
+        problems.append("the restored guest reached its marker")
+    if problems:
+        raise RuntimeError(f"{context}: " + "; ".join(problems))
+
+
+def run_restore_tsc_rate(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+) -> None:
+    """Restore a snapshot at another TSC rate, through OpenVMM's
+    dest-rate-offset-ppm test hook. On KVM, which scales the guest TSC with
+    KVM_SET_TSC_KHZ, the snapshot restores RESTORE_TSC_RATE_PPM faster than the
+    host's TSC, then as much slower. MSHV and WHP, which cannot, refuse the
+    hook with E_TEST_HOOK, as :func:`check_restore_tsc_rate_refusal` checks,
+    and the snapshot then restores without it. Each restored guest passes the
+    warp probe, its restore checks, and :func:`check_restore_tsc_rate`'s
+    checks at its rate."""
+    processors = RESTORE_TSC_RATE_PROCESSORS
+    with tempfile.TemporaryDirectory(prefix="nvx-restore-tsc-rate-") as temporary:
+        snapshot_path = Path(temporary) / "snapshot"
+        boot_command = workload_boot_command(
+            executable,
+            backend,
+            kernel,
+            initrd,
+            memory_mib,
+            "quiet loglevel=0",
+            processors=processors,
+        )
+        capture_snapshot(
+            [*boot_command, "--snapshot-destination", str(snapshot_path)],
+            snapshot_path,
+            timeout=timeout,
+            processors=processors,
+            post_restore_script=post_restore_checks() + restore_tsc_rate_script(),
+            log_path=output_dir / "restore-tsc-rate-capture.log",
+        )
+        restore_command = snapshot_restore_command(
+            executable, backend, snapshot_path, processors=processors
+        )
+        offsets: tuple[int, ...] = (RESTORE_TSC_RATE_PPM, -RESTORE_TSC_RATE_PPM)
+        if backend != "kvm":
+            context = f"restore at a TSC rate {RESTORE_TSC_RATE_PPM:+} ppm off"
+            with OpenvmmProcess(
+                [
+                    *restore_command,
+                    "--x-time-abi-test-hook",
+                    f"dest-rate-offset-ppm={RESTORE_TSC_RATE_PPM}",
+                ],
+                output_dir / "restore-tsc-rate-refused.log",
+            ) as process:
+                result = process.wait(timeout)
+            check_restore_tsc_rate_refusal(
+                result.returncode, result.output, context=context
+            )
+            print(f"{context}: OpenVMM refused the hook with E_TEST_HOOK")
+            offsets = (0,)
+        environment = _restore_environment()
+        environment["OPENVMM_LOG"] = TIME_ABI_RESTORE_LOG_FILTER
+        for ppm in offsets:
+            if ppm:
+                context = f"restore at a TSC rate {ppm:+} ppm off"
+                command = [
+                    *restore_command,
+                    "--x-time-abi-test-hook",
+                    f"dest-rate-offset-ppm={ppm}",
+                ]
+                name = f"{'plus' if ppm > 0 else 'minus'}-{abs(ppm)}-ppm"
+            else:
+                context = "restore without the hook"
+                command = restore_command
+                name = "control"
+            output = _measure_restore(
+                command,
+                context=context,
+                environment=environment,
+                timeout=timeout,
+                log_path=output_dir / f"restore-tsc-rate-{name}.log",
+                failure_marker=WARP_PROBE_FAILURE_MARKER,
+            )
+            _check_restore_warp(output, processors=processors, context=context)
+            _check_restore_status(
+                output, command, processors=processors, context=context
+            )
+            print(check_restore_tsc_rate(output, ppm=ppm, context=context))
 
 
 def run_virtio_net(
@@ -13970,6 +14315,20 @@ def _run_scenarios(
             f"OpenVMM/{args.backend}",
         )
         run_restore_downtime(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+        )
+    if "restore-tsc-rate" in scenarios:
+        report.start(
+            "restore-tsc-rate",
+            f"Running a microVM restore at another TSC rate on OpenVMM/{args.backend}",
+        )
+        run_restore_tsc_rate(
             executable,
             kernel,
             initrd,

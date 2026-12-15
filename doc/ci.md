@@ -194,6 +194,46 @@ downtime, and the guest kernel's
 which charges a running task at most a second of one runtime update, guards
 against a host suspend that moves it. The simulated restores add about a
 minute per backend.
+The `restore-tsc-rate` scenario, which runs only when named, restores a
+snapshot of a two-vCPU guest at another TSC rate, as a restore on a host whose
+TSC runs at another rate does, through OpenVMM's `dest-rate-offset-ppm` test
+hook. On KVM, the hook runs every vCPU's TSC 2000 ppm faster than the host's
+through `KVM_SET_TSC_KHZ`, eight times the 250 ppm within which KVM leaves a
+requested rate unscaled, and the scenario restores the snapshot so, then
+2000 ppm slower. No CI job runs it: a restore never otherwise scales the TSC,
+and on some nested KVM hosts, such as CI's Xeon 8573C runners, the scaling
+leaves the reference TSC page a constant offset of up to 3 ms from KVM's
+clock, though at the new rate, so the guest's repair fails to pair a time
+sample. MSHV and WHP cannot run the guest TSC at another rate than their
+hypervisor's: OpenVMM must refuse the hook with `E_TEST_HOOK` before the
+guest runs, and the snapshot then restores without it. Each restored guest
+must pass the warp probe and its restore checks. OpenVMM's record of the
+restore's clock must show VP 0's TSC at the host's rate, which its record of
+the partition's rates gives, scaled by the hook to the kHz, and the guest's
+TSC rate MSR must read that rate. The guest then measures its TSC against its
+raw monotonic clock for a second, which must give the same rate within
+100 ppm, so that the reference TSC page counts the TSC at its new rate: it
+measures up to three times, while a measurement misses, since a vCPU
+descheduled between its reads of the clock and of the TSC at either end skews
+it by the time that it lost, 100 ppm for each 100 µs. It then takes two time
+samples 5 s apart, after one that it discards. Both must pair with its
+clocks, which needs its reference time to agree with OpenVMM's, which on KVM
+counts KVM's clock whatever the guest TSC does, and the guest must have read
+its reference time at most 1 ms apart around each, since a sample's latch, at
+which OpenVMM reads host UTC, lies anywhere in between: it takes up to three
+windows of two samples, retrying one that fails either condition, as when a
+vCPU is descheduled, or between whose samples host UTC's disruption counter
+changed or the host's time service updated host UTC, which may step or slew
+it. CI's nested runners bracket a sample within 0.1 to 0.4 ms. Between them,
+host UTC must run at its published correction against the guest's reference
+time, within 1000 ppm, half the hook's offset, which a page that kept the
+TSC's old rate would add, beyond the uncertainty of the samples' latches,
+half of each bracket: at most 200 ppm for two 1 ms brackets 5 s apart. A last
+window whose disruption counter changed, or that the time service updated
+and in which host UTC ran off its published correction, fails the scenario
+as inconclusive. The harness prints a summary of each restore, with the rate
+that the guest's kernel calibrated at its cold boot, which it keeps. The
+scenario takes about 15 seconds.
 The `time-abi-conformance` scenario boots the largest requested vCPU count and
 runs the guest's exhaustive CI check, `/sbin/nvx-time exhaustive`, which the
 boot check leaves to CI. On every online CPU it checks every leaf
