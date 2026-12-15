@@ -997,6 +997,11 @@ returns next, so a guest that polls the stream, through `Connection::get_ref`,
 before it receives sees everything that the connection has not returned. NVX's
 managed agent runs its sessions on the same crate-private driver.
 
+The host speaks first in each session: `Connection::is_host_ready` is false
+after attach, a reset, and its acknowledgement, and becomes true after
+`Event::Data`. A premature nonempty send on a live connection fails with
+`OutOfOrder`, writes nothing, and leaves the connection usable.
+
 ### `nvx::guest::terminal`
 
 `Terminal`: the terminal on which a guest agent serves its session, such as the

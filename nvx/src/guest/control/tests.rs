@@ -44,13 +44,17 @@ fn the_connection_carries_bytes_past_its_window_and_resets_with_the_host() {
     let stream = Stream::default();
     let mut broker = Broker::new();
     let mut connection = Connection::attach(stream.clone()).unwrap();
+    assert!(!connection.is_host_ready());
     broker.accept_guest(&stream.take_output());
+    connection.send(b"").unwrap();
+    assert!(stream.take_output().is_empty());
 
     // Out of the session's order, calls change nothing: before the reset, an acknowledgement or
     // a send, and after it, until the guest acknowledges it, a receive or a send.
     let early = [connection.acknowledge(), connection.send(b"early")];
     stream.supply(&broker.take_for_guest());
     assert_eq!(connection.receive().unwrap(), Event::Reset);
+    assert!(!connection.is_host_ready());
     let unacknowledged = [connection.receive().map(drop), connection.send(b"early")];
     for refused in early.into_iter().chain(unacknowledged) {
         assert_eq!(refused.unwrap_err().kind(), ConnectionErrorKind::OutOfOrder);
@@ -59,10 +63,17 @@ fn the_connection_carries_bytes_past_its_window_and_resets_with_the_host() {
     assert!(stream.take_output().is_empty());
     connection.acknowledge().unwrap();
     broker.accept_guest(&stream.take_output());
+    assert!(!connection.is_host_ready());
+    let premature = connection.send(b"early").unwrap_err();
+    assert_eq!(premature.kind(), ConnectionErrorKind::OutOfOrder);
+    assert!(stream.take_output().is_empty());
 
     // A host sends twice the guest's receive window, which the VM releases only as the guest
     // receives it.
     let mut host = attach_host(&mut broker);
+    let premature = connection.send(b"early").unwrap_err();
+    assert_eq!(premature.kind(), ConnectionErrorKind::OutOfOrder);
+    assert!(stream.take_output().is_empty());
     let sent = pattern(2 * OUTER_RECEIVE_WINDOW as usize);
     broker.accept_host(&host_data(&mut host, &sent));
     let mut received = Vec::new();
@@ -74,12 +85,17 @@ fn the_connection_carries_bytes_past_its_window_and_resets_with_the_host() {
             let Event::Data(bytes) = connection.receive().unwrap() else {
                 panic!("only bytes follow the acknowledgement");
             };
+            assert!(connection.is_host_ready());
             received.extend(bytes);
         }
         broker.accept_guest(&stream.take_output());
     }
     assert_eq!(received, sent);
     assert_eq!(broker.held(), 0);
+    let spurious = connection.acknowledge().unwrap_err();
+    assert_eq!(spurious.kind(), ConnectionErrorKind::OutOfOrder);
+    assert!(connection.is_host_ready());
+    assert!(stream.take_output().is_empty());
 
     // The guest's bytes reach the host in order.
     connection.send(&received).unwrap();
@@ -101,10 +117,15 @@ fn the_connection_carries_bytes_past_its_window_and_resets_with_the_host() {
     broker.disconnect_host();
     stream.supply(&broker.take_for_guest());
     assert_eq!(connection.receive().unwrap(), Event::Reset);
+    assert!(!connection.is_host_ready());
     connection.acknowledge().unwrap();
+    assert!(!connection.is_host_ready());
     let again = connection.acknowledge().unwrap_err();
     assert_eq!(again.kind(), ConnectionErrorKind::OutOfOrder);
     broker.accept_guest(&stream.take_output());
+    let premature = connection.send(b"early").unwrap_err();
+    assert_eq!(premature.kind(), ConnectionErrorKind::OutOfOrder);
+    assert!(stream.take_output().is_empty());
 
     // The next host's bytes follow.
     let mut host = attach_host(&mut broker);
@@ -114,6 +135,7 @@ fn the_connection_carries_bytes_past_its_window_and_resets_with_the_host() {
         connection.receive().unwrap(),
         Event::Data(b"again".to_vec())
     );
+    assert!(connection.is_host_ready());
 }
 
 #[test]
@@ -128,6 +150,10 @@ fn failures_end_the_connection_with_their_kinds() {
     assert_eq!(closed.kind(), ConnectionErrorKind::Closed);
     let ended = connection.send(b"x").unwrap_err();
     assert_eq!(ended.kind(), ConnectionErrorKind::Ended);
+    assert!(!connection.is_host_ready());
+    let _ = stream.take_output();
+    connection.send(b"").unwrap();
+    assert!(stream.take_output().is_empty());
 
     // The stream ends inside a record.
     let stream = Stream::default();
@@ -145,6 +171,20 @@ fn failures_end_the_connection_with_their_kinds() {
     assert_eq!(unexpected.kind(), ConnectionErrorKind::Protocol);
     assert!(unexpected.source().is_some());
     let ended = connection.receive().unwrap_err();
+    assert_eq!(ended.kind(), ConnectionErrorKind::Ended);
+
+    // A DATA event is not returned when writing its credit fails.
+    let stream = Stream::default();
+    let mut connection = Connection::attach(stream.clone()).unwrap();
+    stream.supply(&record(RecordType::Reset, IDENTITY, 0, &[]));
+    assert_eq!(connection.receive().unwrap(), Event::Reset);
+    connection.acknowledge().unwrap();
+    stream.supply(&record(RecordType::Data, IDENTITY, 0, b"x"));
+    stream.break_writes();
+    let failed = connection.receive().unwrap_err();
+    assert_eq!(failed.kind(), ConnectionErrorKind::Io);
+    assert!(!connection.is_host_ready());
+    let ended = connection.send(b"x").unwrap_err();
     assert_eq!(ended.kind(), ConnectionErrorKind::Ended);
 
     // The stream fails to write the attachment.
