@@ -53,9 +53,8 @@ RESTORE_MARKER = b"OPENVMM-SNAPSHOT-RESTORE-OK"
 # streams, the console of a guest into which the host types.
 BOOT_CONSOLE_ARGUMENTS = ("--virtio-console", "console")
 # The OpenVMM options of the machine of every microVM: OpenVMM's microVM with
-# the time ABI in its reference-time mode, whose clock is the Hyper-V
-# reference TSC page. A restore needs the mode of its snapshot's capture.
-MICROVM_MACHINE_ARGUMENTS = ("--machine", "microvm", "--x-time-abi-reftime")
+# the time ABI, whose clock is the Hyper-V reference TSC page.
+MICROVM_MACHINE_ARGUMENTS = ("--machine", "microvm")
 TEARDOWN_TIMEOUT_SECONDS = 15.0
 OUTPUT_DRAIN_TIMEOUT_SECONDS = 1.0
 OUTPUT_READER_STOP_TIMEOUT_SECONDS = 5.0

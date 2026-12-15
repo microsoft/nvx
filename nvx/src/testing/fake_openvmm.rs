@@ -6,10 +6,9 @@
 //! workloads. Tests point the OpenVMM path of their launches at an executable whose `main` calls
 //! [`main`], such as `nvx-fake-openvmm`. It speaks the [`protocol`](crate::protocol) of the host
 //! and decodes requests with the guest agent's decoders, whose conformance vectors pin the wire
-//! format independently. Every command line that it accepts runs the time ABI's reference-time
-//! mode, with `--x-time-abi-reftime`, and ends the VM of a guest that crashes with
-//! [`GUEST_CRASH`](crate::protocol::status::GUEST_CRASH), with `--guest-crash-action exit:196`, as
-//! NVX launches every microVM.
+//! format independently. Every command line that it accepts ends the VM of a guest that crashes
+//! with [`GUEST_CRASH`](crate::protocol::status::GUEST_CRASH), with
+//! `--guest-crash-action exit:196`, as NVX launches every microVM.
 //!
 //! On Unix, as OpenVMM does, the fake refuses a control console unless its socket's directory is a
 //! directory, not a link, that belongs to the current user, with exactly the mode 0700, and, if
@@ -1481,7 +1480,6 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         let name = argument.as_str();
         if name == "--single-process"
             || name == "--microvm-control-auth-stdin"
-            || name == "--x-time-abi-reftime"
             || (run && name == "--restore-network-policy")
         {
             flags.insert(name);
@@ -1537,10 +1535,6 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
     };
     if !flags.contains("--single-process") {
         return Err("--single-process is required".to_owned());
-    }
-    // NVX runs every microVM in the time ABI's reference-time mode.
-    if !flags.contains("--x-time-abi-reftime") {
-        return Err("--x-time-abi-reftime is required".to_owned());
     }
     // NVX ends the VM of a guest whose kernel crashes, rather than leaving it halted.
     expect(

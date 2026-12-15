@@ -13,7 +13,9 @@ captures and restores snapshots
 rejects guest TSC writes on KVM and WHP and found that MSHV cannot
 ([phase 4](#phase-4-guest-tsc-write-policy)). Phase 5, the NVX kernel, is
 done on the branch of the switch pull request, which lands it with phases 6
-through 8 ([phase 5](#phase-5-nvx-kernel)). Last updated: 2026-12-14.
+through 8 ([phase 5](#phase-5-nvx-kernel)). Phase 10 removes the raw-TSC
+mode from OpenVMM and its flag from NVX
+([phase 10](#phase-10-deletion)). Last updated: 2026-12-15.
 
 This plan moves the [time ABI](design/3.2-clock-and-time.md) from a raw
 invariant TSC, behind a hypervisor identity that OpenVMM serves itself, to
@@ -653,8 +655,8 @@ The raw-TSC mode's 32 stable codes change as Table 7 shows. `nvx` matches
 
 | Codes | Fate |
 | --- | --- |
-| `E_TSC_RATE_TOLERANCE`, `E_TSC_RATE_UNAVAILABLE`, `E_TSC_RATE_IMPLAUSIBLE`, `E_TSC_SCALING_ACTIVE`, `E_TSC_SYNC_UNSUPPORTED`, `E_TSC_SYNC_READBACK`, `E_TSC_TARGET_OVERFLOW`, `E_TSC_ANCHOR`, `E_IDENTITY_ROUTING`, `E_DOWNTIME_NEGATIVE`, and `E_DOWNTIME_EXCESSIVE` | Removed (11) |
-| The CPU-profile codes (`E_PROFILE_*` and `E_CPU_*`), `E_SNAPSHOT_VERSION`, `E_MANIFEST_TIME`, `E_BACKEND_MISMATCH`, `E_HOST_IDENTITY`, `E_LAPIC_*`, `E_PIT_ACTIVE`, `E_GENERATION_EXHAUSTED`, `E_VP_LATE_CREATION`, `E_CMDLINE_CLOCK_TOKEN`, and `E_TEST_HOOK` | Kept (21) |
+| `E_TSC_RATE_TOLERANCE`, `E_TSC_RATE_UNAVAILABLE`, `E_TSC_RATE_IMPLAUSIBLE`, `E_TSC_SCALING_ACTIVE`, `E_TSC_SYNC_UNSUPPORTED`, `E_TSC_SYNC_READBACK`, `E_TSC_TARGET_OVERFLOW`, `E_TSC_ANCHOR`, `E_VP_LATE_CREATION`, `E_DOWNTIME_NEGATIVE`, and `E_DOWNTIME_EXCESSIVE` | Removed (11) |
+| The CPU-profile codes (`E_PROFILE_*` and `E_CPU_*`), `E_SNAPSHOT_VERSION`, `E_MANIFEST_TIME`, `E_BACKEND_MISMATCH`, `E_IDENTITY_ROUTING`, `E_HOST_IDENTITY`, `E_LAPIC_*`, `E_PIT_ACTIVE`, `E_GENERATION_EXHAUSTED`, `E_CMDLINE_CLOCK_TOKEN`, and `E_TEST_HOOK` | Kept (21) |
 | `E_REFTIME_UNSUPPORTED`, `E_REFTIME_IDENTITY`, `E_REFTIME_CLOCK_UNSTABLE`, and `E_REFTIME_SET` | Added: phase 2 added the first three, and phase 3 the last |
 
 ### 1.10 CPU Profiles
@@ -1469,6 +1471,56 @@ pull request of [2.5](#25-nvx-switch-pull-request).
   - `downtime` and `host` stay in `virt::time_abi`.
 - **NVX.** A pin bump drops the flag.
 
+**Status.** Done on `agents/issue-2686-reftime-deletion`, which pins
+commits 23 and 24, `8d4bdd6d6` and `231703cea`, from
+microsoft/openvmm#5528:
+
+- **OpenVMM.** Commit 23 makes reference time the only microVM time path:
+  `--x-time-abi-reftime` goes, and OpenVMM refuses it as an unknown
+  argument. The VM worker keeps only reference time's state, capture,
+  restore, and rollback. A snapshot whose time contract records no `R_c`, a
+  raw-TSC capture's, fails with `E_MANIFEST_TIME`, and the restore preflight
+  bounds no downtime. `--x-time-abi-verify` keeps its line,
+  `mode=reference-time` included. Commit 24 removes the raw-TSC mode:
+  `TimeAbiConfig::RawTsc`, `Partition::time_abi`,
+  `virt::time_abi::{backend, msr, tsc}`, and the backends' `time_abi.rs`
+  files, whose code that reference time and the CPU profiles share moves to
+  the backends' `reftime.rs` and `cpu_profile.rs`. Three modules that the
+  plan listed stay, slimmed to what reference time uses: `identity` keeps
+  the identity range and its explicit zero leaves, `publish` the publisher
+  of the time samples, and `rate` the plausible TSC rates and the LAPIC rate
+  rule. Table 7 now records the codes' fates as built:
+  `E_IDENTITY_ROUTING`, which the plan removed, stays, since the CPU
+  profile's routing of CPUID results and MSRs still raises it, and
+  `E_VP_LATE_CREATION`, which the plan kept, goes, since only the raw-TSC
+  mode raised it, so 25 codes remain.
+- **NVX.** `nvx`, its fake OpenVMM, which now refuses the flag as OpenVMM
+  does, `doctor`'s H3, the benchmarks, and the run guide's direct OpenVMM
+  commands no longer pass the flag, and the clock and restore designs no
+  longer select a time ABI mode. No ABI or format version changes, and
+  neither does the guest.
+- **Left for later.** The machinery that advanced the VM's clocks by a
+  downtime keeps no caller that passes one: `state_unit`'s advance of VM
+  time, the RTC's advance, `VmTimeKeeper::with_stop_clock`, and the
+  downtime and dated timers of the LAPIC restore clock, which reference time
+  sets to 0 and leaves undated.
+- **Validation.** OpenVMM's changed packages passed cargo check, clippy,
+  doc, and nextest, 1151 tests on Windows and 1334 on Linux under WSL 2,
+  where vmm_tests, openvmm, and virt_mshv_vtl built too. The backends'
+  hardware tests passed: virt_whp's 15, virt_kvm's 58 under WSL 2, and
+  virt_mshv's 102 on `azure-intel-mshv-1` and 99 of 102 on
+  `azure-amd-mshv-1`, whose other three fail at `bddeced59` too. So did the
+  virt backend tests: 34 on WHP, 39 on KVM, and 18 on each MSHV host. With
+  the pin, `nvx`'s tests and its comparisons of OpenVMM's vectors and CPU
+  profiles passed, and, with OpenVMM at `64bec32b3`, whose code the review
+  left unchanged, so did 16 microVM scenarios on WHP on the i9-12900H and
+  on KVM under WSL 2: `guest-boot`, `cpu-profile-fallback`,
+  `vm-lifecycle`, `managed-lifecycle`, `smp`, `smp-lapic`, `smp-snapshot`,
+  `restore-processors`, `restore-downtime`, `snapshot-core`,
+  `snapshot-rollback`, and the five time scenarios. On WHP, `doctor`'s H2
+  and H3 passed, and OpenVMM refused `--x-time-abi-reftime`. MSHV's
+  scenarios are left to CI.
+
 ### 2.4 OpenVMM Commit Plan
 
 The commits go on `feature/microvm/dev`, in this order. U marks commits that
@@ -1498,8 +1550,8 @@ can also go upstream.
 | 20 | 2 | `virt`, `openvmm`: add a test hook that invalidates the reference TSC page (phase 7, `50f8e80c2`) | |
 | 21 | 2 | `vmm_tests`: test a restore that invalidates the reference TSC page (phase 7, `4a3b0a055`) | |
 | 22 | 2 | `openvmm`: verify the time ABI's reference-time mode (phase 7, `bddeced59`) | |
-| 23 | 3 | `openvmm`: make reference time the only microVM time path | |
-| 24 | 3 | `virt`: remove the time ABI's raw-TSC mode | |
+| 23 | 3 | `openvmm`: make reference time the only microVM time path (phase 10, `8d4bdd6d6`) | |
+| 24 | 3 | `virt`: remove the time ABI's raw-TSC mode (phase 10, `231703cea`) | |
 
 Each pin promotion maps its commits in the
 [OpenVMM upstream roadmap](openvmm-upstream-roadmap/README.md), in a

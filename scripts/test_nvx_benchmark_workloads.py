@@ -132,12 +132,11 @@ class BenchmarkTests(unittest.TestCase):
 
         self.assertEqual(command[:4], ["taskset", "-c", "2-3", "openvmm"])
         self.assertEqual(
-            command[4:11],
+            command[4:10],
             [
                 "--single-process",
                 "--machine",
                 "microvm",
-                "--x-time-abi-reftime",
                 "--processors",
                 "8",
                 "--hypervisor",

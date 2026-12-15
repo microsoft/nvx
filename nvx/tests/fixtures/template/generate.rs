@@ -174,7 +174,7 @@ mod nvx_fixture {
                 512 * MB,
                 Some(2048 * MB),
                 state_unit_names,
-                crate::snapshot::time::tests::test_reference_time_contract(),
+                crate::snapshot::time::tests::test_time_contract(),
                 crate::snapshot::time::tests::test_cpu_profile(),
             )
             .unwrap();

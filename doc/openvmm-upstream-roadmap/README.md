@@ -31,12 +31,15 @@ say when it changes.
   rebased onto the fork base. The graph, PR summary, and exact mapping cover positions 001-262: the
   v10.1 rebase kept each commit in the PR of its v10.0 commit; see [Conflicts of the v10.1
   rebase](releases/v10.1.md).
-- NVX's pinned OpenVMM revision: `bddeced590760db07f89ab1b45f9038da9a28d2c`, position 287,
-  twenty-five commits past the mapped tip. microsoft/openvmm#5521 proposes positions 285-287,
-  which add a test hook that invalidates the reference TSC page of the time ABI's reference-time
-  mode and verify the mode, and are unassigned, on `31bfae740`, position 284, the head of
-  `feature/microvm/dev`, to which microsoft/openvmm#5508 landed positions 283 and 284, which reject
-  guest TSC writes in the mode on KVM and WHP and are unassigned too, on `dbba39d5a`, position 282,
+- NVX's pinned OpenVMM revision: `231703cead12fd1e3cf8175f749125be21923004`, position 289,
+  twenty-seven commits past the mapped tip. microsoft/openvmm#5528 proposes positions 288 and 289,
+  which make reference time the only microVM time path and remove the time ABI's raw-TSC mode,
+  and are unassigned, on `bddeced59`, position 287, the head of `feature/microvm/dev`, to which
+  microsoft/openvmm#5521 landed positions 285-287, which add a test hook that invalidates the
+  reference TSC page of the time ABI's reference-time mode and verify the mode, and are unassigned
+  too, on `31bfae740`, position 284, to which microsoft/openvmm#5508 landed positions 283 and
+  284, which reject guest TSC writes in the mode on KVM and WHP and are unassigned too, on
+  `dbba39d5a`, position 282,
   to which microsoft/openvmm#5506 landed positions 274-282, which capture and restore microVMs in the mode
   and are unassigned too, on `a3e4afb6d`, position 273, to which microsoft/openvmm#5505 landed
   positions 267-273, which add the mode behind an opt-in and are unassigned too, on `1b7095a40`,

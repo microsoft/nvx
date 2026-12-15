@@ -1677,7 +1677,6 @@ fn cold_boot_arguments_select_the_configured_guest_without_managed_tokens() {
             };
             let expected: Vec<OsString> = [
                 OsStr::new("--machine"), OsStr::new("microvm"),
-                OsStr::new("--x-time-abi-reftime"),
                 OsStr::new("--processors"), OsStr::new("4"),
                 OsStr::new("--single-process"),
                 OsStr::new("--hypervisor"), OsStr::new(hypervisor.as_str()),

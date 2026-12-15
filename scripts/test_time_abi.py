@@ -2427,8 +2427,9 @@ class DoctorTests(unittest.TestCase):
         self.assertNotIn("native_tsc_hz", context.facts)
         command = run.call_args.args[0]
         self.assertEqual(command[-1], "--x-time-abi-verify")
-        # H3 verifies the reference-time mode, in which every microVM runs.
-        self.assertEqual(command[1:4], ["--machine", "microvm", "--x-time-abi-reftime"])
+        # H3 verifies the time ABI of a microVM, whose only mode is reference
+        # time.
+        self.assertEqual(command[1:4], ["--machine", "microvm", "--processors"])
         self.assertEqual(command[command.index("--kernel") + 1], str(context.kernel))
         # --openvmm-arg passes development options, such as a test hook.
         hooked = context_with_files()
@@ -2446,7 +2447,8 @@ class DoctorTests(unittest.TestCase):
             'code=E_REFTIME_CLOCK_UNSTABLE detail="failed: \\"kvm\\" clock is not '
             'TSC-stable"\n'
         )
-        # A raw-TSC verification, without the flag, reports no mode.
+        # The raw-TSC verification of an OpenVMM that predates reference time
+        # reports no mode.
         raw_tsc = (
             "NVX-TIME-ABI-VERIFY: v=1 status=ok backend=kvm "
             "cpu_profile=intel.icelake-sp.v1 tsc_hz=2793437000 "
@@ -2464,12 +2466,6 @@ class DoctorTests(unittest.TestCase):
                     "", 2, "error: unexpected argument '--x-time-abi-verify' found"
                 ),
                 "predates the time ABI",
-            ),
-            (
-                completed(
-                    "", 2, "error: unexpected argument '--x-time-abi-reftime' found"
-                ),
-                "predates the time ABI's reference-time mode",
             ),
             # The flip removed --x-time-abi-v1; passing it is reported as is.
             (
