@@ -354,7 +354,7 @@ class BuildConstantsTests(unittest.TestCase):
             "Rust `compiler_builtins`",
             "Rust `libc` crate",
             "Rust `nix` crate 0.31.3",
-            "Rust `getrandom` crate 0.4.3",
+            "Rust `getrandom` crate 0.4.4",
             "Rust `bitflags` crate 2.13.2",
             "Rust `cfg-if` crate 1.0.5",
             "Rust `memoffset` crate 0.9.1",
