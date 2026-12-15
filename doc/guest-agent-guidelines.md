@@ -43,17 +43,15 @@ The library's calls leave all of this to the init:
   listeners, then replaces itself with nvx-init, which inherits both as its
   children.
 
-One other call starts processes, which an init can avoid: `capture`, whose
-repair finishes the restore through the time ABI's private
-[`TimeAbi::restore_finish`](../nvx/src/guest/time/api.rs). In report-only
-mode, the finish runs the restore's deferred time work itself when
-no time daemon runs, in a calling process that must have no other thread: it
-forks a child, which waits for a grandchild that forces an RCU grace period,
-and collects only the child, so a grandchild that outlives the RCU stall
-timeout passes to PID 1, or to the nearest subreaper. No call starts the
-announcer, which is a program, `/sbin/nvx-ingress`: an init runs it itself,
-or has `nvx-ingress start` run it from a socket that it binds for it.
-nvx-init's time daemon runs for the VM's life.
+No other call starts a process. `capture`'s repair finishes the restore
+through the time ABI's private
+[`TimeAbi::restore_finish`](../nvx/src/guest/time/api.rs), which hands the
+restore's deferred time work, the restore checks, to the time daemon, or, in
+report-only mode when no time daemon runs, runs it itself in the calling
+process. No call starts the announcer, which is a program,
+`/sbin/nvx-ingress`: an init runs it itself, or has `nvx-ingress start` run it
+from a socket that it binds for it. nvx-init's time daemon runs for the VM's
+life.
 
 ## Compatibility
 
@@ -62,9 +60,11 @@ that it cannot interpret:
 
 - `guest_restore::GuestRestoreRecord` decodes version 2 of the guest-restore
   record.
-- `TimeAbi` checks version 1 of OpenVMM's time ABI, which OpenVMM's NVX build
-  names in its hypervisor identity leaves, and decodes version 1 of OpenVMM's
-  restore packet and of its time samples.
+- `TimeAbi` checks version 1 of OpenVMM's time ABI, in its reference-time
+  mode, which OpenVMM's NVX build names in its hypervisor identity leaves, and
+  decodes version 1 of OpenVMM's restore packet and of its time samples. Its
+  repair needs the NVX kernel, whose downtime injection adds a restore's
+  downtime to boot time and the wall clock.
 - The `protocol` parsers read the kernel command-line tokens and the payloads
   that their rustdoc documents.
 
@@ -497,6 +497,12 @@ Each restore resumes the captured memory, so:
 - The repair reseeds the kernel's random number generator, but not a runtime's
   own random state: a runtime repairs its randomness before it accepts work
   after a restore, in its workspace's `after_restore()` where it has one.
+- A restore resumes the guest's monotonic time where the capture stopped it,
+  while its boot time and wall clock count the downtime, so state that expires
+  on `CLOCK_MONOTONIC`, such as a cache entry or a token lifetime, outlives the
+  downtime: a runtime that needs the time elapsed across a restore reads
+  `CLOCK_BOOTTIME` or the wall clock; see
+  [Downtime and Continuity](design/3.2-clock-and-time.md#328-downtime-and-continuity).
 
 nvx-init captures a Fresh boot, before any workload runs, so a restore resumes
 no workload's state, and its view generates a machine ID only after the

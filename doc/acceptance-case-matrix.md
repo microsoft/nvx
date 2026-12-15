@@ -30,7 +30,7 @@ its own in turn.
 
 | Section | Tests | Kept | Rewritten | Retired |
 | --- | ---: | ---: | ---: | ---: |
-| [The adapter's scenarios](#the-adapters-scenarios) | 157 | 0 | 113 | 44 |
+| [The adapter's scenarios](#the-adapters-scenarios) | 157 | 0 | 112 | 45 |
 | [The adapter's other tests](#the-adapters-other-tests) | 169 | 0 | 9 | 160 |
 | [MicroVM scenarios](#microvm-scenarios) | 54 | 50 | 3 | 1 |
 | [CI](#ci) | 69 | 42 | 3 | 24 |
@@ -69,7 +69,7 @@ The adapter's README said what each proved.
 | `a_clone_s_plan_request_and_record_carry_its_network` | rewritten | A restore's own policy reaches its record: `nvx/src/host/vm/tests.rs::resolved_restore_record_uses_captured_presence_address_and_its_own_policy`; `nvx/src/host/network/tests.rs::proxy_urls_name_the_gateway_as_the_guest_sees_it`. Clone records retire (#1121) |
 | `a_clone_s_record_names_its_template_store_and_generation_beside_its_plan` | retired | Clone records and template generations leave with the old clone path (#1121) |
 | `a_clone_s_request_takes_the_staged_bindings_and_the_guest_s_defaults` | rewritten | A restore's resources and devices: `nvx/src/host/snapshot/tests.rs::snapshot_accepts_matching_real_disk_geometry_and_every_resource_boundary`; `nvx/src/host/vm/tests.rs::prepared_record_keeps_checked_root_view_export_resources_and_transaction`. The template store's staged bindings retire (#1121) |
-| `a_host_s_time_keeps_its_text_form` | retired | The text form of the adapter's clock fixture. NVX's host time: `nvx/src/host/snapshot/tests.rs::snapshot_accepts_reports_early_and_expired_time_as_unavailable` |
+| `a_host_s_time_keeps_its_text_form` | retired | The text form of the adapter's clock fixture. NVX keeps no host time: no downtime refuses a restore under the time ABI's reference-time mode (#2686) |
 | `a_run_refuses_a_network_or_shares_that_the_plan_refuses_before_it_stages_anything` | rewritten | `nvx/tests/cli.rs::network_policies_that_the_planner_refuses_fail_before_launch`; `nvx/src/host/filesystem/tests.rs::read_only_paths_inside_read_write_directories_are_refused` |
 | `a_run_refuses_a_selection_that_names_no_template_once_its_preflight_staged_the_images` | rewritten | Images that OpenVMM cannot attach are refused before anything: `nvx/src/host/config/tests.rs::cold_boot_arguments_refuse_non_raw_block_extensions`; `nvx/src/host/config/tests.rs::cold_boot_arguments_refuse_disk_syntax_in_image_and_scratch_paths`. Template selections and leases retire (#1121) |
 | `a_start_refuses_a_generation_that_the_template_store_does_not_hold_before_anything_else` | retired | Template generations leave with the old clone path (#1121) |
@@ -233,7 +233,7 @@ The adapter's README said what each proved.
 | `a_clone_whose_view_cannot_be_set_ends_before_it_is_ready` | rewritten | `nvx/src/guest/restore/state/apply/tests.rs::the_record_s_view_is_applied_once_with_its_own_dns`; `nvx/src/guest/root/tests/view.rs::a_later_bind_failure_stays_owned_and_its_teardown_removes_the_earlier_bind` |
 | `a_clone_whose_vm_exits_once_a_stop_found_it_fails_before_its_lease_is_released` | retired | Clone records and leases leave with the old clone path (#1121). A stop that finds an exit: `nvx/src/host/vm/tests.rs::stop_preserves_report_results_after_a_real_self_exit` |
 | `a_forward_whose_port_another_socket_holds_fails_the_clone_as_the_host_s` | rewritten | `test-microvm --scenario platform-network-policy`; `nvx/src/host/restore/tests.rs::restore_failures_attribute_the_existing_policy_free_evidence_classes` |
-| `a_generation_is_eligible_by_the_clock_of_its_capture` | rewritten | `nvx/src/host/snapshot/eligibility/tests.rs::within_one_boot_the_downtime_is_the_host_monotonic_clocks`; `nvx/src/host/snapshot/tests.rs::snapshot_accepts_reports_early_and_expired_time_as_unavailable` |
+| `a_generation_is_eligible_by_the_clock_of_its_capture` | retired | A restore's time eligibility leaves NVX with the time ABI's raw-TSC mode: under its reference-time mode, no downtime refuses a restore, and the guest adds the downtime to its boot time and wall clock (#2686) |
 | `a_generation_refuses_clones_of_fewer_processors_than_its_template_booted_with` | rewritten | `nvx/src/host/snapshot/tests.rs::snapshot_accepts_refuses_a_blockless_root_and_each_processor_mismatch`; `test-microvm --scenario restore-processors` |
 | `a_host_program_of_another_runtime_ends_the_clone_through_its_verified_identity` | rewritten | `nvx/src/host/vm/tests/attach.rs::a_saved_vm_runs_until_its_process_exits_and_another_runtime_is_refused_without_a_signal`; `nvx/src/host/vm/tests.rs::stop_forces_only_its_verified_process_after_grace`. Leases retire (#1121) |
 | `a_run_in_a_template_of_a_network_finds_its_policy_s_proxy` | rewritten | `test-microvm --scenario platform-network-policy`; `test-microvm --scenario untiered-network-policy`, whose runs restore a named snapshot with a NIC under a network policy of their own, though with no proxy. The template's `run` retires (#1121) |

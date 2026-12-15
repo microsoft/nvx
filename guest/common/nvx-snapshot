@@ -307,7 +307,7 @@ read_writeback_stats() {
             exec cat "$@"' nvx-snapshot "$@"
 }
 
-# Guest preparation step 4 (doc/design/5.3-snapshot-protocol.md): writes back
+# Guest preparation step 3 (doc/design/5.3-snapshot-protocol.md): writes back
 # the pages that shared mappings dirtied on the host shares and waits for the
 # writes, so that no snapshot holds data that a restore would write to a live
 # host file (doc/design/3.6-host-filesystem.md). Linux marks FUSE superblocks

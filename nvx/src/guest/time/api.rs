@@ -192,7 +192,7 @@ impl TimeAbi {
         settled(&runtime, read_generation_id(&runtime))
     }
 
-    /// Requests a capture through the snapshot port, preparation step 5, and, in a VM that a
+    /// Requests a capture through the snapshot port, preparation step 4, and, in a VM that a
     /// snapshot restored, repairs the restore: reads and validates the restore packet, adds the
     /// restore's downtime to boot time and the wall clock, steps and slews the wall clock, hands
     /// over the packet's fresh entropy, and records the restore, repair steps 1 to 3.

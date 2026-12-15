@@ -552,7 +552,7 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
             "lists of their backing devices are empty, and only debugfs's "
             "bdi/MAJ:MIN/stats counts the inodes on those lists; the helper "
             "mounts debugfs in a private mount namespace for each count "
-            "(guest preparation step 4 of "
+            "(guest preparation step 3 of "
             "doc/design/5.3-snapshot-protocol.md). The block layer's own "
             "debugfs files stay off."
         ),

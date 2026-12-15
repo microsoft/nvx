@@ -548,11 +548,13 @@ the artifacts, and the versions of the CLI's contracts with its guests. A
 restore under another one, as after an upgrade that installs new artifacts, is
 refused with `unsupported` and an error that names the parts that differ, such
 as `OpenVMM, initramfs`, and the snapshot must be captured again; see
-[Upgrades](run.md#upgrades). A restore must also come within 365 days of the
-capture, the time ABI's
-[downtime bound](design/3.2-clock-and-time.md#328-downtime-and-continuity): a
-later one fails with `unavailable` before its VM starts, and the snapshot must
-be captured again.
+[Upgrades](run.md#upgrades). No downtime limits a restore: the restored
+guest's monotonic time resumes where the capture stopped it, and the guest
+adds the downtime to its boot time and wall clock, as the time ABI's
+[Downtime and Continuity](design/3.2-clock-and-time.md#328-downtime-and-continuity)
+describes. A snapshot that NVX captured before its time ABI moved to the
+Hyper-V reference TSC page records no reference time: the command refuses it
+with `format-unsupported`, and the snapshot must be captured again.
 
 The sandbox's NIC comes from the snapshot, with its presence and its address:
 `--net` belongs to [`snapshot capture`](#snapshot-capture), which gives a

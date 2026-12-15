@@ -220,7 +220,9 @@ The Alpine initramfs is the one that `nvx sandbox` boots: with
 `nvx-init`, which initializes the sandbox's layered root and serves its managed
 control session. `nvx-time-probe` measures TSC and
 clock read latency, reports the guest's clock, clocksource, TSC flags, and
-hypervisor identity, and runs the cross-vCPU warp test that the
+hypervisor identity, and runs the cross-vCPU warp test, of the TSC or, with
+`--clock reference`, of reference time through the Hyper-V reference TSC page,
+that the
 [time ABI](design/3.2-clock-and-time.md#327-cross-processor-consistency) uses to enforce its 1 µs
 skew bound. `nvx-time` implements the time ABI's
 [guest obligations](design/3.2-clock-and-time.md#3210-guest-obligations): the conformance
