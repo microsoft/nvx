@@ -1,21 +1,25 @@
 # Moving the Time ABI to Hyper-V Reference Time
 
 **Design plan.** Status: proposed. The design decisions were settled on
-2026-12-11 ([1.11](#111-design-decisions)). The feasibility spike has run
-its first checks, on WHP and KVM on one workstation, and settled D1 on
-MSHV; the rest remain ([phase 0](#phase-0-feasibility-spike)). Phase 1,
-which changes no behavior, is done
+2026-12-11 ([1.11](#111-design-decisions)). The feasibility spike ran its
+first checks, on WHP and KVM on one workstation, and settled D1 on MSHV,
+and later phases ran the rest but one
+([phase 0](#phase-0-feasibility-spike)). Phase 1, which changes no
+behavior, is done
 ([phase 1](#phase-1-cpu-profiles-out-of-the-time-abi)), and so are phase 2,
 which adds the reference-time mode behind an opt-in
 ([phase 2](#phase-2-partition-profile)), phase 3, with which the mode
 captures and restores snapshots
 ([phase 3](#phase-3-capture-restore-and-samples)), and phase 4, which
 rejects guest TSC writes on KVM and WHP and found that MSHV cannot
-([phase 4](#phase-4-guest-tsc-write-policy)). Phase 5, the NVX kernel, is
-done on the branch of the switch pull request, which lands it with phases 6
-through 8 ([phase 5](#phase-5-nvx-kernel)). Phase 10 removes the raw-TSC
-mode from OpenVMM and its flag from NVX
-([phase 10](#phase-10-deletion)). Last updated: 2026-12-15.
+([phase 4](#phase-4-guest-tsc-write-policy)). Phases 5 through 8, the NVX
+kernel, guest agents and public API, host, scripts, CI, and documentation,
+landed together as the switch, so NVX's time ABI runs on reference time
+([phase 5](#phase-5-nvx-kernel)); phase 9 validated it across hosts, at
+another TSC rate, against the raw-TSC mode's performance, and in 24-hour
+soaks ([phase 9](#phase-9-validation-and-the-switch)); and phase 10, which
+landed as #2747, removed the raw-TSC mode from OpenVMM and its flag from
+NVX ([phase 10](#phase-10-deletion)). Last updated: 2026-12-16.
 
 This plan moves the [time ABI](design/3.2-clock-and-time.md) from a raw
 invariant TSC, behind a hypervisor identity that OpenVMM serves itself, to
@@ -894,9 +898,10 @@ microVM capture, and 24 hours.
    from 1 to 2, and on WHP only when OpenVMM wrote the saved sequence back
    before it set reference time. WHP's sequence register, `0x501A`, can be
    read and written. The restore on another host and MSHV are open.
-7. Open for the Azure KVM hosts. On the workstation, the WSL 2 kernel that
-   hosts KVM holds the reenlightenment privilege and uses the invariant-TSC
-   control.
+7. The Azure KVM runners use reenlightenment; see
+   [phase 9](#phase-9-validation-and-the-switch). On the workstation, the
+   WSL 2 kernel that hosts KVM holds the reenlightenment privilege and uses
+   the invariant-TSC control.
 
 The spike also checked that P1 cannot turn a KVM page update into a panic.
 KVM writes sequence 0 while it rewrites the page, but only in a clock
@@ -904,6 +909,17 @@ update that every vCPU must finish before it re-enters the guest, and each
 vCPU's update waits for the lock that the rewrite holds. A reader on a
 second processor saw no sequence 0 across 8,000 rewrites. WHP freezes time
 only while every processor is stopped.
+
+The design went ahead, and later phases ran the checks that remained but
+one. Phase 2 ran item 5: on MSHV and WHP, every processor ticked on its
+own LAPIC timer, in one-shot mode, with no broadcast or PIT device. Phase 3
+ran item 1 on every backend, on one host and across two, and item 6's tear
+on every backend, on one host. Phase 9 checked across hosts that boot time
+and the wall clock count the downtime, as item 1 asks, ran item 4's soaks,
+with 4 processors rather than 8, and its cost measurement on Azure runners,
+and answered item 7. No run has restored a torn read on another host, as
+[2.11](#211-definition-of-done) asks; the mechanisms that make the reader
+retry act on the restored partition alone, as in phase 3's test.
 
 #### Phase 1: CPU Profiles out of the Time ABI
 
@@ -1460,6 +1476,99 @@ stage 4's rebase, which folds the mode into PR28, rewrites the page.
 This phase runs the validation of [2.6](#26-validation) and lands the switch
 pull request of [2.5](#25-nvx-switch-pull-request).
 
+**Status.** The switch landed on `dev` as #2719, merged as `f24f6572` at pin
+`bddeced59`, which microsoft/openvmm#5521 had brought to
+`feature/microvm/dev` by fast-forward, and CI published its release,
+`v0.1.0-dev.f24f6572a839`. The validation ran on that release's OpenVMM and
+guest, on CI's runners, virtual machines with Intel Xeon 8370C and 8573C
+and AMD EPYC 9V74 CPUs, and on the i9-12900H:
+
+- **Across hosts.** On each backend and CPU vendor, a microVM of 2
+  processors captured on one runner restored on another of its pool:
+  `azure-intel-kvm-1` on `azure-intel-kvm-3`, whose TSC runs 26.8 ppm
+  slower, `azure-intel-mshv-1` on `azure-intel-mshv-4`, `azure-intel-whp-1`
+  on `azure-intel-whp-5`, and `azure-amd-kvm-1`, `azure-amd-mshv-1`, and
+  `azure-amd-whp-1` on the next runner of their pools, whose TSCs run within
+  5.2 ppm of theirs. Each restored guest passed the warp probe and its
+  restore checks; its TSC rate MSR read the destination's rate, at which it
+  measured its TSC against its raw monotonic clock within 0.2 ppm; and its
+  time samples paired with its clocks within 8.3 µs. OpenVMM took each
+  downtime, 5.3 to 10.5 s, from UTC, and boot time led monotonic time by it
+  to the millisecond, while the guest's kernel kept the TSC rate that it
+  calibrated at its cold boot. `nvx snapshot capture` and
+  `nvx run --restore-snapshot` restored across the Intel pair of each
+  backend too: the snapshot key, whose compatibility prefix keeps only the
+  LAPIC rate of the rates, admits a destination whose TSC runs at another
+  rate, and each restored workload read a wall clock within the host's UTC
+  around the run and an uptime that counted the downtime.
+- **Another TSC rate.** A new scenario, `restore-tsc-rate`, which runs when
+  named (see [CI](ci.md)), restores a snapshot through the
+  `dest-rate-offset-ppm` hook. On `azure-intel-kvm-3` and `azure-amd-kvm-2`,
+  and on KVM under WSL 2, OpenVMM ran the guest TSC 2000 ppm faster and then
+  slower than the host's, to the kHz; the guest measured its TSC within
+  0.4 ppm of its TSC rate MSR, which read the new rate, and its time samples
+  paired within 6 µs. On MSHV and WHP, OpenVMM refused the hook with
+  `E_TEST_HOOK`. A hook of 200 ppm, within the 250 ppm in which KVM leaves a
+  requested rate unscaled, fails the scenario, since KVM's MSR then reads
+  the requested rate while the TSC runs on at the host's. On
+  `azure-intel-kvm-7`, whose CPU is a Xeon 8573C, `KVM_SET_TSC_KHZ` left the
+  reference TSC page a constant 0.8 to 2.8 ms behind KVM's clock, under
+  hooks of 300 to 2000 ppm and of −2000 ppm, though at the new rate, so the
+  guest's repair failed to pair its time sample (`G_REPAIR_SAMPLE`);
+  unscaled restores kept the page within 0.05 ms of KVM's clock there, as on
+  every other runner. A restore never otherwise scales the TSC, so CI, whose
+  KVM jobs may run there, doesn't run the scenario.
+- **Reenlightenment.** The eight Azure KVM runners, on Azure Linux 3.0's
+  Linux 6.6.161, hold the Hyper-V privileges `0xae7f`, which include the
+  frequency MSRs and reenlightenment, so KVM enables reenlightenment on
+  each of them. Host qualification does not exclude them, since `doctor`
+  does not check reenlightenment, though [1.7](#17-failure-model) and
+  [2.8](#28-risks) have it exclude such hosts. In the 13 to 20 days since
+  their boots, `azure-intel-kvm-7` and `azure-amd-kvm-3` each took one
+  notification, but on every runner, the TSC rate that KVM gives a new
+  vCPU, the host's own, still equals the rate that its kernel logged at
+  boot, to the kHz, so no notification changed a rate. A changed rate thus
+  does not explain the offset of `azure-intel-kvm-7`'s page.
+- **Soak.** Six runners, `azure-intel-kvm-4`, `azure-intel-mshv-8`,
+  `azure-intel-whp-4`, `azure-amd-kvm-3`, `azure-amd-mshv-3`, and
+  `azure-amd-whp-3`, each ran a microVM of 4 processors for 24 hours from
+  2026-12-15 07:00 UTC, while they ran CI's jobs too: every minute, the
+  warp probe on reference time across its 6 pairs of processors, and a time
+  sample, which pairs host UTC with the guest's clocks. All 8,471 warp
+  rounds passed, within the probe's 1 µs bound: at most 150 ns of offset
+  and 250 ns of uncertainty, and no backward step. All 8,471 time samples
+  paired with the guest's clocks, with an uncertainty of at most 0.15 ms,
+  and each guest's time state ended synchronized, with no discontinuity,
+  rejected sample, or violation. Host UTC ran −48.5 to +29.7 ppm against
+  reference time over the day, and the guest's wall clock followed it
+  within 0.8 ms in 99% of the samples on the AMD runners and
+  `azure-intel-whp-4`, 2.5 ms on `azure-intel-kvm-4`, and 4.9 ms on
+  `azure-intel-mshv-8`. There, host UTC jumped by up to 14 ms between
+  samples a minute apart, once leaving the guest's wall clock 22 ms behind,
+  and OpenVMM's published correction briefly reached −2,353 ppm, which the
+  guest limited to −500 ppm.
+- **Performance.** On one pin, `bddeced59`, each of `azure-intel-kvm-1`,
+  `azure-intel-mshv-1`, `azure-intel-whp-1`, `azure-amd-kvm-1`,
+  `azure-amd-mshv-1`, and `azure-amd-whp-1` alternated the raw-TSC guest of
+  the release before the switch, `v0.1.0-dev.eabb81060ee1`, and the
+  reference-time guest in four rounds: 20 cold starts and 20 restores of a
+  microVM of 1 processor and 256 MiB in each mode, and
+  `nvx-time-probe latency` on its CPU 0. A vDSO `clock_gettime` cost 1.3 ns
+  more on the 8370C's, 23.9 ns rather than 22.6, and 1.9 to 2.4 ns more on
+  the others, 6 to 8%, within phase 0's 5 ns, and the system call 9 to
+  25 ns more. Cold start ran 0.3 to 1.1% faster on MSHV, 0.8 to 1.6% slower
+  on KVM, and 3.4 to 3.5% slower on WHP, 11 to 16 ms; restore ran 4.6 to 5%
+  faster on MSHV, 3.4 to 6.5% slower on KVM, and 6.9 to 8.2% slower on WHP,
+  about 9 ms. On the i9-12900H's WHP, which runs on bare metal, neither
+  changed beyond its noise, about 2 ms, while `clock_gettime` cost 1.8 to
+  3.2 ns more. CI's benchmark suites agree: against the last 10 raw-TSC
+  points of each series, the switch's two runs, the merge group's and the
+  `dev` push's, put 75 of 222 metrics outside that range, 58 worse and 17
+  better, with cold start 3.1 to 3.6% slower on WHP, and the regression
+  gate passed. Cold start and restore thus got faster only on MSHV, not on
+  every backend, as [2.6](#26-validation) expected; on CI's runners, which
+  run nested, WHP lost about 10 ms in each.
+
 #### Phase 10: Deletion
 
 - **OpenVMM.**
@@ -1637,7 +1746,8 @@ a read cost up to about 5 ns more; see
 
 Phase 0 answers the first four; phase 5 answers the last. Phase 0 has
 answered question 1, and questions 2 and 3 for WHP; phase 3 has answered
-question 3 for MSHV, phase 4 question 2, and phase 5 question 5.
+question 3 for MSHV, phase 4 question 2, phase 5 question 5, and phase 9
+the first half of question 4.
 
 1. Does MSHV apply CPUID intercept results to `0x40000000` through
    `0x40000005` while its Hyper-V interface is on? (D1) Yes, on two Azure
@@ -1653,7 +1763,11 @@ question 3 for MSHV, phase 4 question 2, and phase 5 question 5.
    both: the thaw after the restore moves it. So does MSHV, through register
    `0x0009001A`; see [phase 3](#phase-3-capture-restore-and-samples).
 4. Do the Azure KVM hosts use Hyper-V reenlightenment, and will KVM take a
-   fix that updates the page in `kvm_hyperv_tsc_notifier()`?
+   fix that updates the page in `kvm_hyperv_tsc_notifier()`? They do: each
+   Azure KVM runner that phase 9 probed enables it, though no notification
+   there changed a runner's TSC rate; see
+   [phase 9](#phase-9-validation-and-the-switch). The fix has not been
+   sent.
 5. Which interface should P4 expose, such as a root-only file under
    `/sys/kernel`, and how does it tie an injection to a restore
    generation? A root-only file, `/sys/kernel/nvx/sleep_injection`, which
