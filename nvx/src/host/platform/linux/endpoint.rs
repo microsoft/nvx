@@ -369,6 +369,10 @@ impl Transport for UnixTransport {
         Ok(())
     }
 
+    fn try_write(&mut self, data: &[u8]) -> io::Result<usize> {
+        sys::try_send_nonblocking(&self.stream, data)
+    }
+
     fn as_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         Some(std::os::fd::AsFd::as_fd(&self.stream))
     }

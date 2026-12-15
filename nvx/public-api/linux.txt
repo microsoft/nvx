@@ -1191,8 +1191,11 @@ struct nvx::host::vm::CapturePlan
 method nvx::host::vm::CapturePlan::instance_successor
 method nvx::host::vm::CapturePlan::workload_restore
 struct nvx::host::vm::Connection
+method nvx::host::vm::Connection::flush_send
+method nvx::host::vm::Connection::has_pending_send
 method nvx::host::vm::Connection::receive
 method nvx::host::vm::Connection::send
+method nvx::host::vm::Connection::try_send
 struct nvx::host::vm::ConnectionError
 method nvx::host::vm::ConnectionError::is_lost
 method nvx::host::vm::ConnectionError::kind

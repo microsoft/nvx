@@ -544,14 +544,21 @@ receive splits the stream is unspecified, so the caller's protocol frames its
 own messages. A receive that times out keeps what arrived, and a send whose
 deadline passed before it began sends nothing: the connection stays usable
 after either. A receive whose deadline has passed returns only what has
-arrived, without waiting. Any other failure, including a send that times out
-while it writes, ends the connection. A connection is `Send`, so a thread of
+arrived, without waiting. A send also stays usable if its deadline expires
+just after an earlier tail drains, before its own data is encoded; a timeout
+during that tail or its own writes ends it. A connection is `Send`, so a thread of
 the caller's may block on it, and on Linux it is `AsFd`, for a caller with an
 event loop of its own: its descriptor polls readable once bytes arrive that the
 connection has not read. The connection reads ahead, so from the moment it
 opens it may hold bytes that the descriptor no longer shows: before each wait
 for the descriptor, the first included, the caller receives with a passed
 deadline until that times out. NVX depends on no asynchronous runtime.
+
+On Linux, `try_send` accepts at most one 64-KiB payload without waiting;
+`Ok(0)` means empty input or a previous tail still blocked. `flush_send` also
+never waits: `Ok(())` may leave `has_pending_send()` true. Arm writable readiness
+while output or caller data remains, keep draining reads, and flush a pending
+tail before a blocking receive awaiting its reply. Empty `send` flushes a tail.
 
 A `ConnectionError` has a `ConnectionErrorKind`: `TimedOut`, `Exited` before
 the connection opened, a `PeerMismatch` of the endpoint's server, a capability

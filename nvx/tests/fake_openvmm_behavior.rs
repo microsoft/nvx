@@ -339,3 +339,169 @@ fn runs_find_absolute_policy_paths_in_relative_share_roots() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_public_cold_launch_combines_named_children_inherited_fd_and_control_io() {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    use nvx::host::config::{Boot, ConsoleAttachment, RootConfig, VmConfig};
+    use nvx::host::filesystem::{AggregateExport, FilesystemConfig, Limits, NamedChild, Owner};
+    use nvx::host::network::TapConfig;
+    use nvx::host::runtime::{
+        ArtifactIdentity, CompatibilityIdentity, LaunchOptions, Runtime, RuntimeIdentity,
+    };
+    use nvx::host::vm;
+    use nvx::protocol::view::{MachineIdMode, View};
+    use sha2::{Digest, Sha256};
+
+    struct Stop(vm::Launched);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let now = Instant::now();
+            if let Err(error) = vm::stop(
+                &self.0.process,
+                &self.0.outputs,
+                |_| false,
+                now,
+                now + Duration::from_secs(2),
+            ) {
+                eprintln!("the fake launch did not stop: {error}");
+            }
+        }
+    }
+    let frame = |kind, request: u64, payload: &[u8]| {
+        [
+            &b"NVXC"[..],
+            &[2, kind, 0, 0],
+            &request.to_le_bytes(),
+            &0i32.to_le_bytes(),
+            &u32::try_from(payload.len()).unwrap().to_le_bytes(),
+            payload,
+        ]
+        .concat()
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let kernel = root.join("kernel");
+    let initramfs = root.join("initrd");
+    fs::write(&kernel, b"fake kernel").unwrap();
+    fs::write(&initramfs, b"fake initrd").unwrap();
+    let identity = |path: &Path| {
+        ArtifactIdentity::sha256(&format!("{:x}", Sha256::digest(fs::read(path).unwrap()))).unwrap()
+    };
+    let binary = Path::new(env!("CARGO_BIN_EXE_nvx-fake-openvmm"));
+    let runtime = Runtime {
+        openvmm: binary.to_path_buf(),
+        identity: RuntimeIdentity::new(
+            identity(binary),
+            identity(&kernel),
+            identity(&initramfs),
+            CompatibilityIdentity::new("public-cold-fake").unwrap(),
+        ),
+        kernel,
+        initramfs,
+        hypervisor: Hypervisor::Kvm,
+        cpu_profile: None,
+        windows_breakaway: false,
+        options: LaunchOptions::default(),
+    };
+    let children: Vec<_> = ["one", "two"]
+        .into_iter()
+        .map(|name| {
+            let path = root.join(name);
+            fs::create_dir(&path).unwrap();
+            NamedChild {
+                name: name.into(),
+                root: path,
+                file: false,
+                writable: true,
+            }
+        })
+        .collect();
+    let expected_children: Vec<_> = children
+        .iter()
+        .map(|child| format!("{},{},rw", child.name, child.root.display()))
+        .collect();
+    let config = VmConfig {
+        processors: 1,
+        memory_mib: 128,
+        root: RootConfig::Blockless,
+        view: View {
+            hostname: b"public-cold".to_vec(),
+            machine_id: MachineIdMode::Image,
+        },
+        network: None,
+        filesystem: Some(FilesystemConfig::GuestAggregate(AggregateExport {
+            guest_target: "/run/nvx/shares".into(),
+            children,
+            owner: Owner::Passthrough,
+            limits: Limits::Workload,
+        })),
+        console: ConsoleAttachment::Listener,
+        boot: Some(Boot {
+            command_line: "nvx_mode=managed nvx_identity=65534:65534".into(),
+            memory_capacity_mib: None,
+            capture: None,
+        }),
+    };
+    let vm_path = root.join("vm");
+    vm::create_private_dir(&vm_path).unwrap();
+    let dir = vm::VmDir::open(&vm_path).unwrap();
+    let mut prepared = vm::create(&runtime, &config, None, &dir).unwrap();
+    // Only an inherited-descriptor stand-in; the fake creates no TAP or traffic.
+    let (tap, mut tap_peer) = UnixStream::pair().unwrap();
+    tap_peer
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let number = tap.as_raw_fd().to_string();
+    let tap: OwnedFd = tap.into();
+    let tap_config = TapConfig {
+        mac: nvx::net::MacAddress::parse("02:00:00:00:00:17").unwrap(),
+    };
+    prepared.attach_tap(tap_config, tap).unwrap();
+    assert_eq!(prepared.tap(), Some(tap_config));
+    let launched = Stop(vm::spawn(prepared).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let _console = launched.0.console(deadline).unwrap();
+    let mut connection = launched.0.connect(deadline).unwrap_or_else(|error| {
+        let log = fs::read_to_string(&launched.0.outputs.log);
+        panic!("{error}: {log:?}")
+    });
+    assert!(!connection.has_pending_send());
+    let ping = frame(1, 1, &[]);
+    assert_eq!(connection.try_send(&ping).unwrap(), ping.len());
+    connection.flush_send().unwrap();
+    assert!(!connection.has_pending_send());
+    assert_eq!(
+        connection.receive(Some(deadline)).unwrap(),
+        frame(0x81, 1, &[2])
+    );
+    connection.send(&frame(3, 2, &[]), Some(deadline)).unwrap();
+    assert_eq!(
+        connection.receive(Some(deadline)).unwrap(),
+        frame(0x85, 2, &[])
+    );
+    assert!(launched.0.process.wait(deadline).unwrap().is_some());
+    assert_eq!(tap_peer.read(&mut [0]).unwrap(), 0);
+    let arguments: Vec<String> =
+        serde_json::from_slice(&fs::read(root.join("fake-openvmm-vm.json")).unwrap()).unwrap();
+    let values = |flag| {
+        arguments
+            .windows(2)
+            .filter(|pair| pair[0] == flag)
+            .map(|pair| pair[1].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values("--net-tap-fd"), [number]);
+    assert_eq!(values("--mount-child"), expected_children);
+    let report: Value =
+        serde_json::from_slice(&fs::read(&launched.0.outputs.outcome).unwrap()).unwrap();
+    assert_eq!(
+        report["outcome"],
+        json!({"operation": "run", "category": "success", "status_code": 0})
+    );
+}

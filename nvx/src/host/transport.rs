@@ -1,4 +1,4 @@
-//! Verified connections to a VM and the host's blocking NVXS driver, which the public
+//! Verified connections to a VM and the host's NVXS driver, which the public
 //! [`Connection`](crate::host::vm::Connection) wraps.
 //!
 //! [`connect_verified`] checks the recorded VM process and the endpoint's server before any
@@ -15,9 +15,9 @@
 //! without waiting until a record completes or the transport has nothing more.
 //!
 //! A failure that leaves the stream unusable ends the connection, and every later call fails with
-//! [`HostConnectionError::Ended`]. That includes a send that fails or times out after it wrote
-//! anything, because a record or a message that the transport took only in part cannot be
-//! resumed.
+//! [`HostConnectionError::Ended`]. A blocking send that times out during an earlier tail or
+//! after writing its own data cannot resume. A deadline expiring just after the earlier tail
+//! drained, before new data is encoded, leaves the connection usable.
 
 use std::fmt;
 use std::io;
@@ -229,6 +229,8 @@ pub(crate) struct HostConnection {
     end: usize,
     /// Records encoded for the transport.
     output: Vec<u8>,
+    /// Start of the encoded output not yet written.
+    output_offset: usize,
     /// Whether a failure ended the connection.
     ended: bool,
 }
@@ -248,6 +250,7 @@ impl HostConnection {
             start: 0,
             end: 0,
             output: Vec::new(),
+            output_offset: 0,
             ended: false,
         };
         connection
@@ -277,13 +280,17 @@ impl HostConnection {
     /// each.
     ///
     /// Data that fits one record travels in one, so an application protocol that needs one frame
-    /// per record sends frames that fit. Empty data sends nothing.
+    /// per record sends frames that fit. Empty data flushes any pending tail.
     pub(crate) fn send(
         &mut self,
         data: &[u8],
         deadline: Option<Instant>,
     ) -> Result<(), HostConnectionError> {
         self.check()?;
+        if self.output_offset < self.output.len() {
+            let timeout = remaining(deadline)?;
+            self.write(timeout)?;
+        }
         let mut rest = data;
         let mut wrote = false;
         while !rest.is_empty() {
@@ -292,7 +299,6 @@ impl HostConnection {
                 Err(error) if wrote => return Err(self.end(error)),
                 Err(error) => return Err(error),
             };
-            self.output.clear();
             let taken = self
                 .session
                 .send(rest, &mut self.output)
@@ -302,6 +308,49 @@ impl HostConnection {
             rest = &rest[taken..];
         }
         Ok(())
+    }
+
+    /// Accepts one DATA record's payload without waiting, after flushing any previous tail.
+    ///
+    /// Zero means empty input or a previous tail still blocked; the count is not wire progress.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn try_send(&mut self, data: &[u8]) -> Result<usize, HostConnectionError> {
+        self.flush_send()?;
+        if self.has_pending_send() || data.is_empty() {
+            return Ok(0);
+        }
+        let taken = self
+            .session
+            .send(data, &mut self.output)
+            .map_err(|error| self.end(HostConnectionError::Protocol(error)))?;
+        self.flush_send()?;
+        Ok(taken)
+    }
+
+    /// Flushes the exact encoded suffix without waiting, retaining it on would-block.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn flush_send(&mut self) -> Result<(), HostConnectionError> {
+        self.check()?;
+        while self.has_pending_send() {
+            match self.transport.try_write(&self.output[self.output_offset..]) {
+                Ok(0) => {
+                    return Err(self.end(HostConnectionError::Io(io::ErrorKind::WriteZero.into())));
+                }
+                Ok(written) => self.output_offset += written,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => return Err(self.end(HostConnectionError::Io(error))),
+            }
+        }
+        self.output.clear();
+        self.output_offset = 0;
+        Ok(())
+    }
+
+    /// Reports retained encoded bytes, even after an error makes them impossible to send.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_pending_send(&self) -> bool {
+        self.output_offset < self.output.len()
     }
 
     /// Returns the payload of the next DATA record from the guest, waiting until `deadline`, or
@@ -377,8 +426,11 @@ impl HostConnection {
     /// Writes the encoded records within `timeout`, ending the connection if that fails.
     fn write(&mut self, timeout: Option<Duration>) -> Result<(), HostConnectionError> {
         self.transport
-            .write_all(&self.output, timeout)
-            .map_err(|error| self.end(HostConnectionError::Io(error)))
+            .write_all(&self.output[self.output_offset..], timeout)
+            .map_err(|error| self.end(HostConnectionError::Io(error)))?;
+        self.output.clear();
+        self.output_offset = 0;
+        Ok(())
     }
 
     /// Fails if an earlier failure ended the connection.

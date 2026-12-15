@@ -62,6 +62,9 @@ A launch takes two values:
    deadline passed, and returns once the process exited, with the result of
    reading OpenVMM's outcome report, which never hides the exit.
 
+Choose `ConsoleAttachment` explicitly: `Listener` to consume boot output,
+or `Disconnected` when the caller does not need it.
+
 The example of the crate's documentation, in
 [`lib.rs`](../nvx/src/lib.rs), which rustdoc compiles, boots and stops a VM
 this way, and so do `cold_boot` and `stop` in the compile-only
@@ -338,6 +341,12 @@ owns the following.
   documentation asks it to: the library depends on no asynchronous runtime. A
   `Connection` is `Send`, so a program runs it on a thread of its own where
   the platform has no such descriptor, as on Windows.
+- Linux `try_send` accepts one bounded record; `Ok(0)` means empty input or
+  an earlier tail still blocked. `flush_send` may leave `has_pending_send()`
+  true: arm writable readiness while it or caller data remains. Flush before
+  a blocking receive awaiting a reply, but continuously drain passed-deadline
+  receives before every readable wait, even under write backpressure. This
+  bounds guest console spin; it proves no stall bound without measurement.
 
 **Timing.**
 

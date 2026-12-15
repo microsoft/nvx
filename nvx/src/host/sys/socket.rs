@@ -54,6 +54,24 @@ pub(crate) fn send_nonblocking(stream: &UnixStream, data: &[u8]) -> io::Result<u
     }
 }
 
+/// Sends a prefix without waiting or changing the socket's blocking mode.
+///
+/// Keeps would-block, interruption and closed-socket errors distinct; an empty input takes zero.
+pub(crate) fn try_send_nonblocking(stream: &UnixStream, data: &[u8]) -> io::Result<usize> {
+    if data.is_empty() {
+        return Ok(0);
+    }
+    let flags = MsgFlags::MSG_DONTWAIT | MsgFlags::MSG_NOSIGNAL;
+    let sent = send(stream.as_raw_fd(), data, flags)?;
+    if sent == 0 && !data.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "the control socket accepted no bytes",
+        ));
+    }
+    Ok(sent)
+}
+
 /// Waits until `descriptor` has something to read, or its peer closed it, a signal arrives, or
 /// `timeout` passes (`None` waits indefinitely), and returns whether it is readable.
 pub(crate) fn wait_readable(descriptor: &impl AsFd, timeout: Option<Duration>) -> io::Result<bool> {

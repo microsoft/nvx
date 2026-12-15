@@ -212,3 +212,103 @@ mod console {
         assert_eq!(console.read(&mut buffer, Some(deadline)).unwrap(), 0);
     }
 }
+
+#[cfg(all(target_os = "linux", feature = "cli"))]
+#[test]
+fn a_socket_connection_drains_incoming_records_while_its_outbound_tail_is_blocked() {
+    use std::io::{Read, Write};
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::unix::net::UnixStream;
+
+    use nix::fcntl::{FcntlArg, fcntl};
+    use nix::sys::socket::{MsgFlags, recv, setsockopt, sockopt};
+
+    use crate::host::{platform, sys::Errno};
+    use crate::protocol::nvxs::RecordType;
+    use crate::protocol::nvxs::tests::broker::{CAPABILITY, IDENTITY};
+    use crate::protocol::nvxs::tests::record;
+    use crate::protocol::{OUTER_HEADER_LEN, OUTER_MAX_PAYLOAD};
+
+    let (stream, mut peer) = UnixStream::pair().unwrap();
+    setsockopt(&stream, sockopt::SndBuf, &4096usize).unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    peer.set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let original_fd = stream.as_raw_fd();
+    let flags = fcntl(stream.as_fd(), FcntlArg::F_GETFL).unwrap();
+    peer.write_all(&record(RecordType::Ready, IDENTITY, 0, &[]))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let transport = platform::transport_from_handle(stream.into()).unwrap();
+    let mut connection = Connection {
+        inner: HostConnection::attach(transport, &CAPABILITY, deadline).unwrap(),
+    };
+    peer.read_exact(&mut [0; OUTER_HEADER_LEN + CAPABILITY_LEN])
+        .unwrap();
+    assert!(!connection.has_pending_send());
+    assert_eq!(connection.as_fd().as_raw_fd(), original_fd);
+    let data = vec![73; OUTER_MAX_PAYLOAD + 1];
+    let accepted = connection.try_send(&data).unwrap();
+    assert_eq!(accepted, OUTER_MAX_PAYLOAD);
+    assert!(connection.has_pending_send());
+    assert_eq!(connection.try_send(b"not accepted").unwrap(), 0);
+    peer.write_all(
+        &[
+            record(RecordType::Data, IDENTITY, 1, b"inbound one"),
+            record(RecordType::Data, IDENTITY, 2, b"inbound two"),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    assert_eq!(
+        connection.receive(Some(Instant::now())).unwrap(),
+        b"inbound one"
+    );
+    assert_eq!(
+        connection.receive(Some(Instant::now())).unwrap(),
+        b"inbound two"
+    );
+    assert_eq!(
+        connection.receive(Some(Instant::now())).unwrap_err().kind(),
+        ConnectionErrorKind::TimedOut
+    );
+    assert!(connection.has_pending_send());
+    let mut wire = Vec::new();
+    let mut buffer = [0; 8192];
+    while wire.len() < OUTER_HEADER_LEN + accepted {
+        assert!(
+            Instant::now() < deadline,
+            "socket-pair drain made no progress"
+        );
+        match recv(peer.as_raw_fd(), &mut buffer, MsgFlags::MSG_DONTWAIT) {
+            Ok(0) => panic!("socket-pair peer exited"),
+            Ok(count) => wire.extend_from_slice(&buffer[..count]),
+            Err(Errno::EAGAIN | Errno::EINTR) => std::thread::yield_now(),
+            Err(error) => panic!("socket-pair receive failed: {error}"),
+        }
+        connection.flush_send().unwrap();
+    }
+    assert!(!connection.has_pending_send());
+    assert_eq!(
+        wire,
+        record(RecordType::Data, IDENTITY, 0, &data[..accepted])
+    );
+    assert_eq!(fcntl(connection.as_fd(), FcntlArg::F_GETFL).unwrap(), flags);
+    assert_eq!(connection.as_fd().as_raw_fd(), original_fd);
+    connection.send(b"after", Some(deadline)).unwrap();
+    let mut final_record = vec![0; OUTER_HEADER_LEN + 5];
+    peer.read_exact(&mut final_record).unwrap();
+    assert_eq!(
+        final_record,
+        record(RecordType::Data, IDENTITY, 1, b"after")
+    );
+    drop(peer);
+    assert_eq!(
+        connection.receive(Some(Instant::now())).unwrap_err().kind(),
+        ConnectionErrorKind::Closed
+    );
+    assert_eq!(
+        connection.try_send(b"x").unwrap_err().kind(),
+        ConnectionErrorKind::Ended
+    );
+}

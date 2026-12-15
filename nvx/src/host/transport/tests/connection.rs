@@ -599,3 +599,268 @@ fn a_send_that_fails_after_writing_ends_the_connection() {
     let first_record = OUTER_HEADER_LEN + OUTER_MAX_PAYLOAD;
     assert_eq!(written.lock().unwrap().len(), attachment + first_record);
 }
+
+#[cfg(target_os = "linux")]
+mod nonblocking {
+    use super::*;
+    use crate::host::sys::Errno;
+
+    type Actions = Arc<Mutex<VecDeque<io::Result<usize>>>>;
+
+    /// Adds scripted short writes to the existing blocking fixture; an empty script would block.
+    struct Partial {
+        inner: Scripted,
+        actions: Actions,
+    }
+
+    impl Transport for Partial {
+        fn read(&mut self, data: &mut [u8], timeout: Option<Duration>) -> io::Result<usize> {
+            self.inner.read(data, timeout)
+        }
+
+        fn write_all(&mut self, data: &[u8], timeout: Option<Duration>) -> io::Result<()> {
+            self.inner.write_all(data, timeout)
+        }
+
+        fn try_write(&mut self, data: &[u8]) -> io::Result<usize> {
+            let count = self
+                .actions
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err(io::ErrorKind::WouldBlock.into()))?;
+            assert!(count <= data.len());
+            self.inner
+                .written
+                .lock()
+                .unwrap()
+                .extend_from_slice(&data[..count]);
+            Ok(count)
+        }
+    }
+
+    /// Attaches using the existing fixture, then records only writes made after attachment.
+    fn connected(
+        reads: Vec<io::Result<Vec<u8>>>,
+        on_write: OnWrite,
+    ) -> (HostConnection, Actions, Arc<Mutex<Vec<u8>>>) {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let actions = Arc::new(Mutex::new(VecDeque::new()));
+        let transport = Partial {
+            inner: Scripted {
+                reads: reads.into(),
+                written: Arc::clone(&written),
+                writes: 0,
+                on_write,
+            },
+            actions: Arc::clone(&actions),
+        };
+        let connection = attach(Box::new(transport));
+        written.lock().unwrap().clear();
+        (connection, actions, written)
+    }
+
+    #[test]
+    fn one_encoded_record_survives_interruptions_and_backpressure_without_reencoding() {
+        let incoming = record(RecordType::Data, IDENTITY, 1, b"incoming");
+        let (mut connection, actions, written) =
+            connected(vec![ready(), Ok(incoming)], Box::new(|_| Ok(())));
+        assert!(!connection.has_pending_send());
+        assert_eq!(connection.try_send(&[]).unwrap(), 0);
+        let data = vec![91; OUTER_MAX_PAYLOAD + 17];
+        actions.lock().unwrap().extend([
+            Err(Errno::EINTR.into()),
+            Ok(7),
+            Err(Errno::EAGAIN.into()),
+        ]);
+        assert_eq!(connection.try_send(&data).unwrap(), OUTER_MAX_PAYLOAD);
+        let encoded = connection.output.clone();
+        let offset = connection.output_offset;
+        assert_eq!(encoded.len(), OUTER_HEADER_LEN + OUTER_MAX_PAYLOAD);
+        assert_eq!(offset, 7);
+        assert_eq!(connection.try_send(b"later").unwrap(), 0);
+        assert_eq!(connection.try_send(&[]).unwrap(), 0);
+        assert_eq!(
+            (&connection.output, connection.output_offset),
+            (&encoded, offset)
+        );
+        assert_eq!(
+            connection.receive(Some(Instant::now())).unwrap(),
+            b"incoming"
+        );
+        assert_eq!(
+            (&connection.output, connection.output_offset),
+            (&encoded, offset)
+        );
+        actions
+            .lock()
+            .unwrap()
+            .push_back(Ok(encoded.len() - offset));
+        connection.flush_send().unwrap();
+        assert!(!connection.has_pending_send());
+        actions.lock().unwrap().push_back(Ok(OUTER_HEADER_LEN + 5));
+        assert_eq!(connection.try_send(b"later").unwrap(), 5);
+        assert!(!connection.has_pending_send());
+        assert_eq!(
+            *written.lock().unwrap(),
+            [
+                record(RecordType::Data, IDENTITY, 0, &data[..OUTER_MAX_PAYLOAD]),
+                record(RecordType::Data, IDENTITY, 1, b"later"),
+            ]
+            .concat()
+        );
+    }
+
+    #[test]
+    fn fatal_writes_keep_the_original_cause_and_end_every_later_operation() {
+        for action in [
+            Ok(0),
+            Err(Errno::EPIPE.into()),
+            Err(Errno::ECONNRESET.into()),
+            Err(Errno::ECONNABORTED.into()),
+            Err(Errno::ENOTCONN.into()),
+            Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the original write EOF",
+            )),
+        ] {
+            let expected = action
+                .as_ref()
+                .err()
+                .map(|e| (e.kind(), e.raw_os_error(), e.to_string()));
+            let (mut connection, actions, _) = connected(vec![ready()], Box::new(|_| Ok(())));
+            actions.lock().unwrap().push_back(action);
+            let Err(HostConnectionError::Io(error)) = connection.try_send(b"x") else {
+                panic!("fatal write accepted");
+            };
+            if let Some((kind, raw, message)) = expected {
+                assert_eq!(
+                    (error.kind(), error.raw_os_error(), error.to_string()),
+                    (kind, raw, message)
+                );
+            } else {
+                assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+            }
+            assert!(connection.has_pending_send());
+            assert!(ended(&connection.try_send(&[])));
+            assert!(ended(&connection.flush_send()));
+            assert!(ended(&connection.send(&[], None)));
+            assert!(ended(&connection.receive(None)));
+        }
+        let (mut connection, _, _) = connected(vec![ready()], Box::new(|_| Ok(())));
+        connection.try_send(b"pending").unwrap();
+        let encoded = connection.output.clone();
+        assert!(matches!(
+            connection.receive(Some(Instant::now())),
+            Err(HostConnectionError::Closed)
+        ));
+        assert_eq!(connection.output, encoded);
+        assert!(connection.has_pending_send());
+        assert!(ended(&connection.flush_send()));
+    }
+
+    #[test]
+    fn blocking_send_preserves_expired_tails_then_drains_before_new_data_or_empty_flush() {
+        for limit in [None, Some(deadline())] {
+            let (mut connection, actions, written) = connected(vec![ready()], Box::new(|_| Ok(())));
+            actions
+                .lock()
+                .unwrap()
+                .extend([Ok(5), Err(Errno::EAGAIN.into())]);
+            connection.try_send(b"old").unwrap();
+            let encoded = connection.output.clone();
+            let offset = connection.output_offset;
+            assert!(matches!(
+                connection.send(b"new", Some(Instant::now())),
+                Err(HostConnectionError::TimedOut)
+            ));
+            assert_eq!(
+                (&connection.output, connection.output_offset),
+                (&encoded, offset)
+            );
+            assert!(matches!(
+                connection.send(&[], Some(Instant::now())),
+                Err(HostConnectionError::TimedOut)
+            ));
+            connection.send(b"new", limit).unwrap();
+            assert!(!connection.has_pending_send());
+            assert_eq!(
+                *written.lock().unwrap(),
+                [
+                    record(RecordType::Data, IDENTITY, 0, b"old"),
+                    record(RecordType::Data, IDENTITY, 1, b"new"),
+                ]
+                .concat()
+            );
+            connection.try_send(b"flush").unwrap();
+            assert!(connection.has_pending_send());
+            connection.send(&[], Some(deadline())).unwrap();
+            assert!(!connection.has_pending_send());
+            let complete = written.lock().unwrap().clone();
+            connection.send(&[], Some(Instant::now())).unwrap();
+            assert_eq!(*written.lock().unwrap(), complete);
+            assert_eq!(
+                &complete[encoded.len() + OUTER_HEADER_LEN + 3..],
+                record(RecordType::Data, IDENTITY, 2, b"flush")
+            );
+        }
+    }
+
+    #[test]
+    fn a_deadline_at_the_completed_tail_boundary_never_charges_new_call_data() {
+        let cutoff = Instant::now() + Duration::from_secs(1);
+        let hook: OnWrite = Box::new(move |index| {
+            if index == 1 {
+                while Instant::now() < cutoff {
+                    std::thread::park_timeout(cutoff.saturating_duration_since(Instant::now()));
+                }
+            }
+            Ok(())
+        });
+        let (mut connection, _, written) = connected(vec![ready()], hook);
+        connection.try_send(b"old").unwrap();
+        assert!(matches!(
+            connection.send(b"not encoded", Some(cutoff)),
+            Err(HostConnectionError::TimedOut)
+        ));
+        assert!(!connection.has_pending_send());
+        assert_eq!(
+            *written.lock().unwrap(),
+            record(RecordType::Data, IDENTITY, 0, b"old")
+        );
+        connection.send(b"after", None).unwrap();
+        assert_eq!(
+            *written.lock().unwrap(),
+            [
+                record(RecordType::Data, IDENTITY, 0, b"old"),
+                record(RecordType::Data, IDENTITY, 1, b"after"),
+            ]
+            .concat()
+        );
+    }
+
+    #[test]
+    fn a_timeout_during_a_blocking_tail_drain_ends_the_connection() {
+        let hook: OnWrite = Box::new(|index| {
+            if index == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::new(io::ErrorKind::TimedOut, "tail deadline"))
+            }
+        });
+        let (mut connection, actions, _) = connected(vec![ready()], hook);
+        actions
+            .lock()
+            .unwrap()
+            .extend([Ok(3), Err(Errno::EAGAIN.into())]);
+        connection.try_send(b"old").unwrap();
+        let error = connection.send(b"new", Some(deadline()));
+        assert!(io_failed(&error, io::ErrorKind::TimedOut));
+        let Err(HostConnectionError::Io(error)) = error else {
+            unreachable!()
+        };
+        assert_eq!(error.to_string(), "tail deadline");
+        assert!(ended(&connection.flush_send()));
+        assert!(connection.has_pending_send());
+    }
+}
