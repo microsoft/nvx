@@ -32,12 +32,12 @@ from nvx_tools import (  # noqa: E402
 
 
 def _declared(cpu_profile: bytes) -> bytes:
-    """Return OpenVMM's record of the rates that a partition with
-    ``cpu_profile`` declares, on stderr."""
+    """Return OpenVMM's record of the reference-time rates of a partition
+    with ``cpu_profile``, on stderr."""
     return (
         b"   0.023456s  INFO openvmm_core::worker::dispatch::time_abi: time ABI "
-        b'rates declared hypervisor="kvm" cpu_profile="' + cpu_profile + b'" '
-        b"msr_route=ExitToVmm sync=CommonOffset native_tsc_hz=0xa680b7c8\n"
+        b'reference-time rates hypervisor="kvm" cpu_profile="' + cpu_profile + b'" '
+        b"tsc_hz=0xa680b7c8 lineage_tsc_hz=0xa680b7c8 apic_hz=0x3b9aca00\n"
     )
 
 
@@ -619,8 +619,8 @@ class ProcessorTests(unittest.TestCase):
             + _restore_status_output("kvm", 1),
         )
         # The cold boot takes the test hook, and its log keeps the CPU
-        # profile's warning and the time ABI's declared rates beside the
-        # capture's records.
+        # profile's warning and the time ABI's reference-time rates beside
+        # the capture's records.
         capture = capture_snapshot.call_args
         self.assertEqual(
             capture.args[0],

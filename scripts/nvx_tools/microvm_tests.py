@@ -34,6 +34,7 @@ from typing import Any, NamedTuple, cast
 from . import nvx_cli
 from .adversarial_oracles import terminate_process_tree
 from .benchmark import (
+    ANSI_ESCAPE_PATTERN,
     CAPTURE_LOG_FILTER,
     RESTORE_MARKER,
     SMP_PROBE_COMPLETION_MARKER,
@@ -118,6 +119,7 @@ from .time_abi import (
     CHECK_CPU_BUDGET_US,
     CPU_PROFILE_FALLBACK_MARKER,
     CPU_PROFILE_REQUEST_URL,
+    MAX_TSC_HZ,
     STATUS_TIMEOUT_SECONDS,
     WARP_PROBE_COMPLETION_MARKER,
     WARP_PROBE_FAILURE_MARKER,
@@ -183,6 +185,9 @@ MICROVM_TEST_SCENARIOS = (
     "structured-outcome",
     "time-abi-conformance",
     "time-host-correction",
+    "time-invalid-page",
+    "time-reference-counter",
+    "time-tsc-write",
     "untiered-network-policy",
     "virtio-features",
     "virtio-net",
@@ -643,7 +648,7 @@ TIME_ABI_RESTORE_LOG_FILTER = "off,openvmm_core::worker::dispatch::time_abi=info
 # profile on CI's runners, which built-in profiles serve.
 CPU_PROFILE_FALLBACK_HOOK = ("--x-time-abi-test-hook", "host-cpu-unknown")
 # The fallback capture's OpenVMM log: the capture's records, the CPU profile's
-# fallback warning, and the time ABI's declared rates, which name the CPU
+# fallback warning, and the time ABI's rates, whose record names the CPU
 # profile.
 CPU_PROFILE_FALLBACK_LOG_FILTER = (
     f"{CAPTURE_LOG_FILTER},openvmm_core::worker::dispatch::cpu_profile=info,"
@@ -655,9 +660,10 @@ CPU_PROFILE_FALLBACK_LOG_FILTER = (
 CPU_PROFILE_FALLBACK_RESTORE_LOG_FILTER = (
     f"{TIME_ABI_RESTORE_LOG_FILTER},openvmm_core::worker::dispatch::cpu_profile=info"
 )
-# The CPU profile of each partition, in the time ABI's declared rates record.
+# The CPU profile of each partition, in the record of the rates of the time
+# ABI's reference-time mode, which every partition logs once.
 DECLARED_CPU_PROFILE = re.compile(
-    rb'time ABI rates declared [^\r\n]*\bcpu_profile="([a-z0-9.-]+)"'
+    rb'time ABI reference-time rates [^\r\n]*\bcpu_profile="([a-z0-9.-]+)"'
 )
 # The time-host-correction scenario's host clock corrections, in ppm, that
 # OpenVMM's host-rate-offset-ppm hook makes it publish, against the sign of the
@@ -684,14 +690,14 @@ TIME_HOST_CORRECTION_ATTEMPTS = 3
 # allow 400 ppm. Such a window is retried instead.
 TIME_HOST_CORRECTION_SAMPLE_BOUND_NS = 100_000
 # How far, in ppm, the guest's clock may run from the host's correction that it
-# holds, against the guest TSC counted at the declared rate, beyond the
-# uncertainty of the samples' pairing of the guest's realtime clock with that
-# TSC: the kernel runs a frequency correction to a fraction of a ppm, and a
-# guest that didn't apply it would run 150 ppm or more off it.
+# holds, against reference time, beyond the uncertainty of the samples'
+# pairing of the guest's realtime clock with reference time: the kernel runs a
+# frequency correction to a fraction of a ppm, and a guest that didn't apply
+# it would run 150 ppm or more off it.
 TIME_HOST_CORRECTION_GUEST_PPM = 1
-# How far, in ppm, host UTC may run from its published correction against the
-# same TSC, beyond half the correction's change between the samples and their
-# pairing bounds: half the 150 ppm of the smallest hook that two samples
+# How far, in ppm, host UTC may run from its published correction against
+# reference time, beyond half the correction's change between the samples and
+# their pairing bounds: half the 150 ppm of the smallest hook that two samples
 # bracket, which a hook that skewed host UTC or its correction alone would
 # leave between them. The host's time service slews host UTC from an update:
 # a slew under way at the first sample shows in its correction, which half the
@@ -714,14 +720,17 @@ TIME_HOST_CORRECTION_DISCIPLINE_FIELDS = (
 TIME_HOST_CORRECTION_COMPLETION_MARKER = b"NVX-TIME-HOST-CORRECTION-OK"
 # Linux's limit of the frequency correction, in ppb.
 LINUX_FREQUENCY_LIMIT_PPB = 500_000
+# The nanoseconds of one tick of reference time, which a time sample pairs
+# with host UTC and which the guest's kernel counts exactly.
+REFERENCE_TIME_TICK_NS = 100
 # How much, in us, Linux grows the maximum error of host UTC each second while
 # a time service synchronizes it: MAXFREQ, 500 ppm. The service sets the
 # maximum error at each update of host UTC.
 LINUX_MAX_ERROR_GROWTH_US = 500
 # The flag of a time sample that a test hook altered.
 TIME_SAMPLE_TEST_HOOKS = 0x08
-# The guest finishes a restore after the RCU grace-period release, which gives
-# up after rcu_cpu_stall_timeout (21 s), and the deferred C7 check.
+# The guest finishes a restore once its deferred restore checks end, C7's
+# wait for the timers among them.
 TIME_ABI_RESTORE_FINISH_SECONDS = 30.0
 # Every scenario captures a cold-booted guest (generation 0), and OpenVMM
 # cannot capture a restored one, so every restore carries generation 1.
@@ -732,16 +741,17 @@ RESTORE_DOWNTIME_SECONDS = 30.0
 RESTORE_DOWNTIME_PROCESSORS = (1, 8)
 RESTORE_DOWNTIME_COMPLETION_MARKER = b"NVX-RESTORE-DOWNTIME-OK"
 RESTORE_DOWNTIME_PATH = "/tmp/nvx-restore-downtime"
-# Gives the RCU stall detector time to report a stall that the release of
-# the stall suppression exposed.
+# Gives the RCU stall detector time to report a stall that the downtime
+# caused.
 RESTORE_DOWNTIME_SETTLE_SECONDS = 2
-# The time ABI's longest downtime (doc/design/3.2-clock-and-time.md): 365
-# days, the fixed duration of 31,536,000 s.
-MAX_DOWNTIME_SECONDS = 365 * 24 * 60 * 60
+# A year: 365 days, the fixed duration of 31,536,000 s, by which the time ABI
+# bounded the downtime until it moved to reference time, which bounds it no
+# more.
+YEAR_SECONDS = 365 * 24 * 60 * 60
 # The restore-downtime scenario's simulated one-year restores (doc/ci.md):
 # OpenVMM's downtime-add-s hook adds what brings the real downtime, which the
 # harness bounds by the time since it started the capture, to this much below
-# the bound, which covers the restore's own time to its anchor. Their sources
+# a year, the former bound, and once to one second beyond it. Their sources
 # alternate between the same boot's monotonic clock and, through the
 # boot-id-mismatch hook, which simulates a reboot or another host, UTC.
 RESTORE_YEAR_MARGIN_SECONDS = 60
@@ -750,34 +760,22 @@ RESTORE_YEAR_COMPLETION_MARKER = b"NVX-RESTORE-YEAR-OK"
 RESTORE_YEAR_REPORT_PREFIX = "NVX-RESTORE-YEAR "
 # The host clock correction, in ppm, that the simulated year's captures boot
 # with, through OpenVMM's host-rate-offset-ppm hook, so that the guest holds a
-# large frequency correction when it requests its capture, as a host whose
-# clock runs far from its TSC's declared rate would give it: a restore would
-# count the downtime in the monotonic clocks at it, as a share of a year, if
-# the capture did not hold the declared rate. The host's own correction, at
-# most 250 ppm on a qualified host, composes with it within Linux's 500 ppm
-# limit.
+# large frequency correction when it requests its capture: boot time must
+# count the downtime itself, which the guest's repair adds to it, rather than
+# the downtime at that correction, which would be a share of a year off. The
+# host's own correction, within 500 ppm on a qualified host, composes with
+# it; a sum beyond Linux's 500 ppm limit holds the limit.
 RESTORE_YEAR_HOST_PPM = 100
-# How far, in seconds, the guest's raw monotonic clock may advance from the
-# real downtime plus the simulated one, against its realtime clock, at the
-# declared TSC rate as the kernel counts it, to the kHz, beyond the ppb by
-# which the kernel's clocksource multiplier, rounded to the nearest for its
-# 600 s range, counts cycles off that rate at any plausible rate up to 10 GHz;
-# how far, in ppb of the simulated downtime, its monotonic and boot-time
-# clocks may advance from the downtime itself, since the guest holds its
-# frequency correction at that rate through the capture, but the kernel's tick
-# length rounds the multiplier of that rate down, up to one more unit than the
-# raw clock's rounding to the nearest; and how far its realtime clock may
+# How far, in seconds, the guest's clocks may stand from what the downtime
+# gives them against its realtime clock, which the repair steps to host UTC:
+# boot time, to which the repair adds the downtime, the simulated downtime
+# ahead, and the monotonic and raw monotonic clocks, which pause across the
+# downtime, the downtime less the simulated one behind; how far the repair's
+# step of the realtime clock, to which it added the downtime too, may stand
+# from taking the simulated downtime back; and how far its realtime clock may
 # stand from host UTC once the report arrives.
 RESTORE_YEAR_CLOCK_TOLERANCE_SECONDS = 1
-RESTORE_YEAR_MULTIPLIER_PPB = 500
-RESTORE_YEAR_MONOTONIC_PPB = 1_000
 RESTORE_YEAR_REALTIME_TOLERANCE_SECONDS = 10
-# The timer that the simulated downtime expires: one hour, armed before the
-# capture, which must fire within this many seconds of the restore's clock
-# step, before or after it: the kernel expires it at its first tick after the
-# restore, which can come seconds before the guest's repair steps realtime.
-RESTORE_YEAR_TIMER_SECONDS = 3600
-RESTORE_YEAR_TIMER_DELAY_SECONDS = 10
 # How long, in seconds, the capture of each restore-downtime snapshot gives the
 # year's pre-capture preparation beyond the scenario's timeout: a second of its
 # workload, up to 5 s for the freeze, and the second and a fifth that it lets
@@ -785,8 +783,8 @@ RESTORE_YEAR_TIMER_DELAY_SECONDS = 10
 RESTORE_YEAR_PREPARATION_SECONDS = 15
 # How much longer, in seconds, a simulated one-year restore may take to print
 # the restore marker than the restore of the same snapshot after the real
-# downtime: Linux accumulates the year's TSC advance at its first tick, 128
-# ticks per step, with interrupts off.
+# downtime: nothing in it scales with the downtime, which the guest's repair
+# adds to boot time and the wall clock at once.
 RESTORE_YEAR_READY_ALLOWANCE_SECONDS = 10
 # The most CPU time, in clock ticks (USER_HZ, 100 Hz) and in microseconds,
 # that the frozen workload may gain while it stays frozen across the
@@ -810,6 +808,48 @@ TIME_ABI_EXHAUSTIVE_CHECKS = ("X1", "X2", "X3", "X4", "X5", "X6", "X7")
 TIME_ABI_EXHAUSTIVE_EXIT_PREFIX = "NVX-EXHAUSTIVE-EXIT status="
 TIME_ABI_EXHAUSTIVE_COMPLETION_MARKER = b"NVX-EXHAUSTIVE-DONE"
 TIME_ABI_EXHAUSTIVE_REPORTED_FAILURES = 8
+# The line on which the time-abi-conformance scenario's guest reports the time
+# ABI's contract as its kernel shows it (time-abi-contract.sh): the guest's
+# only clocksource, the reference TSC page, and the kernel's evidence of the
+# profile's Hyper-V privileges and of an unstable TSC, which no CPU may list
+# as reliable.
+TIME_ABI_CONTRACT_PREFIX = "NVX-TIME-ABI-CONTRACT: "
+TIME_ABI_CLOCKSOURCE = "hyperv_clocksource_tsc_page"
+# The clocksources besides the reference TSC page that the kernel may list as
+# available, and never selects while another exists.
+TIME_ABI_IDLE_CLOCKSOURCES = frozenset(("jiffies", "refined-jiffies"))
+# The time ABI's negative scenarios (doc/ci.md): a guest's TSC write
+# (time-tsc-write.sh), its read of the reference counter
+# (time-reference-counter.sh), and a restore that invalidates the reference TSC
+# page. Their guests' console shows only emergencies, such as the panic of
+# kernel patch 0006 (P1) when no clock remains: the default quiet console,
+# loglevel=0, would hide even those.
+TIME_NEGATIVE_CMDLINE = "quiet loglevel=1"
+TIME_TSC_WRITE_PATH = "/tmp/nvx-time-tsc-write"
+TIME_TSC_WRITE_PREFIX = "NVX-TIME-TSC-WRITE: "
+TIME_TSC_WRITE_COMPLETION_MARKER = b"NVX-TIME-TSC-WRITE-OK"
+# The most, in seconds, that boot time may advance across a rejected TSC write,
+# and that the TSC may, in seconds of the fastest TSC that the time ABI admits:
+# a write of 2^40 cycles that took effect would move either by far more.
+TIME_TSC_WRITE_MAX_SECONDS = 10
+TIME_REFERENCE_COUNTER_PREFIX = "NVX-TIME-REFERENCE-COUNTER: "
+TIME_REFERENCE_COUNTER_COMPLETION_MARKER = b"NVX-TIME-REFERENCE-COUNTER-OK"
+# What musl's and glibc's strerror call EIO, as which the msr driver returns a
+# #GP of the MSR access.
+EIO_MESSAGES = ("I/O error", "Input/output error")
+# P1's panic at the first clock read that finds the reference TSC page invalid,
+# which the guest's command line, panic=-1 reboot=t, turns into a triple fault.
+REFERENCE_PAGE_PANIC = (
+    "Kernel panic - not syncing: Hyper-V: the reference TSC page is invalid and "
+    "the reference counter is unavailable"
+)
+# OpenVMM halts a VM whose guest triple-faults, keeping its process for
+# inspection, and logs the fault from its VP runner. The negative scenarios
+# make it exit with this status instead, so that the fault ends the run.
+GUEST_CRASH_EXIT_STATUS = 86
+GUEST_CRASH_ARGUMENTS = ("--guest-crash-action", f"exit:{GUEST_CRASH_EXIT_STATUS}")
+TRIPLE_FAULT_LOG_FILTER = "off,vmm_core::partition_unit::vp_set=error"
+TRIPLE_FAULT_RECORD = re.compile(r"vmm_core::partition_unit::vp_set:\s+triple fault\b")
 # One line per test-microvm run that sums up the time ABI evidence in its guest
 # logs, which CI uploads only for failed jobs.
 TIME_ABI_EVIDENCE_PREFIX = "NVX-TIME-ABI-EVIDENCE: "
@@ -4065,6 +4105,48 @@ def report_time_abi_evidence(
     return line
 
 
+def _check_contract_report(text: str) -> None:
+    """Check the time ABI's contract that the guest's kernel shows, as the
+    guest's report in ``text`` gives it: the reference TSC page is its current
+    clocksource and its only available one but for the jiffies, it marked the
+    TSC unstable for running on Hyper-V and read the profile's Hyper-V
+    privileges, and no CPU lists tsc_reliable."""
+    reports = [
+        line.removesuffix("\r").removeprefix(TIME_ABI_CONTRACT_PREFIX)
+        for line in text.splitlines()
+        if line.startswith(TIME_ABI_CONTRACT_PREFIX)
+    ]
+    if len(reports) != 1:
+        raise RuntimeError(
+            f"time ABI contract: the guest printed {len(reports)} contract reports"
+        )
+    problems: list[str] = []
+    try:
+        fields = parse_fields(reports[0])
+        if fields["current"] != TIME_ABI_CLOCKSOURCE:
+            problems.append(f"the current clocksource is {fields['current']!r}")
+        available = set(fields["available"].split())
+        if TIME_ABI_CLOCKSOURCE not in available:
+            problems.append(f"{TIME_ABI_CLOCKSOURCE} is not an available clocksource")
+        others = sorted(available - TIME_ABI_IDLE_CLOCKSOURCES - {TIME_ABI_CLOCKSOURCE})
+        if others:
+            problems.append(f"clocksources {', '.join(others)} are available")
+        if int(fields["tsc_unstable"]) == 0:
+            problems.append(
+                "the kernel did not mark the TSC unstable for running on Hyper-V"
+            )
+        if int(fields["privileges"]) == 0:
+            problems.append("the kernel did not read Hyper-V privileges 0xa60")
+        if int(fields["tsc_reliable"]) != 0:
+            problems.append(f"{fields['tsc_reliable']} CPUs list the tsc_reliable flag")
+    except (KeyError, ValueError) as error:
+        raise RuntimeError(
+            f"time ABI contract: malformed report {reports[0]!r}: {error}"
+        ) from error
+    if problems:
+        raise RuntimeError("time ABI contract: " + "; ".join(problems))
+
+
 def run_time_abi_conformance(
     executable: Path,
     kernel: Path,
@@ -4076,7 +4158,8 @@ def run_time_abi_conformance(
     timeout: float,
     log_path: Path,
 ) -> None:
-    """Run the guest's exhaustive CI conformance check on every CPU."""
+    """Run the guest's exhaustive CI conformance check on every CPU, and check
+    the time ABI's contract as the guest's kernel shows it."""
     command = workload_boot_command(
         executable,
         backend,
@@ -4089,13 +4172,286 @@ def run_time_abi_conformance(
     result = run_guest_script(
         command,
         f"{TIME_ABI_EXHAUSTIVE_COMMAND}; "
-        f'echo "{TIME_ABI_EXHAUSTIVE_EXIT_PREFIX}$?"; '
-        f"echo {TIME_ABI_EXHAUSTIVE_COMPLETION_MARKER.decode()}; nvx-exit 0\n",
+        f'echo "{TIME_ABI_EXHAUSTIVE_EXIT_PREFIX}$?"\n'
+        + _read_script("time-abi-contract.sh")
+        + f"echo {TIME_ABI_EXHAUSTIVE_COMPLETION_MARKER.decode()}; nvx-exit 0\n",
         TIME_ABI_EXHAUSTIVE_COMPLETION_MARKER,
         timeout=timeout,
         log_path=log_path,
     )
     _check_exhaustive_report(result["output"], processors=processors)
+    _check_contract_report(result["output"])
+
+
+def _negative_report(output: str, prefix: str, *, context: str) -> dict[str, str]:
+    """Return the fields of the one report line that starts with ``prefix``
+    in a negative scenario's guest ``output``."""
+    reports = [
+        line.removesuffix("\r").removeprefix(prefix)
+        for line in output.splitlines()
+        if line.startswith(prefix)
+    ]
+    if len(reports) != 1:
+        raise RuntimeError(f"{context}: the guest printed {len(reports)} reports")
+    try:
+        return parse_fields(reports[0])
+    except ValueError as error:
+        raise RuntimeError(f"{context}: malformed report: {error}") from error
+
+
+def _is_eio(error: str) -> bool:
+    return any(message in error for message in EIO_MESSAGES)
+
+
+def check_tsc_write_report(output: str, *, context: str) -> str:
+    """Check the report of a guest's TSC write that its backend rejected
+    (time-tsc-write.sh), and return a summary of it: the write failed with
+    EIO, the msr driver's return of a #GP, and neither the TSC nor boot time,
+    which counts reference time, moved by more than
+    TIME_TSC_WRITE_MAX_SECONDS across it."""
+    report = _negative_report(output, TIME_TSC_WRITE_PREFIX, context=context)
+    try:
+        status, error = report["status"], report["error"]
+        advance = int(report["tsc_after"]) - int(report["tsc_before"])
+        elapsed = float(report["uptime_after"]) - float(report["uptime_before"])
+    except (KeyError, ValueError) as error:
+        raise RuntimeError(f"{context}: malformed report: {error!r}") from error
+    problems: list[str] = []
+    if status == "0" or not _is_eio(error):
+        problems.append(
+            f"the write exited {status} with {error.strip()!r}, not with EIO: it "
+            "raised no #GP"
+        )
+    if not 0 <= advance <= MAX_TSC_HZ * TIME_TSC_WRITE_MAX_SECONDS:
+        problems.append(f"the TSC moved {advance} cycles across the write")
+    if not 0 <= elapsed <= TIME_TSC_WRITE_MAX_SECONDS:
+        problems.append(f"boot time moved {elapsed:.2f} s across the write")
+    if problems:
+        raise RuntimeError(f"{context}: " + "; ".join(problems))
+    return (
+        f"{context}: the write failed with EIO, and the TSC advanced {advance} "
+        f"cycles and boot time {elapsed:.2f} s across it"
+    )
+
+
+def check_reference_counter_report(output: str, *, context: str) -> str:
+    """Check the report of a guest's read of the reference counter
+    (time-reference-counter.sh), and return a summary of it: the read failed
+    with EIO, the msr driver's return of a #GP, read nothing, and left no
+    record of an unchecked MSR access."""
+    report = _negative_report(output, TIME_REFERENCE_COUNTER_PREFIX, context=context)
+    try:
+        status, error = report["status"], report["error"]
+        read = int(report["bytes"])
+        unchecked = int(report["unchecked"])
+    except (KeyError, ValueError) as error:
+        raise RuntimeError(f"{context}: malformed report: {error!r}") from error
+    problems: list[str] = []
+    if status == "0" or not _is_eio(error):
+        problems.append(
+            f"the read exited {status} with {error.strip()!r}, not with EIO: it "
+            "raised no #GP"
+        )
+    if read:
+        problems.append(f"the read returned {read} bytes")
+    if unchecked:
+        problems.append(f"the kernel logged {unchecked} unchecked MSR accesses")
+    if problems:
+        raise RuntimeError(f"{context}: " + "; ".join(problems))
+    return f"{context}: the read failed with EIO and read nothing"
+
+
+def check_reference_page_panic(returncode: int, output: bytes, *, context: str) -> None:
+    """Check that the guest panicked for an invalid reference TSC page, with
+    P1's message, and that OpenVMM logged the triple fault that followed and
+    exited with GUEST_CRASH_EXIT_STATUS, as GUEST_CRASH_ARGUMENTS make it."""
+    # OpenVMM colors its log when its output is a terminal.
+    text = ANSI_ESCAPE_PATTERN.sub("", output.decode("utf-8", "replace"))
+    problems: list[str] = []
+    if REFERENCE_PAGE_PANIC not in text:
+        problems.append(
+            "the guest's console shows no panic for an invalid reference TSC page"
+        )
+    if TRIPLE_FAULT_RECORD.search(text) is None:
+        problems.append("OpenVMM logged no triple fault")
+    if returncode != GUEST_CRASH_EXIT_STATUS:
+        problems.append(
+            f"OpenVMM exited with status {returncode}, not the "
+            f"{GUEST_CRASH_EXIT_STATUS} of a guest triple fault"
+        )
+    if problems:
+        raise RuntimeError(f"{context}: " + "; ".join(problems))
+
+
+def run_time_tsc_write(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    log_path: Path,
+) -> None:
+    """Write the TSC from the guest (time-tsc-write.sh): KVM and WHP reject the
+    write with #GP and leave the guest's clocks alone, as
+    :func:`check_tsc_write_report` checks, and the guest finishes with a
+    passing time ABI status; on MSHV, whose hypervisor cannot intercept the
+    write, it invalidates the reference TSC page, and the guest stops at its
+    next clock read with P1's panic, as :func:`check_reference_page_panic`
+    checks."""
+    context = "guest TSC write"
+    command = [
+        *workload_boot_command(
+            executable,
+            backend,
+            kernel,
+            initrd,
+            memory_mib,
+            TIME_NEGATIVE_CMDLINE,
+        ),
+        *GUEST_CRASH_ARGUMENTS,
+    ]
+    script = (
+        _read_script("time-tsc-write.sh")
+        + status_script()
+        + f"echo {TIME_TSC_WRITE_COMPLETION_MARKER.decode()}\nnvx-exit 0\n"
+    )
+    with OpenvmmProcess(
+        command, log_path, environment={"OPENVMM_LOG": TRIPLE_FAULT_LOG_FILTER}
+    ) as process:
+        process.wait_for(BOOT_MARKER, timeout)
+        _stage_script(process, TIME_TSC_WRITE_PATH, "NVX_TIME_TSC_WRITE", script)
+        result = process.wait(timeout)
+    finished = contains_output_line(result.output, TIME_TSC_WRITE_COMPLETION_MARKER)
+    if backend == "mshv":
+        if finished:
+            raise RuntimeError(f"{context}: the guest ran on after the write")
+        check_reference_page_panic(result.returncode, result.output, context=context)
+        print(f"{context}: the guest panicked for an invalid reference TSC page")
+        return
+    if result.returncode != 0:
+        error = process.time_abi.exit_error(result.returncode)
+        raise RuntimeError(f"{context}: {error}")
+    if not finished:
+        raise RuntimeError(f"{context}: the guest did not finish its script")
+    try:
+        process.time_abi.require_status(context)
+    except TimeAbiFailure as error:
+        raise RuntimeError(f"{context}: {error}") from error
+    print(
+        check_tsc_write_report(
+            result.output.decode("utf-8", "replace"), context=context
+        )
+    )
+
+
+def run_time_reference_counter(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    log_path: Path,
+) -> None:
+    """Read the reference counter, which the time ABI withholds, from the guest
+    (time-reference-counter.sh): every backend raises #GP, as
+    :func:`check_reference_counter_report` checks, and the guest finishes with
+    a passing time ABI status."""
+    command = [
+        *workload_boot_command(
+            executable,
+            backend,
+            kernel,
+            initrd,
+            memory_mib,
+            TIME_NEGATIVE_CMDLINE,
+        ),
+        *GUEST_CRASH_ARGUMENTS,
+    ]
+    result = run_guest_script(
+        command,
+        _read_script("time-reference-counter.sh")
+        + status_script()
+        + f"echo {TIME_REFERENCE_COUNTER_COMPLETION_MARKER.decode()}\nnvx-exit 0\n",
+        TIME_REFERENCE_COUNTER_COMPLETION_MARKER,
+        timeout=timeout,
+        log_path=log_path,
+    )
+    print(
+        check_reference_counter_report(
+            result["output"], context="guest reference counter read"
+        )
+    )
+
+
+def run_time_invalid_page(
+    executable: Path,
+    kernel: Path,
+    initrd: Path,
+    backend: str,
+    *,
+    memory_mib: int,
+    timeout: float,
+    output_dir: Path,
+) -> None:
+    """Restore a snapshot with OpenVMM's invalidate-reference-page hook, which
+    invalidates the reference TSC page for good as reference time restarts:
+    the restored guest stops at its next clock read with P1's panic on every
+    backend, before its restore marker, as :func:`check_reference_page_panic`
+    checks. The snapshot then restores without the hook, and the guest passes
+    the warp probe and its restore checks."""
+    context = "restore with an invalidated reference TSC page"
+    with tempfile.TemporaryDirectory(prefix="nvx-time-invalid-page-") as temporary:
+        snapshot_path = Path(temporary) / "snapshot"
+        boot_command = workload_boot_command(
+            executable,
+            backend,
+            kernel,
+            initrd,
+            memory_mib,
+            TIME_NEGATIVE_CMDLINE,
+            processors=1,
+        )
+        capture_snapshot(
+            [*boot_command, "--snapshot-destination", str(snapshot_path)],
+            snapshot_path,
+            timeout=timeout,
+            processors=1,
+            post_restore_script=post_restore_checks(),
+            log_path=output_dir / "time-invalid-page-capture.log",
+        )
+        restore_command = snapshot_restore_command(
+            executable, backend, snapshot_path, processors=1
+        )
+        with OpenvmmProcess(
+            [
+                *restore_command,
+                "--x-time-abi-test-hook",
+                "invalidate-reference-page",
+                *GUEST_CRASH_ARGUMENTS,
+            ],
+            output_dir / "time-invalid-page-restore.log",
+            environment={"OPENVMM_LOG": TRIPLE_FAULT_LOG_FILTER},
+        ) as process:
+            result = process.wait(timeout)
+        if RESTORE_MARKER in _output_lines(result.output):
+            raise RuntimeError(f"{context}: the restored guest reached its marker")
+        check_reference_page_panic(result.returncode, result.output, context=context)
+        print(f"{context}: the guest panicked for an invalid reference TSC page")
+        context = "restore without the hook"
+        output = _measure_restore(
+            restore_command,
+            context=context,
+            environment=_restore_environment(),
+            timeout=timeout,
+            log_path=output_dir / "time-invalid-page-control.log",
+            failure_marker=WARP_PROBE_FAILURE_MARKER,
+        )
+        _check_restore_warp(output, processors=1, context=context)
+        _check_restore_status(output, restore_command, processors=1, context=context)
 
 
 def run_virtio_net(
@@ -7832,8 +8188,8 @@ def run_smp_snapshot(
 
 
 def _declared_cpu_profiles(output: bytes) -> list[str]:
-    """Return the CPU profile of each time ABI rates declaration in OpenVMM's
-    log, in order: one per partition."""
+    """Return the CPU profile of each record of the time ABI's rates in
+    OpenVMM's log, in order: one per partition."""
     return [match.group(1).decode() for match in DECLARED_CPU_PROFILE.finditer(output)]
 
 
@@ -8025,15 +8381,15 @@ def _time_service_update(first: dict[str, str], second: dict[str, str]) -> str |
 
 
 class _HostRate(NamedTuple):
-    """How host UTC ran against the guest TSC between two time samples."""
+    """How host UTC ran against reference time between two time samples."""
 
-    # Host UTC's rate against the guest TSC counted at the declared rate.
+    # Host UTC's rate against reference time.
     host_ppm: float
     # The average of the two samples' published corrections.
     published_ppm: float
     # How far the rate may be from that average.
     limit_ppm: float
-    # The guest TSC's seconds between the samples.
+    # The seconds of reference time between the samples.
     seconds: float
 
     def failure(self) -> str | None:
@@ -8042,38 +8398,42 @@ class _HostRate(NamedTuple):
         if abs(self.host_ppm - self.published_ppm) <= self.limit_ppm:
             return None
         return (
-            f"host UTC ran at {self.host_ppm:+.3f} ppm against the guest TSC in "
+            f"host UTC ran at {self.host_ppm:+.3f} ppm against reference time in "
             f"{self.seconds:.1f} s, not at its published correction of "
             f"{self.published_ppm:+.3f} ppm, within {self.limit_ppm:.3f} ppm"
         )
 
 
+def _reference_elapsed_ns(first: dict[str, str], second: dict[str, str]) -> int:
+    """Return the nanoseconds of reference time between the time samples
+    ``first`` and ``second``."""
+    ticks = int(second["reference_time"]) - int(first["reference_time"])
+    return ticks * REFERENCE_TIME_TICK_NS
+
+
 def _host_rate(
     first: dict[str, str],
     second: dict[str, str],
-    state: dict[str, str],
     *,
     context: str,
 ) -> _HostRate:
     """Return how host UTC, which the samples ``first`` and ``second`` pair with
-    the guest TSC, ran against that TSC counted at ``state``'s declared rate,
-    and how far it may run from the samples' published corrections:
-    ``TIME_HOST_CORRECTION_HOST_PPM`` beyond half the correction's change
-    between them and their pairing bounds."""
+    reference time, ran against reference time, and how far it may run from
+    the samples' published corrections: ``TIME_HOST_CORRECTION_HOST_PPM``
+    beyond half the correction's change between them and their pairing
+    bounds."""
     try:
-        elapsed_ns = (
-            (int(second["tsc"]) - int(first["tsc"])) * 1e9 / int(state["tsc_hz"])
-        )
+        elapsed_ns = _reference_elapsed_ns(first, second)
         utc_ns = int(second["utc_ns"]) - int(first["utc_ns"])
         pairing_error_ns = int(first["pairing_ns"]) + int(second["pairing_ns"])
         first_ppm, second_ppm = (
             int(sample["correction"]) / 65_536 for sample in (first, second)
         )
-    except (KeyError, ValueError, ZeroDivisionError) as error:
+    except (KeyError, ValueError) as error:
         raise RuntimeError(f"{context}: malformed guest report: {error!r}") from error
     if elapsed_ns <= 0:
         raise RuntimeError(
-            f"{context}: the guest TSC did not advance between the samples"
+            f"{context}: reference time did not advance between the samples"
         )
     return _HostRate(
         host_ppm=(utc_ns / elapsed_ns - 1) * 1e6,
@@ -8197,7 +8557,7 @@ def _time_host_correction_window(
                 f"exceeds the {TIME_HOST_CORRECTION_SAMPLE_BOUND_NS} ns bound"
             )
         elif (update := _time_service_update(first, second)) is not None and (
-            slewed := _host_rate(first, second, after, context=context).failure()
+            slewed := _host_rate(first, second, context=context).failure()
         ) is not None:
             reasons.append(f"window {window + 1}: {update}, and {slewed}")
         else:
@@ -8208,15 +8568,14 @@ def _time_host_correction_window(
     )
 
 
-def time_host_correction_host(output: str, *, context: str) -> tuple[float, int]:
-    """Return the host's own clock correction, in ppm, and the declared TSC
-    rate that the unhooked guest report publishes.
+def time_host_correction_host_ppm(output: str, *, context: str) -> float:
+    """Return the host's own clock correction, in ppm, that the unhooked guest
+    report publishes.
 
-    No test hook may have altered the first sample. The TSC rate determines
-    whether Linux's kHz rounding would saturate an ordinary hooked phase.
+    No test hook may have altered the first sample.
     """
     states, samples = _time_host_correction_report(output, context=context)
-    state, samples = _time_host_correction_window(
+    _, samples = _time_host_correction_window(
         states, samples, context=context, limit=False
     )
     sample = samples[0]
@@ -8231,14 +8590,9 @@ def time_host_correction_host(output: str, *, context: str) -> tuple[float, int]
                 f"{context}: time sample flags {sample['flags']} carry the "
                 "test-hook flag, so a hook altered the host's own correction"
             )
-        return int(sample["correction"]) / 65_536, int(state["tsc_hz"])
+        return int(sample["correction"]) / 65_536
     except (KeyError, ValueError) as error:
         raise RuntimeError(f"{context}: malformed guest report: {error!r}") from error
-
-
-def time_host_correction_host_ppm(output: str, *, context: str) -> float:
-    """Return only the host correction from [`time_host_correction_host`]."""
-    return time_host_correction_host(output, context=context)[0]
 
 
 def time_host_correction_composed_ppm(host_ppm: float, hook_ppm: int) -> float:
@@ -8247,16 +8601,7 @@ def time_host_correction_composed_ppm(host_ppm: float, hook_ppm: int) -> float:
     return host_ppm + hook_ppm + host_ppm * hook_ppm / 1_000_000
 
 
-def time_host_correction_guest_ppm(correction_ppm: float, tsc_hz: int) -> float:
-    """Return the correction that Linux must hold after it rounds
-    ``tsc_hz`` down to the kHz."""
-    if tsc_hz <= 0:
-        raise RuntimeError(f"the declared TSC rate is invalid: {tsc_hz} Hz")
-    kernel_hz = tsc_hz // 1000 * 1000
-    return (1_000_000 + correction_ppm) * kernel_hz / tsc_hz - 1_000_000
-
-
-def time_host_correction_hooks(host_ppm: float, tsc_hz: int) -> tuple[int, int, int]:
+def time_host_correction_hooks(host_ppm: float) -> tuple[int, int, int]:
     """Return the ``host-rate-offset-ppm`` hooks, in ppm, of the
     time-host-correction scenario's cold boot, restore, and limit restore on a
     host whose own clock correction is ``host_ppm``.
@@ -8264,12 +8609,13 @@ def time_host_correction_hooks(host_ppm: float, tsc_hz: int) -> tuple[int, int, 
     The first two aim to make OpenVMM publish corrections of
     ``TIME_HOST_CORRECTION_BOOT_PPM`` and ``TIME_HOST_CORRECTION_RESTORE_PPM``
     against the sign of the host's own. OpenVMM composes the two rates
-    multiplicatively, so solve that composition for the hook. The hooks stay
-    within OpenVMM's accepted range; near its edge they publish the closest
-    correction that remains below Linux's 500 ppm limit. A host whose
-    correction cannot be brought below that limit fails here with an explicit
-    diagnostic. The last hook extends the host's own correction beyond Linux's
-    limit.
+    multiplicatively, so solve that composition for the hook. The guest's
+    kernel counts reference time exactly, so it must hold the published
+    correction itself. The hooks stay within OpenVMM's accepted range; near
+    its edge they publish the closest correction that remains below Linux's
+    500 ppm limit. A host whose correction cannot be brought below that limit
+    fails here with an explicit diagnostic. The last hook extends the host's
+    own correction beyond Linux's limit.
     """
     sign = 1 if host_ppm >= 0 else -1
     denominator = 1_000_000 + host_ppm
@@ -8284,14 +8630,13 @@ def time_host_correction_hooks(host_ppm: float, tsc_hz: int) -> tuple[int, int, 
             min(OPENVMM_HOST_RATE_OFFSET_LIMIT_PPM, hook),
         )
         published = time_host_correction_composed_ppm(host_ppm, hook)
-        guest = time_host_correction_guest_ppm(published, tsc_hz)
-        if abs(guest) >= LINUX_FREQUENCY_LIMIT_PPB / 1000:
+        if abs(published) >= LINUX_FREQUENCY_LIMIT_PPB / 1000:
             raise RuntimeError(
                 f"the host's own correction of {host_ppm:+.3f} ppm cannot be "
-                "composed with Linux's rounded TSC rate below its 500 ppm "
-                "limit within OpenVMM's host-rate-offset-ppm range of +/-"
+                "composed below Linux's 500 ppm limit within OpenVMM's "
+                "host-rate-offset-ppm range of +/-"
                 f"{OPENVMM_HOST_RATE_OFFSET_LIMIT_PPM:,} ppm (published "
-                f"{published:+.3f} ppm, guest {guest:+.3f} ppm at {tsc_hz} Hz)"
+                f"{published:+.3f} ppm)"
             )
         return hook
 
@@ -8300,23 +8645,6 @@ def time_host_correction_hooks(host_ppm: float, tsc_hz: int) -> tuple[int, int, 
         ordinary(TIME_HOST_CORRECTION_RESTORE_PPM),
         sign * TIME_HOST_CORRECTION_LIMIT_PPM,
     )
-
-
-def time_host_correction_frequency_allowance_ppb(
-    tsc_hz: int, correction_ppb: int
-) -> int:
-    """Return the rounding allowance between the host and kernel corrections.
-
-    Linux counts the declared TSC rate rounded down to the kHz, up to 999 Hz
-    slow. Scale that worst case at ``tsc_hz`` by the correction, and allow one
-    more ppb for the correction's integer rounding. The time ABI admits rates
-    as low as 500 MHz, where this is nearly 2,000 ppb rather than the 1,001 ppb
-    sufficient at 1 GHz.
-    """
-    if tsc_hz <= 0:
-        raise ValueError(f"invalid TSC rate {tsc_hz}")
-    numerator = 999 * (1_000_000_000 + abs(correction_ppb))
-    return (numerator + tsc_hz - 1) // tsc_hz + 1
 
 
 def check_time_host_correction(
@@ -8332,18 +8660,19 @@ def check_time_host_correction(
     host's time service may have slewed since. With ``limit``, that correction
     must exceed Linux's limit, and the guest must hold the limit and report it.
     Otherwise it must lie within the limit, and the guest's frequency
-    correction must be it, short of the kernel's kHz rounding of the TSC rate;
-    between its two samples, the guest's clock must run at the correction that
-    it holds against the guest TSC counted at the declared rate, as each sample
-    pairs the clock with the TSC, within an allowance below half that
+    correction must be it exactly, since the guest's kernel counts reference
+    time exactly; between its two samples, the guest's clock must run at the
+    correction that it holds against reference time, as each sample pairs the
+    clock with reference time, within an allowance below half that
     correction, and host UTC, which each sample pairs with
-    the same TSC, at its published correction, give or take the slews of the
-    host's time service, so that the hook skewed both alike. A pair whose
-    disruption counter changes, whose samples failed to pair or are uncertain
-    beyond the discipline's bound, or between whose samples the host's time
-    service updated host UTC, which then ran off its published correction, is
-    discarded in favor of one of the bounded retry windows. Every sample must
-    carry OpenVMM's test-hook flag, so that the hook reached it."""
+    the same reference time, at its published correction, give or take the
+    slews of the host's time service, so that the hook skewed both alike. A
+    pair whose disruption counter changes, whose samples failed to pair or are
+    uncertain beyond the discipline's bound, or between whose samples the
+    host's time service updated host UTC, which then ran off its published
+    correction, is discarded in favor of one of the bounded retry windows.
+    Every sample must carry OpenVMM's test-hook flag, so that the hook reached
+    it."""
     states, samples = _time_host_correction_report(output, context=context)
     state, samples = _time_host_correction_window(
         states, samples, context=context, limit=limit
@@ -8372,9 +8701,8 @@ def check_time_host_correction(
                     f"(host_test_hooks={held_state['host_test_hooks']}): its boot "
                     "step or restore repair kept a stale correction"
                 )
-        tsc_hz = int(state["tsc_hz"])
-        required_ppm = time_host_correction_guest_ppm(correction_ppb / 1000, tsc_hz)
-        beyond = abs(required_ppm) > LINUX_FREQUENCY_LIMIT_PPB / 1000
+        required_ppm = correction_ppb / 1000
+        beyond = abs(correction_ppb) > LINUX_FREQUENCY_LIMIT_PPB
         if limit:
             if not beyond:
                 raise RuntimeError(
@@ -8407,39 +8735,35 @@ def check_time_host_correction(
                 "this phase cannot check the guest's rate"
             )
         first, second = samples
-        allowance_ppb = time_host_correction_frequency_allowance_ppb(
-            tsc_hz, correction_ppb
-        )
-        if abs(frequency_ppb - correction_ppb) > allowance_ppb:
+        if frequency_ppb != correction_ppb:
             raise RuntimeError(
                 f"{context}: the guest holds a frequency correction of "
                 f"{frequency_ppb} ppb, not the host's correction of "
-                f"{correction_ppb} ppb (allowance {allowance_ppb} ppb at "
-                f"{tsc_hz} Hz)"
+                f"{correction_ppb} ppb"
             )
-        # The guest TSC, counted at the declared rate, paces both clocks: each
-        # sample pairs it with host UTC and, at host UTC less theta, with the
-        # guest's realtime clock, within its uncertainty less the pairing bound.
-        elapsed_ns = (int(second["tsc"]) - int(first["tsc"])) * 1e9 / tsc_hz
+        # Reference time paces both clocks: each sample pairs it with host UTC
+        # and, at host UTC less theta, with the guest's realtime clock, within
+        # its uncertainty less the pairing bound.
+        elapsed_ns = _reference_elapsed_ns(first, second)
         utc_ns = int(second["utc_ns"]) - int(first["utc_ns"])
         realtime_ns = utc_ns - (int(second["theta_ns"]) - int(first["theta_ns"]))
         realtime_error_ns = sum(
             int(sample["epsilon_ns"]) - int(sample["pairing_ns"]) for sample in samples
         )
-    except (KeyError, ValueError, ZeroDivisionError) as error:
+    except (KeyError, ValueError) as error:
         raise RuntimeError(f"{context}: malformed guest report: {error!r}") from error
     if elapsed_ns <= 0:
         raise RuntimeError(
-            f"{context}: the guest TSC did not advance between the samples"
+            f"{context}: reference time did not advance between the samples"
         )
-    host = _host_rate(first, second, state, context=context)
+    host = _host_rate(first, second, context=context)
     seconds = elapsed_ns / 1e9
     held_ppm = correction_ppb / 1000
     guest_ppm = (realtime_ns / elapsed_ns - 1) * 1e6
     guest_limit = TIME_HOST_CORRECTION_GUEST_PPM + realtime_error_ns / elapsed_ns * 1e6
     # A guest that ignored the correction that it holds would run its clock at
-    # the TSC's own rate, about 0 ppm, so an allowance of half the correction or
-    # more could not tell it from one that applied the correction.
+    # reference time's own rate, 0 ppm, so an allowance of half the correction
+    # or more could not tell it from one that applied the correction.
     conclusive_ppm = abs(held_ppm) / 2
     if guest_limit >= conclusive_ppm:
         raise RuntimeError(
@@ -8450,8 +8774,8 @@ def check_time_host_correction(
         )
     if abs(guest_ppm - held_ppm) > guest_limit:
         raise RuntimeError(
-            f"{context}: the guest's clock ran at {guest_ppm:+.3f} ppm against its "
-            f"TSC in {seconds:.1f} s, not at the host's correction of "
+            f"{context}: the guest's clock ran at {guest_ppm:+.3f} ppm against "
+            f"reference time in {seconds:.1f} s, not at the host's correction of "
             f"{held_ppm:+.3f} ppm that it holds, within {guest_limit:.3f} ppm"
         )
     if (failure := host.failure()) is not None:
@@ -8503,8 +8827,8 @@ def run_time_host_correction(
         timeout=timeout,
         log_path=output_dir / "time-host-correction-probe.log",
     )
-    host_ppm, tsc_hz = time_host_correction_host(probe["output"], context=context)
-    boot_ppm, restore_ppm, limit_ppm = time_host_correction_hooks(host_ppm, tsc_hz)
+    host_ppm = time_host_correction_host_ppm(probe["output"], context=context)
+    boot_ppm, restore_ppm, limit_ppm = time_host_correction_hooks(host_ppm)
     print(f"{context}: the host's own correction is {host_ppm:+.3f} ppm", flush=True)
     context = f"host clock correction cold boot (hook {boot_ppm:+d} ppm)"
     result = run_guest_script(
@@ -10445,12 +10769,12 @@ def run_restore_downtime(
 
     Every snapshot is captured first, so one shared downtime window covers
     them all. The restored guest must finish its time ABI restore, report no
-    RCU stall, and show that monotonic time advanced by the downtime. Each
-    snapshot is then restored once more with OpenVMM's downtime-add-s hook,
-    whose downtime ends just below the time ABI's 365-day bound, as
-    :func:`check_simulated_year` checks, and the first once with the bound
-    plus one second, which OpenVMM must refuse with E_DOWNTIME_EXCESSIVE
-    before the guest runs.
+    RCU stall, and show that boot time counted the downtime while monotonic
+    time paused across it, as across a suspend. Each snapshot is then
+    restored once more with OpenVMM's downtime-add-s hook, whose downtime ends
+    just below a year, the time ABI's former bound, as
+    :func:`check_simulated_year` checks, and the first once more one second
+    beyond that bound, which OpenVMM now restores, as the same check checks.
     """
     cases = [
         (processors, expedited)
@@ -10557,19 +10881,21 @@ def run_restore_downtime(
                 timeout=timeout,
                 output_dir=output_dir,
             )
-        name, processors, _, snapshot_path, _ = snapshots[0]
-        _expect_process_failure(
-            [
-                *snapshot_restore_command(
-                    executable, backend, snapshot_path, processors=processors
-                ),
-                "--x-time-abi-test-hook",
-                f"downtime-add-s={MAX_DOWNTIME_SECONDS + 1}",
-            ],
-            output_dir / f"restore-downtime-{name}-excessive.log",
-            timeout,
-            b"fatal error: [E_DOWNTIME_EXCESSIVE]",
-            forbidden_markers=(RESTORE_MARKER,),
+        # No bound refuses a downtime beyond a year any more.
+        name, processors, _, snapshot_path, started = snapshots[0]
+        _restore_simulated_year(
+            executable,
+            backend,
+            snapshot_path,
+            name=name,
+            processors=processors,
+            utc=False,
+            started=started,
+            baseline_ready=ready[name],
+            report=year_report,
+            timeout=timeout,
+            output_dir=output_dir,
+            beyond_year=True,
         )
 
 
@@ -10586,19 +10912,25 @@ def _restore_simulated_year(
     report: str,
     timeout: float,
     output_dir: Path,
+    beyond_year: bool = False,
 ) -> None:
     """Restore ``snapshot_path``, whose capture started at ``started``, after a
-    simulated downtime just below the time ABI's bound, from UTC with ``utc``
-    and otherwise from the same boot's monotonic clock, and check the guest's
-    report as :func:`check_simulated_year` does, and that the restore printed
-    its marker at most RESTORE_YEAR_READY_ALLOWANCE_SECONDS later than its
-    restore after the real downtime did, ``baseline_ready`` seconds after it
-    started."""
-    simulated = (
-        MAX_DOWNTIME_SECONDS
-        - math.ceil(time.monotonic() - started)
-        - RESTORE_YEAR_MARGIN_SECONDS
-    )
+    simulated downtime just below a year, or with ``beyond_year`` one second
+    beyond it, from UTC with ``utc`` and otherwise from the same boot's
+    monotonic clock, and check the guest's report as
+    :func:`check_simulated_year` does, and that the restore printed its marker
+    at most RESTORE_YEAR_READY_ALLOWANCE_SECONDS later than its restore after
+    the real downtime did, ``baseline_ready`` seconds after it started."""
+    if beyond_year:
+        simulated = YEAR_SECONDS + 1
+        log_path = output_dir / f"restore-downtime-{name}-beyond-year.log"
+    else:
+        simulated = (
+            YEAR_SECONDS
+            - math.ceil(time.monotonic() - started)
+            - RESTORE_YEAR_MARGIN_SECONDS
+        )
+        log_path = output_dir / f"restore-downtime-{name}-year.log"
     source = "utc" if utc else "monotonic"
     context = f"{name} restore after a simulated {simulated} s downtime from {source}"
     command = [
@@ -10613,7 +10945,7 @@ def _restore_simulated_year(
     launched = time.monotonic()
     with OpenvmmProcess(
         command,
-        output_dir / f"restore-downtime-{name}-year.log",
+        log_path,
         environment={"OPENVMM_LOG": TIME_ABI_RESTORE_LOG_FILTER},
     ) as process:
         process.wait_for_line(RESTORE_MARKER, timeout)
@@ -10622,6 +10954,8 @@ def _restore_simulated_year(
         _stage_script(process, RESTORE_YEAR_PATH, "NVX_RESTORE_YEAR", report)
         process.wait_for_line(RESTORE_YEAR_COMPLETION_MARKER, timeout)
         host_utc_ns = time.time_ns()
+        # The real downtime ended before the report arrived.
+        real_seconds = math.ceil(time.monotonic() - started)
         result = process.wait(timeout)
     if result.returncode != 0:
         error = process.time_abi.exit_error(result.returncode)
@@ -10635,6 +10969,7 @@ def _restore_simulated_year(
         summary = check_simulated_year(
             simulated_year_report(result.output),
             simulated_seconds=simulated,
+            real_seconds=real_seconds,
             source=source,
             host_utc_ns=host_utc_ns,
         )
@@ -10679,6 +11014,7 @@ def check_simulated_year(
     report: dict[str, str],
     *,
     simulated_seconds: int,
+    real_seconds: int,
     source: str,
     host_utc_ns: int,
 ) -> str:
@@ -10687,21 +11023,24 @@ def check_simulated_year(
 
     The guest must report no RCU stall and no kernel warning since the
     capture; a downtime from ``source`` of at least the ``simulated_seconds``
-    that the hook added and at most the time ABI's bound; clocks that
-    advanced by the simulated downtime more than its realtime clock, which
-    stands on host UTC, ``host_utc_ns`` once the report arrived: its raw
-    monotonic clock by the TSC's advance at the declared rate, as the kernel
-    counts it to the kHz, and its monotonic and boot-time clocks by the
-    downtime itself, whatever frequency correction the guest held before the
-    capture, since it held the declared rate through the capture; the
-    one-hour timer that it armed before the capture fired within
-    RESTORE_YEAR_TIMER_DELAY_SECONDS of the restore's clock step, before or
-    after it; a frozen workload that gained no CPU time or cgroup usage while
-    it stayed frozen across the restore, and about a second's when it ran for
-    one; and a requester that the kernel did not charge the downtime either.
+    that the hook added and at most ``real_seconds`` more, which bound the
+    real downtime; clocks that count the downtime as Linux counts a suspend,
+    against its realtime clock, which stands on host UTC, ``host_utc_ns`` once
+    the report arrived: its boot-time clock, to which the repair added the
+    downtime, ahead by the simulated downtime, and its monotonic and raw
+    monotonic clocks, which paused across the downtime, behind by the
+    downtime less the simulated one, whatever frequency correction the guest
+    held before the capture; a repair that, having added the downtime to the
+    realtime clock too, stepped it back by the simulated downtime to host
+    UTC; a one-hour timer that it armed on the monotonic clock before the
+    capture and that the downtime did not expire; a frozen workload that
+    gained no CPU time or cgroup usage while it stayed frozen across the
+    restore, and about a second's when it ran for one; and a requester that
+    the kernel did not charge the downtime either.
     """
     second = 1_000_000_000
     simulated = simulated_seconds * second
+    tolerance = RESTORE_YEAR_CLOCK_TOLERANCE_SECONDS * second
     problems: list[str] = []
     summary: list[str] = []
     try:
@@ -10717,67 +11056,55 @@ def check_simulated_year(
                 f"the downtime came from {report['downtime_source']}, not {source}"
             )
         downtime = int(report["downtime_ns"])
-        if not simulated <= downtime <= MAX_DOWNTIME_SECONDS * second:
+        if not simulated <= downtime <= simulated + real_seconds * second:
             problems.append(
-                f"the downtime is {downtime} ns, not from the simulated "
-                f"{simulated} ns to the {MAX_DOWNTIME_SECONDS} s bound"
+                f"the downtime is {downtime} ns, not the simulated {simulated} ns "
+                f"and at most {real_seconds} s more"
             )
         summary.append(f"downtime {downtime} ns")
         clocks = ("realtime", "monotonic", "monotonic_raw", "boottime")
         before = {clock: _clock_ns(report[f"{clock}_before"]) for clock in clocks}
         after = {clock: _clock_ns(report[f"{clock}_after"]) for clock in clocks}
         real = after["realtime"] - before["realtime"]
-        # The restore advanced the TSC by the downtime at the declared rate,
-        # which the kernel counts to the kHz in its raw clock. The guest held
-        # its frequency correction at that rate across the capture, so the
-        # kernel counts the advance in its monotonic and boot-time clocks at
-        # it too: they advance by the downtime.
-        tsc_hz = int(report["tsc_hz"])
-        kernel_hz = tsc_hz // 1000 * 1000
         frequency_ppb = int(report["frequency_ppb"])
-        raw = simulated * tsc_hz // kernel_hz
-        allowances = {
-            "monotonic_raw": RESTORE_YEAR_CLOCK_TOLERANCE_SECONDS * second
-            + simulated * RESTORE_YEAR_MULTIPLIER_PPB // second,
-            "monotonic": RESTORE_YEAR_CLOCK_TOLERANCE_SECONDS * second
-            + simulated * RESTORE_YEAR_MONOTONIC_PPB // second,
-        }
-        allowances["boottime"] = allowances["monotonic"]
+        # The realtime clock, back on host UTC, counts the real downtime. Boot
+        # time counts the whole downtime, which the repair added to it, and the
+        # monotonic clocks none of it, as after a suspend.
+        paused = simulated - downtime
         gains: list[str] = []
         for clock, expected in (
-            ("monotonic_raw", raw),
-            ("monotonic", simulated),
+            ("monotonic_raw", paused),
+            ("monotonic", paused),
             ("boottime", simulated),
         ):
             gained = after[clock] - before[clock] - real
-            gains.append(f"{clock} {gained - simulated:+d} ns")
-            if abs(gained - expected) > allowances[clock]:
+            gains.append(f"{clock} {gained - expected:+d} ns")
+            if abs(gained - expected) > tolerance:
                 problems.append(
-                    f"{clock} time advanced {gained} ns more than realtime, not "
-                    f"the {expected} ns that the simulated downtime gives it"
+                    f"{clock} time advanced {gained:+d} ns against realtime, not "
+                    f"the {expected:+d} ns that the downtime gives it"
                 )
         summary.append(
-            "beyond the simulated downtime, "
+            "against what the downtime gives them, "
             + ", ".join(gains)
-            + f" at {tsc_hz} Hz, after {frequency_ppb} ppb before the capture"
+            + f", after {frequency_ppb} ppb before the capture"
         )
         lag = host_utc_ns - after["realtime"]
         if abs(lag) > RESTORE_YEAR_REALTIME_TOLERANCE_SECONDS * second:
             problems.append(f"realtime stands {lag} ns behind host UTC")
-        if report["timer_s"] == "none":
-            problems.append("the timer armed before the capture never fired")
-        else:
-            fired = _clock_ns(report["timer_s"])
-            stepped = after["boottime"] - (
-                after["realtime"] - int(report["step_realtime_ns"])
+        step = int(report["step_ns"])
+        summary.append(f"repair step {step} ns")
+        if abs(step + simulated) > tolerance:
+            problems.append(
+                f"the repair stepped realtime by {step} ns, not back by the "
+                f"simulated downtime that it added, {simulated} ns"
             )
-            delay = fired - stepped
-            summary.append(f"timer {delay:+d} ns after the step")
-            if abs(delay) > RESTORE_YEAR_TIMER_DELAY_SECONDS * second:
-                when = "after" if delay > 0 else "before"
-                problems.append(
-                    f"the timer fired {abs(delay)} ns {when} the restore's step"
-                )
+        if report["timer_s"] != "none":
+            problems.append(
+                "the one-hour timer armed on the monotonic clock before the "
+                f"capture fired at uptime {report['timer_s']} s: monotonic time "
+                "counted the downtime"
+            )
         frozen_ticks = int(report["ticks_frozen"]) - int(report["ticks_before"])
         frozen_usage = int(report["usage_frozen"]) - int(report["usage_before"])
         if (
@@ -10804,9 +11131,10 @@ def check_simulated_year(
             f"frozen workload +{frozen_ticks} ticks and +{frozen_usage} us, then "
             f"+{ran_ticks} ticks and +{ran_usage} us in a second"
         )
-        # The guest kernel charges a running task at most a second of one
-        # runtime update, so the requester, which ran at the capture, is not
-        # charged the downtime either.
+        # The scheduler clock paused across the downtime, and the guest kernel
+        # charges a running task at most a second of one runtime update
+        # anyway, so the requester, which ran at the capture, is not charged
+        # the downtime either.
         reaped = int(report["reaped_ticks"])
         summary.append(
             f"the console shell's reaped children, among them the capture's "
@@ -10902,7 +11230,7 @@ RCU_STALL_SUPPRESS_PATH = "/sys/module/rcupdate/parameters/rcu_cpu_stall_suppres
 
 def canceled_capture_checks() -> str:
     """Return the guest checks after a snapshot request that OpenVMM released:
-    the time ABI status, then whether RCU stall detection is still suppressed.
+    the time ABI status, then whether RCU stall detection is suppressed.
 
     They form one console line, which the shell reads whole before it runs
     any of it, so that the terminal echoes none of it into the status lines
@@ -10927,11 +11255,11 @@ def check_canceled_capture(
 ) -> None:
     """Check that a released snapshot request left the source as it was.
 
-    The snapshot agent saves and overrides the stall detectors' settings
-    before the request; when the request returns in the source, it removes its
-    barriers and restores the saved values (nvx-time cancel-capture). The
-    source then reports a passing status at generation 0 with no restore, and
-    RCU stall detection is no longer suppressed.
+    When the request returns in the source, the snapshot agent removes its
+    barriers; its preparation ran only the capture checks, and suppressed no
+    stall detector, since guest time doesn't jump at a restore. The source
+    then reports a passing status at generation 0 with no restore, and RCU
+    stall detection is not suppressed.
     """
     monitor = TimeAbiMonitor(command)
     try:
@@ -10954,7 +11282,7 @@ def check_canceled_capture(
     if value != b"0":
         raise RuntimeError(
             f"{context}: rcu_cpu_stall_suppress is {value.decode(errors='replace')!r}, "
-            "not 0: the snapshot agent did not restore the value it saved"
+            "not 0: something suppressed RCU stall detection, which no capture does"
         )
 
 
@@ -13741,6 +14069,50 @@ def _run_scenarios(
             memory_mib=args.memory_mib,
             timeout=args.timeout,
             output_dir=output_dir,
+        )
+    if "time-invalid-page" in scenarios:
+        report.start(
+            "time-invalid-page",
+            "Running a microVM restore that invalidates the reference TSC page "
+            f"on OpenVMM/{args.backend}",
+        )
+        run_time_invalid_page(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            output_dir=output_dir,
+        )
+    if "time-reference-counter" in scenarios:
+        report.start(
+            "time-reference-counter",
+            "Running a microVM guest's read of the withheld reference counter "
+            f"on OpenVMM/{args.backend}",
+        )
+        run_time_reference_counter(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            log_path=output_dir / "time-reference-counter.log",
+        )
+    if "time-tsc-write" in scenarios:
+        report.start(
+            "time-tsc-write",
+            f"Running a microVM guest's TSC write on OpenVMM/{args.backend}",
+        )
+        run_time_tsc_write(
+            executable,
+            kernel,
+            initrd,
+            args.backend,
+            memory_mib=args.memory_mib,
+            timeout=args.timeout,
+            log_path=output_dir / "time-tsc-write.log",
         )
     if "virtio-net" in scenarios:
         report.start(

@@ -372,7 +372,7 @@ class RestoreResourcesTests(unittest.TestCase):
             (wrong_count, "restore target 4 did not report"),
             (
                 _restore_processors_measure("kvm", warp_offset_ns=1500),
-                "restore target 4: cross-vCPU TSC skew check failed in round 1: "
+                "restore target 4: cross-vCPU clock skew check failed in round 1: "
                 "max_abs_offset_ns=1500 exceeds 1000",
             ),
         )

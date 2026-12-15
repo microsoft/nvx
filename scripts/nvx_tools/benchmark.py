@@ -52,6 +52,10 @@ RESTORE_MARKER = b"OPENVMM-SNAPSHOT-RESTORE-OK"
 # The OpenVMM options that make the boot console, on OpenVMM's standard
 # streams, the console of a guest into which the host types.
 BOOT_CONSOLE_ARGUMENTS = ("--virtio-console", "console")
+# The OpenVMM options of the machine of every microVM: OpenVMM's microVM with
+# the time ABI in its reference-time mode, whose clock is the Hyper-V
+# reference TSC page. A restore needs the mode of its snapshot's capture.
+MICROVM_MACHINE_ARGUMENTS = ("--machine", "microvm", "--x-time-abi-reftime")
 TEARDOWN_TIMEOUT_SECONDS = 15.0
 OUTPUT_DRAIN_TIMEOUT_SECONDS = 1.0
 OUTPUT_READER_STOP_TIMEOUT_SECONDS = 5.0
@@ -68,8 +72,8 @@ BASE_TUNING = (
     "cryptomgr.notests quiet loglevel=0"
 )
 # The cold-start clocksource variant selects the only clocksource the time ABI
-# allows, on every backend.
-COLD_START_CLOCKSOURCE = "clocksource=tsc"
+# allows, on every backend: the Hyper-V reference TSC page.
+COLD_START_CLOCKSOURCE = "clocksource=hyperv_clocksource_tsc_page"
 KVM_RESULT_PREFIX = "OPENVMM_KVM_RESULT="
 KVM_E2E_RESULT_PREFIX = "OPENVMM_KVM_E2E_RESULT="
 KVM_RESTORE_RESULT_PREFIX = "OPENVMM_KVM_RESTORE_RESULT="
@@ -2526,8 +2530,7 @@ def workload_boot_command(
         *command_prefix,
         str(executable),
         "--single-process",
-        "--machine",
-        "microvm",
+        *MICROVM_MACHINE_ARGUMENTS,
         "--processors",
         str(processors),
         "--hypervisor",
@@ -5811,8 +5814,7 @@ def snapshot_restore_command(
     command = [
         str(executable),
         "--single-process",
-        "--machine",
-        "microvm",
+        *MICROVM_MACHINE_ARGUMENTS,
         "--processors",
         str(processors),
         "--hypervisor",
@@ -6326,8 +6328,7 @@ def whp_command(
     command = [
         str(executable),
         "--single-process",
-        "--machine",
-        "microvm",
+        *MICROVM_MACHINE_ARGUMENTS,
         "--processors",
         str(processors),
         "--hypervisor",
@@ -6472,8 +6473,7 @@ def run_kvm_worker(args: argparse.Namespace) -> int:
         args.cpus,
         str(stage / "openvmm"),
         "--single-process",
-        "--machine",
-        "microvm",
+        *MICROVM_MACHINE_ARGUMENTS,
         "--processors",
         str(args.processors),
         "--hypervisor",
@@ -6760,8 +6760,7 @@ def run_native_linux(args: argparse.Namespace) -> int:
                 *prefix,
                 str(executable),
                 "--single-process",
-                "--machine",
-                "microvm",
+                *MICROVM_MACHINE_ARGUMENTS,
                 "--processors",
                 str(args.processors),
                 "--hypervisor",

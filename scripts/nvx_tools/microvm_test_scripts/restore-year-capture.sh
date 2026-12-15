@@ -1,9 +1,10 @@
 # The simulated one-year restore's preparation before the capture
 # (doc/ci.md): a CPU-bound workload that the capture freezes, as the guest
-# freezes its workload cgroup for a capture with paired scratch, a timer that
-# the simulated downtime expires, the clocks, the frequency correction, the
-# workload's CPU time, and the kernel log's length before the capture, and a
-# slew of the clock that is still in flight when the capture starts.
+# freezes its workload cgroup for a capture with paired scratch, a timer on
+# the monotonic clock, which pauses across the downtime, so that the downtime
+# must not expire it, the clocks, the frequency correction, the workload's CPU
+# time, and the kernel log's length before the capture, and a slew of the
+# clock that is still in flight when the capture starts.
 set -eu
 year=/run/nvx-year
 workload=/sys/fs/cgroup/nvx-year-workload
@@ -31,7 +32,7 @@ sed -n 's/^frequency_ppb=//p' /run/nvx/time/state >"$year/frequency"
 # A slew in flight at the capture, as the discipline's polls leave one: an
 # adjtime of 5 ms, which the kernel slews at 500 ppm for 10 s, and whose rate
 # it caches in its tick length from the next second on. The wait lets that
-# second pass, and the capture, a fraction of a second later, must keep the slew
-# out of the monotonic clocks' advance across the downtime.
+# second pass, and the capture, a fraction of a second later, must keep the
+# slew out of the downtime, which the repair adds to boot time whole.
 adjtimex -o 5000 >/dev/null
 sleep 1.2

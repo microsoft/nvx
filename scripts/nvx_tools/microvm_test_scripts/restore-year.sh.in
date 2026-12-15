@@ -1,12 +1,12 @@
 # The simulated one-year restore's report (doc/ci.md): the RCU stall count,
-# the uptime at which the timer that the downtime expired fired, the clocks
-# before the capture and now, the frozen workload's CPU time and cgroup usage
-# before the capture, still frozen now, and after it ran for a second, the
-# downtime, the repair's step, the declared TSC rate, and the frequency
-# correction before the capture that the guest recorded, the CPU time of the
-# console shell's reaped children, among them the capture's requester, which
-# ran at the capture, and the kernel's warnings since the capture, which the
-# harness checks.
+# the uptime at which the timer that the capture armed on the monotonic clock
+# fired, if it did, the clocks before the capture and now, the frozen
+# workload's CPU time and cgroup usage before the capture, still frozen now,
+# and after it ran for a second, the downtime, the repair's step of the
+# realtime clock, and the frequency correction before the capture that the
+# guest recorded, the CPU time of the console shell's reaped children, among
+# them the capture's requester, which ran at the capture, and the kernel's
+# warnings since the capture, which the harness checks.
 set -eu
 year=/run/nvx-year
 workload=/sys/fs/cgroup/nvx-year-workload
@@ -69,8 +69,8 @@ echo "NVX-RESTORE-YEAR stalls=$stalls timer_s=$timer uptime_s=$uptime" \
     "usage_frozen=$usage_frozen usage_thawed=$usage_thawed" \
     "downtime_ns=$(state last_downtime_ns)" \
     "downtime_source=$(state last_downtime_source)" \
-    "step_realtime_ns=$(state last_step_realtime_ns)" \
-    "tsc_hz=$(state tsc_hz) frequency_ppb=$(cat "$year/frequency")" \
+    "step_ns=$(state last_step_ns)" \
+    "frequency_ppb=$(cat "$year/frequency")" \
     "reaped_ticks=$(children "$PPID")" \
     "kernel_warnings=$(grep -c . "$year/warnings" || true)"
 echo NVX-RESTORE-YEAR-OK

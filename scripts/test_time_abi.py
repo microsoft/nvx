@@ -47,7 +47,7 @@ STATUS_OK = "NVX-TIME-STATUS-EXIT status=0\n"
 KVM_BOOT = ["openvmm", "--hypervisor", "kvm", "--kernel", "vmlinux"]
 MSHV_RESTORE = ["openvmm", "--hypervisor", "mshv", "--restore-snapshot", "snap"]
 # OpenVMM's openvmm_entry fatal_error_message, after a guest prompt.
-FATAL_DETAIL = "[E_TSC_SYNC_UNSUPPORTED] failed to launch vm worker"
+FATAL_DETAIL = "[E_REFTIME_UNSUPPORTED] failed to launch vm worker"
 FATAL = f"~ # fatal error: {FATAL_DETAIL}\r\n\r\nCaused by:\r\n".encode()
 
 
@@ -59,15 +59,21 @@ def warp_output(
     verdict: str = "PASS",
     stalled: int = 0,
     conclusive: int = 1,
+    clock: str = "reference",
 ) -> str:
+    rate = (
+        "tsc_hz=10000000 tsc_hz_source=reference-time"
+        if clock == "reference"
+        else "tsc_hz=2194804000 tsc_hz_source=kmsg-detected-processor"
+    )
     return (
         "pair 0-1: warp_iterations=881154 warps=0 max_backward_ns=0\n"
         f"NVX-TIME-PROBE warp max_backward_cycles=0 max_backward_ns={backward} "
         f"max_abs_offset_ns={offset} pairs={pairs} verdict={verdict} bound_ns=1000\r\n"
-        "NVX-TIME-PROBE warp-detail max_abs_offset_cycles=33.0 max_uncertainty_ns=127 "
+        "NVX-TIME-PROBE warp-detail max_abs_offset_cycles=0.2 max_uncertainty_ns=127 "
         "max_skew_bound_ns=130 total_warps=0 inconsistent_pairs=0 "
-        f"stalled_pairs={stalled} cpus=0-3 duration_ms=100 tsc_hz=2194804000 "
-        f"tsc_hz_source=kmsg-detected-processor conclusive={conclusive}\n"
+        f"stalled_pairs={stalled} cpus=0-3 duration_ms=100 clock={clock} {rate} "
+        f"conclusive={conclusive}\n"
     )
 
 
@@ -142,37 +148,6 @@ def rust_integer_constants(source: str) -> dict[str, int]:
         except (KeyError, SyntaxError, ValueError):
             continue
     return constants
-
-
-def pinned_openvmm_file(test: unittest.TestCase, path: str) -> str:
-    """Return the file at ``path`` in the OpenVMM submodule's pinned revision.
-
-    The file is read from the gitlink's commit, not from the submodule's
-    working tree, which can hold another revision: a self-hosted CI runner
-    keeps an earlier job's OpenVMM checkout until the job checks out its own.
-    Skips ``test`` where the submodule lacks the pinned revision.
-    """
-    root = Path(__file__).resolve().parents[1]
-    submodule = root / "openvmm"
-    if not (submodule / ".git").exists():
-        test.skipTest("the OpenVMM submodule is not initialized")
-
-    def git(directory: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["git", "-C", str(directory), *arguments],
-            capture_output=True,
-            encoding="utf-8",
-            check=False,
-        )
-
-    pin = git(root, "rev-parse", ":openvmm").stdout.strip()
-    if not pin or git(submodule, "cat-file", "-e", f"{pin}^{{commit}}").returncode:
-        test.skipTest(
-            f"the OpenVMM submodule lacks its pinned revision {pin or '(unknown)'}"
-        )
-    shown = git(submodule, "show", f"{pin}:{path}")
-    test.assertEqual(shown.returncode, 0, f"{path} at {pin}: {shown.stderr}")
-    return shown.stdout
 
 
 class FieldParsingTests(unittest.TestCase):
@@ -878,7 +853,7 @@ class MonitorTests(unittest.TestCase):
         with self.assertRaisesRegex(
             TimeAbiFailure,
             "did not report the NVX-TIME-ABI boot marker before nvx-time status "
-            "exited; the guest image or OpenVMM does not implement time ABI v2",
+            "exited; the guest image or OpenVMM does not implement the time ABI",
         ):
             quiet.feed(b"NVX-TIME-STATUS-EXIT status=0\r\n")
 
@@ -1036,7 +1011,10 @@ class MonitorTests(unittest.TestCase):
         self.assertIsNone(monitor.fatal)
         self.assertEqual(str(monitor.exit_error(1)), "OpenVMM exited with status 1")
         # A guest prompt without a newline can precede OpenVMM's line.
-        monitor.feed(FATAL + b"    0: [E_TSC_SYNC_UNSUPPORTED] no synchronized set\r\n")
+        monitor.feed(
+            FATAL + b"    0: [E_REFTIME_UNSUPPORTED] the kvm backend does not "
+            b"implement the reference-time mode\r\n"
+        )
         monitor.feed(b"fatal error: [E_TEST_HOOK] later\r\n")
         self.assertEqual(monitor.fatal, FATAL_DETAIL)
         # The line only explains the exit; it never changes its classification.
@@ -1055,9 +1033,10 @@ class WarpProbeTests(unittest.TestCase):
             warp_output(pairs=0, offset=0), cpus=1, context="one vCPU"
         )
         self.assertEqual(single[0]["pairs"], "0")
+        # The probe reads reference time, the guest's only clock.
         self.assertEqual(
             time_abi.warp_probe_command(),
-            "/sbin/nvx-time-probe warp --bound-ns 1000",
+            "/sbin/nvx-time-probe warp --bound-ns 1000 --clock reference",
         )
         self.assertTrue(time_abi.warp_probe_command(cpus="0-3").endswith("--cpus 0-3"))
 
@@ -1069,6 +1048,16 @@ class WarpProbeTests(unittest.TestCase):
             (warp_output(conclusive=0), "inconclusive"),
             (warp_output(pairs=3), "measured 3 CPU pairs instead of 6"),
             (warp_output(verdict="FAIL"), "verdict=FAIL"),
+            # A probe that read the raw TSC measured no clock of the guest's.
+            (
+                warp_output(clock="tsc"),
+                r"clock skew check failed: it read clock=tsc, not reference time "
+                r"\(clock=reference\)",
+            ),
+            (
+                warp_output().replace(" clock=reference", ""),
+                "it read clock=None, not reference time",
+            ),
             ("nothing here\n", "printed no summary"),
             (
                 warp_output().split("NVX-TIME-PROBE warp-detail")[0],
@@ -1164,7 +1153,9 @@ class WarpProbeTests(unittest.TestCase):
                 result = run_fragment(fragment, online, failing_round)
                 lines = result.stdout.splitlines()
                 self.assertEqual(
-                    lines.count(f"probe warp --bound-ns 1000 --cpus {online}"),
+                    lines.count(
+                        f"probe warp --bound-ns 1000 --clock reference --cpus {online}"
+                    ),
                     calls,
                     result.stdout + result.stderr,
                 )
@@ -1195,7 +1186,7 @@ class WarpProbeTests(unittest.TestCase):
             .replace("nvx-exit", "nvx_exit"),
         )
         result = run_fragment(qualification, "0-7")
-        probe = "probe warp --bound-ns 1000 --cpus 0-7"
+        probe = "probe warp --bound-ns 1000 --clock reference --cpus 0-7"
         self.assertEqual(
             result.stdout.splitlines(),
             [
@@ -2303,9 +2294,8 @@ class DoctorTests(unittest.TestCase):
             'the host CPU, GenuineIntel family 6 model 143 stepping 8"\n'
         )
         fallback = (
-            "NVX-TIME-ABI-VERIFY: v=1 status=ok backend=kvm cpu_profile=intel.host.v1 "
-            "tsc_hz=2793437000 native_tsc_hz=2793437000 lapic_hz=1000000000 "
-            "msr_route=ExitToVmm sync=CommonOffset\n"
+            "NVX-TIME-ABI-VERIFY: v=1 status=ok backend=kvm mode=reference-time "
+            "cpu_profile=intel.host.v1 tsc_hz=2793437000 lapic_hz=1000000000\n"
         )
 
         def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
@@ -2414,12 +2404,10 @@ class DoctorTests(unittest.TestCase):
                 self.assertIsNone(doctor.host_cpu_signature())
 
     def test_preflight_parses_openvmm_verification(self):
-        # The line format of OpenVMM's openvmm_entry verify.rs.
+        # The reference-time line of OpenVMM's openvmm_entry verify.rs.
         line = (
-            "NVX-TIME-ABI-VERIFY: v=1 status=ok backend=kvm "
-            "cpu_profile=intel.icelake-sp.v1 tsc_hz=2793437000 "
-            "native_tsc_hz=2793437000 lapic_hz=1000000000 msr_route=ExitToVmm "
-            "sync=CommonOffset\n"
+            "NVX-TIME-ABI-VERIFY: v=1 status=ok backend=kvm mode=reference-time "
+            "cpu_profile=intel.icelake-sp.v1 tsc_hz=2793437000 lapic_hz=1000000000\n"
         )
 
         def context_with_files(backend: str = "kvm") -> doctor.DoctorContext:
@@ -2434,11 +2422,13 @@ class DoctorTests(unittest.TestCase):
         ) as run:
             result = doctor.check_openvmm_preflight(context)
         self.assertTrue(result.passed, result.detail)
-        self.assertEqual(context.facts["native_tsc_hz"], "2793437000")
+        self.assertEqual(context.facts["tsc_hz"], "2793437000")
         self.assertEqual(context.facts["profile"], "intel.icelake-sp.v1")
+        self.assertNotIn("native_tsc_hz", context.facts)
         command = run.call_args.args[0]
         self.assertEqual(command[-1], "--x-time-abi-verify")
-        self.assertEqual(command[command.index("--machine") + 1], "microvm")
+        # H3 verifies the reference-time mode, in which every microVM runs.
+        self.assertEqual(command[1:4], ["--machine", "microvm", "--x-time-abi-reftime"])
         self.assertEqual(command[command.index("--kernel") + 1], str(context.kernel))
         # --openvmm-arg passes development options, such as a test hook.
         hooked = context_with_files()
@@ -2453,12 +2443,21 @@ class DoctorTests(unittest.TestCase):
         )
         failure = (
             "NVX-TIME-ABI-VERIFY: v=1 status=fail backend=kvm "
-            'code=E_TSC_SYNC_UNSUPPORTED detail="failed: \\"sync\\" unsupported"\n'
+            'code=E_REFTIME_CLOCK_UNSTABLE detail="failed: \\"kvm\\" clock is not '
+            'TSC-stable"\n'
+        )
+        # A raw-TSC verification, without the flag, reports no mode.
+        raw_tsc = (
+            "NVX-TIME-ABI-VERIFY: v=1 status=ok backend=kvm "
+            "cpu_profile=intel.icelake-sp.v1 tsc_hz=2793437000 "
+            "native_tsc_hz=2793437000 lapic_hz=1000000000 msr_route=ExitToVmm "
+            "sync=CommonOffset\n"
         )
         cases = (
             (
                 completed(failure, 1),
-                '[E_TSC_SYNC_UNSUPPORTED] OpenVMM verification failed (exit 1): failed: "sync" unsupported',
+                "[E_REFTIME_CLOCK_UNSTABLE] OpenVMM verification failed (exit 1): "
+                'failed: "kvm" clock is not TSC-stable',
             ),
             (
                 completed(
@@ -2466,15 +2465,33 @@ class DoctorTests(unittest.TestCase):
                 ),
                 "predates the time ABI",
             ),
+            (
+                completed(
+                    "", 2, "error: unexpected argument '--x-time-abi-reftime' found"
+                ),
+                "predates the time ABI's reference-time mode",
+            ),
             # The flip removed --x-time-abi-v1; passing it is reported as is.
             (
                 completed("", 2, "error: unexpected argument '--x-time-abi-v1' found"),
                 "unexpected argument '--x-time-abi-v1' found",
             ),
+            (
+                completed(raw_tsc),
+                "OpenVMM verified mode=none, not the time ABI's mode=reference-time",
+            ),
+            (
+                completed(line.replace("reference-time", "raw-tsc")),
+                "OpenVMM verified mode=raw-tsc, not",
+            ),
             (completed(line.replace("1000000000", "200000000")), "[E_LAPIC_RATE_"),
             (
-                completed(line.replace("tsc_hz=2793437000", "tsc_hz=4000", 1)),
-                "[E_TSC_RATE_",
+                completed(line.replace("tsc_hz=2793437000", "tsc_hz=4000")),
+                "tsc_hz=4000 is outside 500 MHz to 10 GHz",
+            ),
+            (
+                completed(line.replace("tsc_hz=2793437000", "tsc_hz=fast")),
+                "tsc_hz='fast' is not an integer",
             ),
             (
                 completed(line.replace("backend=kvm", "backend=mshv")),
@@ -2543,12 +2560,11 @@ class DoctorTests(unittest.TestCase):
             result = doctor.check_openvmm_preflight(context_with_files())
         self.assertTrue(result.passed, result.detail)
 
-    def test_the_rate_limit_is_the_guests_frequency_budget(self):
-        # #1008: H4's limit is what the guest's wall-clock discipline leaves
-        # for the host's clock correction: Linux's frequency limit, to which
-        # nvx clamps the correction, less a restore's rate deviation,
-        # which nvx's restore packet decoder bounds by the time ABI's
-        # restore tolerance, the one that OpenVMM's rate policy applies.
+    def test_the_rate_limit_is_the_guests_frequency_limit(self):
+        # H4's limit is Linux's frequency limit, to which nvx's wall-clock
+        # discipline clamps the host's clock correction: the guest's clocks
+        # count reference time, against which host UTC runs at that
+        # correction alone.
         root = Path(__file__).resolve().parents[1]
         decoders = rust_integer_constants(
             (root / "nvx" / "src" / "guest" / "time" / "decoders.rs").read_text(
@@ -2560,18 +2576,6 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(
             decoders["FREQUENCY_LIMIT"], doctor.GUEST_FREQUENCY_LIMIT_PPM * scaled_ppm
         )
-        self.assertEqual(
-            decoders["RATE_DEVIATION_LIMIT"], doctor.RESTORE_TOLERANCE_PPM * scaled_ppm
-        )
-        self.assertEqual(
-            doctor.RATE_TOLERANCE_PPM,
-            (decoders["FREQUENCY_LIMIT"] - decoders["RATE_DEVIATION_LIMIT"])
-            / scaled_ppm,
-        )
-        rate = rust_integer_constants(
-            pinned_openvmm_file(self, "vmm_core/virt/src/time_abi/rate.rs")
-        )
-        self.assertEqual(rate["TSC_TOLERANCE_PPM"], doctor.RESTORE_TOLERANCE_PPM)
 
     def test_rate_check_applies_the_spec_bounds_to_sleep_separated_samples(self):
         def records(
@@ -2686,7 +2690,9 @@ class DoctorTests(unittest.TestCase):
             return context
 
         steady = [2793437000.0 + jitter for jitter in (0, 200, -150, 100) * 3]
-        context = doctor_context(self.root)
+        # On MSHV and WHP, reference time counts the TSC at the hypervisor's
+        # rate, which H3 reports.
+        context = doctor_context(self.root, "mshv")
         context.facts["tsc_hz"] = "2793437000"
         result = check(context, records(steady))
         self.assertTrue(result.passed, result.detail)
@@ -2696,7 +2702,11 @@ class DoctorTests(unittest.TestCase):
             "0.125 ppm, largest interval uncertainty 0.004 ppm",
             result.detail,
         )
-        self.assertIn("0.013 ppm from the backend's 2793437000 Hz", result.detail)
+        self.assertIn(
+            "host UTC runs 0.013 ppm from reference time, which counts the TSC at "
+            "the hypervisor's 2793437000 Hz",
+            result.detail,
+        )
         self.assertIn("host clocksource tsc (evidence)", result.detail)
         self.assertIn(
             "no chronyd frequency estimate: chronyc is not installed (evidence); "
@@ -2714,17 +2724,36 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(context.facts["rate_agreement_ppm"], "0.125")
         self.assertEqual(context.facts["rate_deviation_ppm"], "0.013")
         self.assertEqual(context.facts["rate_reference"], "CLOCK_MONOTONIC")
+        # On KVM, reference time counts KVM's master clock, which follows
+        # CLOCK_MONOTONIC_RAW, so host UTC runs against it at the host's clock
+        # correction, which H4 measures without H3: here, none.
+        for facts in ({"tsc_hz": "2793437000"}, {}):
+            with self.subTest(facts=facts):
+                context = doctor_context(self.root)
+                context.facts.update(facts)
+                result = check(context, records(steady))
+                self.assertTrue(result.passed, result.detail)
+                self.assertIn(
+                    "host UTC runs 0.000 ppm from reference time, which counts "
+                    "CLOCK_MONOTONIC_RAW on KVM",
+                    result.detail,
+                )
+                self.assertEqual(context.facts["rate_deviation_ppm"], "0.000")
         # chrony steers CLOCK_MONOTONIC's rate by ppm between seconds, which
         # says nothing about the TSC: the undisciplined clock judges stability,
         # and the disciplined one the rate.
         steered = [2300000100.0 + jitter for jitter in (0, 6900, -4600)] * 4
         context = doctor_context(self.root, "mshv")
-        context.facts["native_tsc_hz"] = "2300000000"
+        context.facts["tsc_hz"] = "2300000000"
         result = check(context, records([2300000100.0] * 12, disciplined=steered))
         self.assertTrue(result.passed, result.detail)
         self.assertIn("agree within 0.000 ppm", result.detail)
         self.assertEqual(context.facts["measured_tsc_hz"], "2300000867")
-        self.assertIn("0.377 ppm from the backend's 2300000000 Hz", result.detail)
+        self.assertIn(
+            "host UTC runs 0.377 ppm from reference time, which counts the TSC at "
+            "the hypervisor's 2300000000 Hz",
+            result.detail,
+        )
         # CI's short schedule; Windows reads QueryPerformanceCounter, which time
         # synchronization never steers, in both roles. Its 100 ns tick keeps a
         # 1 s interval conclusive at 0.1 ppm.
@@ -2749,11 +2778,53 @@ class DoctorTests(unittest.TestCase):
             "host UTC is synchronized, correction -17.200 ppm (",
             windows.detail,
         )
+        # Host UTC runs at the counter's rate corrected by the time service's
+        # adjustment, which OpenVMM publishes.
         self.assertIn(
-            "against QueryPerformanceCounter from 3 samples 1 s apart", windows.detail
+            "against QueryPerformanceCounter corrected by the time service's "
+            "adjustment of -17.200 ppm from 3 samples 1 s apart",
+            windows.detail,
         )
         self.assertIn("uncertainty 0.100 ppm", windows.detail)
         self.assertNotIn("clocksource", windows.detail)
+        # On WHP, reference time counts the TSC at the hypervisor's rate, at
+        # which the counter runs too, so host UTC runs against it at the time
+        # service's correction, which the guest's frequency limit bounds:
+        # exactly at the limit, whatever its sign.
+        for correction, deviation, outcome in (
+            (-17.2, "17.200", "passes"),
+            (-300.0, "300.000", "warns"),
+            (499.9, "499.900", "warns"),
+            (-499.9, "499.900", "warns"),
+            (500.1, "500.100", "fails"),
+            (-500.1, "500.100", "fails"),
+            (-600.0, "600.000", "fails"),
+        ):
+            with self.subTest(correction=correction):
+                context = ci_context("whp")
+                context.facts["tsc_hz"] = "2300000150"
+                result = check(
+                    context,
+                    qpc,
+                    windows=True,
+                    discipline=doctor.HostClockDiscipline(
+                        "synchronized", correction, None, "adjusted"
+                    ),
+                )
+                self.assertEqual(result.passed, outcome != "fails", result.detail)
+                self.assertEqual(context.facts["rate_deviation_ppm"], deviation)
+                self.assertEqual(
+                    context.facts["rate_reference"],
+                    f"time service {correction:+.3f} ppm",
+                )
+                self.assertIn(
+                    f"host UTC runs {deviation} ppm from reference time, which "
+                    "counts the TSC at the hypervisor's 2300000150 Hz",
+                    result.detail,
+                )
+                self.assertEqual(bool(result.warning), outcome == "warns")
+                if outcome == "fails":
+                    self.assertIn("(limit 500 ppm)", result.detail)
         # Hyper-V's reference TSC page advances CLOCK_MONOTONIC_RAW in 100 ns
         # steps: the resolution, not the empty brackets, bounds the measurement.
         tsc_page = records(
@@ -2780,13 +2851,19 @@ class DoctorTests(unittest.TestCase):
                 records([2793437000.0] * 2, interval_s=1.0, bracket=400),
                 "inconclusive: an interval's uncertainty is 0.401 ppm > 0.25 ppm",
             ),
-            (records([2794200000.0] * 12), "273.140 ppm from the measured rate"),
-            (records([100_000_000.0] * 12), "[E_TSC_RATE_IMPLAUSIBLE]"),
+            (
+                records([2795113062.0] * 12),
+                "host UTC runs 599.640 ppm from reference time (limit 500 ppm)",
+            ),
+            (
+                records([100_000_000.0] * 12),
+                "the measured TSC rate, 100000000 Hz, is outside 500 MHz to 10 GHz",
+            ),
         ):
             with self.subTest(message=message):
-                context = doctor_context(self.root)
+                context = doctor_context(self.root, "mshv")
                 if "inconclusive" in message:
-                    context = ci_context()
+                    context = ci_context("mshv")
                 context.facts["tsc_hz"] = "2793437000"
                 result = check(context, probe_records)
                 self.assertFalse(result.passed)
@@ -2802,25 +2879,30 @@ class DoctorTests(unittest.TestCase):
         ):
             with self.subTest(backend=backend, clocksource=clocksource):
                 context = doctor_context(self.root, backend)
-                context.facts["native_tsc_hz"] = "2300000000"
+                context.facts["tsc_hz"] = "2300000000"
                 result = check(context, records([2300000100.0] * 12), clocksource)
                 self.assertTrue(result.passed, result.detail)
                 self.assertIn(
                     f"host clocksource {clocksource} (evidence)", result.detail
                 )
                 self.assertEqual(context.facts["host_clocksource"], clocksource)
-        # Without H3 (validate-runner), H4 still checks stability.
-        standalone = check(ci_context(), records([2300000100.0] * 2, interval_s=1.0))
+        # Without H3 (validate-runner), H4 still checks stability, and on MSHV
+        # and WHP it has no rate of reference time to compare with.
+        context = ci_context("mshv")
+        standalone = check(context, records([2300000100.0] * 2, interval_s=1.0))
         self.assertTrue(standalone.passed, standalone.detail)
-        self.assertIn("not compared with the backend's rate", standalone.detail)
+        self.assertIn(
+            "not compared with reference time (H3 did not run)", standalone.detail
+        )
+        self.assertNotIn("rate_deviation_ppm", context.facts)
         # The correction's status is a gate, while its directly published size
-        # is evidence: the rate budget above independently qualifies the rate
-        # against the backend when H3 runs.
+        # is evidence: the limit above independently qualifies how fast host
+        # UTC runs against reference time.
         steady = records([2300000000.0] * 2, interval_s=1.0)
         for status in ("free-running", "unreliable", "unknown"):
             with self.subTest(status=status):
                 context = ci_context("mshv")
-                context.facts["native_tsc_hz"] = "2300000000"
+                context.facts["tsc_hz"] = "2300000000"
                 discipline = doctor.HostClockDiscipline(status, 0.0, None, "evidence")
                 result = check(context, steady, discipline=discipline)
                 self.assertFalse(result.passed)
@@ -2841,14 +2923,14 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("correction +10000.000 ppm", without_h3.detail)
         # #768: on azure-mshv-1, whose host clock jumps, chronyd slewed
         # CLOCK_MONOTONIC so that a 2 s window read 946.1 ppm, while the
-        # TSC ran at its usual rate, 44 ppm from the declared one, against
+        # TSC ran at its usual rate, 44 ppm from the hypervisor's, against
         # chronyd's frequency estimate.
         slewed = records(
             [2300000000.0] * 2, disciplined=[2302176486.0] * 2, interval_s=1.0
         )
         estimate = doctor.ChronyFrequency("PHC0", 44.3, 4.2)
         context = ci_context("mshv")
-        context.facts["native_tsc_hz"] = "2300000507"
+        context.facts["tsc_hz"] = "2300000507"
         result = check(context, slewed, chrony=estimate)
         self.assertTrue(result.passed, result.detail)
         self.assertIn(
@@ -2857,7 +2939,11 @@ class DoctorTests(unittest.TestCase):
             "from 3 samples 1 s apart",
             result.detail,
         )
-        self.assertIn("44.082 ppm from the backend's 2300000507 Hz", result.detail)
+        self.assertIn(
+            "host UTC runs 44.080 ppm from reference time, which counts the TSC at "
+            "the hypervisor's 2300000507 Hz",
+            result.detail,
+        )
         self.assertIn(
             "2302176486 Hz against CLOCK_MONOTONIC, which chronyd also slews "
             "(evidence)",
@@ -2867,11 +2953,20 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual(
             context.facts["rate_reference"], "chronyd +44.300 ppm (skew 4.200 ppm)"
         )
+        # On KVM, host UTC runs against reference time at chronyd's estimate of
+        # CLOCK_MONOTONIC_RAW's error.
+        result = check(ci_context(), slewed, chrony=estimate)
+        self.assertTrue(result.passed, result.detail)
+        self.assertIn(
+            "host UTC runs 44.300 ppm from reference time, which counts "
+            "CLOCK_MONOTONIC_RAW on KVM",
+            result.detail,
+        )
         # Without chronyd's estimate or a kernel PLL, the slewed window is all
         # H4 can measure; a chronyd that isn't synchronized leaves the kernel
         # clock unsynchronized too.
         context = ci_context("mshv")
-        context.facts["native_tsc_hz"] = "2300000507"
+        context.facts["tsc_hz"] = "2300000507"
         unsynchronized = (
             "the kernel clock is not synchronized (adjtimex state=5 status=0x0041)"
         )
@@ -2883,7 +2978,7 @@ class DoctorTests(unittest.TestCase):
         )
         self.assertFalse(result.passed)
         self.assertIn(
-            "the backend rate is 946.078 ppm from the measured rate (limit 250 ppm)",
+            "host UTC runs 945.183 ppm from reference time (limit 500 ppm)",
             result.detail,
         )
         self.assertIn(
@@ -2896,7 +2991,7 @@ class DoctorTests(unittest.TestCase):
         # offsets that it slews, so H4 corrects CLOCK_MONOTONIC_RAW by that
         # instead of reading the slewed window.
         context = ci_context("mshv")
-        context.facts["native_tsc_hz"] = "2300000507"
+        context.facts["tsc_hz"] = "2300000507"
         result = check(context, slewed, kernel=doctor.KernelFrequency(-44.3))
         self.assertTrue(result.passed, result.detail)
         self.assertIn(
@@ -2904,7 +2999,11 @@ class DoctorTests(unittest.TestCase):
             "PLL's frequency of -44.300 ppm from 3 samples 1 s apart",
             result.detail,
         )
-        self.assertIn("44.082 ppm from the backend's 2300000507 Hz", result.detail)
+        self.assertIn(
+            "host UTC runs 44.080 ppm from reference time, which counts the TSC at "
+            "the hypervisor's 2300000507 Hz",
+            result.detail,
+        )
         self.assertIn(
             "no chronyd frequency estimate: chronyc is not installed (evidence); "
             "2302176486 Hz against CLOCK_MONOTONIC, which the kernel PLL also slews "
@@ -2922,29 +3021,34 @@ class DoctorTests(unittest.TestCase):
             "correction since boot, +43.559 ppm over 38.5 h"
         )
         context = ci_context("mshv")
-        context.facts["native_tsc_hz"] = "2300000507"
+        context.facts["tsc_hz"] = "2300000507"
         wandering = doctor.ChronyFrequency("PHC0", 189.3, 1)
         result = check(context, slewed, chrony=wandering, boot=boot)
         self.assertTrue(result.passed, result.detail)
-        self.assertIn("189.115 ppm from the backend's 2300000507 Hz", result.detail)
         self.assertIn(
-            f"; {average}, 43.340 ppm from the backend's rate (evidence)",
+            "host UTC runs 189.080 ppm from reference time, which counts the TSC "
+            "at the hypervisor's 2300000507 Hz",
+            result.detail,
+        )
+        self.assertIn(
+            f"; {average}, 43.339 ppm from reference time (evidence)",
             result.detail,
         )
         self.assertEqual(context.facts["boot_correction"], "+43.559 ppm over 38.5 h")
         # Without H3, it has no rate to compare.
         result = check(ci_context("mshv"), slewed, chrony=wandering, boot=boot)
         self.assertIn(f"; {average} (evidence)", result.detail)
-        # chronyd's estimate gates the backend's rate, whatever the window
-        # reads, and its skew bounds the estimate: the rate passes only when
-        # every rate within the skew lies within the limit.
+        # chronyd's estimate gates how fast host UTC runs against reference
+        # time, whatever the window reads, and its skew bounds the estimate:
+        # the rate passes only when every rate within the skew lies within
+        # the limit.
         steady = records([2300000000.0] * 2, interval_s=1.0)
-        for estimate, declared, passed, message in (
+        for estimate, tsc_hz, passed, message in (
             (
                 doctor.ChronyFrequency("PHC0", 80, 10),
                 "2300000507",
                 True,
-                "79.786 ppm from the",
+                "host UTC runs 79.780 ppm from reference time",
             ),
             # #1008: the 100 ppm of the time ABI v1 bounded the TSC's error
             # alone, which a measurement can't tell from the reference's
@@ -2954,39 +3058,47 @@ class DoctorTests(unittest.TestCase):
                 doctor.ChronyFrequency("PHC0", 150, 1),
                 "2300000507",
                 True,
-                "149.802 ppm from the",
+                "host UTC runs 149.780 ppm from reference time",
             ),
-            (
-                doctor.ChronyFrequency("PHC0", 240, 15),
-                "2300000507",
-                False,
-                "the measurement is inconclusive: the backend rate is 239.837 ppm "
-                "from the measured rate, 224.830 to 254.845 ppm within chronyd's "
-                "skew of 15.000 ppm, which straddles the limit of 250 ppm",
-            ),
+            # The 250 ppm limit that a restore's rate deviation left the host's
+            # correction no longer applies.
             (
                 doctor.ChronyFrequency("PHC0", 300, 1),
                 "2300000507",
-                False,
-                "the backend rate is 299.870 ppm from the measured rate, 298.869 "
-                "to 300.870 ppm within chronyd's skew of 1.000 ppm (limit 250 ppm)",
+                True,
+                "host UTC runs 299.780 ppm from reference time",
             ),
-            # The correction isn't linear in the frequency: the estimate's
-            # upper bound, 250 ppm from the declared rate, corrects the rate
-            # by 250.063 ppm, and a range that includes the declared rate
-            # starts at zero.
             (
-                doctor.ChronyFrequency("PHC0", 0, 250),
+                doctor.ChronyFrequency("PHC0", 490, 15),
+                "2300000507",
+                False,
+                "the measurement is inconclusive: host UTC runs 489.780 ppm from "
+                "reference time, 474.780 to 504.780 ppm within chronyd's skew of "
+                "15.000 ppm, which straddles the limit of 500 ppm",
+            ),
+            (
+                doctor.ChronyFrequency("PHC0", 600, 1),
+                "2300000507",
+                False,
+                "host UTC runs 599.780 ppm from reference time, 598.780 to 600.780 "
+                "ppm within chronyd's skew of 1.000 ppm (limit 500 ppm)",
+            ),
+            # With the TSC at reference time's rate, host UTC runs against
+            # reference time at chronyd's estimate itself, so a range that
+            # includes the estimate's zero starts there, and one wider than
+            # the limit straddles it.
+            (
+                doctor.ChronyFrequency("PHC0", 0, 501),
                 "2300000000",
                 False,
-                "the measurement is inconclusive: the backend rate is 0.000 ppm "
-                "from the measured rate, 0.000 to 250.063 ppm within chronyd's "
-                "skew of 250.000 ppm, which straddles the limit of 250 ppm",
+                "the measurement is inconclusive: host UTC runs 0.000 ppm from "
+                "reference time, 0.000 to 501.000 ppm within chronyd's skew of "
+                "501.000 ppm, which straddles the limit of 500 ppm",
             ),
         ):
             with self.subTest(estimate=estimate):
                 context = ci_context("mshv")
-                context.facts["native_tsc_hz"] = declared
+                context.facts["tsc_hz"] = tsc_hz
                 clock = FakeClock()
                 result = check(context, steady, chrony=estimate, clock=clock)
                 self.assertEqual(result.passed, passed, result.detail)
@@ -3006,8 +3118,10 @@ class DoctorTests(unittest.TestCase):
         # #1008: a range that straddles the limit makes H4 re-read chronyd's
         # estimate every 2 s, for up to 60 s, and use the first conclusive
         # one. On azure-mshv-1, chronyd's estimate read +189.3 ppm with a skew
-        # of 130.6 ppm, and +117.1 ppm with a skew of 55.1 ppm 50 s later.
-        straddling = doctor.ChronyFrequency("PHC0", 189.3, 130.6)
+        # of 130.6 ppm, which straddled the 250 ppm limit of the time, and
+        # +117.1 ppm with a skew of 55.1 ppm 50 s later; as large a skew
+        # straddles the 500 ppm limit at +450 ppm.
+        straddling = doctor.ChronyFrequency("PHC0", 450, 130.6)
         for readings, passed, measured, message in (
             (
                 [
@@ -3018,22 +3132,23 @@ class DoctorTests(unittest.TestCase):
                 ],
                 True,
                 "2300269362",
-                "116.893 ppm from the backend's 2300000507 Hz; chronyd's first "
-                "estimate, +189.300 ppm (skew 130.600 ppm), straddled the limit, "
-                "so H4 re-read it for 6 s (evidence)",
+                "host UTC runs 116.880 ppm from reference time, which counts the "
+                "TSC at the hypervisor's 2300000507 Hz; chronyd's first estimate, "
+                "+450.000 ppm (skew 130.600 ppm), straddled the limit, so H4 "
+                "re-read it for 6 s (evidence)",
             ),
             # The first conclusive estimate decides, even when it fails.
             (
-                [straddling, doctor.ChronyFrequency("PHC0", 300, 1)],
+                [straddling, doctor.ChronyFrequency("PHC0", 600, 1)],
                 False,
-                "2300690207",
-                "the backend rate is 299.870 ppm from the measured rate, 298.869 "
-                "to 300.870 ppm within chronyd's skew of 1.000 ppm (limit 250 ppm)",
+                "2301380828",
+                "host UTC runs 599.780 ppm from reference time, 598.780 to 600.780 "
+                "ppm within chronyd's skew of 1.000 ppm (limit 500 ppm)",
             ),
         ):
             with self.subTest(readings=readings):
                 context = ci_context("mshv")
-                context.facts["native_tsc_hz"] = "2300000507"
+                context.facts["tsc_hz"] = "2300000507"
                 clock = FakeClock()
                 result = check(context, steady, chrony=readings, clock=clock)
                 self.assertEqual(result.passed, passed, result.detail)
@@ -3049,40 +3164,55 @@ class DoctorTests(unittest.TestCase):
                     context.facts["rate_reference"],
                     f"chronyd {used.ppm:+.3f} ppm (skew {used.skew_ppm:.3f} ppm)",
                 )
-        # Without the backend's rate, H4 has no range to re-read for.
+        # Without the hypervisor's rate, H4 has no range to re-read for on
+        # MSHV and WHP, while on KVM it has the rate of CLOCK_MONOTONIC_RAW.
         clock = FakeClock()
         result = check(ci_context("mshv"), steady, chrony=straddling, clock=clock)
         self.assertTrue(result.passed, result.detail)
         self.assertEqual(clock.sleeps, [])
+        clock = FakeClock()
+        result = check(
+            ci_context(),
+            steady,
+            chrony=[straddling, doctor.ChronyFrequency("PHC0", 117.1, 55.1)],
+            clock=clock,
+        )
+        self.assertTrue(result.passed, result.detail)
+        self.assertIn(
+            "host UTC runs 117.100 ppm from reference time, which counts "
+            "CLOCK_MONOTONIC_RAW on KVM; chronyd's first estimate, +450.000 ppm",
+            result.detail,
+        )
+        self.assertEqual(clock.sleeps, [2.0])
         # The deviation keeps three decimals, so a failure never reads as the
         # limit itself: #768's second failure was 100.027 ppm, at the 100 ppm
         # limit of the time.
         context = ci_context("mshv")
-        context.facts["native_tsc_hz"] = "2300000507"
-        result = check(context, records([2300575569.0] * 2, interval_s=1.0))
+        context.facts["tsc_hz"] = "2300000507"
+        result = check(context, records([2301151145.0] * 2, interval_s=1.0))
         self.assertFalse(result.passed)
         self.assertIn(
-            "the backend rate is 250.027 ppm from the measured rate (limit 250 ppm)",
+            "host UTC runs 500.027 ppm from reference time (limit 500 ppm)",
             result.detail,
         )
-        self.assertEqual(context.facts["rate_deviation_ppm"], "250.027")
+        self.assertEqual(context.facts["rate_deviation_ppm"], "500.027")
         self.assertEqual(result.warning, "")
         # #1008: above the time ABI v1's 100 ppm, H4 passes with a warning
-        # that leads its detail and says how much of the guest's budget the
-        # host's correction uses; 100 ppm itself doesn't warn.
+        # that leads its detail and says how much of the guest's frequency
+        # limit the host's correction uses; 100 ppm itself doesn't warn.
         for rate, warning in (
             (
-                2300230569.0,
-                "the backend rate is 100.027 ppm from the measured rate, more than "
-                "100 ppm: the host's clock correction uses 40% of the guest's "
-                "250 ppm budget, and one run can't tell the TSC's error from the "
-                "reference clock's wander",
+                2300230593.0,
+                "host UTC runs 100.027 ppm from reference time, more than 100 ppm: "
+                "the host's clock correction uses 20% of the guest's 500 ppm "
+                "frequency limit, and one run can't tell the host clock's error "
+                "from its reference's wander",
             ),
-            (2300230507.0, ""),
+            (2300230530.0, ""),
         ):
             with self.subTest(rate=rate):
                 context = ci_context("mshv")
-                context.facts["native_tsc_hz"] = "2300000507"
+                context.facts["tsc_hz"] = "2300000507"
                 result = check(context, records([rate] * 2, interval_s=1.0))
                 self.assertTrue(result.passed, result.detail)
                 self.assertEqual(result.warning, warning)
@@ -3675,7 +3805,10 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("check=H5 status=pass", stdout.getvalue())
 
     def test_warnings_reach_the_line_the_summary_and_ci_annotations(self):
-        warning = "the host's clock correction uses 60% of the guest's 250 ppm budget"
+        warning = (
+            "the host's clock correction uses 30% of the guest's 500 ppm "
+            "frequency limit"
+        )
 
         def warned(context: doctor.DoctorContext) -> doctor.CheckResult:
             del context
@@ -3700,10 +3833,9 @@ class DoctorTests(unittest.TestCase):
                 self.assertIn('status=pass detail="warning: ', lines[0])
                 # In GitHub Actions, an annotation repeats it, escaped.
                 annotation = (
-                    "::warning title=Time ABI host qualification (mshv)::H4 host TSC "
-                    "rate and clock correction: the host's clock correction uses "
-                    "60%25 of the "
-                    "guest's 250 ppm budget"
+                    "::warning title=Time ABI host qualification (mshv)::H4 host UTC "
+                    "against reference time: the host's clock correction uses "
+                    "30%25 of the guest's 500 ppm frequency limit"
                 )
                 self.assertEqual(lines[1:], [annotation] if annotated else [])
         summary = doctor.summary_markdown("mshv", results, {})

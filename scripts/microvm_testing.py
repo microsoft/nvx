@@ -25,15 +25,17 @@ def posix_shell() -> str | None:
 
 
 def warp_probe_output(cpus: int, *, offset_ns: int = 40) -> bytes:
-    """Return the console output of the idle-inducing warp schedule."""
+    """Return the console output of the idle-inducing warp schedule, which
+    reads reference time."""
     pairs = cpus * (cpus - 1) // 2
     probe_round = (
         f"NVX-TIME-PROBE warp max_backward_cycles=0 max_backward_ns=0 "
         f"max_abs_offset_ns={offset_ns} pairs={pairs} verdict=PASS bound_ns=1000\r\n"
-        "NVX-TIME-PROBE warp-detail max_abs_offset_cycles=1.0 "
+        "NVX-TIME-PROBE warp-detail max_abs_offset_cycles=0.4 "
         "max_uncertainty_ns=30 max_skew_bound_ns=50 total_warps=0 "
         f"inconsistent_pairs=0 stalled_pairs=0 cpus=0-{cpus - 1} duration_ms=100 "
-        "tsc_hz=2793437000 tsc_hz_source=cpuid conclusive=1\r\n"
+        "clock=reference tsc_hz=10000000 tsc_hz_source=reference-time "
+        "conclusive=1\r\n"
     )
     return (probe_round * time_abi.warp_rounds(cpus) + "NVX-WARP-PROBE-OK\r\n").encode()
 

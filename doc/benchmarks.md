@@ -320,7 +320,7 @@ OpenVMM makes it, `hvc1`, the kernel console instead of the byte channel's `hvc0
 appends device-discovery tokens (`virtio_mmio.device=...` for the boot console and an attached
 mount or NIC). It appends no clock token: under the
 [time ABI](design/3.2-clock-and-time.md#324-rates) the NVX kernel reads the TSC and LAPIC timer rates from the
-hypervisor identity's frequency MSRs and never calibrates either clock, and OpenVMM rejects a
+Hyper-V frequency MSRs and never calibrates either clock, and OpenVMM rejects a
 supplied `tsc_early_khz=` or `lapic_timer_hz=` token (`E_CMDLINE_CLOCK_TOKEN`). No benchmark
 command line tunes the clock or clocksource, except the `cold_start_clocksource` variant below.
 
@@ -329,7 +329,7 @@ command line tunes the clock or clocksource, except the `cold_start_clocksource`
 | Shell lifecycle | cold/capture | `BASE` plus `BASE_TUNING`: `random.trust_cpu=on rcupdate.rcu_expedited=1 nokaslr mitigations=off cryptomgr.notests quiet loglevel=0`; CI uses 128 MiB. |
 | Shell lifecycle | restore | restore (from the measured shell-ready snapshot) |
 | Cold start | baseline | `QUIET` |
-| Cold start | tuning variant | `QUIET` plus one of `clocksource=tsc`, `tsc=reliable`, `no_timer_check`, `random.trust_cpu=on`, `rcupdate.rcu_expedited=1`, `nokaslr`, `mitigations=off`, or `cryptomgr.notests` |
+| Cold start | tuning variant | `QUIET` plus one of `clocksource=hyperv_clocksource_tsc_page`, `tsc=reliable`, `no_timer_check`, `random.trust_cpu=on`, `rcupdate.rcu_expedited=1`, `nokaslr`, `mitigations=off`, or `cryptomgr.notests` |
 | Virtual file system | guest runs | `QUIET` |
 | Device operation rates | guest runs | `QUIET`; virtio-net uses the portable profile at `10.0.0.2/24` |
 | Shell snapshot | cold | `QUIET` |
@@ -403,9 +403,9 @@ vCPUs covers it. The benchmarks run no LAPIC gate of their own (#286), and no gu
 `smp` and also asserts that no CPU lists `tsc_deadline_timer`, that each online CPU's clockevent
 device is the counting `lapic`, and that the boot line reports the backend's LAPIC rate for every
 CPU. No default suite or CI job runs it, so nothing runs twice.
-Captures do not wait for a clocksource: under the time ABI, Linux registers the `tsc`
-clocksource at `device_initcall`, before any guest work, so no capture can observe the
-transitional `tsc-early` window.
+Captures do not wait for a clocksource: under the time ABI, the guest kernel's only clocksource
+is the Hyper-V reference TSC page, which it selects before any guest work, so no capture can
+observe a transitional clocksource such as `tsc-early`.
 The coordinator stages the probe and a capture controller in guest memory. The
 controller runs the first probe, blocks in `read`, and invokes `nvx-snapshot` when the
 host sends the trigger. The controller always emits `NVX-SNAPSHOT-DISPATCHED` immediately before
@@ -428,7 +428,7 @@ exactly one kernel parameter to the quiet baseline.
 | Metric | Description |
 | --- | --- |
 | `cold_start_base` | Quiet baseline with no additional tuning parameter. |
-| `cold_start_clocksource` | Baseline plus `clocksource=tsc` on every backend. Before the time ABI, KVM measured `clocksource=kvm-clock`, so KVM history before that change measures a different clocksource. |
+| `cold_start_clocksource` | Baseline plus `clocksource=hyperv_clocksource_tsc_page` on every backend, the time ABI's only clocksource. Until the time ABI moved to the Hyper-V reference TSC page, the variant measured `clocksource=tsc`, and before the time ABI, KVM measured `clocksource=kvm-clock`, so history before each change measures a different clocksource. |
 | `cold_start_tsc_reliable` | Baseline plus `tsc=reliable`. |
 | `cold_start_no_timer_check` | Baseline plus `no_timer_check`. |
 | `cold_start_random_trust_cpu` | Baseline plus `random.trust_cpu=on`. |

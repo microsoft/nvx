@@ -1453,8 +1453,8 @@ on a named pipe, and restores it twice. The `time-host-correction`
 scenario reads the host's own clock
 correction from a time sample of an unhooked cold boot, then cold boots with
 OpenVMM's `host-rate-offset-ppm` test hook. The harness composes the host and
-hook rates as OpenVMM does, checks Linux's correction after the TSC rate's kHz
-rounding, clears an earlier poll's PLL phase offset through the `nvx-time`
+hook rates as OpenVMM does, checks the correction against Linux's 500 ppm
+limit, clears an earlier poll's PLL phase offset through the `nvx-time`
 binary that every guest ships, waits out Linux's cached tick length, and retries
 a sample pair when host UTC, the accepted-sample count, or the live discipline
 state changes, or when a sample fails to pair or is less certain than the

@@ -64,18 +64,22 @@
         "structured-outcome": 0.6,
         "time-abi-conformance": 0.7,
         "time-host-correction": 14.0,
+        "time-invalid-page": 5.0,
+        "time-reference-counter": 1.0,
+        "time-tsc-write": 1.5,
         "virtio-features": 0.7,
         "virtio-net": 3.8,
         "workload-identity": 0.7
       },
       "shards": [
         {
-          "seconds": 251.7,
+          "seconds": 255.2,
           "scenarios": [
             "command-line-limit",
             "console-snapshot",
             "directional-network-policy",
             "filesystem-comma-paths",
+            "filesystem-shares",
             "filesystem-snapshot",
             "l3-l4-egress-policy",
             "lifecycle",
@@ -88,11 +92,12 @@
             "smp",
             "time-abi-conformance",
             "time-host-correction",
+            "time-tsc-write",
             "virtio-features"
           ]
         },
         {
-          "seconds": 251.2,
+          "seconds": 255.2,
           "scenarios": [
             "console-exit",
             "cpu-profile-fallback",
@@ -100,7 +105,6 @@
             "endpoint-policy-snapshot",
             "filesystem-owner",
             "filesystem-policy",
-            "filesystem-shares",
             "guest-boot",
             "guest-identity",
             "host-loopback-policy",
@@ -118,6 +122,8 @@
             "smp-snapshot",
             "snapshot-rollback",
             "structured-outcome",
+            "time-invalid-page",
+            "time-reference-counter",
             "virtio-net",
             "workload-identity"
           ]
@@ -166,35 +172,40 @@
         "structured-outcome": 0.5,
         "time-abi-conformance": 0.8,
         "time-host-correction": 14.0,
+        "time-invalid-page": 5.0,
+        "time-reference-counter": 1.0,
+        "time-tsc-write": 1.5,
         "virtio-features": 0.6,
         "virtio-net": 3.7,
         "workload-identity": 0.6
       },
       "shards": [
         {
-          "seconds": 233.0,
+          "seconds": 236.6,
           "scenarios": [
             "command-line-limit",
             "console-snapshot",
             "directional-network-policy",
             "endpoint-policy-snapshot",
             "filesystem-shares",
-            "filesystem-snapshot",
             "interrupt-map",
             "ipv6-egress-policy",
             "platform-filesystem",
             "platform-restore-processors",
             "platform-zero-fill",
             "restore-downtime",
+            "restore-memory",
             "restore-processors",
             "scratch-snapshot",
             "smp",
             "smp-snapshot",
-            "snapshot-rollback"
+            "snapshot-rollback",
+            "time-reference-counter",
+            "time-tsc-write"
           ]
         },
         {
-          "seconds": 232.7,
+          "seconds": 236.6,
           "scenarios": [
             "console-exit",
             "cpu-profile-fallback",
@@ -202,6 +213,7 @@
             "filesystem-comma-paths",
             "filesystem-owner",
             "filesystem-policy",
+            "filesystem-snapshot",
             "guest-boot",
             "guest-identity",
             "host-loopback-policy",
@@ -214,11 +226,11 @@
             "platform-aggregate-export",
             "platform-network-policy",
             "private-network-ingress",
-            "restore-memory",
             "sandbox-blocks",
             "structured-outcome",
             "time-abi-conformance",
             "time-host-correction",
+            "time-invalid-page",
             "virtio-features",
             "virtio-net",
             "workload-identity"
@@ -268,14 +280,18 @@
         "structured-outcome": 0.8,
         "time-abi-conformance": 1.6,
         "time-host-correction": 14.0,
+        "time-invalid-page": 5.0,
+        "time-reference-counter": 1.0,
+        "time-tsc-write": 1.5,
         "virtio-features": 1.5,
         "virtio-net": 4.5,
         "workload-identity": 1.1
       },
       "shards": [
         {
-          "seconds": 329.8,
+          "seconds": 333.7,
           "scenarios": [
+            "console-snapshot",
             "denied-filesystem-paths",
             "directional-network-policy",
             "endpoint-policy-snapshot",
@@ -295,11 +311,10 @@
           ]
         },
         {
-          "seconds": 330.0,
+          "seconds": 333.6,
           "scenarios": [
             "command-line-limit",
             "console-exit",
-            "console-snapshot",
             "cpu-profile-fallback",
             "filesystem-comma-paths",
             "filesystem-owner",
@@ -321,6 +336,9 @@
             "structured-outcome",
             "time-abi-conformance",
             "time-host-correction",
+            "time-invalid-page",
+            "time-reference-counter",
+            "time-tsc-write",
             "virtio-features",
             "virtio-net",
             "workload-identity"

@@ -130,8 +130,7 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
         summary="Lazy preemption, cache-aware scheduling domains, and static branches",
         rationale=(
             "The kernel builds full preemption and runs lazy preemption "
-            "(PREEMPT_DYNAMIC), with preemptible RCU, whose grace periods the "
-            "time ABI's stall suppression follows. Lazy preemption, upstream's "
+            "(PREEMPT_DYNAMIC), with preemptible RCU. Lazy preemption, upstream's "
             "default on x86, which no longer offers voluntary preemption, "
             "defers preempting a normal task to its next return to user mode "
             "or the next tick, and preempts an idle processor at once. The "
@@ -141,7 +140,7 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
             "and the scheduler's omitted frame pointers keep the hot paths as "
             "fast as upstream's defaults make them."
         ),
-        consumers=("every microVM", "the time ABI's stall suppression"),
+        consumers=("every microVM",),
         validation=(
             "the time ABI checks",
             "the --processors runs of the microVM scenarios",

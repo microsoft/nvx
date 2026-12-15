@@ -25,7 +25,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .benchmark import run_guest_script, workload_boot_command
+from .benchmark import (
+    MICROVM_MACHINE_ARGUMENTS,
+    run_guest_script,
+    workload_boot_command,
+)
 from .build_constants import AlpineBuildConstants, BuildConstants, KernelBuildConstants
 from .ci import OPENVMM_TEST_BACKENDS
 from .common import (
@@ -60,7 +64,7 @@ CHECK_TITLES: Mapping[str, str] = {
     "H1": "backend device or API",
     "H2": "CPU fingerprint, generation, and profile",
     "H3": "OpenVMM time ABI preflight",
-    "H4": "host TSC rate and clock correction",
+    "H4": "host UTC against reference time",
     "H5": "host cross-CPU TSC skew",
     "H6": "guest warp probe",
     "H7": "host UTC synchronization",
@@ -71,23 +75,24 @@ DOCTOR_PREFIX = "NVX-DOCTOR: "
 PROBE_SOURCE = Path(__file__).with_name("host_time_probe.rs")
 PROBE_PREFIX = "NVX-HOST-TIME-PROBE "
 VERIFY_PREFIX = "NVX-TIME-ABI-VERIFY:"
+# The time ABI mode that H3 verifies, the one in which every microVM runs.
+VERIFY_MODE = "reference-time"
 CPU_PROFILE_PREFIX = "NVX-CPU-PROFILE:"
 RUST_ESCAPE = re.compile(r"\\(u\{[0-9a-fA-F]{1,6}\}|.)")
 # H4's bounds (doc/ci.md, "Host qualification"): the TSC keeps its rate
-# across idle, its rate against host UTC stays within the guest's correction
-# budget, and the host publishes a synchronized clock correction.
+# across idle, host UTC runs against reference time within the guest's
+# frequency limit, and the host publishes a synchronized clock correction.
 RATE_UNCERTAINTY_PPM = 0.25
 RATE_AGREEMENT_PPM = 1.0
-# H4's limit is the guest's budget for the host's clock correction. The
-# guest's wall-clock discipline follows host UTC, so it applies that
-# correction on top of a restore's rate deviation, which the time ABI's
-# restore tolerance bounds, within Linux's frequency limit
-# (doc/design/3.2-clock-and-time.md, "Wall-clock discipline").
+# H4's limit is Linux's frequency limit, to which the guest's wall-clock
+# discipline clamps the host's clock correction: the guest's clocks count
+# reference time, and the discipline follows host UTC, which runs against
+# reference time at that correction alone (doc/design/3.2-clock-and-time.md,
+# "Wall-clock discipline"). The handling of a range that straddles the limit,
+# rather than a margin, covers the measurement's error.
 GUEST_FREQUENCY_LIMIT_PPM = 500.0
-RESTORE_TOLERANCE_PPM = 250.0
-RATE_TOLERANCE_PPM = GUEST_FREQUENCY_LIMIT_PPM - RESTORE_TOLERANCE_PPM
 # H4 warns above the time ABI v1's limit, which bounded the TSC's error alone:
-# one run can't tell that error from the wander of the host's reference clock.
+# one run can't tell a host clock's error from the wander of its reference.
 RATE_WARNING_PPM = 100.0
 # chronyd's tracking report, `chronyc -c tracking`, has 14 comma-separated
 # fields, among them the reference's name (1), the frequency in ppm, positive
@@ -623,8 +628,7 @@ def check_openvmm_preflight(context: DoctorContext) -> CheckResult:
             return CheckResult("H3", False, f"{description} was not found at {path}")
     command = [
         os.fspath(context.openvmm),
-        "--machine",
-        "microvm",
+        *MICROVM_MACHINE_ARGUMENTS,
         "--processors",
         str(_guest_vcpus()),
         "--hypervisor",
@@ -662,6 +666,8 @@ def check_openvmm_preflight(context: DoctorContext) -> CheckResult:
         )
         if "unexpected argument '--x-time-abi-verify'" in output:
             last = "this OpenVMM predates the time ABI's --x-time-abi-verify mode"
+        elif "unexpected argument '--x-time-abi-reftime'" in output:
+            last = "this OpenVMM predates the time ABI's reference-time mode"
         return CheckResult(
             "H3",
             False,
@@ -681,13 +687,19 @@ def check_openvmm_preflight(context: DoctorContext) -> CheckResult:
     problems: list[str] = []
     if fields.get("backend") != context.backend:
         problems.append(f"OpenVMM verified backend {fields.get('backend')}")
-    for name in ("tsc_hz", "native_tsc_hz"):
-        try:
-            rate = int(fields.get(name, ""))
-            if not MIN_TSC_HZ <= rate <= MAX_TSC_HZ:
-                problems.append(f"[E_TSC_RATE_IMPLAUSIBLE] {name}={rate}")
-        except ValueError:
-            problems.append(f"{name}={fields.get(name)!r} is not an integer")
+    if fields.get("mode") != VERIFY_MODE:
+        problems.append(
+            f"OpenVMM verified mode={fields.get('mode', 'none')}, not the time "
+            f"ABI's mode={VERIFY_MODE}"
+        )
+    # The guest's TSC rate: the hypervisor's on MSHV and WHP, at which
+    # reference time counts the TSC, and KVM's on KVM.
+    try:
+        tsc_hz = int(fields.get("tsc_hz", ""))
+        if not MIN_TSC_HZ <= tsc_hz <= MAX_TSC_HZ:
+            problems.append(f"tsc_hz={tsc_hz} is outside 500 MHz to 10 GHz")
+    except ValueError:
+        problems.append(f"tsc_hz={fields.get('tsc_hz')!r} is not an integer")
     expected_lapic = LAPIC_HZ[context.backend]
     if fields.get("lapic_hz") != str(expected_lapic):
         problems.append(
@@ -721,11 +733,8 @@ def check_openvmm_preflight(context: DoctorContext) -> CheckResult:
     context.facts.update(
         {
             "tsc_hz": fields.get("tsc_hz", ""),
-            "native_tsc_hz": fields.get("native_tsc_hz", ""),
             "lapic_hz": fields.get("lapic_hz", ""),
             "profile": selected_profile,
-            "route": fields.get("msr_route", ""),
-            "sync": fields.get("sync", ""),
         }
     )
     if problems:
@@ -1038,8 +1047,12 @@ def boot_correction() -> BootCorrection | None:
     return BootCorrection((raw - monotonic) / raw * 1e6, raw / 1e9)
 
 
-def _deviation_ppm(rate: float, declared_hz: int) -> float:
-    return (rate - declared_hz) / declared_hz * 1e6
+def _deviation_ppm(rate: float, reference_hz: float) -> float:
+    """Return how fast host UTC runs against reference time, in ppm, from the
+    TSC's rate against host UTC, ``rate``, and its rate against reference
+    time, ``reference_hz``: the correction that the guest's clock holds to
+    follow host UTC, which the guest's frequency limit bounds."""
+    return (reference_hz / rate - 1) * 1e6
 
 
 def _corrected_rate(raw_rate: float, ppm: float) -> float:
@@ -1051,14 +1064,16 @@ def _corrected_rate(raw_rate: float, ppm: float) -> float:
 
 
 def _chrony_deviations(
-    raw_rate: float, declared_hz: int, chrony: ChronyFrequency
+    raw_rate: float, reference_hz: float, chrony: ChronyFrequency
 ) -> tuple[float, float]:
-    """Return the nearest and the farthest deviation from ``declared_hz`` of
-    the rates within chronyd's skew of its estimate."""
+    """Return the nearest and the farthest deviations of host UTC from
+    reference time that the rates within chronyd's skew of its estimate
+    give."""
     # chronyd's skew bounds the error of its frequency estimate, so the rate
-    # lies between the rates that the estimate's bounds give.
-    low, high = (
-        _deviation_ppm(_corrected_rate(raw_rate, chrony.ppm + bound), declared_hz)
+    # lies between the rates that the estimate's bounds give. A faster rate
+    # gives a smaller deviation.
+    low, high = sorted(
+        _deviation_ppm(_corrected_rate(raw_rate, chrony.ppm + bound), reference_hz)
         for bound in (-chrony.skew_ppm, chrony.skew_ppm)
     )
     nearest = 0.0 if low <= 0 <= high else min(abs(low), abs(high))
@@ -1119,8 +1134,19 @@ def check_rate(context: DoctorContext) -> CheckResult:
     stable_rate = _window_rate(points, clock_hz)
     agreement_ppm = (max(rates) - min(rates)) / stable_rate * 1e6
     uncertainty_ppm = max(uncertainties_ppm)
-    declared = context.facts.get("native_tsc_hz") or context.facts.get("tsc_hz")
-    declared_hz = None if declared is None else int(declared)
+    # The TSC's rate against reference time, which the guest's clocks count.
+    # On KVM, reference time counts KVM's master clock, which follows
+    # CLOCK_MONOTONIC_RAW, the stability clock, so host UTC runs against it
+    # at the host's clock correction. On MSHV and WHP, it counts the TSC at
+    # the hypervisor's rate, which H3 reports.
+    reference_hz: float | None
+    if context.backend == "kvm":
+        reference_hz = stable_rate
+        reference_time = f"which counts {stability_clock['name']} on KVM"
+    else:
+        tsc_hz = context.facts.get("tsc_hz", "")
+        reference_hz = float(tsc_hz) if tsc_hz.isdecimal() else None
+        reference_time = f"which counts the TSC at the hypervisor's {tsc_hz} Hz"
     # Over the window, CLOCK_MONOTONIC also carries the slew with which
     # chronyd removes its current offset, which reaches hundreds of ppm for
     # seconds after its reference jumps (#768). chronyd's frequency estimate,
@@ -1128,11 +1154,15 @@ def check_rate(context: DoctorContext) -> CheckResult:
     # CLOCK_MONOTONIC_RAW runs against the reference.
     chrony = None if host_is_windows() else chrony_frequency()
     reread_problem = reread_evidence = ""
-    if isinstance(chrony, ChronyFrequency) and declared_hz is not None:
+    if isinstance(chrony, ChronyFrequency) and reference_hz is not None:
+        compared_hz = reference_hz
 
         def conclusive(estimate: ChronyFrequency) -> bool:
-            nearest, farthest = _chrony_deviations(stable_rate, declared_hz, estimate)
-            return farthest <= RATE_TOLERANCE_PPM or nearest > RATE_TOLERANCE_PPM
+            nearest, farthest = _chrony_deviations(stable_rate, compared_hz, estimate)
+            return (
+                farthest <= GUEST_FREQUENCY_LIMIT_PPM
+                or nearest > GUEST_FREQUENCY_LIMIT_PPM
+            )
 
         if not conclusive(chrony):
             # The reference's wander moves chronyd's estimate and its skew
@@ -1154,6 +1184,17 @@ def check_rate(context: DoctorContext) -> CheckResult:
     # Without chronyd's estimate, a kernel PLL that another time service
     # drives keeps its own, apart from the offsets that it slews.
     kernel = kernel_frequency() if isinstance(chrony, str) else None
+    # The host clock correction that OpenVMM publishes with every time sample,
+    # and that the guest holds. On Windows, host UTC runs at
+    # QueryPerformanceCounter's rate corrected by it: the time service reports
+    # no frequency estimate apart from its adjustment, which also carries its
+    # slew of its offset.
+    discipline = host_clock_discipline()
+    windows_correction = (
+        discipline.correction_ppm
+        if host_is_windows() and discipline.status == "synchronized"
+        else None
+    )
     if isinstance(chrony, ChronyFrequency):
         measured = _corrected_rate(stable_rate, chrony.ppm)
         reference = (
@@ -1173,6 +1214,15 @@ def check_rate(context: DoctorContext) -> CheckResult:
             f"frequency of {kernel.ppm:+.3f} ppm"
         )
         context.facts["rate_reference"] = f"kernel PLL {kernel.ppm:+.3f} ppm"
+    elif windows_correction is not None:
+        # Host UTC runs at QueryPerformanceCounter's rate times (1 + ppm), as
+        # the kernel PLL's clock does at CLOCK_MONOTONIC_RAW's.
+        measured = _corrected_rate(window_rate, -windows_correction)
+        reference = (
+            f"against {rate_clock['name']} corrected by the time service's "
+            f"adjustment of {windows_correction:+.3f} ppm"
+        )
+        context.facts["rate_reference"] = f"time service {windows_correction:+.3f} ppm"
     else:
         measured = window_rate
         reference = f"against {rate_clock['name']}"
@@ -1191,7 +1241,9 @@ def check_rate(context: DoctorContext) -> CheckResult:
     problems: list[str] = []
     warning = ""
     if not MIN_TSC_HZ <= measured <= MAX_TSC_HZ:
-        problems.append(f"[E_TSC_RATE_IMPLAUSIBLE] measured {measured:.0f} Hz")
+        problems.append(
+            f"the measured TSC rate, {measured:.0f} Hz, is outside 500 MHz to 10 GHz"
+        )
     if uncertainty_ppm > RATE_UNCERTAINTY_PPM:
         problems.append(
             f"the measurement is inconclusive: an interval's uncertainty is "
@@ -1202,18 +1254,22 @@ def check_rate(context: DoctorContext) -> CheckResult:
             f"the TSC rate is unstable: interval rates differ by "
             f"{agreement_ppm:.3f} ppm > {RATE_AGREEMENT_PPM} ppm"
         )
-    if declared_hz is None:
+    limit = GUEST_FREQUENCY_LIMIT_PPM
+    if reference_hz is None:
         # validate-runner runs before the OpenVMM binary is available; the
-        # VM jobs run H3 with H4 to compare against the backend's rate.
-        detail += "; not compared with the backend's rate (H3 did not run)"
+        # VM jobs run H3 with H4 to compare against the hypervisor's rate.
+        detail += "; not compared with reference time (H3 did not run)"
     else:
-        deviation_ppm = abs(_deviation_ppm(measured, declared_hz))
+        deviation_ppm = abs(_deviation_ppm(measured, reference_hz))
         context.facts["rate_deviation_ppm"] = f"{deviation_ppm:.3f}"
-        detail += f"; {deviation_ppm:.3f} ppm from the backend's {declared} Hz"
+        detail += (
+            f"; host UTC runs {deviation_ppm:.3f} ppm from reference time, "
+            f"{reference_time}"
+        )
         if isinstance(chrony, ChronyFrequency):
             # The rate passes only when the whole range within chronyd's skew
             # lies within the limit.
-            nearest, farthest = _chrony_deviations(stable_rate, declared_hz, chrony)
+            nearest, farthest = _chrony_deviations(stable_rate, reference_hz, chrony)
             within = (
                 f", {nearest:.3f} to {farthest:.3f} ppm within chronyd's skew of "
                 f"{chrony.skew_ppm:.3f} ppm"
@@ -1221,29 +1277,27 @@ def check_rate(context: DoctorContext) -> CheckResult:
         else:
             nearest = farthest = deviation_ppm
             within = ""
-        if nearest > RATE_TOLERANCE_PPM:
+        if nearest > limit:
             problems.append(
-                f"the backend rate is {deviation_ppm:.3f} ppm from the measured "
-                f"rate{within} (limit {RATE_TOLERANCE_PPM:g} ppm)"
+                f"host UTC runs {deviation_ppm:.3f} ppm from reference "
+                f"time{within} (limit {limit:g} ppm)"
             )
-        elif farthest > RATE_TOLERANCE_PPM:
+        elif farthest > limit:
             problems.append(
-                f"the measurement is inconclusive: the backend rate is "
-                f"{deviation_ppm:.3f} ppm from the measured rate{within}, which "
-                f"straddles the limit of {RATE_TOLERANCE_PPM:g} ppm{reread_problem}"
+                f"the measurement is inconclusive: host UTC runs "
+                f"{deviation_ppm:.3f} ppm from reference time{within}, which "
+                f"straddles the limit of {limit:g} ppm{reread_problem}"
             )
         elif deviation_ppm > RATE_WARNING_PPM:
             warning = (
-                f"the backend rate is {deviation_ppm:.3f} ppm from the measured "
-                f"rate, more than {RATE_WARNING_PPM:g} ppm: the host's clock "
-                f"correction uses {deviation_ppm / RATE_TOLERANCE_PPM:.0%} of the "
-                f"guest's {RATE_TOLERANCE_PPM:g} ppm budget, and one run can't "
-                "tell the TSC's error from the reference clock's wander"
+                f"host UTC runs {deviation_ppm:.3f} ppm from reference time, more "
+                f"than {RATE_WARNING_PPM:g} ppm: the host's clock correction uses "
+                f"{deviation_ppm / limit:.0%} of the guest's {limit:g} ppm "
+                "frequency limit, and one run can't tell the host clock's error "
+                "from its reference's wander"
             )
-    # Independently of the rate budget above, the guest needs host UTC to have
-    # a correction maintained by a time service. Read the same host state that
-    # OpenVMM publishes with every time sample.
-    discipline = host_clock_discipline()
+    # Independently of the limit above, the guest needs host UTC to have
+    # a correction maintained by a time service, as OpenVMM publishes it.
     context.facts["host_clock_status"] = discipline.status
     context.facts["host_correction_ppm"] = f"{discipline.correction_ppm:+.3f}"
     maximum = (
@@ -1284,9 +1338,9 @@ def check_rate(context: DoctorContext) -> CheckResult:
             f"the average correction since boot, {boot.ppm:+.3f} ppm over "
             f"{hours:.1f} h"
         )
-        if declared_hz is not None:
-            boot_deviation = abs(_deviation_ppm(boot_rate, declared_hz))
-            detail += f", {boot_deviation:.3f} ppm from the backend's rate"
+        if reference_hz is not None:
+            boot_deviation = abs(_deviation_ppm(boot_rate, reference_hz))
+            detail += f", {boot_deviation:.3f} ppm from reference time"
         detail += " (evidence)"
         context.facts["boot_correction"] = f"{boot.ppm:+.3f} ppm over {hours:.1f} h"
     detail += discipline_detail
@@ -1548,11 +1602,11 @@ def summary_markdown(
         ("profile", "Profile"),
         ("profile_digest", "Profile digest"),
         ("surface_digest", "CPU surface digest"),
-        ("tsc_hz", "Declared TSC rate (Hz)"),
+        ("tsc_hz", "Guest TSC rate (Hz)"),
         ("lapic_hz", "LAPIC rate (Hz)"),
         ("measured_tsc_hz", "Measured TSC rate (Hz)"),
         ("rate_reference", "Rate reference"),
-        ("rate_deviation_ppm", "Rate deviation from the backend (ppm)"),
+        ("rate_deviation_ppm", "Host UTC against reference time (ppm)"),
         ("rate_agreement_ppm", "Interval rate agreement (ppm)"),
         ("rate_uncertainty_ppm", "Largest interval uncertainty (ppm)"),
         ("boot_correction", "Average correction since boot (evidence)"),

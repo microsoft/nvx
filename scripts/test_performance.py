@@ -36,7 +36,7 @@ from nvx_tools.nightly_ci import GitHubApiError  # noqa: E402
 
 COLD_START_LOG = """
     base                     :    101.0 ms  (min 100, max 102, n=5)
-    clocksource=tsc          :    102.0 ms  (min 101, max 103, n=5)
+    clocksource=hyperv_clocksource_tsc_page:    102.0 ms  (min 101, max 103, n=5)
     tsc=reliable             :    103.0 ms  (min 102, max 104, n=5)
     no_timer_check           :    104.0 ms  (min 103, max 105, n=5)
     random.trust_cpu=on      :    105.0 ms  (min 104, max 106, n=5)
