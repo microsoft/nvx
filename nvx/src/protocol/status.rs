@@ -15,11 +15,16 @@
 //!   the host's session, the restore packet's record and the resources that it expects, the
 //!   activation of the root, of the workload, of the host export, and of the network settings,
 //!   and the guest's own order.
+//! - [`GUEST_CRASH`], 196: the guest's kernel crashed. No guest agent ends its VM with it: the
+//!   VMM does, at `nvx`'s request, on the triple fault into which the microVM command line's
+//!   `panic=-1 reboot=t` turns a kernel panic, such as the time ABI's stop on a reference TSC page
+//!   that the hypervisor invalidated.
 //!
 //! The guest ends the VM with a status after a diagnostic that names the failure, such as a
-//! violation event of the time ABI, or an error line. A status alone does not tell the cause, nor
-//! where it came from, since a guest whose workload ends it may exit with any status, so the host
-//! classifies a clone's end by its status together with that diagnostic.
+//! violation event of the time ABI, or an error line, and a crash after the kernel's panic message
+//! on the console. A status alone does not tell the cause, nor where it came from, since a guest
+//! whose workload ends it may exit with any status, so the host classifies a clone's end by its
+//! status together with that diagnostic.
 
 use std::ops::RangeInclusive;
 
@@ -81,6 +86,11 @@ pub const GUEST_RESTORE_NETWORK: u8 = 57;
 /// restore that did not run, or started the sandbox before the clone was ready.
 pub const GUEST_RESTORE_ORDER: u8 = 58;
 
+/// The guest's kernel crashed: it panicked, as when the hypervisor invalidated the reference TSC
+/// page that is its clock, and the panic's reboot triple-faulted, on which the VMM ended the VM
+/// with this status, as `nvx` asks it to with `--guest-crash-action`.
+pub const GUEST_CRASH: u8 = 196;
+
 /// The time ABI's statuses, from [`TIME_CONFORMANCE`] to [`TIME_REPAIR`].
 pub const TIME_STATUSES: RangeInclusive<u8> = TIME_CONFORMANCE..=TIME_REPAIR;
 /// The statuses of a clone's repair besides the time ABI's, from [`REPAIR_RESTORE`] to
@@ -112,6 +122,7 @@ pub fn describe(status: u8) -> Option<&'static str> {
         GUEST_RESTORE_EXPORT => "a clone's host export cannot be mounted",
         GUEST_RESTORE_NETWORK => "a clone's network settings cannot be applied",
         GUEST_RESTORE_ORDER => "a guest's order misused a clone's activation",
+        GUEST_CRASH => "the guest's kernel crashed",
         _ => return None,
     })
 }

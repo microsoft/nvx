@@ -298,6 +298,8 @@ fn run() -> Result<(), AnyError> {
         "--machine".into(),
         "microvm".into(),
         "--x-time-abi-reftime".into(),
+        "--guest-crash-action".into(),
+        "exit:196".into(),
         "--microvm-sandbox-block".into(),
         format!("distro:file:{},ro", distro.display()).into(),
         "--restore-absent-scratch".into(),

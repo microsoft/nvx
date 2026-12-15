@@ -26,6 +26,7 @@ use crate::protocol::maps::HostMap;
 use crate::protocol::root::{
     ImageFormat, Journal, OverlayMode, RAM_UPPER_CAPS, RootImage, RootLayout, RootUpper,
 };
+use crate::protocol::status;
 use crate::protocol::view::{self, MAX_HOSTNAME_BYTES, View};
 
 pub(in crate::host) use self::command_line::check_argument_nuls;
@@ -1179,6 +1180,13 @@ pub(in crate::host) fn runtime_arguments(runtime: &Runtime) -> Result<Vec<OsStri
         GuestPowerAction::Reset => "reset",
     };
     arguments.extend(["--guest-shutdown-action".into(), shutdown.into()]);
+    // A guest whose kernel panics reboots by a triple fault, on which OpenVMM would halt the VM
+    // and run on: the time ABI's clock stops the guest so when the hypervisor invalidates the
+    // reference TSC page. End the VM instead, with the status reserved for a guest crash.
+    arguments.extend([
+        "--guest-crash-action".into(),
+        format!("exit:{}", status::GUEST_CRASH).into(),
+    ]);
     if let Some(timeout) = runtime.options.control_auth_timeout {
         /// Bounds the control authentication wait rendered as `--microvm-control-auth-timeout-ms`
         /// to its accepted maximum of 60000 milliseconds.

@@ -465,7 +465,7 @@ class TimeConformanceTests(unittest.TestCase):
     )
 
     def test_reference_page_panic_requires_the_panic_and_the_triple_fault(self):
-        microvm_tests.check_reference_page_panic(86, self.PANIC, context="page")
+        microvm_tests.check_reference_page_panic(196, self.PANIC, context="page")
         # OpenVMM colors its log on a terminal.
         colored = self.PANIC.replace(
             b"   3.200000s ERROR vmm_core::partition_unit::vp_set: ",
@@ -473,21 +473,21 @@ class TimeConformanceTests(unittest.TestCase):
             b"\x1b[2mvmm_core::partition_unit::vp_set\x1b[0m\x1b[2m:\x1b[0m ",
         )
         self.assertNotEqual(colored, self.PANIC)
-        microvm_tests.check_reference_page_panic(86, colored, context="page")
+        microvm_tests.check_reference_page_panic(196, colored, context="page")
         with self.assertRaisesRegex(
             RuntimeError,
             "^page: the guest's console shows no panic for an invalid reference TSC "
             "page; OpenVMM logged no triple fault; OpenVMM exited with status 0, not "
-            "the 86 of a guest triple fault$",
+            "the 196 of a guest triple fault$",
         ):
             microvm_tests.check_reference_page_panic(0, b"", context="page")
         # A triple fault for another reason, or a halt that kept OpenVMM running
         # until the harness killed it.
         with self.assertRaisesRegex(RuntimeError, "^page: the guest's console shows"):
             microvm_tests.check_reference_page_panic(
-                86, self.PANIC.split(b"\r\n", 1)[1], context="page"
+                196, self.PANIC.split(b"\r\n", 1)[1], context="page"
             )
-        with self.assertRaisesRegex(RuntimeError, "exited with status -9, not the 86"):
+        with self.assertRaisesRegex(RuntimeError, "exited with status -9, not the 196"):
             microvm_tests.check_reference_page_panic(-9, self.PANIC, context="page")
 
     def _run_tsc_write(
@@ -527,7 +527,7 @@ class TimeConformanceTests(unittest.TestCase):
                 )
                 command = process.call_args.args[0]
                 self.assertIn("quiet loglevel=1", " ".join(command))
-                self.assertEqual(command[-2:], ["--guest-crash-action", "exit:86"])
+                self.assertEqual(command[-2:], ["--guest-crash-action", "exit:196"])
                 self.assertEqual(
                     process.call_args.kwargs["environment"],
                     {"OPENVMM_LOG": "off,vmm_core::partition_unit::vp_set=error"},
@@ -552,8 +552,8 @@ class TimeConformanceTests(unittest.TestCase):
                 self.assertIn("the write failed with EIO", printed)
         cases = (
             (
-                openvmm_process.OpenvmmProcessResult(86, self.PANIC),
-                "^guest TSC write: OpenVMM exited with status 86$",
+                openvmm_process.OpenvmmProcessResult(196, self.PANIC),
+                "^guest TSC write: OpenVMM exited with status 196$",
             ),
             (
                 openvmm_process.OpenvmmProcessResult(
@@ -582,7 +582,7 @@ class TimeConformanceTests(unittest.TestCase):
         # MSHV's hypervisor cannot intercept the write, which invalidates the
         # reference TSC page: P1 panics at the next clock read.
         _, printed = self._run_tsc_write(
-            "mshv", openvmm_process.OpenvmmProcessResult(86, self.PANIC)
+            "mshv", openvmm_process.OpenvmmProcessResult(196, self.PANIC)
         )
         self.assertIn(
             "guest TSC write: the guest panicked for an invalid reference TSC page",
@@ -596,7 +596,7 @@ class TimeConformanceTests(unittest.TestCase):
                 "^guest TSC write: the guest ran on after the write$",
             ),
             (
-                openvmm_process.OpenvmmProcessResult(86, b""),
+                openvmm_process.OpenvmmProcessResult(196, b""),
                 "^guest TSC write: the guest's console shows no panic",
             ),
         )
@@ -630,7 +630,7 @@ class TimeConformanceTests(unittest.TestCase):
                 )
                 command, script, marker = run.call_args.args
                 self.assertIn("quiet loglevel=1", " ".join(command))
-                self.assertEqual(command[-2:], ["--guest-crash-action", "exit:86"])
+                self.assertEqual(command[-2:], ["--guest-crash-action", "exit:196"])
                 self.assertEqual(
                     script,
                     microvm_tests._read_script("time-reference-counter.sh")
@@ -692,7 +692,7 @@ class TimeConformanceTests(unittest.TestCase):
 
     def test_invalid_page_restore_panics_and_the_snapshot_restores_without_it(self):
         capture, process, measure, warp, status = self._run_invalid_page(
-            openvmm_process.OpenvmmProcessResult(86, self.PANIC)
+            openvmm_process.OpenvmmProcessResult(196, self.PANIC)
         )
         captured = capture.call_args
         self.assertIn("quiet loglevel=1", " ".join(captured.args[0]))
@@ -710,7 +710,7 @@ class TimeConformanceTests(unittest.TestCase):
                 "--x-time-abi-test-hook",
                 "invalidate-reference-page",
                 "--guest-crash-action",
-                "exit:86",
+                "exit:196",
             ],
         )
         self.assertEqual(
@@ -726,7 +726,7 @@ class TimeConformanceTests(unittest.TestCase):
         cases = (
             (
                 openvmm_process.OpenvmmProcessResult(
-                    86, self.PANIC + b"OPENVMM-SNAPSHOT-RESTORE-OK\r\n"
+                    196, self.PANIC + b"OPENVMM-SNAPSHOT-RESTORE-OK\r\n"
                 ),
                 "the restored guest reached its marker",
             ),

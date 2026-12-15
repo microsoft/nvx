@@ -221,9 +221,10 @@ marked the TSC unstable for running on Hyper-V and read Hyper-V privileges
 `0xa60`, and no CPU may list the `tsc_reliable` flag.
 Three scenarios cover the time ABI's failures, on one vCPU each. Their guests
 boot with `loglevel=1`, with which the kernel prints a panic on the console,
-and OpenVMM runs with `--guest-crash-action exit:86`, so the triple fault into
-which the microVM command line's `panic=-1 reboot=t` turns a panic ends
-OpenVMM with status 86, and its log records the fault. `time-tsc-write` writes
+and OpenVMM runs with `--guest-crash-action exit:196`, as `nvx` runs it, so
+the triple fault into which the microVM command line's `panic=-1 reboot=t`
+turns a panic ends OpenVMM with status 196, a guest crash's, and its log
+records the fault. `time-tsc-write` writes
 `IA32_TSC` through `/dev/cpu/0/msr`. KVM and WHP reject the write: it must
 fail with EIO, the msr driver's return of a #GP, neither the TSC nor boot time
 may go back or leap more than 10 s across it, and `nvx-time status` must pass
@@ -233,7 +234,7 @@ script, with the panic of
 [patch 0006](../kernel/patches/0006-hyperv-panic-when-no-clock-remains.patch),
 `Hyper-V: the reference TSC page is invalid and the reference counter is
 unavailable`, and OpenVMM must record the triple fault and exit with status
-86. `time-reference-counter` reads the reference counter, which the time ABI
+196. `time-reference-counter` reads the reference counter, which the time ABI
 withholds: the read must fail with EIO and return nothing, the kernel must log
 no unchecked MSR access, and the guest's time ABI checks must pass.
 `time-invalid-page` captures a snapshot and restores it with OpenVMM's

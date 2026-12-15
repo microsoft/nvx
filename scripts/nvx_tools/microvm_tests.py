@@ -845,8 +845,9 @@ REFERENCE_PAGE_PANIC = (
 )
 # OpenVMM halts a VM whose guest triple-faults, keeping its process for
 # inspection, and logs the fault from its VP runner. The negative scenarios
-# make it exit with this status instead, so that the fault ends the run.
-GUEST_CRASH_EXIT_STATUS = 86
+# make it exit with this status instead, as nvx does with the status that
+# nvx::protocol::status::GUEST_CRASH reserves, so that the fault ends the run.
+GUEST_CRASH_EXIT_STATUS = 196
 GUEST_CRASH_ARGUMENTS = ("--guest-crash-action", f"exit:{GUEST_CRASH_EXIT_STATUS}")
 TRIPLE_FAULT_LOG_FILTER = "off,vmm_core::partition_unit::vp_set=error"
 TRIPLE_FAULT_RECORD = re.compile(r"vmm_core::partition_unit::vp_set:\s+triple fault\b")

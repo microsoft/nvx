@@ -354,6 +354,7 @@ impl Options {
             .unwrap_or_else(|| "1".to_owned());
         self.with("--processors", [processors])
             .with("--guest-shutdown-action", ["exit"])
+            .with("--guest-crash-action", ["exit:196"])
             .kernel(&kernel)
     }
 

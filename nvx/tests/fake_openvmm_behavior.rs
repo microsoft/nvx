@@ -24,6 +24,8 @@ fn run_microvm(directory: &Path, arguments: &[&str]) -> std::process::Output {
             "--machine",
             "microvm",
             "--x-time-abi-reftime",
+            "--guest-crash-action",
+            "exit:196",
             "--processors",
             "2",
         ])
