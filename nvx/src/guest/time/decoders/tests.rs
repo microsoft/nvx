@@ -64,25 +64,26 @@ fn packet_errors_name_the_invalid_field() {
 }
 
 #[test]
-fn packets_accept_a_downtime_of_up_to_365_days() {
-    let with_downtime = |downtime_ns: u64| {
+fn packets_take_any_downtime_and_a_zero_reserved_field() {
+    let with = |offset: usize, field: &[u8]| {
         let mut bytes = valid_header();
-        bytes[16..24].copy_from_slice(&downtime_ns.to_le_bytes());
+        bytes[offset..offset + field.len()].copy_from_slice(field);
         PacketHeader::parse(&bytes)
     };
-    // 365 days of 86,400 seconds, the bound included.
-    let limit = 31_536_000_000_000_000_u64;
-    assert_eq!(with_downtime(limit).unwrap().downtime_ns, limit);
-    let error = with_downtime(limit + 1).unwrap_err();
-    assert_eq!(error, PacketError::Downtime(limit + 1));
-    assert_eq!(
-        error.to_string(),
-        "restore packet downtime 31536000000000001 ns exceeds the 365-day limit"
-    );
-    assert_eq!(
-        with_downtime(u64::MAX).unwrap_err(),
-        PacketError::Downtime(u64::MAX)
-    );
+    // The downtime is the guest's to add, so no bound applies to it.
+    for downtime_ns in [0, 31_536_000_000_000_001, u64::MAX] {
+        let header = with(16, &downtime_ns.to_le_bytes()).unwrap();
+        assert_eq!(header.downtime_ns, downtime_ns);
+    }
+    // The field that held the rate deviation is reserved.
+    for reserved in [1_i32, -16_384_000, i32::MIN] {
+        let error = with(12, &reserved.to_le_bytes()).unwrap_err();
+        assert_eq!(error, PacketError::Reserved(reserved));
+        assert_eq!(
+            error.to_string(),
+            format!("restore packet reserved field is {reserved}")
+        );
+    }
 }
 
 /// A valid time sample of generation 4, as OpenVMM's `TimeSample::encode` writes it.
@@ -282,7 +283,7 @@ fn samples_decode_every_field() {
             flags: 8,
             generation: 4,
             utc_ns: 1_790_841_600_123_456_789,
-            tsc: 123_456_789,
+            reference_time: 123_456_789,
             pairing_ns: 640,
             host: HostClock {
                 status: HostClockStatus::Synchronized,
@@ -344,127 +345,89 @@ fn the_host_error_counts_only_while_a_time_service_synchronizes_the_host() {
     assert_eq!(host(HostClockStatus::Unknown, Some(5)).error_us(), 0);
 }
 
-/// A sample of guest TSC 1,000,000 at host UTC 10^18, paired within 500 ns.
-fn paired_sample(tsc: u64) -> TimeSample {
+/// A sample of reference time `reference_time`, in 100 ns ticks, at host UTC 10^18, paired
+/// within 500 ns.
+fn paired_sample(reference_time: u64) -> TimeSample {
     TimeSample {
         utc_ns: 1_000_000_000_000_000_000,
-        tsc,
+        reference_time,
         pairing_ns: 500,
         ..TimeSample::parse(&valid_sample()).unwrap()
     }
 }
 
-/// The guest's reads around the latch of [`paired_sample`]: its TSC 1,000 cycles before and
-/// 2,000 after the sample's, and its realtime clock 4,000 cycles after, within 40 cycles.
+/// The guest's reads around the latch of a sample of reference time 10,000: 10 ticks, 1 µs,
+/// before and 20 ticks after it, and its realtime clock 40 ticks after it, within a tick.
 const READS: GuestReads = GuestReads {
-    before: 999_000,
-    after: 1_002_000,
+    before: 9_990,
+    after: 10_020,
     realtime_ns: 999_999_999_999_000_000,
-    realtime_tsc: 1_004_000,
-    realtime_half_cycles: 40,
-};
-
-/// A 2 GHz TSC, without a frequency correction.
-const RATES: ClockRates = ClockRates {
-    tsc_hz: 2_000_000_000,
-    frequency: 0,
+    realtime_reference: 10_040,
+    realtime_half_ticks: 1,
 };
 
 #[test]
 fn a_pairing_extrapolates_the_realtime_clock_back_to_the_sample() {
-    // The realtime read is 4,000 cycles, 2 µs, after the sample's TSC, so the guest's clock
-    // was 999_999_999_998_998_000 then, 1_002_000 ns behind host UTC. The uncertainty adds
-    // 1 µs of cross-CPU skew, 20 ns of the realtime read, and 4 ns of a slew over the
-    // 2 µs, to the host's 500 ns.
+    // The realtime read is 40 ticks, 4 µs, after the sample's reference time, so the guest's
+    // clock was 999_999_999_998_996_000 then, 1_004_000 ns behind host UTC. The uncertainty
+    // adds 1 µs of cross-CPU skew, 200 ns for the half tick between the reads around the
+    // realtime read and the tick to which each read rounds down, and 8 ns of a slew over the
+    // 4 µs, to the host's 500 ns.
     assert_eq!(
-        pair_sample(&paired_sample(1_000_000), &READS, RATES),
-        Ok((1_002_000, 1_524))
+        pair_sample(&paired_sample(10_000), &READS, 0),
+        Ok((1_004_000, 1_708))
     );
-    // The kernel counts the TSC at the declared rate to the kHz, with its frequency
-    // correction.
+    // The kernel counts reference time exactly, 100 ns a tick, with its frequency correction:
+    // over 20 ms, a correction of 100 ppm counts 2 µs more.
     let late = GuestReads {
-        realtime_tsc: 1_000_000 + 2_000_000_000,
+        realtime_reference: 10_000 + 200_000,
         ..READS
     };
-    let (theta, _) = pair_sample(
-        &paired_sample(1_000_000),
-        &late,
-        ClockRates {
-            tsc_hz: 2_000_000_999,
-            frequency: 0,
-        },
-    )
-    .unwrap();
-    assert_eq!(theta, 1_000_000 + 1_000_000_000);
-    let (theta, epsilon) = pair_sample(
-        &paired_sample(1_000_000),
-        &GuestReads {
-            realtime_tsc: 1_000_000 + 20_000_000,
-            ..READS
-        },
-        ClockRates {
-            frequency: 6_553_600,
-            ..RATES
-        },
-    )
-    .unwrap();
-    assert_eq!(theta, 1_000_000 + 10_001_000);
-    assert_eq!(epsilon, 500 + 1_000 + 20 + 20_002);
+    let (theta, epsilon) = pair_sample(&paired_sample(10_000), &late, 6_553_600).unwrap();
+    assert_eq!(theta, 1_000_000 + 20_002_000);
+    assert_eq!(epsilon, 500 + 1_000 + 200 + 40_004);
 }
 
 #[test]
 fn a_sample_outside_the_guest_reads_is_refused() {
-    // The tolerance is 1.5 µs, the pairing and the skew bound: 3,000 cycles at 2 GHz.
-    for tsc in [996_000, 1_005_000] {
+    // The tolerance is 1.5 µs, the pairing and the skew bound: 15 ticks.
+    for reference_time in [9_975, 10_035] {
         assert!(
-            pair_sample(&paired_sample(tsc), &READS, RATES).is_ok(),
-            "{tsc}"
+            pair_sample(&paired_sample(reference_time), &READS, 0).is_ok(),
+            "{reference_time}"
         );
     }
-    for tsc in [995_999, 1_005_001, 0, u64::MAX] {
-        let error = pair_sample(&paired_sample(tsc), &READS, RATES).unwrap_err();
+    for reference_time in [9_974, 10_036, 0, u64::MAX] {
+        let error = pair_sample(&paired_sample(reference_time), &READS, 0).unwrap_err();
         assert_eq!(
             error,
-            TimeSampleError::Tsc {
-                tsc,
-                before: 999_000,
-                after: 1_002_000,
+            TimeSampleError::Reference {
+                reference_time,
+                before: 9_990,
+                after: 10_020,
             }
         );
         assert_eq!(
             error.to_string(),
-            format!("time sample TSC {tsc} is outside the guest's reads 999000 to 1002000")
+            format!(
+                "time sample reference time {reference_time} is outside the guest's reads 9990 \
+                 to 10020"
+            )
         );
     }
 }
 
 #[test]
-fn the_guest_frequency_applies_the_host_correction_to_the_kernel_rate() {
-    // A declared rate of whole kHz: the correction itself.
-    assert_eq!(
-        guest_frequency(13_107_200, 2_100_000_000),
-        (13_107_200, false)
-    );
-    assert_eq!(
-        guest_frequency(-6_552_945, 2_000_000_000),
-        (-6_552_945, false)
-    );
-    // The kernel's rate, to the kHz, is 123 Hz slow: about 0.056 ppm.
-    assert_eq!(guest_frequency(0, 2_194_843_123), (-3_673, false));
-    assert_eq!(
-        guest_frequency(13_107_200, 2_194_843_123),
-        (13_103_527, false)
-    );
+fn the_guest_frequency_is_the_host_correction_within_the_kernel_limit() {
+    assert_eq!(guest_frequency(13_107_200), (13_107_200, false));
+    assert_eq!(guest_frequency(-6_552_945), (-6_552_945, false));
+    assert_eq!(guest_frequency(0), (0, false));
     // Linux's limit of 500 ppm holds the frequency, and the call reports it.
-    assert_eq!(
-        guest_frequency(39_321_600, 2_100_000_000),
-        (32_768_000, true)
-    );
-    assert_eq!(
-        guest_frequency(-39_321_600, 2_100_000_000),
-        (-32_768_000, true)
-    );
-    assert_eq!(guest_frequency(i64::MAX, 2_100_000_000), (32_768_000, true));
+    assert_eq!(guest_frequency(32_768_000), (32_768_000, false));
+    assert_eq!(guest_frequency(39_321_600), (32_768_000, true));
+    assert_eq!(guest_frequency(-39_321_600), (-32_768_000, true));
+    assert_eq!(guest_frequency(i64::MAX), (32_768_000, true));
+    assert_eq!(guest_frequency(i64::MIN), (-32_768_000, true));
 }
 
 #[test]
@@ -551,6 +514,8 @@ fn extreme_clock_arithmetic_neither_wraps_nor_panics() {
         }
     );
     assert_eq!((slew.modes(), slew.status()), (0x203f, 0x2081));
+    // A realtime read 2^64 ticks before the sample puts the guest's clock then far past host UTC,
+    // and one 2^64 ticks after it far behind, whatever the frequency correction.
     let extreme = TimeSample {
         utc_ns: i64::MAX as u64,
         pairing_ns: u32::MAX,
@@ -560,32 +525,28 @@ fn extreme_clock_arithmetic_neither_wraps_nor_panics() {
         before: u64::MAX,
         after: u64::MAX,
         realtime_ns: i64::MIN,
-        realtime_tsc: 0,
-        realtime_half_cycles: u64::MAX,
+        realtime_reference: 0,
+        realtime_half_ticks: u64::MAX,
     };
-    let (theta, epsilon) = pair_sample(
-        &extreme,
-        &reads,
-        ClockRates {
-            tsc_hz: u64::MAX,
-            frequency: i64::MAX,
-        },
-    )
-    .unwrap();
-    assert_eq!(theta, i64::MAX);
-    assert!(epsilon > i64::from(u32::MAX), "{epsilon}");
-    let (theta, epsilon) = pair_sample(
-        &extreme,
-        &reads,
-        ClockRates {
-            tsc_hz: 0,
-            frequency: i64::MIN,
-        },
-    )
-    .unwrap();
-    assert_eq!((theta, epsilon), (i64::MIN, i64::MAX));
-    assert_eq!(guest_frequency(i64::MIN, u64::MAX), (-32_768_000, true));
-    assert_eq!(guest_frequency(0, 0), (-32_768_000, true));
+    for frequency in [i64::MAX, i64::MIN] {
+        assert_eq!(
+            pair_sample(&extreme, &reads, frequency),
+            Ok((i64::MIN, i64::MAX))
+        );
+    }
+    let reads = GuestReads {
+        before: 0,
+        after: 0,
+        realtime_ns: i64::MAX,
+        realtime_reference: u64::MAX,
+        realtime_half_ticks: 0,
+    };
+    let (theta, epsilon) = pair_sample(&paired_sample(0), &reads, 0).unwrap();
+    // The slew term alone is 2000 ppm of the 2^64 - 1 ticks' 100 ns each.
+    assert_eq!(
+        (theta, epsilon),
+        (i64::MAX, 500 + 1_000 + 100 + 3_689_348_814_741_910_323)
+    );
 }
 
 #[test]
@@ -606,6 +567,13 @@ fn watcher_rules_match_linux_7_3_messages() {
         (
             "tsc: Marking TSC unstable due to clocksource watchdog",
             Some(ViolationCode::TscUnstable),
+        ),
+        // The expected record of a guest without the invariant-TSC control.
+        ("tsc: Marking TSC unstable due to running on Hyper-V", None),
+        (
+            "Kernel panic - not syncing: Hyper-V: the reference TSC page is invalid and the \
+                 reference counter is unavailable",
+            Some(ViolationCode::ReferencePageInvalid),
         ),
         (
             "clocksource: Marking clocksource tsc-early unstable due to frequency skew",
@@ -706,14 +674,31 @@ fn watcher_rules_match_linux_7_3_messages() {
     }
 }
 
+/// The boot log's records that the time ABI requires, from Linux 7.3 on the reference TSC page.
+const BOOT_LOG: &str = "Hypervisor detected: Microsoft Hyper-V\n\
+        Hyper-V: privilege flags low 0xa60, high 0x0, ext 0x0, hints 0x0, misc 0x100\n\
+        Hyper-V: LAPIC Timer Frequency: 0x1e8480\n\
+        clocksource: hyperv_clocksource_tsc_page: mask: 0xffffffffffffffff max_cycles: \
+        0x24e6a1710, max_idle_ns: 440795202120 ns\n\
+        tsc: Marking TSC unstable due to running on Hyper-V\n\
+        tsc: Detected 2918.400 MHz processor\n\
+        clocksource: Switched to clocksource hyperv_clocksource_tsc_page\n";
+
+/// Returns [`BOOT_LOG`] as `syslog(2)` gives it: each record with its priority and timestamp.
+fn syslog(log: &str) -> String {
+    log.lines()
+        .map(|line| format!("<6>[    0.100000] {line}\n"))
+        .collect()
+}
+
 #[test]
 fn boot_log_reads_syslog_lines() {
     let log = scan_boot_log(
-        b"<6>[    0.000000] Hypervisor detected: Microsoft Hyper-V\n\
-              <6>[    0.000000] Hyper-V: privilege flags low 0x8860, high 0x0\n\
-              <6>[    0.000000] Hyper-V: LAPIC Timer Frequency: 0x1e8480\n\
-              <6>[    1.000000] clocksource: Switched to clocksource tsc\n\
-              <4>[    1.500000] x86/mm: Found insecure W+X mapping at address 0x1\n",
+        format!(
+            "{}<4>[    1.500000] x86/mm: Found insecure W+X mapping at address 0x1\n",
+            syslog(BOOT_LOG)
+        )
+        .as_bytes(),
         true,
     );
     assert_eq!(log.verdict(), Ok(()));
@@ -729,47 +714,91 @@ fn boot_log_reads_syslog_lines() {
 }
 
 #[test]
-fn boot_log_requires_the_identity_and_a_final_switch_to_tsc() {
-    const BOOT_LOG: &str = "Hypervisor detected: Microsoft Hyper-V\n\
-            Hyper-V: privilege flags low 0x8860, high 0x0, ext 0x0, hints 0x0, misc 0x100\n\
-            Hyper-V: LAPIC Timer Frequency: 0x1e8480\n\
-            tsc: Detected 2194.843 MHz processor\n\
-            clocksource: Switched to clocksource tsc-early\n\
-            clocksource: Switched to clocksource tsc\n";
+fn boot_log_requires_the_identity_and_a_final_switch_to_the_page() {
     assert_eq!(scan_boot_log(BOOT_LOG.as_bytes(), false).verdict(), Ok(()));
     assert_eq!(
         scan_boot_log(BOOT_LOG.replace("0x1e8480", "0x989680").as_bytes(), false).verdict(),
         Ok(())
     );
-    for (name, log) in [
+    let without = |record: &str| {
+        BOOT_LOG
+            .lines()
+            .filter(|line| !line.contains(record))
+            .map(|line| format!("{line}\n"))
+            .collect::<String>()
+    };
+    for (name, log, detail) in [
         (
             "missing identity",
-            BOOT_LOG.lines().skip(1).collect::<Vec<_>>().join("\n"),
+            without("Hypervisor detected"),
+            "no 'Hypervisor detected: Microsoft Hyper-V'",
         ),
-        ("wrong LAPIC rate", BOOT_LOG.replace("0x1e8480", "0x1e8481")),
+        (
+            "privileges of the raw-TSC time ABI",
+            BOOT_LOG.replace("low 0xa60,", "low 0x8860,"),
+            "no 'Hyper-V: privilege flags low 0xa60,'",
+        ),
+        (
+            "a TSC that the kernel trusts",
+            without("Marking TSC unstable"),
+            "no 'Marking TSC unstable due to running on Hyper-V'",
+        ),
+        (
+            "wrong LAPIC rate",
+            BOOT_LOG.replace("0x1e8480", "0x1e8481"),
+            "no 'Hyper-V: LAPIC Timer Frequency' of 1 GHz or 200 MHz",
+        ),
         (
             "last switch",
             format!("{BOOT_LOG}clocksource: Switched to clocksource refined-jiffies\n"),
+            "last clocksource switch is to 'refined-jiffies', not hyperv_clocksource_tsc_page",
+        ),
+        (
+            "a switch to the TSC",
+            BOOT_LOG.replace(
+                "Switched to clocksource hyperv_clocksource_tsc_page",
+                "Switched to clocksource tsc",
+            ),
+            "last clocksource switch is to 'tsc', not hyperv_clocksource_tsc_page",
         ),
         (
             "kvm-clock",
             format!("{BOOT_LOG}kvm-clock: Using msrs 4b564d01\n"),
+            "forbidden record: kvm-clock: Using msrs 4b564d01",
         ),
         (
             "refinement",
-            format!("{BOOT_LOG}tsc: Refined TSC clocksource calibration: 2194.843 MHz\n"),
+            format!("{BOOT_LOG}tsc: Refined TSC clocksource calibration: 2918.400 MHz\n"),
+            "forbidden record: tsc: Refined TSC clocksource calibration: 2918.400 MHz",
         ),
         (
             "lapic token",
             format!("{BOOT_LOG}APIC timer: using supplied frequency 200000000 Hz\n"),
+            "forbidden record: APIC timer: using supplied frequency 200000000 Hz",
+        ),
+        (
+            "synthetic timers",
+            format!("{BOOT_LOG}Hyper-V: stimer setup failed with error -22\n"),
+            "forbidden record: Hyper-V: stimer setup failed with error -22",
         ),
         (
             "watcher record",
             format!("{BOOT_LOG}tsc: Marking TSC unstable due to clocksource watchdog\n"),
+            "G_TSC_UNSTABLE: tsc: Marking TSC unstable due to clocksource watchdog",
+        ),
+        (
+            "unchecked MSR access",
+            format!(
+                "{BOOT_LOG}unchecked MSR access error: WRMSR to 0x40000073 (tried to write \
+                 0x0000000000000001) at rIP: 0xffffffff810a1e5a\n"
+            ),
+            "G_UNCHECKED_MSR: unchecked MSR access error: WRMSR to 0x40000073 (tried to write \
+             0x0000000000000001) at rIP: 0xffffffff810a1e5a",
         ),
     ] {
-        assert!(
-            scan_boot_log(log.as_bytes(), false).verdict().is_err(),
+        assert_eq!(
+            scan_boot_log(log.as_bytes(), false).verdict(),
+            Err(detail.as_bytes().to_vec()),
             "{name}"
         );
     }
@@ -777,15 +806,9 @@ fn boot_log_requires_the_identity_and_a_final_switch_to_tsc() {
 
 #[test]
 fn boot_log_reads_syslog_read_all_lines() {
-    let lines = concat!(
-        "<6>[    0.000000] Hypervisor detected: Microsoft Hyper-V\n",
-        "<6>[    0.123456] [drm] a bracketed message is kept\n",
-        "<6>[    1.007919] Hyper-V: privilege flags low 0x8860, high 0x0, ",
-        "ext 0x0, hints 0x0, misc 0x100\n",
-        "<6>[    2.015838] Hyper-V: LAPIC Timer Frequency: 0x1e8480\n",
-        "<6>[    3.023757] tsc: Detected 2194.843 MHz processor\n",
-        "<6>[    4.031676] clocksource: Switched to clocksource tsc-early\n",
-        "<6>[    5.039595] clocksource: Switched to clocksource tsc\n"
+    let lines = format!(
+        "{}<6>[    0.123456] [drm] a bracketed message is kept\n",
+        syslog(BOOT_LOG)
     );
     assert_eq!(scan_boot_log(lines.as_bytes(), true).verdict(), Ok(()));
     let own = concat!(
@@ -795,6 +818,17 @@ fn boot_log_reads_syslog_read_all_lines() {
     assert_eq!(
         scan_boot_log(format!("{lines}{own}").as_bytes(), true).verdict(),
         Ok(())
+    );
+    // The guest's own record of the expected instability counts for nothing.
+    let quoted = concat!(
+        "<2>[    3.000000] NVX-TIME-REPORT-VIOLATION: v=1 ",
+        "detail=\"tsc: Marking TSC unstable due to running on Hyper-V\"\n"
+    );
+    let unmarked = syslog(&BOOT_LOG.replace("Marking TSC unstable", "Marking nothing"));
+    assert!(
+        scan_boot_log(format!("{unmarked}{quoted}").as_bytes(), true)
+            .verdict()
+            .is_err()
     );
     assert!(
         scan_boot_log(
@@ -809,7 +843,7 @@ fn boot_log_reads_syslog_read_all_lines() {
         scan_boot_log(
             lines
                 .lines()
-                .skip(2)
+                .skip(1)
                 .collect::<Vec<_>>()
                 .join("\n")
                 .as_bytes(),
@@ -823,16 +857,13 @@ fn boot_log_reads_syslog_read_all_lines() {
 
 #[test]
 fn boot_log_reports_a_kernel_wx_mapping_apart_from_c4() {
-    const BOOT_LOG: &str = "<6>[    0.100000] Hypervisor detected: Microsoft Hyper-V\n\
-            <6>[    0.100000] Hyper-V: privilege flags low 0x8860, high 0x0, ext 0x0\n\
-            <6>[    0.100000] Hyper-V: LAPIC Timer Frequency: 0x1e8480\n\
-            <6>[    0.100000] clocksource: Switched to clocksource tsc\n";
     const WX: &str = "<4>[    0.412345] ------------[ cut here ]------------\n\
             <4>[    0.412346] x86/mm: Found insecure W+X mapping at address 0xffffffffc0000000\n\
             <4>[    0.412400] WARNING: CPU: 0 PID: 1 at \
             arch/x86/mm/dump_pagetables.c:246 note_wx+0x5a/0x70\n\
             <6>[    0.412500] x86/mm: Checked W+X mappings: FAILED, 4 W+X pages found.\n";
-    let log = scan_boot_log(format!("{WX}{BOOT_LOG}").as_bytes(), true);
+    let boot_log = syslog(BOOT_LOG);
+    let log = scan_boot_log(format!("{WX}{boot_log}").as_bytes(), true);
     assert_eq!(log.verdict(), Ok(()));
     assert_eq!(
         log.wx.as_deref(),
@@ -840,7 +871,7 @@ fn boot_log_reports_a_kernel_wx_mapping_apart_from_c4() {
     );
     let passed = scan_boot_log(
         format!(
-            "{BOOT_LOG}<6>[    0.412500] x86/mm: Checked W+X mappings: passed, \
+            "{boot_log}<6>[    0.412500] x86/mm: Checked W+X mappings: passed, \
                  no W+X pages found.\n"
         )
         .as_bytes(),
@@ -849,9 +880,8 @@ fn boot_log_reports_a_kernel_wx_mapping_apart_from_c4() {
     assert_eq!((passed.verdict(), passed.wx), (Ok(()), None));
     let missing = scan_boot_log(
         format!(
-            "{WX}<6>[    0.100000] Hyper-V: privilege flags low 0x8860, high 0x0\n\
-                 <6>[    0.100000] Hyper-V: LAPIC Timer Frequency: 0x1e8480\n\
-                 <6>[    0.100000] clocksource: Switched to clocksource tsc\n"
+            "{WX}{}",
+            syslog(&BOOT_LOG.replace("Hypervisor detected", "Hypervisor"))
         )
         .as_bytes(),
         true,
@@ -867,7 +897,7 @@ fn boot_log_reports_a_kernel_wx_mapping_apart_from_c4() {
         "<2>[    3.000000] NVX-TIME-REPORT-VIOLATION: v=1 code=G_KERNEL_WX ",
         "detail=\"x86/mm: Found insecure W+X mapping at address 0x0\"\n"
     );
-    let ignored = scan_boot_log(format!("{BOOT_LOG}{own}").as_bytes(), true);
+    let ignored = scan_boot_log(format!("{boot_log}{own}").as_bytes(), true);
     assert_eq!((ignored.verdict(), ignored.wx), (Ok(()), None));
 }
 
@@ -981,7 +1011,7 @@ fn cpuinfo_rates_round_down_to_khz() {
     assert_eq!(verdict, Err("cpu 0 is not in /proc/cpuinfo".to_owned()));
 
     const FLAGS: &str = "tsc msr pae constant_tsc rdtscp nonstop_tsc tsc_known_freq \
-                             tsc_reliable hypervisor arat x2apic";
+                             hypervisor arat x2apic";
     let fixture = |flags: &str, cpus: usize| {
         (0..cpus)
             .map(|cpu| {
@@ -1004,16 +1034,27 @@ fn cpuinfo_rates_round_down_to_khz() {
         (info.khz[0], info.khz[1]),
         (Some(2_194_843), Some(2_194_843))
     );
-    for (name, flags) in [
-        ("tsc_reliable", FLAGS.replace("tsc_reliable ", "")),
-        ("deadline", format!("{FLAGS} tsc_deadline_timer")),
-        ("adjust", format!("{FLAGS} tsc_adjust")),
+    for (flags, detail) in [
+        (
+            FLAGS.replace("tsc_known_freq ", ""),
+            "cpu 0 lacks the tsc_known_freq flag",
+        ),
+        (
+            format!("{FLAGS} tsc_reliable"),
+            "cpu 0 has the tsc_reliable flag",
+        ),
+        (
+            format!("{FLAGS} tsc_deadline_timer"),
+            "cpu 0 has the tsc_deadline_timer flag",
+        ),
+        (
+            format!("{FLAGS} tsc_adjust"),
+            "cpu 0 has the tsc_adjust flag",
+        ),
     ] {
-        assert!(
-            check_cpuinfo(fixture(&flags, 2).as_bytes(), selected, true)
-                .1
-                .is_err(),
-            "{name}"
+        assert_eq!(
+            check_cpuinfo(fixture(&flags, 2).as_bytes(), selected, true).1,
+            Err(detail.to_owned())
         );
     }
     assert!(
@@ -1056,7 +1097,7 @@ fn the_command_line_is_checked_as_the_kernel_reads_it() {
     // The kernel applies these parameters however the command line separates, quotes, or
     // spells them: `à` is C3 A0 in UTF-8, and the kernel takes the byte 0xa0, as it does the
     // vertical tab, for whitespace (microsoft/nvx#723).
-    let cases: [(&[u8], &[u8]); 30] = [
+    let cases: [(&[u8], &[u8]); 33] = [
         (b"quiet \xc3\xa0tsc=unstable", b"tsc=unstable"),
         (b"quiet\xc3\xa0tsc=unstable", b"tsc=unstable"),
         (b"quiet\x0btsc_early_khz=2100000", b"tsc_early_khz=2100000"),
@@ -1080,13 +1121,24 @@ fn the_command_line_is_checked_as_the_kernel_reads_it() {
         (b"quiet apicpmtimer", b"apicpmtimer"),
         (b"apicpmtimer=1\n", b"apicpmtimer=1"),
         (b"apicpmtimerx", b"apicpmtimerx"),
-        (b"clocksource=tsc clocksource=hpet", b"clocksource=hpet"),
+        (
+            b"clocksource=hyperv_clocksource_tsc_page clocksource=hpet",
+            b"clocksource=hpet",
+        ),
         (b"clocksource=", b"clocksource="),
+        // The TSC is no clocksource of the time ABI, even where the kernel would ignore the
+        // override of one that it never registered.
+        (b"quiet clocksource=tsc", b"clocksource=tsc"),
+        (b"clock=tsc", b"clock=tsc"),
+        (b"quiet clocksource=\"tsc\n", b"clocksource=tsc"),
         // `clock=`, the deprecated alias of `clocksource=`, sets the same override, `pmtmr` as
         // `acpi_pm`.
         (b"clock=jiffies", b"clock=jiffies"),
         (b"clock=pmtmr", b"clock=pmtmr"),
-        (b"clocksource=tsc clock=\"hpet\"", b"clock=hpet"),
+        (
+            b"clocksource=hyperv_clocksource_tsc_page clock=\"hpet\"",
+            b"clock=hpet",
+        ),
         (b"clock=", b"clock="),
         // `noapictimer`, whose handler disables the LAPIC timer as that of `nolapic_timer` does,
         // with or without a value.
@@ -1109,17 +1161,18 @@ fn the_command_line_is_checked_as_the_kernel_reads_it() {
     // The kernel leaves what follows a `--` to init, reads text in quotes as a value of
     // another parameter, and applies these parameters to no clock.
     for command_line in [
-        &b"earlycon=xe9 console=hvc0 quiet clocksource=tsc tsc=reliable\n"[..],
+        &b"earlycon=xe9 console=hvc0 quiet clocksource=hyperv_clocksource_tsc_page tsc=reliable\n"
+            [..],
         b"quiet -- tsc=unstable notsc",
         b"quiet\xa0--\xa0tsc=unstable",
         b"a=\"tsc=unstable notsc\" b",
         b"xnotsc tscx=unstable tsc=unstable2 hpet=disable,verbose clocksource nolapicx",
-        b"clock=tsc clock clocks=hpet clock_x=jiffies",
+        b"clock=hyperv_clocksource_tsc_page clock clocks=hpet clock_x=jiffies",
         b"apicpmtime xapicpmtimer apic-pm-timer APICPMTIMER",
         b"noapictimerx xnoapictimer noapictimer_x",
         b"quiet\xe2\x80\x83tsc=unstable",
         b"quiet\0 tsc=unstable",
-        b"quiet clocksource=\"tsc\n",
+        b"quiet clocksource=\"hyperv_clocksource_tsc_page\n",
         b"",
     ] {
         assert_eq!(
@@ -1174,17 +1227,18 @@ fn applies_forbidden_clock(name: &[u8], value: Option<&[u8]>) -> bool {
         })
         // `boot_override_clock`, the handler of `clock=`, hands `pmtmr` to the override of
         // `clocksource=` as `acpi_pm`, and any other value as it is.
-        || ["clocksource=", "clock="]
-            .into_iter()
-            .any(|string| setup(string).is_some_and(|argument| argument != b"tsc"))
+        || ["clocksource=", "clock="].into_iter().any(|string| {
+            setup(string).is_some_and(|argument| argument != b"hyperv_clocksource_tsc_page")
+        })
 }
 
 /// Returns a strategy for command lines of the clock parameters, others, their values,
 /// quotes, the `--` delimiter, and the kernel's whitespace.
 fn clock_command_line() -> impl Strategy<Value = Vec<u8>> {
     /// The pieces of the command lines.
-    const PIECES: [&[u8]; 32] = [
+    const PIECES: [&[u8]; 33] = [
         b"tsc",
+        b"hyperv_clocksource_tsc_page",
         b"notsc",
         b"apicpmtimer",
         b"nolapic",

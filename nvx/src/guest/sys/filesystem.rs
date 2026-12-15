@@ -9,7 +9,6 @@ use std::path::Path;
 use std::str::FromStr;
 
 pub(crate) use nix::mount::MsFlags as MountFlags;
-use nix::sched::CloneFlags;
 use nix::sys::stat::{FchmodatFlags, Mode};
 use nix::unistd::{AccessFlags, Gid, Uid};
 
@@ -154,13 +153,6 @@ pub(crate) fn path_exists(path: &CStr) -> bool {
     check_exists(path).is_ok()
 }
 
-/// Moves the calling thread into a new mount namespace whose mounts, starting with the root's,
-/// stop propagating to and from the namespace that it leaves, so that its mounts stay private.
-pub(crate) fn enter_private_mount_namespace() -> Result<(), Errno> {
-    nix::sched::unshare(CloneFlags::CLONE_NEWNS)?;
-    make_mounts_private()
-}
-
 /// Stops mount propagation in the calling thread's existing mount namespace.
 pub(super) fn make_mounts_private() -> Result<(), Errno> {
     nix::mount::mount(
@@ -170,70 +162,4 @@ pub(super) fn make_mounts_private() -> Result<(), Errno> {
         MountFlags::MS_REC | MountFlags::MS_PRIVATE,
         None::<&CStr>,
     )
-}
-
-/// A directory at a fixed path, which dropping the owner removes, best effort.
-///
-/// It also removes a directory that existed already, such as one that an interrupted earlier
-/// owner left behind, which the owner then reuses.
-#[derive(Debug)]
-pub(crate) struct ScratchDirectory<'a>(&'a CStr);
-
-impl<'a> ScratchDirectory<'a> {
-    /// Creates `path` as a directory with `mode` unless it exists already, ignoring other
-    /// failures as the C program did, because a later use of the directory reports them.
-    pub(crate) fn create(path: &'a CStr, mode: Mode) -> Self {
-        let _ = nix::unistd::mkdir(path, mode);
-        Self(path)
-    }
-
-    /// Returns the directory's path.
-    pub(crate) fn path(&self) -> &'a CStr {
-        self.0
-    }
-}
-
-impl Drop for ScratchDirectory<'_> {
-    /// Removes the directory, which must be empty, best effort.
-    fn drop(&mut self) {
-        let _ = nix::unistd::unlinkat(
-            nix::fcntl::AT_FDCWD,
-            self.0,
-            nix::unistd::UnlinkatFlags::RemoveDir,
-        );
-    }
-}
-
-/// A tmpfs mount, which dropping the owner unmounts, best effort, unless
-/// [`unmount`](Self::unmount) did.
-#[derive(Debug)]
-pub(crate) struct TmpfsMount<'a>(Option<&'a CStr>);
-
-impl<'a> TmpfsMount<'a> {
-    /// Mounts a tmpfs named `source` on `target`, without set-user-ID files, device files, or
-    /// executables, and with the filesystem's mount options `options`.
-    pub(crate) fn mount(source: &CStr, target: &'a CStr, options: &CStr) -> Result<Self, Errno> {
-        nix::mount::mount(
-            Some(source),
-            target,
-            Some(c"tmpfs"),
-            MountFlags::MS_NOSUID | MountFlags::MS_NODEV | MountFlags::MS_NOEXEC,
-            Some(options),
-        )?;
-        Ok(Self(Some(target)))
-    }
-
-    /// Unmounts the filesystem, and reports a failure.
-    pub(crate) fn unmount(mut self) -> Result<(), Errno> {
-        self.0.take().map_or(Ok(()), nix::mount::umount)
-    }
-}
-
-impl Drop for TmpfsMount<'_> {
-    /// Unmounts the filesystem, best effort, unless [`unmount`](Self::unmount) did.
-    fn drop(&mut self) {
-        if let Some(target) = self.0.take() {
-            let _ = nix::mount::umount(target);
-        }
-    }
 }

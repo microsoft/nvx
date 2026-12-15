@@ -1,8 +1,7 @@
 //! A Fresh platform capture and restore repair in the calling guest process.
 //!
-//! [`capture`] checks mounts and the time ABI, suppresses the stall detectors, reads the
-//! generation ID, and requests capture. All pre-request steps, locks, waits and rollback
-//! share one caller deadline. The request has no deadline while the host saves stopped
+//! [`capture`] checks mounts and the time ABI, reads the generation ID, and requests capture.
+//! All pre-request steps, locks, and waits share one caller deadline. The request has no deadline while the host saves stopped
 //! processors. A strict time violation is returned with its status, never powered off here.
 //!
 //! The caller keeps its executions still. After answering the capture request, its transport
@@ -15,7 +14,7 @@
 //! On a restore, the existing repair runs before this call returns: it checks the restore and
 //! its seed, activates its processor target and then its memory target, reseeds the kernel's
 //! random number generator, drops the seed, and finishes the restore with its acknowledgement.
-//! The finish hands deferred time work, including detector release, to the time daemon. The
+//! The finish hands deferred time work, the restore checks, to the time daemon. The
 //! returned [`Repaired`] reports the generation ID, online CPUs and memory, and acknowledgement
 //! instant. A repair failure is always [`Disposition::MustEnd`], with [`RepairError::status`].
 //! Fresh restore network settings are explicitly refused.
@@ -114,7 +113,7 @@ pub enum Disks {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Captured {
-    /// No snapshot was taken; the stall detectors were restored and this guest may continue.
+    /// No snapshot was taken, and this guest may continue.
     Continued,
     /// A restore started this clone, and its repair completed before capture returned.
     Restored(Repaired),
@@ -124,7 +123,7 @@ pub enum Captured {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Disposition {
-    /// No detector suppression owned by this call remains.
+    /// The guest may resume.
     Resumed,
     /// The guest cannot safely continue.
     MustEnd {
@@ -138,16 +137,16 @@ pub enum Disposition {
 pub struct CaptureFailure {
     /// The stage that failed.
     pub stage: CaptureStage,
-    /// The failure, or a failed detector restoration.
+    /// The failure.
     pub cause: CaptureCause,
     /// Whether the guest may resume or must end.
     pub disposition: Disposition,
 }
 
 impl CaptureFailure {
-    /// Classifies a failure, making request and release failures final.
+    /// Classifies a failure, making request failures final.
     fn new(stage: CaptureStage, cause: CaptureCause) -> Self {
-        let must_end = matches!(stage, CaptureStage::Capture | CaptureStage::Release);
+        let must_end = stage == CaptureStage::Capture;
         let status = match &cause {
             CaptureCause::Time(TimeError::Violation(violation)) => Some(violation.status()),
             CaptureCause::Time(TimeError::PortRelease(_)) => Some(status::TIME_REPAIR),
@@ -172,22 +171,6 @@ impl CaptureFailure {
             cause: CaptureCause::Repair(error),
         }
     }
-
-    /// Restores only this call's suppression, retaining a port-release cause and fatal status.
-    fn cleanup(mut self, system: &mut dyn System, suppressed: bool) -> Self {
-        if suppressed
-            && let Err(cause) = release(system)
-            && !matches!(self.cause, CaptureCause::Time(TimeError::PortRelease(_)))
-        {
-            let failure = Self::new(CaptureStage::Release, cause);
-            self.stage = failure.stage;
-            self.cause = failure.cause;
-            if self.disposition == Disposition::Resumed {
-                self.disposition = failure.disposition;
-            }
-        }
-        self
-    }
 }
 
 impl fmt::Display for CaptureFailure {
@@ -202,18 +185,17 @@ impl std::error::Error for CaptureFailure {
             CaptureCause::Io(error) => Some(error),
             CaptureCause::Time(error) => Some(error),
             CaptureCause::Repair(error) => Some(error),
-            CaptureCause::Mounted(_) | CaptureCause::Pending => None,
+            CaptureCause::Mounted(_) => None,
         }
     }
 }
 
 /// Captures a Fresh template without freezing or inspecting the caller's executions.
 ///
-/// The deadline bounds pre-request work only. This call drives no transport and never powers off
-/// the VM. A restore is repaired inline, and failures return its disposition. Only a report-only
-/// finish without a running time daemon starts helper processes: it runs the restore's deferred
-/// time work itself, which needs a process that has no other thread, through a child that waits
-/// for a grandchild that forces an RCU grace period, and it waits for that child alone.
+/// The deadline bounds pre-request work only. This call drives no transport, starts no process,
+/// and never powers off the VM. A restore is repaired inline, and failures return its
+/// disposition. A report-only finish without a running time daemon runs the restore's deferred
+/// time work, its restore checks, itself.
 pub fn capture(
     devices: &Devices,
     disks: Disks,
@@ -242,39 +224,28 @@ fn capture_with(
     deadline: Instant,
     repair_system: Box<dyn repair::RepairSystem>,
 ) -> Result<Captured, CaptureFailure> {
-    let mut suppressed = false;
-    let prepared: Result<_, CaptureFailure> = (|| {
-        check_mounts(system, devices, Some(deadline))
-            .map_err(|cause| CaptureFailure::new(CaptureStage::Mounts, cause))?;
-        system
-            .pre_capture_until(deadline)
-            .map_err(|(error, held)| {
-                suppressed = held;
-                let (stage, cause, _) = preparation_failure(error);
-                CaptureFailure::new(stage, cause)
-            })?;
-        suppressed = true;
-        before(CaptureStage::GenerationId, deadline)?;
-        let generation = system.generation_id().map_err(|error| {
-            CaptureFailure::new(CaptureStage::GenerationId, CaptureCause::Time(error))
-        })?;
-        before(CaptureStage::GenerationId, deadline)?;
-        Ok(CaptureRequest::in_memory(ScratchPolicy::Fresh, generation))
-    })();
-    let request = prepared.map_err(|failure| failure.cleanup(system, suppressed))?;
+    check_mounts(system, devices, Some(deadline))
+        .map_err(|cause| CaptureFailure::new(CaptureStage::Mounts, cause))?;
+    system.pre_capture_until(deadline).map_err(|error| {
+        let (stage, cause) = preparation_failure(error);
+        CaptureFailure::new(stage, cause)
+    })?;
+    before(CaptureStage::GenerationId, deadline)?;
+    let generation = system.generation_id().map_err(|error| {
+        CaptureFailure::new(CaptureStage::GenerationId, CaptureCause::Time(error))
+    })?;
+    before(CaptureStage::GenerationId, deadline)?;
+    let request = CaptureRequest::in_memory(ScratchPolicy::Fresh, generation);
     let outcome = system.capture(request).map_err(|(error, unbounded)| {
         let stage = if unbounded {
             CaptureStage::Capture
         } else {
             CaptureStage::CaptureChecks
         };
-        CaptureFailure::new(stage, CaptureCause::Time(error)).cleanup(system, suppressed)
+        CaptureFailure::new(stage, CaptureCause::Time(error))
     })?;
     match outcome {
-        CaptureOutcome::Continued => {
-            release(system).map_err(|cause| CaptureFailure::new(CaptureStage::Release, cause))?;
-            Ok(Captured::Continued)
-        }
+        CaptureOutcome::Continued => Ok(Captured::Continued),
         CaptureOutcome::Restored(restore) => {
             if restore.network().is_some() {
                 return Err(CaptureFailure::new(
@@ -283,8 +254,7 @@ fn capture_with(
                         io::ErrorKind::Unsupported,
                         "a Fresh platform restore must not carry network settings",
                     )),
-                )
-                .cleanup(system, suppressed));
+                ));
             }
             repair::Repair::with_system(restore, repair_system)
                 .run()
@@ -298,17 +268,6 @@ fn capture_with(
 fn before(stage: CaptureStage, deadline: Instant) -> Result<(), CaptureFailure> {
     sys::FileLock::check_deadline(Some(deadline))
         .map_err(|error| CaptureFailure::new(stage, CaptureCause::Io(error.into())))
-}
-
-/// Restores detectors and prioritizes any port permission that the thread still holds.
-fn release(system: &mut dyn System) -> Result<(), CaptureCause> {
-    let result = system.cancel_capture();
-    sys::check_released().map_err(|error| CaptureCause::Time(error.into()))?;
-    result.map_err(|detail| {
-        CaptureCause::Io(io::Error::other(
-            String::from_utf8_lossy(&detail).into_owned(),
-        ))
-    })
 }
 
 /// Checks the one bounded mount table of a capture.
@@ -576,23 +535,14 @@ pub(super) fn first_blocking(
     Ok(None)
 }
 
-/// The existing preparation's stage and cause, and whether it owns suppression to undo.
-type PreparationFailure = (CaptureStage, CaptureCause, bool);
-
-/// Classifies preparation without changing its suppression ownership.
-fn preparation_failure(error: PreCaptureError) -> PreparationFailure {
-    let suppressed = error.holds_suppression();
-    let (stage, cause) = match error {
+/// Classifies a failed preparation of the capture by its stage and cause.
+fn preparation_failure(error: PreCaptureError) -> (CaptureStage, CaptureCause) {
+    match error {
         PreCaptureError::BootChecks(error) => (CaptureStage::BootChecks, CaptureCause::Time(error)),
-        PreCaptureError::CaptureChecks(error) | PreCaptureError::PortRelease { error, .. } => {
+        PreCaptureError::CaptureChecks(error) | PreCaptureError::PortRelease(error) => {
             (CaptureStage::CaptureChecks, CaptureCause::Time(error))
         }
-        PreCaptureError::Pending => (CaptureStage::Suppression, CaptureCause::Pending),
-        PreCaptureError::Suppression(error) | PreCaptureError::Unrestored(error) => {
-            (CaptureStage::Suppression, CaptureCause::Io(error.into()))
-        }
-    };
-    (stage, cause, suppressed)
+    }
 }
 
 #[cfg(test)]

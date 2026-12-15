@@ -1,21 +1,22 @@
 //! The time tools' runtime: persistent state, violation events, port-B transactions, and the
 //! wall clock's discipline, over the system layer's owners.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::fmt::{self, Display};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::Phase;
 use super::api::Violation;
-use super::decoders::{
-    self, ClockRates, GuestReads, HostClock, SAMPLE_SIZE, TimeSample, TimeSampleError,
-};
+use super::decoders::{self, GuestReads, HostClock, SAMPLE_SIZE, TimeSample, TimeSampleError};
 use super::events::{EventSource, ViolationCode, format_event};
 use super::state::{SampleRejection, TimeState};
-use crate::guest::sys::x86::{self, msr};
+use crate::guest::GenerationId;
+use crate::guest::sys::reference::{REFERENCE_CLOCKSOURCE, ReferencePage};
+use crate::guest::sys::x86;
 use crate::guest::sys::{
     self, ClockAdjustment, ClockDiscipline, CreatedFile, Errno, FileDescriptor, FileLock,
     ForkResult, FrequencyHold, Mode, MsrAccess, MsrFile, OpenFlags, Port, PortAccess, PortError,
@@ -78,18 +79,12 @@ pub(crate) const DAEMON_PID_TEMP_PATH: &CStr = c"/run/nvx/time/daemon.pid.tmp";
 /// The time daemon's command name, which it takes whichever program started it, and by which
 /// the published process identifier is recognized.
 pub(crate) const DAEMON_NAME: &CStr = c"nvx-time";
-/// Saved stall-detector settings during capture/restore.
-const SUPPRESSION_PATH: &CStr = c"/run/nvx/time-suppression";
-/// Advisory lock protecting suppression state.
-const SUPPRESSION_LOCK_PATH: &CStr = c"/run/nvx/time-suppression.lock";
 /// Private restore record consumed by the daemon.
 pub(crate) const RESTORE_PATH: &CStr = c"/run/nvx/time-restore";
 /// Temporary restore-record file.
 pub(crate) const RESTORE_TEMP_PATH: &CStr = c"/run/nvx/time-restore.tmp";
 /// Advisory lock serializing port-window transactions.
 pub(crate) const PORTB_LOCK_PATH: &CStr = c"/run/nvx/portb.lock";
-/// Temporary mount point used to force an RCU grace period.
-pub(crate) const RCU_SYNC_PATH: &CStr = c"/run/nvx/rcu-sync";
 
 /// Mode of the runtime directories: `rwxr-xr-x`.
 const DIRECTORY_MODE: Mode = Mode::S_IRWXU
@@ -102,19 +97,11 @@ const PUBLIC_FILE_MODE: Mode = Mode::S_IRUSR
     .union(Mode::S_IWUSR)
     .union(Mode::S_IRGRP)
     .union(Mode::S_IROTH);
-/// Mode of the lock files, the suppression record, and the restored entropy: `rw-------`.
+/// Mode of the lock files and the restored entropy: `rw-------`.
 pub(crate) const PRIVATE_FILE_MODE: Mode = Mode::S_IRUSR.union(Mode::S_IWUSR);
 
 /// Longest prefix of a path that a restore diagnostic quotes, as C's `%.200s` did.
 const QUOTED_PATH_LIMIT: usize = 200;
-
-/// The stall detectors that capture suppresses, and the value that suppresses each: RCU's stall
-/// warnings, the soft-lockup detector, and the hung-task detector. Only the first must exist.
-const SUPPRESSED_DETECTORS: [(&CStr, i64); 3] = [
-    (kernel::RCU_STALL_SUPPRESS, 1),
-    (kernel::SOFT_WATCHDOG, 0),
-    (kernel::HUNG_TASK_TIMEOUT, 0),
-];
 
 /// The priority prefix of an event that the program writes to the kernel log: `KERN_CRIT`.
 const KERNEL_LOG_PRIORITY: &[u8] = b"<2>";
@@ -124,14 +111,10 @@ const DIAGNOSTIC_PRIORITY: &[u8] = b"<3>";
 /// Number of host samples that boot, restore repair, and each discipline poll take at most.
 pub(crate) const SAMPLE_ATTEMPTS: usize = 3;
 /// The largest uncertainty of a time sample that the guest accepts, in nanoseconds: the host
-/// pairs its UTC with the guest TSC within 100 µs.
+/// pairs its UTC with reference time within 100 µs.
 pub(crate) const SAMPLE_BOUND_NS: i64 = 100_000;
-/// The smallest declared TSC rate, in Hz, that pairs a time sample: any lower rate is a misread
-/// of the frequency MSR.
-const MIN_TSC_HZ: u64 = 1_000_000;
 
-/// Seconds after which RCU reports a CPU stall in NVX's guest kernels, which the checks require
-/// and the daemon assumes when it cannot read the setting.
+/// Seconds after which RCU reports a CPU stall in NVX's guest kernels, which the checks require.
 pub(crate) const DEFAULT_STALL_TIMEOUT_S: i64 = 21;
 
 /// The privileged operations of the time tools, and the clock reads with which the guest pairs a
@@ -146,8 +129,9 @@ pub(crate) trait PrivilegedOps: Sync {
     fn read_number(&self, path: &CStr) -> Result<i64, Errno>;
     /// Reports whether a kernel path exists.
     fn path_exists(&self, path: &CStr) -> bool;
-    /// Reads the time-stamp counter after the instructions before it.
-    fn read_tsc(&self) -> u64;
+    /// Reads reference time, in 100 ns units, through the reference TSC page, after the
+    /// instructions before it.
+    fn read_reference(&self) -> Result<u64, ReferenceError>;
     /// Reads the realtime clock, in nanoseconds since the Unix epoch.
     fn realtime_ns(&self) -> i64;
     /// Takes the calling thread's permission for the time ABI's ports, for one transaction,
@@ -161,6 +145,11 @@ pub(crate) trait PrivilegedOps: Sync {
     fn write_msr(&self, descriptor: &MsrDescriptor, msr: u32, value: u64) -> Result<(), Errno>;
     /// Applies `adjustment` to the wall clock's discipline.
     fn adjust_clock(&self, adjustment: ClockAdjustment) -> Result<ClockDiscipline, Errno>;
+    /// Adds `downtime_ns` to boot time and the wall clock, as a resume from suspend adds the time
+    /// asleep, through the NVX kernel's sleep injection, which refuses a second injection for the
+    /// VM generation `generation_id` (`EALREADY`), and a downtime that either clock cannot
+    /// represent (`ERANGE`), without changing either clock.
+    fn inject_downtime(&self, generation_id: GenerationId, downtime_ns: u64) -> Result<(), Errno>;
     /// Stops the VM with `status`, which in production does not return.
     fn power_off(&self, status: PowerOffStatus);
     /// Appends `record` to the kernel log, when the process may write it.
@@ -169,6 +158,37 @@ pub(crate) trait PrivilegedOps: Sync {
     /// does not open.
     fn write_console(&self, separator: &[u8], line: &[u8], deadline: Option<Instant>);
 }
+
+/// Why the guest could not read reference time through the reference TSC page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReferenceError {
+    /// The page is unavailable: `ENODEV` when it is not the kernel's clocksource, or the error
+    /// with which the lookup of its mapping failed.
+    Unavailable(Errno),
+    /// The page's sequence number is 0, which marks it invalid.
+    Invalid,
+}
+
+impl Display for ReferenceError {
+    /// Writes the diagnostic, such as `the reference TSC page is invalid`.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Unavailable(Errno::ENODEV) => write!(
+                formatter,
+                "the clocksource is not {}",
+                String::from_utf8_lossy(REFERENCE_CLOCKSOURCE)
+            ),
+            Self::Unavailable(error) => write!(
+                formatter,
+                "the reference TSC page is unavailable: {}",
+                error.desc()
+            ),
+            Self::Invalid => formatter.write_str("the reference TSC page is invalid"),
+        }
+    }
+}
+
+impl std::error::Error for ReferenceError {}
 
 /// An MSR device, or the token of a test's fake.
 pub(crate) enum MsrDescriptor {
@@ -203,8 +223,15 @@ impl PrivilegedOps for RealOps {
         sys::path_exists(path)
     }
 
-    fn read_tsc(&self) -> u64 {
-        x86::rdtsc_lfence()
+    fn read_reference(&self) -> Result<u64, ReferenceError> {
+        // The kernel backs the page for the process's lifetime once it is the clocksource, and a
+        // child that `fork` starts inherits the mapping, so the lookup holds for every later read.
+        static PAGE: OnceLock<Result<ReferencePage, Errno>> = OnceLock::new();
+        let page = PAGE
+            .get_or_init(ReferencePage::find)
+            .as_ref()
+            .map_err(|&error| ReferenceError::Unavailable(error))?;
+        page.read().ok_or(ReferenceError::Invalid)
     }
 
     fn realtime_ns(&self) -> i64 {
@@ -237,6 +264,13 @@ impl PrivilegedOps for RealOps {
 
     fn adjust_clock(&self, adjustment: ClockAdjustment) -> Result<ClockDiscipline, Errno> {
         sys::adjust_clock(adjustment)
+    }
+
+    fn inject_downtime(&self, generation_id: GenerationId, downtime_ns: u64) -> Result<(), Errno> {
+        sys::write_file(
+            kernel::SLEEP_INJECTION,
+            format!("{generation_id} {downtime_ns}\n").as_bytes(),
+        )
     }
 
     fn power_off(&self, status: PowerOffStatus) {
@@ -311,8 +345,6 @@ pub(crate) struct Runtime<'a> {
     release_failure: AtomicU32,
     /// Current VM generation.
     generation: AtomicU32,
-    /// The declared TSC rate, `F`, in Hz, once known, or zero.
-    tsc_hz: AtomicU64,
     /// Whether an asynchronous child may have interrupted console output.
     async_output: AtomicBool,
     /// Serializes multi-destination violation records.
@@ -331,7 +363,6 @@ impl<'a> Runtime<'a> {
             violation: Mutex::new(None),
             release_failure: AtomicU32::new(u32::MAX),
             generation: AtomicU32::new(0),
-            tsc_hz: AtomicU64::new(0),
             async_output: AtomicBool::new(false),
             report_lock: Mutex::new(()),
             deadline: None,
@@ -374,34 +405,6 @@ impl<'a> Runtime<'a> {
     /// Publishes the current VM generation to concurrent checks.
     pub(crate) fn set_generation(&self, value: u32) {
         self.generation.store(value, Ordering::Relaxed);
-    }
-
-    /// Records the declared TSC rate, `F`, in Hz, that the boot checks validated, unless it is
-    /// zero, for none.
-    pub(crate) fn set_tsc_hz(&self, value: u64) {
-        if value != 0 {
-            self.tsc_hz.store(value, Ordering::Relaxed);
-        }
-    }
-
-    /// Returns the declared TSC rate, `F`, in Hz: the one that the runtime recorded, or else the
-    /// frequency MSR's, of CPU 0, which it then records.
-    pub(crate) fn tsc_hz(&self) -> Result<u64, SampleError> {
-        let recorded = self.tsc_hz.load(Ordering::Relaxed);
-        if recorded != 0 {
-            return Ok(recorded);
-        }
-        let read = self
-            .ops
-            .open_msr(0, MsrAccess::Read)
-            .and_then(|descriptor| self.ops.read_msr(&descriptor, msr::HV_TSC_FREQUENCY));
-        match read {
-            Ok(rate) if rate >= MIN_TSC_HZ => {
-                self.tsc_hz.store(rate, Ordering::Relaxed);
-                Ok(rate)
-            }
-            read => Err(SampleError::TscRate(read)),
-        }
     }
 
     /// Marks whether console output may need a leading newline.
@@ -696,155 +699,9 @@ pub(crate) fn rates_load() -> Result<(u64, u64), Errno> {
     }
 }
 
-/// Saves suppression with explicitly bounded runtime-lock and detector operations.
-pub(crate) fn suppression_save_until(deadline: Option<Instant>) -> Result<(), SaveError> {
-    FileLock::check_deadline(deadline).map_err(SaveError::Undone)?;
-    make_runtime_directories();
-    SUPPRESSION.save_until(deadline, sys::write_number)
-}
-
-/// Why a save of the stall detectors' settings failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SaveError {
-    /// The save failed with this error, and left the settings as they were: it changed none, or
-    /// undid every change and removed its record. A record that exists already, of a pending
-    /// capture, is `EEXIST`, and stays that capture's.
-    Undone(Errno),
-    /// The save failed to suppress a detector with this error, then to undo every change, so it
-    /// kept its record, from which [`suppression_restore`] restores the settings.
-    Kept(Errno),
-}
-
 /// Formats a diagnostic: `prefix`, then the description of `error`.
 fn describe(prefix: &[u8], error: Errno) -> Vec<u8> {
     [prefix, error.desc().as_bytes()].concat()
-}
-
-/// Restores the stall detectors' settings from the suppression record, and removes the record;
-/// see [`Suppression::restore_until`]. A missing record succeeds when `missing_ok`.
-pub(crate) fn suppression_restore(missing_ok: bool) -> Result<(), Vec<u8>> {
-    suppression_restore_until(missing_ok, None)
-}
-
-/// Restores suppression by an explicit deadline, absent after a capture request.
-pub(crate) fn suppression_restore_until(
-    missing_ok: bool,
-    deadline: Option<Instant>,
-) -> Result<(), Vec<u8>> {
-    FileLock::check_deadline(deadline).map_err(|error| describe(b"restore detectors: ", error))?;
-    make_runtime_directories();
-    SUPPRESSION.restore_until(missing_ok, deadline)
-}
-
-/// The suppression of the stall detectors for a capture: the detectors, the record of their
-/// saved settings, which exists while a capture is pending, and the lock that serializes the
-/// record's saves and restores, so that each restores only the settings that a save recorded.
-struct Suppression<'a> {
-    /// The detectors, of which only the first must exist, and the value that suppresses each.
-    detectors: &'a [(&'a CStr, i64)],
-    /// The record of the detectors' saved settings.
-    record: &'a CStr,
-    /// The lock that serializes the saves and restores of the record.
-    lock: &'a CStr,
-}
-
-/// The guest's suppression of its stall detectors.
-const SUPPRESSION: Suppression<'static> = Suppression {
-    detectors: &SUPPRESSED_DETECTORS,
-    record: SUPPRESSION_PATH,
-    lock: SUPPRESSION_LOCK_PATH,
-};
-
-impl Suppression<'_> {
-    /// Saves with one deadline shared by locking, reads, writes and any rollback.
-    fn save_until(
-        &self,
-        deadline: Option<Instant>,
-        mut write: impl FnMut(&CStr, i64) -> Result<(), Errno>,
-    ) -> Result<(), SaveError> {
-        let _lock =
-            FileLock::acquire(self.lock, PRIVATE_FILE_MODE, deadline).map_err(SaveError::Undone)?;
-        let mut saved = Vec::new();
-        for (index, &(path, suppressed)) in self.detectors.iter().enumerate() {
-            FileLock::check_deadline(deadline).map_err(SaveError::Undone)?;
-            if let Err(error) = sys::check_exists(path) {
-                if index == 0 {
-                    return Err(SaveError::Undone(error));
-                }
-                continue;
-            }
-            let value = sys::read_number::<i64>(path).map_err(SaveError::Undone)?;
-            saved.push((path, value, suppressed));
-        }
-        let mut text = Vec::new();
-        for (path, value, _) in &saved {
-            text.extend_from_slice(path.to_bytes());
-            text.extend_from_slice(format!("={value}\n").as_bytes());
-        }
-        FileLock::check_deadline(deadline).map_err(SaveError::Undone)?;
-        let record =
-            CreatedFile::create(self.record, true, PRIVATE_FILE_MODE).map_err(SaveError::Undone)?;
-        record.write_all(&text).map_err(SaveError::Undone)?;
-        // As in the C program, a record that fails to close stays, and the suppression goes on.
-        let _ = record.keep();
-        for (written, &(path, _, suppressed)) in saved.iter().enumerate() {
-            if let Err(error) =
-                FileLock::check_deadline(deadline).and_then(|()| write(path, suppressed))
-            {
-                // The record stays unless every earlier write is undone, so that a restore can
-                // still restore the settings.
-                let mut undone = true;
-                for &(path, value, _) in &saved[..written] {
-                    undone &= FileLock::check_deadline(deadline)
-                        .and_then(|()| write(path, value))
-                        .is_ok();
-                }
-                if undone
-                    && FileLock::check_deadline(deadline)
-                        .and_then(|()| sys::unlink(self.record))
-                        .is_ok()
-                {
-                    return Err(SaveError::Undone(error));
-                }
-                return Err(SaveError::Kept(error));
-            }
-        }
-        Ok(())
-    }
-
-    /// Restores under the same explicit deadline as the failed preparation.
-    fn restore_until(&self, missing_ok: bool, deadline: Option<Instant>) -> Result<(), Vec<u8>> {
-        let expired = |error| describe(b"restore detectors: ", error);
-        let _lock = FileLock::acquire(self.lock, PRIVATE_FILE_MODE, deadline)
-            .map_err(|error| describe(b"lock /run/nvx/time-suppression.lock: ", error))?;
-        let text = match sys::read_file(self.record) {
-            Ok(text) => text,
-            Err(Errno::ENOENT) if missing_ok => return Ok(()),
-            Err(error) => return Err(describe(b"read /run/nvx/time-suppression: ", error)),
-        };
-        for line in text
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-        {
-            FileLock::check_deadline(deadline).map_err(expired)?;
-            let Some(equal) = line.iter().position(|byte| *byte == b'=') else {
-                break;
-            };
-            let Ok(path) = CString::new(&line[..equal]) else {
-                break;
-            };
-            if let Err(error) = sys::write_file(&path, &line[equal + 1..]) {
-                let quoted = &line[..equal.min(QUOTED_PATH_LIMIT)];
-                return Err(describe(
-                    &[b"restore ".as_slice(), quoted, b": "].concat(),
-                    error,
-                ));
-            }
-        }
-        FileLock::check_deadline(deadline).map_err(expired)?;
-        sys::unlink(self.record)
-            .map_err(|error| describe(b"remove /run/nvx/time-suppression: ", error))
-    }
 }
 
 /// Reads a byte buffer using one scalar four-byte port access per chunk.
@@ -865,29 +722,32 @@ pub(crate) fn portb_lock_failure(error: Errno) -> Vec<u8> {
     describe(b"portb lock: ", error)
 }
 
-/// Latches and decodes one host time sample: brackets the selector write with TSC reads, then
-/// reads the realtime clock between two more, with which the guest pairs the sample's guest TSC,
-/// before it reads the time window.
+/// Latches and decodes one host time sample: brackets the selector write with reads of reference
+/// time, then reads the realtime clock between two more, with which the guest pairs the sample's
+/// reference time, before it reads the time window. A sample that does not decode fails with
+/// [`SampleError::Invalid`].
 pub(crate) fn take_sample(
     ports: &PortAccess<'_>,
     ops: &dyn PrivilegedOps,
-) -> Result<(TimeSample, GuestReads), TimeSampleError> {
+) -> Result<(TimeSample, GuestReads), SampleError> {
+    let reference = || ops.read_reference().map_err(SampleError::Reference);
     let mut bytes = [0_u8; SAMPLE_SIZE];
-    let before = ops.read_tsc();
+    let before = reference()?;
     ports.write_u8(Port::PortbStatus, SELECT_TIME_SAMPLE);
-    let after = ops.read_tsc();
+    let after = reference()?;
     let realtime_ns = ops.realtime_ns();
-    let end = ops.read_tsc();
+    let end = reference()?;
     portb_read(ports, Port::PortbWindow, &mut bytes);
-    let half_cycles = end.saturating_sub(after).div_ceil(2);
+    let half_ticks = end.saturating_sub(after).div_ceil(2);
     let reads = GuestReads {
         before,
         after,
         realtime_ns,
-        realtime_tsc: after.saturating_add(half_cycles),
-        realtime_half_cycles: half_cycles,
+        realtime_reference: after.saturating_add(half_ticks),
+        realtime_half_ticks: half_ticks,
     };
-    Ok((TimeSample::parse(&bytes)?, reads))
+    let sample = TimeSample::parse(&bytes).map_err(|error| SampleError::Invalid(Some(error)))?;
+    Ok((sample, reads))
 }
 
 /// Narrowest valid sample observed during one attempt group, and the frequency correction that
@@ -923,9 +783,8 @@ pub(crate) enum SampleResult {
 pub(crate) enum SampleError {
     /// The thread could not take, or give up, the permission for the ports.
     Ports(PortError),
-    /// The guest could not read the declared TSC rate, with which it pairs a sample, from the
-    /// frequency MSR: the error, or the implausible rate that it read.
-    TscRate(Result<u64, Errno>),
+    /// The guest could not read reference time, with which it pairs a sample.
+    Reference(ReferenceError),
     /// The port window, of this status, offers no time sample.
     NoTimeWindow(u8),
     /// A sample came from another VM generation, which a restore must handle first.
@@ -943,7 +802,7 @@ impl SampleError {
     /// Returns how the discipline records the rejection of a poll's sample that failed so.
     pub(crate) fn rejection(&self) -> SampleRejection {
         match self {
-            Self::Invalid(Some(TimeSampleError::Tsc { .. })) => SampleRejection::Tsc,
+            Self::Invalid(Some(TimeSampleError::Reference { .. })) => SampleRejection::Reference,
             _ => SampleRejection::Invalid,
         }
     }
@@ -954,17 +813,7 @@ impl Display for SampleError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::Ports(error) => error.fmt(formatter),
-            Self::TscRate(Err(error)) => write!(
-                formatter,
-                "MSR {:#010x} read: {}",
-                msr::HV_TSC_FREQUENCY,
-                error.desc()
-            ),
-            Self::TscRate(Ok(rate)) => write!(
-                formatter,
-                "MSR {:#010x} (TSC rate) is {rate} Hz",
-                msr::HV_TSC_FREQUENCY
-            ),
+            Self::Reference(error) => error.fmt(formatter),
             Self::NoTimeWindow(status) => write!(
                 formatter,
                 "portb status 0x{status:02x} has no time-sample window"
@@ -981,15 +830,6 @@ impl Display for SampleError {
 
 impl std::error::Error for SampleError {}
 
-/// Returns the rates with which the guest's realtime clock counts its TSC: the declared TSC rate,
-/// and the kernel's frequency correction.
-pub(crate) fn clock_rates(runtime: &Runtime<'_>) -> Result<ClockRates, SampleError> {
-    Ok(ClockRates {
-        tsc_hz: runtime.tsc_hz()?,
-        frequency: current_frequency(runtime),
-    })
-}
-
 /// Selects the lowest-uncertainty valid sample from a bounded attempt count, in one port
 /// transaction, which ends before this returns.
 pub(crate) fn best_sample(
@@ -998,22 +838,30 @@ pub(crate) fn best_sample(
     bound_ns: i64,
     generation: u32,
 ) -> Result<(SampleResult, BestSample), SampleError> {
-    let rates = clock_rates(runtime)?;
+    let frequency = current_frequency(runtime);
     let ports = runtime.open_ports().map_err(SampleError::Ports)?;
-    let selected = select_sample(&ports, runtime.ops, attempts, bound_ns, generation, rates);
+    let selected = select_sample(
+        &ports,
+        runtime.ops,
+        attempts,
+        bound_ns,
+        generation,
+        frequency,
+    );
     ports.release().map_err(SampleError::Ports)?;
     selected
 }
 
 /// Selects the lowest-uncertainty valid sample through `ports`, pairing each with the guest's
-/// clocks at `rates`, as [`best_sample`] does.
+/// realtime clock, which the kernel counts with the frequency correction `frequency`, as
+/// [`best_sample`] does.
 pub(crate) fn select_sample(
     ports: &PortAccess<'_>,
     ops: &dyn PrivilegedOps,
     attempts: usize,
     bound_ns: i64,
     generation: u32,
-    rates: ClockRates,
+    frequency: i64,
 ) -> Result<(SampleResult, BestSample), SampleError> {
     let status = ports.read_u8(Port::PortbStatus);
     if status & PORTB_TIME_WINDOW == 0 {
@@ -1024,10 +872,11 @@ pub(crate) fn select_sample(
     for _ in 0..attempts {
         let (sample, reads) = match take_sample(ports, ops) {
             Ok(taken) => taken,
-            Err(error) => {
-                invalid = Some(error);
+            Err(SampleError::Invalid(error)) => {
+                invalid = error;
                 continue;
             }
+            Err(error) => return Err(error),
         };
         if sample.generation != generation {
             return Err(SampleError::Generation {
@@ -1035,19 +884,19 @@ pub(crate) fn select_sample(
                 expected: generation,
             });
         }
-        let (theta, epsilon) = match decoders::pair_sample(&sample, &reads, rates) {
+        let (theta, epsilon) = match decoders::pair_sample(&sample, &reads, frequency) {
             Ok(pairing) => pairing,
             Err(error) => {
                 invalid = Some(error);
                 continue;
             }
         };
-        let (frequency, limited) = decoders::guest_frequency(sample.host.correction, rates.tsc_hz);
+        let (held, limited) = decoders::guest_frequency(sample.host.correction);
         let candidate = BestSample {
             theta,
             epsilon,
             host: sample.host,
-            frequency,
+            frequency: held,
             limited,
             test_hooks: sample.test_hooks(),
         };
@@ -1099,63 +948,6 @@ pub(crate) fn synchronize(runtime: &Runtime<'_>, sample: &BestSample) -> Result<
         runtime,
         decoders::frequency_hold(0, sample.epsilon, sample.frequency, sample.host.error_us()),
     )
-}
-
-/// What a capture's [hold on the clock's rate](hold_declared_rate) interrupted: the frequency
-/// correction that the discipline held before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RateHold {
-    /// The held frequency correction, in scaled ppm, that a capture that continues resumes.
-    frequency: i64,
-}
-
-/// Holds the wall clock at the declared TSC rate for a capture request, without the host's
-/// clock correction, and without a phase offset in flight, until [`resume_rate`] or the repair
-/// of a restore holds the host's correction again.
-///
-/// The kernel counts a TSC advance at the rate of its clocks' multiplier at that moment, whole,
-/// when it first reads the TSC afterwards. A restore advances the TSC by the downtime at the
-/// declared rate, so a clock whose frequency correction is the host's, as the discipline sets it,
-/// counts the downtime times one plus that correction, which differs from the downtime by up to
-/// the correction's 500 ppm of it. Holding the correction that counts the TSC at exactly the
-/// declared rate, `F_k / F - 1` for the kernel's rounding `F_k` of the rate `F` to the kHz, makes
-/// the monotonic and boot-time clocks advance by the downtime.
-///
-/// The discipline's phase-locked loop adds its slew of a phase offset to the clock's rate, and
-/// the kernel caches that slew in its tick length until its next second, so the hold steps the
-/// clock by zero, which clears the cache, as [`ClockAdjustment::Pin`] describes. It keeps the
-/// discipline's status and error estimates, and the caller holds the port-B lock, so that no
-/// poll of the time daemon changes the rate before the capture's anchor.
-pub(crate) fn hold_declared_rate(runtime: &Runtime<'_>) -> Result<RateHold, Vec<u8>> {
-    let tsc_hz = runtime
-        .tsc_hz()
-        .map_err(|error| error.to_string().into_bytes())?;
-    let kept = runtime
-        .ops
-        .adjust_clock(ClockAdjustment::Query)
-        .map_err(|error| describe(b"adjtimex: ", error))?;
-    let (frequency, _) = decoders::guest_frequency(0, tsc_hz);
-    runtime
-        .ops
-        .adjust_clock(ClockAdjustment::Pin {
-            hold: kept.hold(frequency),
-            status: kept.status,
-        })
-        .map_err(|error| describe(b"adjtimex: ", error))?;
-    Ok(RateHold {
-        frequency: kept.scaled_ppm,
-    })
-}
-
-/// Resumes the frequency correction that a [hold on the clock's rate](hold_declared_rate)
-/// interrupted, for a capture that continues without a restore. The discipline's next poll slews
-/// the phase that the hold cleared.
-pub(crate) fn resume_rate(runtime: &Runtime<'_>, hold: RateHold) -> Result<(), Vec<u8>> {
-    runtime
-        .ops
-        .adjust_clock(ClockAdjustment::SetFrequency(hold.frequency))
-        .map(drop)
-        .map_err(|error| describe(b"adjtimex: ", error))
 }
 
 /// Takes the initial sample within the bound, steps realtime to it, and holds the frequency

@@ -22,7 +22,7 @@ fn processor_ops(capacity: u32) -> FakeOps {
         ),
         (0x4000_0001, [0x3123_7648, 0, 0, 0]),
         (0x4000_0002, [0x0058_564e, 0x0001_0000, 0, 0]),
-        (0x4000_0003, [0x8860, 0, 0, 0x100]),
+        (0x4000_0003, [0xa60, 0, 0, 0x100]),
         (0x4000_0004, [0, u32::MAX, 0, 0]),
         (0x4000_0005, [capacity, capacity, 0, 0]),
     ] {
@@ -209,17 +209,19 @@ fn kernel_ops(path: &CStr, contents: Result<Vec<u8>, Errno>) -> FakeOps {
     ops
 }
 
+/// The value of the reference TSC page's MSR: the page at guest physical page 0x1234, enabled.
+const REFERENCE_TSC: u64 = 0x0123_4000 | 1;
+
 /// Identity-register values from Table 3.6 of doc/design/3.2-clock-and-time.md.
 fn register_ops(lapic_hz: u64) -> FakeOps {
     let mut ops = FakeOps::new([]);
     ops.msrs.extend([
         (0x4000_0002, Ok(0)),
+        (0x4000_0021, Ok(REFERENCE_TSC)),
         (0x4000_0022, Ok(2_000_000_000)),
         (0x4000_0023, Ok(lapic_hz)),
-        (0x4000_0118, Ok(1)),
-        (0x4000_0000, Err(Errno::EIO)),
-        (0x4000_0001, Err(Errno::EIO)),
         (0x4000_0020, Err(Errno::EIO)),
+        (0x4000_0118, Err(Errno::EIO)),
     ]);
     ops
 }
@@ -243,12 +245,16 @@ fn registers_record_supported_rates_and_accept_them_on_later_checks() {
 fn registers_reject_bad_values_and_unexpected_read_results() {
     for (register, results) in [
         (0x4000_0002, vec![Ok(1), Err(Errno::EIO)]),
-        (0x4000_0022, vec![Err(Errno::EACCES)]),
+        // A reference TSC page that the guest did not enable.
+        (
+            0x4000_0021,
+            vec![Ok(REFERENCE_TSC & !1), Ok(0), Err(Errno::EIO)],
+        ),
+        (0x4000_0022, vec![Ok(0), Err(Errno::EACCES)]),
         (0x4000_0023, vec![Ok(0), Ok(123), Err(Errno::EIO)]),
-        (0x4000_0118, vec![Ok(0), Ok(2), Err(Errno::EIO)]),
-        (0x4000_0000, vec![Ok(0), Err(Errno::EACCES)]),
-        (0x4000_0001, vec![Ok(0), Err(Errno::EACCES)]),
+        // The reference counter and the invariant-TSC control, which the ABI withholds.
         (0x4000_0020, vec![Ok(0), Err(Errno::EACCES)]),
+        (0x4000_0118, vec![Ok(1), Ok(0), Err(Errno::EACCES)]),
     ] {
         for result in results {
             let mut ops = register_ops(200_000_000);
@@ -269,23 +275,26 @@ fn registers_reject_bad_values_and_unexpected_read_results() {
 }
 
 #[test]
-fn registers_reject_changed_rates_without_overwriting_the_previous_rate() {
-    for (tsc_hz, lapic_hz, register) in [
-        (3_000_000_000, 0, "0x40000022"),
-        (2_000_000_000, 1_000_000_000, "0x40000023"),
-    ] {
-        let ops = register_ops(200_000_000);
-        let mut checks = Checks::empty(Phase::Restore);
-        checks.tsc_hz = tsc_hz;
-        checks.lapic_hz = lapic_hz;
-        assert_processor_failure(
-            check_msrs(&Runtime::new(&ops, true), &mut checks, 0, true),
-            CheckId::C3,
-            0,
-            register,
-        );
-        assert_eq!((checks.tsc_hz, checks.lapic_hz), (tsc_hz, lapic_hz));
-    }
+fn registers_keep_the_boot_tsc_rate_but_reject_a_changed_lapic_rate() {
+    // A restore may move the guest to a host of another TSC rate, whose frequency MSR then
+    // reports the new rate, while the kernel keeps the rate that it calibrated at boot.
+    let ops = register_ops(200_000_000);
+    let mut checks = Checks::empty(Phase::Restore);
+    checks.tsc_hz = 3_000_000_000;
+    assert_eq!(
+        check_msrs(&Runtime::new(&ops, true), &mut checks, 0, false),
+        Ok(())
+    );
+    assert_eq!(checks.tsc_hz, 3_000_000_000);
+    let mut checks = Checks::empty(Phase::Boot);
+    checks.lapic_hz = 1_000_000_000;
+    assert_processor_failure(
+        check_msrs(&Runtime::new(&ops, true), &mut checks, 0, true),
+        CheckId::C3,
+        0,
+        "0x40000023",
+    );
+    assert_eq!(checks.lapic_hz, 1_000_000_000);
 }
 
 #[test]
@@ -310,7 +319,19 @@ fn registers_report_open_failures_before_reading_any_register() {
 #[test]
 fn registers_limit_reads_by_processor_and_check_mode() {
     for (cpu, full, expected) in [
-        (0, false, vec![0x4000_0022]),
+        (
+            0,
+            true,
+            vec![
+                0x4000_0002,
+                0x4000_0022,
+                0x4000_0021,
+                0x4000_0023,
+                0x4000_0020,
+                0x4000_0118,
+            ],
+        ),
+        (0, false, vec![0x4000_0022, 0x4000_0021]),
         (3, true, vec![0x4000_0002]),
         (3, false, vec![]),
     ] {
@@ -323,8 +344,9 @@ fn registers_limit_reads_by_processor_and_check_mode() {
         );
         assert_eq!(*ops.msr_cpus.lock().unwrap(), [cpu]);
         assert_eq!(*ops.msr_reads.lock().unwrap(), expected);
-        assert_eq!(checks.tsc_hz, if cpu == 0 { 2_000_000_000 } else { 0 });
-        assert_eq!(checks.lapic_hz, 0);
+        let boot_cpu = cpu == 0 && full;
+        assert_eq!(checks.tsc_hz, if boot_cpu { 2_000_000_000 } else { 0 });
+        assert_eq!(checks.lapic_hz, if boot_cpu { 200_000_000 } else { 0 });
     }
 }
 
@@ -333,6 +355,7 @@ fn exhaustive_state() -> Exhaustive {
         failures: 0,
         tsc_hz: 0,
         lapic_hz: 0,
+        reference_tsc: 0,
         cpuinfo: CpuInfo::default(),
     }
 }
@@ -350,11 +373,16 @@ fn exhaustive_rates_accept_supported_rates_and_matching_processor_evidence() {
                 if known {
                     state.tsc_hz = 2_000_000_999;
                     state.lapic_hz = lapic_hz;
+                    state.reference_tsc = REFERENCE_TSC;
                     state.cpuinfo.khz[cpu] = Some(2_000_000);
                 }
                 assert_eq!(
                     exhaustive_rates(&runtime, &state, &MsrDescriptor::Fake, cpu),
-                    Ok((2_000_000_999, lapic_hz))
+                    Ok(Rates {
+                        tsc_hz: 2_000_000_999,
+                        lapic_hz,
+                        reference_tsc: REFERENCE_TSC,
+                    })
                 );
             }
         }
@@ -365,12 +393,11 @@ fn exhaustive_rates_accept_supported_rates_and_matching_processor_evidence() {
 fn exhaustive_rates_reject_invalid_values_and_read_errors() {
     for (register, results) in [
         (0x4000_0002, vec![Ok(1), Err(Errno::EIO)]),
+        (0x4000_0021, vec![Ok(REFERENCE_TSC & !1), Err(Errno::EIO)]),
         (0x4000_0022, vec![Ok(0), Err(Errno::EACCES)]),
         (0x4000_0023, vec![Ok(0), Ok(123), Err(Errno::EIO)]),
-        (0x4000_0118, vec![Ok(0), Ok(2), Err(Errno::EIO)]),
-        (0x4000_0000, vec![Ok(0), Err(Errno::EACCES)]),
-        (0x4000_0001, vec![Ok(0), Err(Errno::EACCES)]),
         (0x4000_0020, vec![Ok(0), Err(Errno::EACCES)]),
+        (0x4000_0118, vec![Ok(1), Err(Errno::EACCES)]),
     ] {
         for result in results {
             let mut ops = register_ops(200_000_000);
@@ -389,17 +416,19 @@ fn exhaustive_rates_reject_invalid_values_and_read_errors() {
 
 #[test]
 fn exhaustive_rates_reject_disagreement_with_other_processors_or_cpuinfo() {
-    for (tsc_hz, lapic_hz, khz, context) in [
-        (3_000_000_000, 0, None, "0x40000022"),
-        (0, 1_000_000_000, None, "0x40000023"),
-        (0, 0, Some(1_999_999), "cpu MHz is 1999999 kHz"),
-        (0, 0, Some(2_000_001), "cpu MHz is 2000001 kHz"),
+    for (tsc_hz, lapic_hz, reference_tsc, khz, context) in [
+        (3_000_000_000, 0, 0, None, "0x40000022"),
+        (0, 1_000_000_000, 0, None, "0x40000023"),
+        (0, 0, REFERENCE_TSC + 0x1000, None, "0x40000021"),
+        (0, 0, 0, Some(1_999_999), "cpu MHz is 1999999 kHz"),
+        (0, 0, 0, Some(2_000_001), "cpu MHz is 2000001 kHz"),
     ] {
         let mut ops = register_ops(200_000_000);
         ops.msrs.insert(0x4000_0002, Ok(3));
         let mut state = exhaustive_state();
         state.tsc_hz = tsc_hz;
         state.lapic_hz = lapic_hz;
+        state.reference_tsc = reference_tsc;
         state.cpuinfo.khz[3] = khz;
         let detail = exhaustive_rates(&Runtime::new(&ops, true), &state, &MsrDescriptor::Fake, 3)
             .expect_err("inconsistent processor rates");
@@ -407,121 +436,57 @@ fn exhaustive_rates_reject_disagreement_with_other_processors_or_cpuinfo() {
     }
 }
 
-fn invariant_control_ops() -> FakeOps {
-    let ops = FakeOps::new([]);
-    ops.msr_write_sequence.lock().unwrap().extend([
-        (0x4000_0118, 0, Ok(())),
-        (0x4000_0118, 1, Ok(())),
-        (0x4000_0118, 2, Err(Errno::EIO)),
-        (0x4000_0118, 1, Ok(())),
-    ]);
-    ops.msr_read_sequence.lock().unwrap().extend([
-        (0x4000_0118, Ok(0)),
-        (0x4000_0118, Ok(1)),
-        (0x4000_0118, Ok(1)),
-    ]);
-    ops
-}
-
 #[test]
-fn exhaustive_control_accepts_valid_writes_rejects_two_and_leaves_one_enabled() {
-    let ops = invariant_control_ops();
+fn exhaustive_control_requires_its_read_and_its_writes_to_fault() {
+    let ops = FakeOps::new([]);
     assert_eq!(
         exhaustive_invariant_control(&Runtime::new(&ops, true), &MsrDescriptor::Fake),
-        Ok("0 and 1 accepted, 2 rejected, left at 1".to_owned())
+        Ok("its read and writes of 0 and 1 fail with EIO".to_owned())
     );
+    assert_eq!(*ops.msr_reads.lock().unwrap(), [0x4000_0118]);
     assert_eq!(
         *ops.msr_writes.lock().unwrap(),
-        [
-            (0x4000_0118, 0),
-            (0x4000_0118, 1),
-            (0x4000_0118, 2),
-            (0x4000_0118, 1)
-        ]
+        [(0x4000_0118, 0), (0x4000_0118, 1)]
     );
-    assert!(ops.msr_write_sequence.lock().unwrap().is_empty());
-    assert!(ops.msr_read_sequence.lock().unwrap().is_empty());
 }
 
 #[test]
-fn exhaustive_control_attempts_restoration_after_each_failed_probe() {
-    for written in [0, 1] {
-        for (write, read, error) in [
-            (Err(Errno::EACCES), Err(Errno::EIO), -(Errno::EACCES as i32)),
-            (Ok(()), Err(Errno::EIO), -(Errno::EIO as i32)),
-            (Ok(()), Ok(1 - written), 0),
-        ] {
-            let ops = FakeOps::new([]);
-            let mut expected = Vec::new();
-            if written == 1 {
-                ops.msr_write_sequence
-                    .lock()
-                    .unwrap()
-                    .push_back((0x4000_0118, 0, Ok(())));
-                ops.msr_read_sequence
-                    .lock()
-                    .unwrap()
-                    .push_back((0x4000_0118, Ok(0)));
-                expected.push((0x4000_0118, 0));
-            }
-            ops.msr_write_sequence
-                .lock()
-                .unwrap()
-                .extend([(0x4000_0118, written, write), (0x4000_0118, 1, Ok(()))]);
-            ops.msr_read_sequence
-                .lock()
-                .unwrap()
-                .push_back((0x4000_0118, read));
-            let detail =
-                exhaustive_invariant_control(&Runtime::new(&ops, true), &MsrDescriptor::Fake)
-                    .expect_err("failed control probe");
-            assert!(
-                detail.contains(&format!("after writing {written}")),
-                "{detail}"
-            );
-            assert!(detail.contains(&format!("error {error}")), "{detail}");
-            expected.extend([(0x4000_0118, written), (0x4000_0118, 1)]);
-            assert_eq!(*ops.msr_writes.lock().unwrap(), expected);
-            assert!(ops.msr_write_sequence.lock().unwrap().is_empty());
-            assert!(ops.msr_read_sequence.lock().unwrap().is_empty());
-        }
-    }
-}
-
-#[test]
-fn exhaustive_control_requires_the_expected_fault_for_two() {
-    for result in [Ok(()), Err(Errno::EACCES)] {
-        let ops = invariant_control_ops();
-        ops.msr_write_sequence.lock().unwrap()[2].2 = result;
-        let detail = exhaustive_invariant_control(&Runtime::new(&ops, true), &MsrDescriptor::Fake)
-            .expect_err("write of two must fail with EIO");
-        assert!(detail.contains("write of 2"), "{detail}");
-        assert!(detail.contains("did not fail with EIO"), "{detail}");
+fn exhaustive_control_rejects_a_control_that_the_guest_reaches() {
+    for (read, detail) in [
+        (Ok(1), "read of MSR 0x40000118 gave 1 (error 0), not EIO"),
+        (
+            Err(Errno::EACCES),
+            "read of MSR 0x40000118 gave 0 (error -13), not EIO",
+        ),
+    ] {
+        let mut ops = FakeOps::new([]);
+        ops.msrs.insert(0x4000_0118, read);
         assert_eq!(
-            ops.msr_writes.lock().unwrap().last(),
-            Some(&(0x4000_0118, 1))
+            exhaustive_invariant_control(&Runtime::new(&ops, true), &MsrDescriptor::Fake),
+            Err(detail.to_owned())
+        );
+        assert!(ops.msr_writes.lock().unwrap().is_empty());
+    }
+    for (writes, detail) in [
+        (
+            vec![(0x4000_0118, 0, Ok(()))],
+            "write of 0 to MSR 0x40000118 did not fail with EIO (error 0)",
+        ),
+        (
+            vec![
+                (0x4000_0118, 0, Err(Errno::EIO)),
+                (0x4000_0118, 1, Err(Errno::EACCES)),
+            ],
+            "write of 1 to MSR 0x40000118 did not fail with EIO (error -13)",
+        ),
+    ] {
+        let ops = FakeOps::new([]);
+        ops.msr_write_sequence.lock().unwrap().extend(writes);
+        assert_eq!(
+            exhaustive_invariant_control(&Runtime::new(&ops, true), &MsrDescriptor::Fake),
+            Err(detail.to_owned())
         );
         assert!(ops.msr_write_sequence.lock().unwrap().is_empty());
-        assert_eq!(ops.msr_read_sequence.lock().unwrap().len(), 1);
-    }
-}
-
-#[test]
-fn exhaustive_control_checks_the_enabled_value_after_restoration() {
-    for (write, read) in [
-        (Ok(()), Ok(0)),
-        (Ok(()), Err(Errno::EIO)),
-        (Err(Errno::EACCES), Ok(0)),
-    ] {
-        let ops = invariant_control_ops();
-        ops.msr_write_sequence.lock().unwrap()[3].2 = write;
-        ops.msr_read_sequence.lock().unwrap()[2].1 = read;
-        let detail = exhaustive_invariant_control(&Runtime::new(&ops, true), &MsrDescriptor::Fake)
-            .expect_err("control was not left enabled");
-        assert!(detail.contains("0x40000118"), "{detail}");
-        assert!(detail.contains("after the check"), "{detail}");
-        assert!(ops.msr_write_sequence.lock().unwrap().is_empty());
-        assert!(ops.msr_read_sequence.lock().unwrap().is_empty());
     }
 }
 
@@ -530,14 +495,7 @@ fn exhaustive_faults_visit_every_forbidden_register_with_the_required_access() {
     for (writes, registers) in [
         (
             true,
-            &[
-                0x4000_0000,
-                0x4000_0001,
-                0x4000_0002,
-                0x4000_0020,
-                0x4000_0022,
-                0x4000_0023,
-            ][..],
+            &[0x4000_0002, 0x4000_0020, 0x4000_0022, 0x4000_0023][..],
         ),
         (false, &[0x3b, 0x6e0][..]),
     ] {
@@ -566,14 +524,7 @@ fn exhaustive_faults_reject_success_and_wrong_errors_at_each_register() {
     for (writes, registers) in [
         (
             true,
-            &[
-                0x4000_0000,
-                0x4000_0001,
-                0x4000_0002,
-                0x4000_0020,
-                0x4000_0022,
-                0x4000_0023,
-            ][..],
+            &[0x4000_0002, 0x4000_0020, 0x4000_0022, 0x4000_0023][..],
         ),
         (false, &[0x3b, 0x6e0][..]),
     ] {
@@ -1055,7 +1006,7 @@ fn platform_rejects_invalid_unreadable_and_malformed_stall_settings() {
 /// CPU flags required by the guest-kernel contract in doc/design/3.2-clock-and-time.md.
 fn cpu_information() -> Vec<u8> {
     b"processor: 0\ncpu MHz: 2194.8439\n\
-      flags: tsc constant_tsc nonstop_tsc tsc_known_freq tsc_reliable rdtscp hypervisor arat\n"
+      flags: tsc constant_tsc nonstop_tsc tsc_known_freq rdtscp hypervisor arat\n"
         .to_vec()
 }
 
@@ -1080,7 +1031,8 @@ fn cpuinfo_checks_selected_processors_and_records_their_rates() {
 fn cpuinfo_reports_invalid_features_but_can_collect_rates_without_checking_flags() {
     let valid = String::from_utf8(cpu_information()).unwrap();
     for text in [
-        valid.replace("tsc_reliable ", ""),
+        valid.replace("tsc_known_freq ", ""),
+        valid.replace("flags:", "flags: tsc_reliable"),
         valid.replace("flags:", "flags: tsc_adjust"),
     ] {
         let ops = kernel_ops(kernel::CPU_INFORMATION, Ok(text.into_bytes()));
@@ -1100,12 +1052,30 @@ fn cpuinfo_reports_invalid_features_but_can_collect_rates_without_checking_flags
 
 #[test]
 fn clocksource_checks_current_and_available_sources() {
+    const PAGE: &str = "hyperv_clocksource_tsc_page";
     for (current, available, problem) in [
-        ("tsc\n", "tsc jiffies refined-jiffies\n", None),
-        ("hpet\n", "tsc\n", Some("current clocksource")),
-        ("tsc\n", "jiffies\n", Some("not an available clocksource")),
-        ("tsc\n", "tsc hpet\n", Some("hpet")),
-        ("", "", Some("current clocksource")),
+        (
+            format!("{PAGE}\n"),
+            format!("{PAGE} jiffies refined-jiffies\n"),
+            None,
+        ),
+        (
+            "tsc\n".to_owned(),
+            format!("{PAGE} tsc\n"),
+            Some("current clocksource is tsc"),
+        ),
+        (
+            format!("{PAGE}\n"),
+            "jiffies\n".to_owned(),
+            Some("not an available clocksource"),
+        ),
+        (
+            format!("{PAGE}\n"),
+            format!("{PAGE} tsc\n"),
+            Some("clocksource tsc is available"),
+        ),
+        (format!("{PAGE}\n"), format!("{PAGE} hpet\n"), Some("hpet")),
+        (String::new(), String::new(), Some("current clocksource")),
     ] {
         let mut ops = kernel_ops(kernel::CURRENT_CLOCKSOURCE, Ok(current.as_bytes().to_vec()));
         ops.files.insert(
@@ -1127,11 +1097,10 @@ fn clocksource_checks_current_and_available_sources() {
 fn clocksource_reports_failure_reading_either_file() {
     for path in [kernel::CURRENT_CLOCKSOURCE, kernel::AVAILABLE_CLOCKSOURCES] {
         for error in [Errno::ENOENT, Errno::EACCES] {
-            let mut ops = kernel_ops(kernel::CURRENT_CLOCKSOURCE, Ok(b"tsc\n".to_vec()));
-            ops.files.insert(
-                kernel::AVAILABLE_CLOCKSOURCES.to_owned(),
-                Ok(b"tsc\n".to_vec()),
-            );
+            let page = b"hyperv_clocksource_tsc_page\n".to_vec();
+            let mut ops = kernel_ops(kernel::CURRENT_CLOCKSOURCE, Ok(page.clone()));
+            ops.files
+                .insert(kernel::AVAILABLE_CLOCKSOURCES.to_owned(), Ok(page));
             ops.files.insert(path.to_owned(), Err(error));
             let failure = check_clocksource(&Runtime::new(&ops, true))
                 .expect_err("unreadable clocksource file");
@@ -1147,13 +1116,19 @@ fn clocksource_reports_failure_reading_either_file() {
 fn cmdline_checks_timekeeping_overrides_without_rejecting_unrelated_arguments() {
     for text in [
         "console=ttyS0 root=/dev/vda\n",
-        "clocksource=tsc clock=tsc\n",
+        "clocksource=hyperv_clocksource_tsc_page clock=hyperv_clocksource_tsc_page\n",
         "console=ttyS0 -- clocksource=hpet\n",
     ] {
         let ops = kernel_ops(kernel::COMMAND_LINE, Ok(text.as_bytes().to_vec()));
         assert_eq!(check_cmdline(&Runtime::new(&ops, true)), Ok(()));
     }
-    for argument in ["clocksource=hpet", "notsc", "tsc=unstable", "nolapic_timer"] {
+    for argument in [
+        "clocksource=hpet",
+        "clocksource=tsc",
+        "notsc",
+        "tsc=unstable",
+        "nolapic_timer",
+    ] {
         let text = format!("console=ttyS0 {argument}\n");
         let ops = kernel_ops(kernel::COMMAND_LINE, Ok(text.into_bytes()));
         let failure =
@@ -1206,7 +1181,7 @@ fn identity_constants_match_the_hyperv_leaves() {
     assert_eq!(HYPERV_VENDOR, [0x7263_694d, 0x666f_736f, 0x7648_2074]);
     assert_eq!(HYPERV_INTERFACE, 0x3123_7648);
     assert_eq!(HYPERV_BUILD, [0x0058_564e, 0x0001_0000]);
-    assert_eq!(HYPERV_PRIVILEGES, 0x8860);
+    assert_eq!(HYPERV_PRIVILEGES, 0xa60);
     assert_eq!(HYPERV_FEATURES, 0x100);
 }
 

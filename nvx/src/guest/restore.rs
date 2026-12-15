@@ -245,14 +245,10 @@ pub enum CaptureStage {
     /// Running the time ABI's capture checks, after which the calling thread must hold none of
     /// the permission for the time ABI's ports.
     CaptureChecks,
-    /// Saving the stall detectors' settings and suppressing the detectors.
-    Suppression,
     /// Reading the VM generation ID.
     GenerationId,
     /// Requesting the capture, and repairing the time of a restore.
     Capture,
-    /// Restoring the stall detectors' settings.
-    Release,
     /// Repairing the clone's resources, entropy and acknowledgement after a restore.
     Repair,
 }
@@ -265,11 +261,9 @@ impl fmt::Display for CaptureStage {
             Self::Mounts => "check the mount table",
             Self::BootChecks => "wait for the time ABI's boot checks",
             Self::CaptureChecks => "run the time ABI's capture checks",
-            Self::Suppression => "suppress the stall detectors",
             Self::GenerationId => "read the VM generation ID",
             Self::Capture => "request the capture",
             Self::Repair => "repair the restored clone",
-            Self::Release => "restore the stall detectors",
         })
     }
 }
@@ -281,15 +275,11 @@ impl fmt::Display for CaptureStage {
 pub enum CaptureCause {
     /// A system call failed with this error: a read of the mount table or of a device's entries
     /// in procfs and sysfs, which names the file, a mount table longer than [`MOUNT_TABLE_LIMIT`]
-    /// or of another form than the kernel's, or a save or restore of the stall detectors'
-    /// settings.
+    /// or of another form than the kernel's, or the expiry of the caller's deadline.
     Io(io::Error),
     /// Something is mounted from a device from which the capture must find nothing mounted, or
     /// from an overlay.
     Mounted(Mounted),
-    /// The stall detectors' settings are saved already, by a capture that is still pending, which
-    /// restores them.
-    Pending,
     /// A call of the time ABI failed: a violation that a strict or report-only call reports, or a
     /// failure of its ports, its time state, or its entropy file.
     Time(TimeError),
@@ -302,7 +292,6 @@ impl fmt::Display for CaptureCause {
         match self {
             Self::Io(error) => formatter.write_str(&sys::describe(error)),
             Self::Mounted(mounted) => mounted.fmt(formatter),
-            Self::Pending => formatter.write_str("a capture is already pending"),
             Self::Time(error) => error.fmt(formatter),
             Self::Repair(error) => error.fmt(formatter),
         }
@@ -322,11 +311,8 @@ pub(super) trait System: Send {
     /// Returns the canonical sysfs directory of the block device whose number is `device`.
     fn block_device(&mut self, device: DeviceNumber) -> io::Result<PathBuf>;
 
-    /// Prepares strictly by the caller deadline, retaining suppression ownership on failure.
-    fn pre_capture_until(&mut self, deadline: Instant) -> Result<(), (PreCaptureError, bool)>;
-
-    /// Restores the stall detectors' settings, as [`TimeAbi::cancel_capture`] does.
-    fn cancel_capture(&mut self) -> Result<(), Vec<u8>>;
+    /// Prepares the capture strictly by the caller deadline, as [`TimeAbi::pre_capture`] does.
+    fn pre_capture_until(&mut self, deadline: Instant) -> Result<(), PreCaptureError>;
 
     /// Reads the VM generation ID, as [`TimeAbi::generation_id`] does.
     fn generation_id(&mut self) -> Result<GenerationId, TimeError>;
@@ -402,12 +388,8 @@ impl System for LiveSystem {
         Ok(directory)
     }
 
-    fn pre_capture_until(&mut self, deadline: Instant) -> Result<(), (PreCaptureError, bool)> {
+    fn pre_capture_until(&mut self, deadline: Instant) -> Result<(), PreCaptureError> {
         self.abi.pre_capture_until(deadline)
-    }
-
-    fn cancel_capture(&mut self) -> Result<(), Vec<u8>> {
-        self.abi.cancel_capture_until(self.deadline)
     }
 
     fn generation_id(&mut self) -> Result<GenerationId, TimeError> {

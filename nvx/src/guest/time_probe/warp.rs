@@ -1,4 +1,5 @@
-//! Pairwise cross-CPU TSC warp and offset checks.
+//! Pairwise cross-CPU warp and offset checks of the TSC, or of reference time, which the guest
+//! reads through the Hyper-V reference TSC page that its clocks read.
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -6,11 +7,13 @@ use std::thread;
 
 use super::format::{f0, f1};
 use super::support::{
-    Arguments, NANOSECONDS_PER_SECOND, TscRate, affinity_cpus, check_cpus_allowed, cycles_to_ns,
-    format_cpu_list, known_tsc_rate, parse_cpu_list, parse_rate, round_ll, setup_failure,
+    Arguments, NANOSECONDS_PER_SECOND, TscRate, TscRateSource, affinity_cpus, check_cpus_allowed,
+    cycles_to_ns, format_cpu_list, known_tsc_rate, parse_cpu_list, parse_rate, round_ll,
+    setup_failure,
 };
 use crate::guest::parse::parse_u64;
 use crate::guest::status::CommandError;
+use crate::guest::sys::reference::{REFERENCE_HZ, ReferencePage};
 use crate::guest::sys::{self, Errno, TimeValLike};
 
 /// Milliseconds that each test runs per CPU pair without `--duration-ms`.
@@ -36,6 +39,52 @@ const PP_MAX_SAMPLES: usize = 1 << 18;
 const STALL_SECONDS: f64 = 2.0;
 /// Spin-iteration mask controlling periodic stall checks.
 const SPIN_CHECK_MASK: u64 = 0x0f_ffff;
+
+/// The clock that the checks read: the TSC, or reference time, whose page reads each take the TSC
+/// and count it in 100 ns ticks. The checks count both in the clock's ticks, as cycles.
+#[derive(Clone, Copy)]
+enum Clock {
+    /// The TSC.
+    Tsc,
+    /// Reference time, through the reference TSC page.
+    Reference(ReferencePage),
+}
+
+impl Clock {
+    /// Returns the clock's name in the probe's output.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Tsc => "tsc",
+            Self::Reference(_) => "reference",
+        }
+    }
+
+    /// Reads the clock after the instructions before it, as `rdtsc_lfence` does. An invalid
+    /// page, which stops its clock, reads as the largest count, which ends the checks.
+    fn ordered(self) -> u64 {
+        match self {
+            Self::Tsc => sys::x86::rdtsc_lfence(),
+            Self::Reference(page) => page.read().unwrap_or(u64::MAX),
+        }
+    }
+
+    /// Reads the clock between two fences, which bracket a timed region. A page read orders its
+    /// own TSC read against the loads after it, which is all that ticks of 100 ns need.
+    fn fenced(self) -> u64 {
+        match self {
+            Self::Tsc => sys::x86::rdtsc_fenced(),
+            Self::Reference(page) => page.read().unwrap_or(u64::MAX),
+        }
+    }
+
+    /// Reads the clock without a fence, for a deadline.
+    fn unordered(self) -> u64 {
+        match self {
+            Self::Tsc => sys::x86::rdtsc(),
+            Self::Reference(page) => page.read().unwrap_or(u64::MAX),
+        }
+    }
+}
 
 #[repr(align(64))]
 #[derive(Default)]
@@ -238,9 +287,10 @@ fn spawn_errno(error: &io::Error) -> Errno {
     error.raw_os_error().map_or(Errno::EAGAIN, Errno::from_raw)
 }
 
-/// Runs one side of the spinlock-based TSC monotonicity test.
+/// Runs one side of the spinlock-based monotonicity test of `clock`.
 fn warp_worker(
     state: &WarpState,
+    clock: Clock,
     cpu: usize,
     leader: bool,
     budget_cycles: u64,
@@ -250,7 +300,7 @@ fn warp_worker(
     if !barrier(&state.ready.0, &state.abort, pinned.is_err()) {
         return pinned.map(|()| 0);
     }
-    let end = sys::x86::rdtsc_lfence().wrapping_add(budget_cycles);
+    let end = clock.ordered().saturating_add(budget_cycles);
     let deadline = coarse_ns().wrapping_add(
         (cycles_to_ns(budget_cycles as f64, rate) + STALL_SECONDS * NANOSECONDS_PER_SECOND) as u64,
     );
@@ -262,7 +312,7 @@ fn warp_worker(
             }
         }
         let previous = state.last_tsc.load(Ordering::Relaxed);
-        let now = sys::x86::rdtsc_lfence();
+        let now = clock.ordered();
         state.last_tsc.store(now, Ordering::Relaxed);
         if previous > now {
             state.max_warp.fetch_max(previous - now, Ordering::Relaxed);
@@ -271,7 +321,7 @@ fn warp_worker(
         state.lock.0.store(false, Ordering::Release);
         if iteration & WARP_CHECK_MASK == 0 {
             if leader
-                && (sys::x86::rdtsc() > end
+                && (clock.unordered() > end
                     || (iteration & WARP_STALL_CHECK_MASK == 0 && coarse_ns() > deadline))
             {
                 state.stop.store(true, Ordering::Relaxed);
@@ -301,10 +351,11 @@ struct LeaderResult {
     stalled: bool,
 }
 
-/// Runs the ping-pong leader, records offset intervals, and adds twice each round's offset to
-/// `offsets`, up to `PP_MAX_SAMPLES` of them.
+/// Runs the ping-pong leader on `clock`, records offset intervals, and adds twice each round's
+/// offset to `offsets`, up to `PP_MAX_SAMPLES` of them.
 fn ping_leader(
     state: &PingState,
+    clock: Clock,
     cpu: usize,
     budget_cycles: u64,
     stall_cycles: u64,
@@ -314,7 +365,7 @@ fn ping_leader(
     if !barrier(&state.ready.0, &state.abort, pinned.is_err()) {
         return Err(pinned.err().unwrap_or(Errno::EINVAL));
     }
-    let end = sys::x86::rdtsc_lfence().wrapping_add(budget_cycles);
+    let end = clock.ordered().saturating_add(budget_cycles);
     let mut result = LeaderResult {
         rounds: 0,
         min_rtt: u64::MAX,
@@ -326,18 +377,18 @@ fn ping_leader(
     let mut round = 1_u64;
     loop {
         let mut spins = 0_u64;
-        let t1 = sys::x86::rdtsc_fenced();
+        let t1 = clock.fenced();
         state.sequence.0.store(2 * round - 1, Ordering::Release);
         while state.sequence.0.load(Ordering::Acquire) != 2 * round {
             spins += 1;
-            if spins & SPIN_CHECK_MASK == 0 && sys::x86::rdtsc().wrapping_sub(t1) > stall_cycles {
+            if spins & SPIN_CHECK_MASK == 0 && clock.unordered().wrapping_sub(t1) > stall_cycles {
                 result.stalled = true;
                 state.sequence.0.store(PP_STOP, Ordering::Release);
                 return Ok(result);
             }
             sys::x86::pause();
         }
-        let t3 = sys::x86::rdtsc_lfence();
+        let t3 = clock.ordered();
         let t2 = state.t2.load(Ordering::Relaxed);
         let rtt = t3.wrapping_sub(t1);
         let lo = t2.wrapping_sub(t3) as i64;
@@ -352,7 +403,7 @@ fn ping_leader(
             offsets.push(lo.wrapping_add(hi));
         }
         result.rounds = round;
-        if round & PING_CHECK_MASK == 0 && sys::x86::rdtsc() > end {
+        if round & PING_CHECK_MASK == 0 && clock.unordered() > end {
             state.sequence.0.store(PP_STOP, Ordering::Release);
             return Ok(result);
         }
@@ -360,8 +411,13 @@ fn ping_leader(
     }
 }
 
-/// Runs the ping-pong follower on its pinned CPU.
-fn ping_follower(state: &PingState, cpu: usize, stall_cycles: u64) -> Result<(), Errno> {
+/// Runs the ping-pong follower on its pinned CPU, on `clock`.
+fn ping_follower(
+    state: &PingState,
+    clock: Clock,
+    cpu: usize,
+    stall_cycles: u64,
+) -> Result<(), Errno> {
     let pinned = sys::pin_current_thread(cpu);
     if !barrier(&state.ready.0, &state.abort, pinned.is_err()) {
         return pinned;
@@ -381,7 +437,7 @@ fn ping_follower(state: &PingState, cpu: usize, stall_cycles: u64) -> Result<(),
             }
             spins += 1;
             if spins & SPIN_CHECK_MASK == 0 {
-                let now = sys::x86::rdtsc();
+                let now = clock.unordered();
                 if wait_start == 0 {
                     wait_start = now;
                 } else if now.wrapping_sub(wait_start) > stall_cycles {
@@ -390,15 +446,16 @@ fn ping_follower(state: &PingState, cpu: usize, stall_cycles: u64) -> Result<(),
             }
             sys::x86::pause();
         }
-        state.t2.store(sys::x86::rdtsc_fenced(), Ordering::Relaxed);
+        state.t2.store(clock.fenced(), Ordering::Relaxed);
         state.sequence.0.store(2 * round, Ordering::Release);
         round += 1;
     }
 }
 
-/// Runs both pairwise tests with scoped, joined worker threads, sampling the ping-pong offsets
-/// into `offsets`, whose capacity holds `PP_MAX_SAMPLES` of them.
+/// Runs both pairwise tests on `clock` with scoped, joined worker threads, sampling the
+/// ping-pong offsets into `offsets`, whose capacity holds `PP_MAX_SAMPLES` of them.
 fn run_pair(
+    clock: Clock,
     cpu_a: usize,
     cpu_b: usize,
     budget_cycles: u64,
@@ -410,11 +467,11 @@ fn run_pair(
     let (first, second) = thread::scope(|scope| {
         let first = thread::Builder::new()
             .spawn_scoped(scope, || {
-                warp_worker(&warp, cpu_a, true, budget_cycles, rate)
+                warp_worker(&warp, clock, cpu_a, true, budget_cycles, rate)
             })
             .map_err(|error| spawn_errno(&error))?;
         let second = match thread::Builder::new().spawn_scoped(scope, || {
-            warp_worker(&warp, cpu_b, false, budget_cycles, rate)
+            warp_worker(&warp, clock, cpu_b, false, budget_cycles, rate)
         }) {
             Ok(thread) => thread,
             Err(error) => {
@@ -433,11 +490,11 @@ fn run_pair(
     let leader = thread::scope(|scope| {
         let leader = thread::Builder::new()
             .spawn_scoped(scope, || {
-                ping_leader(&ping, cpu_a, budget_cycles, stall_cycles, offsets)
+                ping_leader(&ping, clock, cpu_a, budget_cycles, stall_cycles, offsets)
             })
             .map_err(|error| spawn_errno(&error))?;
         let follower = match thread::Builder::new()
-            .spawn_scoped(scope, || ping_follower(&ping, cpu_b, stall_cycles))
+            .spawn_scoped(scope, || ping_follower(&ping, clock, cpu_b, stall_cycles))
         {
             Ok(thread) => thread,
             Err(error) => {
@@ -465,6 +522,26 @@ fn run_pair(
     })
 }
 
+/// Finds the reference TSC page for `--clock reference`, and checks that it is valid, or
+/// returns the setup status after the diagnostic.
+fn reference_clock(err: &mut dyn Write) -> Result<Clock, CommandError> {
+    let page = ReferencePage::find().map_err(|error| {
+        let detail = match error {
+            Errno::ENODEV => "the clocksource is not hyperv_clocksource_tsc_page",
+            error => error.desc(),
+        };
+        setup_failure(b"warp", &[b"reference TSC page: ", detail.as_bytes()], err)
+    })?;
+    if page.read().is_none() {
+        return Err(setup_failure(
+            b"warp",
+            &[b"reference TSC page: the page is invalid"],
+            err,
+        ));
+    }
+    Ok(Clock::Reference(page))
+}
+
 /// Parses options and runs every unordered CPU pair.
 pub(super) fn run(
     arguments: &[&[u8]],
@@ -474,6 +551,7 @@ pub(super) fn run(
     let mut duration_ms = DEFAULT_DURATION_MS;
     let mut bound_ns = DEFAULT_BOUND_NS;
     let mut override_hz = None;
+    let mut reference = false;
     let mut cpus = None;
     let mut arguments = Arguments::new(b"warp", arguments);
     while let Some(argument) = arguments.next() {
@@ -487,7 +565,17 @@ pub(super) fn run(
         } else if let Some(value) = arguments.value(argument, b"--bound-ns") {
             bound_ns = parse_u64(value).ok_or_else(|| arguments.invalid(err))?;
         } else if let Some(value) = arguments.value(argument, b"--tsc-hz") {
+            // Reference time counts at its fixed rate, which no option overrides.
+            if reference {
+                return Err(arguments.invalid(err));
+            }
             override_hz = Some(parse_rate(value).ok_or_else(|| arguments.invalid(err))?);
+        } else if let Some(value) = arguments.value(argument, b"--clock") {
+            reference = match value {
+                b"tsc" => false,
+                b"reference" if override_hz.is_none() => true,
+                _ => return Err(arguments.invalid(err)),
+            };
         } else {
             return Err(arguments.invalid(err));
         }
@@ -510,7 +598,15 @@ pub(super) fn run(
             )
         })?;
     check_cpus_allowed(b"warp", &cpus, err)?;
-    let rate = known_tsc_rate(b"warp", override_hz, err)?;
+    let (clock, rate) = if reference {
+        let rate = TscRate {
+            hz: REFERENCE_HZ as f64,
+            source: TscRateSource::ReferenceTime,
+        };
+        (reference_clock(err)?, rate)
+    } else {
+        (Clock::Tsc, known_tsc_rate(b"warp", override_hz, err)?)
+    };
     let budget_cycles = (duration_ms as f64 * rate.hz / MILLISECONDS_PER_SECOND) as u64;
     let stall_cycles = (STALL_SECONDS * rate.hz) as u64 + budget_cycles;
     let mut offsets = Vec::new();
@@ -522,8 +618,9 @@ pub(super) fn run(
     let _ = writeln!(
         out,
         "nvx-time-probe {} warp: cpus={cpu_text} pairs={expected_pairs} duration_ms={duration_ms} \
-         (per test per pair) tsc_hz={} tsc_hz_source={} bound_ns={bound_ns}",
+         (per test per pair) clock={} tsc_hz={} tsc_hz_source={} bound_ns={bound_ns}",
         super::VERSION,
+        clock.name(),
         f0(rate.hz),
         rate.source
     );
@@ -533,6 +630,7 @@ pub(super) fn run(
     for (first, &cpu_a) in cpus.iter().enumerate() {
         for &cpu_b in &cpus[first + 1..] {
             let result = match run_pair(
+                clock,
                 cpu_a,
                 cpu_b,
                 budget_cycles,
@@ -624,11 +722,12 @@ pub(super) fn run(
         out,
         "NVX-TIME-PROBE warp-detail max_abs_offset_cycles={} max_uncertainty_ns={} \
          max_skew_bound_ns={} total_warps={total_warps} inconsistent_pairs={inconsistent} \
-         stalled_pairs={stalled} cpus={cpu_text} duration_ms={duration_ms} tsc_hz={} \
+         stalled_pairs={stalled} cpus={cpu_text} duration_ms={duration_ms} clock={} tsc_hz={} \
          tsc_hz_source={} conclusive={}",
         f1(max_abs_offset),
         round_ll(cycles_to_ns(max_uncertainty, rate)),
         round_ll(cycles_to_ns(max_skew_bound, rate)),
+        clock.name(),
         f0(rate.hz),
         rate.source,
         u8::from(conclusive)

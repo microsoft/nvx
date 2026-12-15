@@ -80,7 +80,10 @@ pub(crate) enum ViolationCode {
     UncheckedMsr,
     /// A CPU's APIC ID differs from the firmware's.
     ApicIdMismatch,
-    /// Restore repair could not correct the wall clock.
+    /// The kernel found the reference TSC page invalid, with no clock left to read.
+    ReferencePageInvalid,
+    /// Restore repair could not correct the wall clock, or add the downtime to it and to boot
+    /// time.
     RepairClock,
     /// Restore repair found the wrong VM generation.
     RepairGeneration,
@@ -88,8 +91,8 @@ pub(crate) enum ViolationCode {
     RepairPacket,
     /// Restore repair could not take a narrow enough time sample.
     RepairSample,
-    /// Restore repair could not restore the stall detectors.
-    RepairSuppression,
+    /// Restore repair could not run its deferred restore checks.
+    RepairChecks,
 }
 
 impl Display for ViolationCode {
@@ -112,11 +115,12 @@ impl Display for ViolationCode {
             Self::HungTask => "G_HUNG_TASK",
             Self::UncheckedMsr => "G_UNCHECKED_MSR",
             Self::ApicIdMismatch => "G_APIC_ID_MISMATCH",
+            Self::ReferencePageInvalid => "G_REFERENCE_PAGE_INVALID",
             Self::RepairClock => "G_REPAIR_CLOCK",
             Self::RepairGeneration => "G_REPAIR_GENERATION",
             Self::RepairPacket => "G_REPAIR_PACKET",
             Self::RepairSample => "G_REPAIR_SAMPLE",
-            Self::RepairSuppression => "G_REPAIR_SUPPRESSION",
+            Self::RepairChecks => "G_REPAIR_CHECKS",
         };
         formatter.write_str(name)
     }

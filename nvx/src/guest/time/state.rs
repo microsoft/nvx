@@ -91,9 +91,9 @@ tokens! {
         None => "none",
         /// No sample was narrow enough.
         Uncertain => "G_SAMPLE_UNCERTAIN",
-        /// A sample's guest TSC lay outside the guest's reads of its TSC around the sample's
-        /// latch, by more than the sample's pairing uncertainty allows.
-        Tsc => "G_SAMPLE_TSC",
+        /// A sample's reference time lay outside the guest's reads of reference time around the
+        /// sample's latch, by more than the sample's pairing uncertainty allows.
+        Reference => "G_SAMPLE_REFERENCE",
         /// No attempt took a valid sample, or the discipline could not apply one.
         Invalid => "G_SAMPLE_INVALID",
     }
@@ -165,7 +165,8 @@ pub(crate) struct TimeState {
     pub(crate) generation: u64,
     /// Boot, capture, and restore records, in the order of `Phase::CHECKS`.
     checks: [CheckState; 3],
-    /// Validated TSC frequency in hertz.
+    /// The TSC frequency in hertz that the boot checks validated, which the kernel calibrated
+    /// at boot, and which a restore at another TSC rate keeps.
     pub(crate) tsc_hz: u64,
     /// Validated local-APIC timer frequency in hertz.
     pub(crate) lapic_hz: u64,
@@ -195,7 +196,7 @@ pub(crate) struct TimeState {
     /// The status of host UTC that the latest accepted sample reported.
     pub(crate) host_status: HostClockStatus,
     /// The host's clock correction that the latest accepted sample published: how fast host UTC
-    /// runs against the TSC counted at the declared rate, minus one, in parts per billion.
+    /// runs against reference time, minus one, in parts per billion.
     pub(crate) host_correction_ppb: i64,
     /// The host's bound on the error of its correction, in parts per billion, if it knows one.
     pub(crate) host_correction_bound_ppb: Option<u64>,
@@ -203,7 +204,7 @@ pub(crate) struct TimeState {
     /// one.
     pub(crate) host_max_error_us: Option<u64>,
     /// The disruption counter of the latest accepted sample, which changes when host UTC steps,
-    /// the host resumes from a suspension, or the guest TSC's offset from the host's changes.
+    /// the host resumes from a suspension, or a capture rolls back.
     pub(crate) host_disruption: u64,
     /// Whether the latest accepted sample carried the test-hook flag: host overrides, which only
     /// tests make, of the time that it published were active.

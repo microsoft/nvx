@@ -7,14 +7,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 use super::api::{
-    self, CaptureOutcome, CaptureRequest, CpuSet, PreCaptureError, RestoreFinish, ScratchPolicy,
-    TimeAbi, TimeError,
+    self, CaptureOutcome, CaptureRequest, CpuSet, RestoreFinish, ScratchPolicy, TimeAbi, TimeError,
 };
 use super::checks::{self, Checks};
 use super::cpu_mask::CpuMask;
 use super::decoders::{self, GENERATION_ID_SIZE};
 use super::events::CheckId;
-use super::system::{self, PORTB_TIME_WINDOW, Runtime, clock_ns, cpu_time_ns};
+use super::system::{self, PORTB_TIME_WINDOW, Runtime, clock_ns, cpu_time_ns, current_frequency};
 use super::{NSEC_PER_USEC, Phase, USAGE};
 use crate::guest::GenerationId;
 use crate::guest::parse::parse_decimal;
@@ -143,49 +142,11 @@ fn cmd_check(
     }
 }
 
-/// Preparation steps 1 to 4: waits for the boot checks, which start the daemon that C10
-/// requires, runs the capture checks, and suppresses the stall detectors before the snapshot.
-/// A preparation that fails leaves the detectors as they were, as far as it can: the snapshot
-/// script cancels only a capture whose preparation succeeded.
-fn cmd_pre_capture(abi: TimeAbi, err: &mut dyn Write) -> Result<(), CommandError> {
-    abi.pre_capture().map_err(|error| {
-        if error.holds_suppression() {
-            let _ = abi.cancel_capture();
-        }
-        pre_capture_failure(err, error)
-    })
-}
-
-/// Reports why the preparation of a capture failed, such as `nvx-time: cannot suppress the stall
-/// detectors: a capture is already pending`, and fails. A violation's event is its only report,
-/// and `run` reports a permission that the thread may still hold once, when the command ends.
-fn pre_capture_failure(err: &mut dyn Write, error: PreCaptureError) -> CommandError {
-    let reason = match error {
-        PreCaptureError::BootChecks(_)
-        | PreCaptureError::CaptureChecks(_)
-        | PreCaptureError::PortRelease { .. } => {
-            return CommandError::Operation;
-        }
-        PreCaptureError::Pending => "a capture is already pending",
-        PreCaptureError::Suppression(error) | PreCaptureError::Unrestored(error) => error.desc(),
-    };
-    report(
-        err,
-        &[
-            b"nvx-time: cannot suppress the stall detectors: ",
-            reason.as_bytes(),
-            b"\n",
-        ],
-    );
-    CommandError::Operation
-}
-
-/// Cancels capture by restoring saved stall-detector settings.
-fn cmd_cancel_capture(abi: TimeAbi, err: &mut dyn Write) -> Result<(), CommandError> {
-    abi.cancel_capture().map_err(|detail| {
-        report(err, &[b"nvx-time: ", &detail, b"\n"]);
-        CommandError::Operation
-    })
+/// Prepares a capture: waits for the boot checks, which start the daemon that C10 requires, and
+/// runs the capture checks. A failed check's event, or the report of a permission that the
+/// thread may still hold, which `run` writes, is the failure's only report.
+fn cmd_pre_capture(abi: TimeAbi) -> Result<(), CommandError> {
+    abi.pre_capture().map_err(|_| CommandError::Operation)
 }
 
 /// Parses a capture request, 0 or 1, as plain decimal.
@@ -307,10 +268,7 @@ fn cmd_sample(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), CommandError> {
-    let rates = system::clock_rates(runtime).map_err(|error| {
-        report(err, &[format!("nvx-time: {error}\n").as_bytes()]);
-        CommandError::Operation
-    })?;
+    let frequency = current_frequency(runtime);
     let taken = {
         let ports = runtime
             .open_ports()
@@ -342,13 +300,14 @@ fn cmd_sample(
     let host = &sample.host;
     let bound = |bound: Option<u32>| bound.map_or_else(|| "unknown".to_owned(), |b| b.to_string());
     let mut line = format!(
-        "flags=0x{:02x} generation={} status={} utc_ns={} tsc={} pairing_ns={} disruption={} \
-         correction={} correction_bound={} max_error_us={} before={} after={} realtime_ns={}",
+        "flags=0x{:02x} generation={} status={} utc_ns={} reference_time={} pairing_ns={} \
+         disruption={} correction={} correction_bound={} max_error_us={} before={} after={} \
+         realtime_ns={}",
         sample.flags,
         sample.generation,
         host.status,
         sample.utc_ns,
-        sample.tsc,
+        sample.reference_time,
         sample.pairing_ns,
         host.disruption,
         host.correction,
@@ -358,9 +317,9 @@ fn cmd_sample(
         reads.after,
         reads.realtime_ns
     );
-    let pairing = decoders::pair_sample(&sample, &reads, rates);
+    let pairing = decoders::pair_sample(&sample, &reads, frequency);
     if let Ok((theta, epsilon)) = pairing {
-        let (frequency, limited) = decoders::guest_frequency(host.correction, rates.tsc_hz);
+        let (frequency, limited) = decoders::guest_frequency(host.correction);
         let _ = write!(
             line,
             " theta_ns={theta} epsilon_ns={epsilon} frequency={frequency} frequency_limited={}",
@@ -412,9 +371,8 @@ pub(super) fn run(
     let result = match (command, rest) {
         (b"boot", []) => cmd_boot(abi, &runtime, err),
         (b"check", arguments) => cmd_check(&runtime, arguments, err),
-        (b"pre-capture", []) => cmd_pre_capture(abi, err),
+        (b"pre-capture", []) => cmd_pre_capture(abi),
         (b"capture", arguments) => cmd_capture(abi, arguments, out, err),
-        (b"cancel-capture", []) => cmd_cancel_capture(abi, err),
         (b"restore-finish", arguments) => cmd_restore_finish(abi, arguments, err),
         (b"status", []) => cmd_status(&runtime, out),
         (b"sample", []) => cmd_sample(&runtime, out, err),

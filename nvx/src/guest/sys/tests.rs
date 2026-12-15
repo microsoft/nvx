@@ -33,6 +33,51 @@ pub(crate) use super::spawn::tests::{CAP_SYS_ADMIN, holds_capability};
 #[cfg(target_arch = "x86_64")]
 pub(crate) use super::spawn::tests::{CAP_SYS_NICE, CAP_SYS_RESOURCE};
 
+/// Moves the calling thread into a new mount namespace whose mounts, starting with the root's,
+/// stop propagating to and from the namespace that it leaves, so that its mounts stay private.
+pub(crate) fn enter_private_mount_namespace() -> Result<(), Errno> {
+    nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNS)?;
+    super::filesystem::make_mounts_private()
+}
+
+/// A tmpfs mount, which dropping the owner unmounts, best effort, unless
+/// [`unmount`](Self::unmount) did.
+#[derive(Debug)]
+pub(crate) struct TmpfsMount<'a>(Option<&'a std::ffi::CStr>);
+
+impl<'a> TmpfsMount<'a> {
+    /// Mounts a tmpfs named `source` on `target`, without set-user-ID files, device files, or
+    /// executables, and with the filesystem's mount options `options`.
+    pub(crate) fn mount(
+        source: &std::ffi::CStr,
+        target: &'a std::ffi::CStr,
+        options: &std::ffi::CStr,
+    ) -> Result<Self, Errno> {
+        nix::mount::mount(
+            Some(source),
+            target,
+            Some(c"tmpfs"),
+            MountFlags::MS_NOSUID | MountFlags::MS_NODEV | MountFlags::MS_NOEXEC,
+            Some(options),
+        )?;
+        Ok(Self(Some(target)))
+    }
+
+    /// Unmounts the filesystem, and reports a failure.
+    pub(crate) fn unmount(mut self) -> Result<(), Errno> {
+        self.0.take().map_or(Ok(()), nix::mount::umount)
+    }
+}
+
+impl Drop for TmpfsMount<'_> {
+    /// Unmounts the filesystem, best effort, unless [`unmount`](Self::unmount) did.
+    fn drop(&mut self) {
+        if let Some(target) = self.0.take() {
+            let _ = nix::mount::umount(target);
+        }
+    }
+}
+
 /// A stream whose writes fail with a chosen `errno`.
 pub(crate) struct Failing(pub(crate) Errno);
 

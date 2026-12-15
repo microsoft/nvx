@@ -33,14 +33,16 @@ pub(crate) const AVAILABLE_CLOCKSOURCES: &CStr =
     c"/sys/devices/system/clocksource/clocksource0/available_clocksource";
 /// The VMBus bus, present when the kernel found Hyper-V's VMBus.
 pub(crate) const VMBUS: &CStr = c"/sys/bus/vmbus";
+/// The NVX kernel's sleep injection, through which root adds a restore's downtime to boot time
+/// and the wall clock, once per VM generation: a write of the generation ID, in 32 hexadecimal
+/// digits, a space, and the downtime in decimal nanoseconds.
+pub(crate) const SLEEP_INJECTION: &CStr = c"/sys/kernel/nvx/sleep_injection";
 /// Whether RCU suppresses its CPU stall warnings.
 pub(crate) const RCU_STALL_SUPPRESS: &CStr =
     c"/sys/module/rcupdate/parameters/rcu_cpu_stall_suppress";
 /// Seconds after which RCU reports a CPU stall.
 pub(crate) const RCU_STALL_TIMEOUT: &CStr =
     c"/sys/module/rcupdate/parameters/rcu_cpu_stall_timeout";
-/// Whether RCU uses normal rather than expedited grace periods.
-pub(crate) const RCU_NORMAL: &CStr = c"/sys/kernel/rcu_normal";
 /// How many RCU CPU stalls the kernel has reported.
 pub(crate) const RCU_STALL_COUNT: &CStr = c"/sys/kernel/rcu_stall_count";
 /// Whether the soft-lockup and hard-lockup detectors run.

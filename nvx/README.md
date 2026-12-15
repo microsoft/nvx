@@ -1008,13 +1008,13 @@ restore's finish are private: `nvx::guest::snapshot::capture` runs them, and
 hands the restore's fresh entropy to its repair in memory, as an owned `Seed`,
 while `nvx-time capture` writes it to a file.
 
-Just before it writes the snapshot port, a `CaptureRequest` holds the wall
-clock at the declared TSC rate, without the host's clock correction and without
-a phase slew in flight, so that a restore's advance of the TSC by the downtime
-counts in the monotonic and boot-time clocks as the downtime itself; the repair
-of a restore holds the host's correction again, and so does a request that
-returns in a VM that continues. A hold that fails is a violation of
-conformance check C10, which fails the request before it writes the port.
+A `CaptureRequest` leaves the wall clock's discipline as it is: the guest's
+clocks stop at the capture, and a restore resumes them from there, so that
+monotonic time pauses over the downtime. The repair of a restore then adds the
+downtime to the boot time and the wall clock, through the kernel's sleep
+injection, before it steps the wall clock to host UTC and holds the host's clock
+correction. An injection that the kernel refuses fails the repair, as
+`G_REPAIR_CLOCK`.
 
 A violation of the ABI stops the VM in enforcing mode, with the time ABI's
 status, as `nvx-time` does; in strict mode, `TimeAbi::strict`, which a caller
@@ -1034,22 +1034,21 @@ did not start.
 ### `nvx::guest::snapshot`
 
 x86_64: `capture(&Devices, Disks::Fresh, deadline)` composes the platform
-template's mount checks, strict time checks, stall-detector suppression,
-generation ID and capture request, without inspecting or freezing the
-caller's executions. `Devices` names the distro and scratch devices by their
-MMIO base values and the host filesystem by its virtio-fs tag. `Mounted`,
-`Origin` and `MOUNT_TABLE_LIMIT` describe a mount refusal.
+template's mount checks, strict time checks, generation ID and capture
+request, without inspecting or freezing the caller's executions. `Devices`
+names the distro and scratch devices by their MMIO base values and the host
+filesystem by its virtio-fs tag. `Mounted`, `Origin` and `MOUNT_TABLE_LIMIT`
+describe a mount refusal.
 
-Every step and wait before the request, including runtime-lock acquisition
-and rollback, shares the caller's absolute deadline. The request itself has
-no deadline while the host saves stopped processors. If no snapshot was
-taken, `Captured::Continued` reports that the detectors were restored.
+Every step and wait before the request, including runtime-lock acquisition,
+shares the caller's absolute deadline. The request itself has no deadline while
+the host saves stopped processors. If no snapshot was taken,
+`Captured::Continued` reports that the guest may continue.
 
 `CaptureFailure` reports its `stage`, `cause` and `disposition`: `Resumed`
-only when no suppression owned by this call remains, or `MustEnd { status }`.
-A strict time violation preserves its actual status. A `PortRelease` remains
-the cause even if detector rollback also fails. Request and release failures
-are final.
+when the guest may continue, or `MustEnd { status }`. A strict time violation
+preserves its actual status. A `PortRelease` and a failure of the request are
+final.
 
 After the time core's existing clock correction, `capture` runs the clone's
 existing repair inline. `Captured::Restored(Repaired)` returns only once its
@@ -2355,7 +2354,7 @@ as `nvx-snapshot` does.
 | `nvx-managed-agent CONTROL_TTY ROOTFS HOSTNAME UID GID USER HOME` | Serves the managed control session and supervises sequential workloads (x86_64) |
 | `nvx-ingress [inherit\|start] GATEWAY_IPV4` | Announces reachable TCP listeners and settled UDP sockets to the portable-network gateway, from a privileged source port that it binds, or, with `inherit`, from its standard input, a socket that the caller bound to one after the clone's process-free application; `start` binds such a socket and starts `inherit` on it in a session of its own, then exits once its program runs, or with status 1 if it does not start, for a guest agent that cannot hold the announcer; `test DIRECTORY` runs synthetic procfs snapshots |
 | `nvx-time [--report-only] COMMAND` | Enforces NVX time ABI v1: runs its conformance checks, repairs the wall clock after a restore, publishes the time state, and runs the discipline and violation-watcher daemon; `test NAME ...` runs its decoder and process test hooks (x86_64) |
-| `nvx-time-probe latency\|warp\|clock ...` | Diagnoses clock-read latency, cross-CPU TSC warp and offset, the clocks, CPUID, clock events, kernel messages, and optionally MSRs (x86_64) |
+| `nvx-time-probe latency\|warp\|clock ...` | Diagnoses clock-read latency, the cross-CPU warp and offset of the TSC or of reference time, the clocks, CPUID, clock events, kernel messages, and optionally MSRs (x86_64) |
 | `nvx-init TIME_DAEMON [ANNOUNCER]` | Takes PID 1 over from a layered root's early boot, with its time daemon and optional announcer: gives itself and them an out-of-memory score adjustment of -1000 and a nice value of -10, collects every child's status, and, after `sync`, ends the VM with status 125 when a helper ends, 0 on `SIGTERM`, or the status of a failed guest restore's class; elsewhere it exits with 2 (x86_64) |
 
 Each binary's command line, exit statuses, and byte output are compatibility

@@ -1029,14 +1029,14 @@ fn time_packet(
     online: u8,
     ranges: &[(u64, u64)],
     generation: u32,
-    rate_deviation: i32,
+    reserved: i32,
     downtime_ns: u64,
 ) -> Vec<u8> {
     let mut packet = Vec::with_capacity(24 + ranges.len() * 16 + 64 + 16);
     packet.extend_from_slice(b"OVR");
     packet.extend_from_slice(&[1, flags, online, ranges.len() as u8, 0]);
     packet.extend_from_slice(&generation.to_le_bytes());
-    packet.extend_from_slice(&rate_deviation.to_le_bytes());
+    packet.extend_from_slice(&reserved.to_le_bytes());
     packet.extend_from_slice(&downtime_ns.to_le_bytes());
     for &(start, length) in ranges {
         packet.extend_from_slice(&start.to_le_bytes());
@@ -1049,8 +1049,8 @@ fn time_packet(
 
 /// Returns a time sample of version 1, as OpenVMM encodes it: of `generation`, at host UTC
 /// `utc_ns`, with the test-hook flag, the version, flags, status, and reserved byte that
-/// `header` gives, guest TSC 123456789 paired within 640 ns, disruption 3, a correction of
-/// -6552945 scaled ppm bounded by 66, and no maximum error.
+/// `header` gives, guest reference time 123456789 paired within 640 ns, disruption 3, a correction
+/// of -6552945 scaled ppm bounded by 66, and no maximum error.
 #[cfg(target_arch = "x86_64")]
 fn time_sample(header: [u8; 4], generation: u32, utc_ns: u64) -> Vec<u8> {
     let mut sample = header.to_vec();
@@ -1068,8 +1068,8 @@ fn time_sample(header: [u8; 4], generation: u32, utc_ns: u64) -> Vec<u8> {
 /// What the `sample` hook prints for [`time_sample`] of generation 4 at [`TIME_UTC_NS`].
 #[cfg(target_arch = "x86_64")]
 const TIME_SAMPLE_OUTPUT: &[u8] = b"ok flags=8 generation=4 status=synchronized \
-    utc_ns=1790841600123456789 tsc=123456789 pairing_ns=640 disruption=3 correction=-6552945 \
-    correction_bound=66 max_error_us=unknown\n";
+    utc_ns=1790841600123456789 reference_time=123456789 pairing_ns=640 disruption=3 \
+    correction=-6552945 correction_bound=66 max_error_us=unknown\n";
 
 #[cfg(target_arch = "x86_64")]
 fn time_fixture(directory: &Path, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
@@ -1096,7 +1096,7 @@ fn time_test_mode_decodes_packets_samples_and_arithmetic() {
     let packet = time_fixture(
         directory.path(),
         "packet",
-        time_packet(0x0d, 4, &[], 3, -13_107_200, 30_000_000_000),
+        time_packet(0x0d, 4, &[], 3, 0, 30_000_000_000),
     );
     assert_eq!(
         time_hook(
@@ -1107,8 +1107,7 @@ fn time_test_mode_decodes_packets_samples_and_arithmetic() {
         (
             Some(0),
             concat!(
-                "ok flags=13 online=4 ranges=0 generation=3 ",
-                "rate_deviation=-13107200 downtime_ns=30000000000 ",
+                "ok flags=13 online=4 ranges=0 generation=3 downtime_ns=30000000000 ",
                 "generation_id=000102030405060708090a0b0c0d0e0f\n"
             )
             .as_bytes()
@@ -1174,25 +1173,24 @@ fn time_test_mode_decodes_packets_samples_and_arithmetic() {
                 "test",
                 "pair",
                 "1000000000000000000",
-                "1000000",
+                "10000",
                 "500",
-                "999000",
-                "1002000",
+                "9990",
+                "10020",
                 "999999999999000000",
-                "1004000",
-                "40",
-                "2000000000",
+                "10040",
+                "20",
                 "0"
             ]
         ),
         (
             Some(0),
-            b"theta_ns=1002000 epsilon_ns=1524\n".to_vec(),
+            b"theta_ns=1004000 epsilon_ns=3608\n".to_vec(),
             Vec::new()
         )
     );
     assert_eq!(
-        run("nvx-time", ["test", "frequency", "39321600", "2100000000"]),
+        run("nvx-time", ["test", "frequency", "39321600"]),
         (
             Some(0),
             b"frequency=32768000 ppb=500000 limited=1\n".to_vec(),
@@ -1221,10 +1219,10 @@ fn time_test_mode_checks_logs_timer_state_and_status() {
         "boot",
         concat!(
             "Hypervisor detected: Microsoft Hyper-V\n",
-            "Hyper-V: privilege flags low 0x8860, high 0x0\n",
+            "Hyper-V: privilege flags low 0xa60, high 0x0\n",
             "Hyper-V: LAPIC Timer Frequency: 0x1e8480\n",
-            "clocksource: Switched to clocksource tsc-early\n",
-            "clocksource: Switched to clocksource tsc\n"
+            "tsc: Marking TSC unstable due to running on Hyper-V\n",
+            "clocksource: Switched to clocksource hyperv_clocksource_tsc_page\n"
         ),
     );
     assert_eq!(
@@ -1236,12 +1234,19 @@ fn time_test_mode_checks_logs_timer_state_and_status() {
         "kmsg",
         concat!(
             "tsc: Marking TSC unstable due to watchdog\n",
-            "clocksource: tsc: mask: 0xffff\n"
+            "clocksource: tsc: mask: 0xffff\n",
+            "tsc: Marking TSC unstable due to running on Hyper-V\n",
+            "Kernel panic - not syncing: Hyper-V: the reference TSC page is invalid and the ",
+            "reference counter is unavailable\n"
         ),
     );
     assert_eq!(
         time_hook("kmsg", &kmsg, &[]),
-        (Some(0), b"G_TSC_UNSTABLE\nnone\n".to_vec(), Vec::new())
+        (
+            Some(0),
+            b"G_TSC_UNSTABLE\nnone\nnone\nG_REFERENCE_PAGE_INVALID\n".to_vec(),
+            Vec::new()
+        )
     );
 
     let timer = time_fixture(
@@ -1324,11 +1329,11 @@ fn time_test_mode_preserves_boot_log_and_syslog_results() {
     };
     let boot = concat!(
         "Hypervisor detected: Microsoft Hyper-V\n",
-        "Hyper-V: privilege flags low 0x8860, high 0x0, ext 0x0, hints 0x0, misc 0x100\n",
+        "Hyper-V: privilege flags low 0xa60, high 0x0, ext 0x0, hints 0x0, misc 0x100\n",
         "Hyper-V: LAPIC Timer Frequency: 0x1e8480\n",
+        "tsc: Marking TSC unstable due to running on Hyper-V\n",
         "tsc: Detected 2194.843 MHz processor\n",
-        "clocksource: Switched to clocksource tsc-early\n",
-        "clocksource: Switched to clocksource tsc\n"
+        "clocksource: Switched to clocksource hyperv_clocksource_tsc_page\n"
     );
     assert_eq!(
         run_log(
@@ -1472,7 +1477,6 @@ fn time_test_mode_preserves_parser_and_usage_failures() {
         "  check --phase capture|restore [--new-cpus LIST]\n",
         "  pre-capture\n",
         "  capture 0|1 GENERATION_ID ENTROPY_FILE [--finish]\n",
-        "  cancel-capture\n",
         "  restore-finish [--ack] [--new-cpus LIST]\n",
         "  status\n",
         "  sample\n",
@@ -1551,12 +1555,9 @@ fn time_test_mode_checks_packet_and_sample_boundaries() {
     rejected.push(mutate(6, &[1]));
     rejected.push(mutate(7, &[1]));
     rejected.push(mutate(8, &0_u32.to_le_bytes()));
-    rejected.push(mutate(12, &16_384_001_i32.to_le_bytes()));
-    rejected.push(mutate(12, &(-16_384_001_i32).to_le_bytes()));
-    rejected.push(mutate(
-        16,
-        &(31_536_000_u64 * 1_000_000_000 + 1).to_le_bytes(),
-    ));
+    // The rate deviation of earlier OpenVMMs is now reserved, and zero.
+    rejected.push(mutate(12, &1_i32.to_le_bytes()));
+    rejected.push(mutate(12, &(-1_i32).to_le_bytes()));
     // A packet of an earlier OpenVMM's version 5 is refused.
     rejected.push(mutate(3, &[5]));
     rejected.push(time_packet(0x02, 0, &[(0, 0)], 1, 0, 0));
@@ -1577,9 +1578,10 @@ fn time_test_mode_checks_packet_and_sample_boundaries() {
         );
     }
 
+    // No downtime is too long.
     for (index, packet) in [
-        time_packet(0, 8, &[], 1, 16_384_000, 31_536_000 * 1_000_000_000),
-        time_packet(0, 0, &[], 1, -16_384_000, 0),
+        time_packet(0, 8, &[], 1, 0, 31_536_000 * 1_000_000_000 + 1),
+        time_packet(0, 0, &[], 1, 0, u64::MAX),
     ]
     .iter()
     .enumerate()
@@ -1816,7 +1818,7 @@ fn time_test_mode_covers_checks_events_records_and_workers() {
     let directory = tempfile::tempdir().unwrap();
     let good_flags = concat!(
         "tsc msr pae constant_tsc rdtscp nonstop_tsc tsc_known_freq ",
-        "tsc_reliable hypervisor arat x2apic"
+        "hypervisor arat x2apic"
     );
     let cpuinfo = format!(
         "processor : 0\ncpu MHz : 2194.843\nflags : {good_flags}\n\n\
@@ -1833,11 +1835,8 @@ fn time_test_mode_covers_checks_events_records_and_workers() {
             .collect::<String>()
     };
     for (name, flags, cpus) in [
-        (
-            "cpuinfo-no-reliable",
-            good_flags.replace("tsc_reliable ", ""),
-            2,
-        ),
+        // The kernel trusts no TSC on Hyper-V.
+        ("cpuinfo-reliable", format!("{good_flags} tsc_reliable"), 2),
         (
             "cpuinfo-deadline",
             format!("{good_flags} tsc_deadline_timer"),
@@ -1870,8 +1869,9 @@ fn time_test_mode_covers_checks_events_records_and_workers() {
         "tsc=unstable",
         "hpet=force",
         "clocksource=kvm-clock",
+        "clocksource=tsc",
     ] {
-        let cmdline = format!("earlycon=xe9 clocksource=tsc {token}");
+        let cmdline = format!("earlycon=xe9 clocksource=hyperv_clocksource_tsc_page {token}");
         assert!(
             run("nvx-time", ["test", "cmdline", &cmdline])
                 .1
@@ -1894,15 +1894,18 @@ fn time_probe_cli_and_small_diagnostics_run() {
         "      and syscall controls. Default: 2000 timed batches of 50 operations\n",
         "      on the current CPU.\n",
         "  warp [--duration-ms N] [--cpus LIST] [--bound-ns N] [--tsc-hz HZ]\n",
-        "      Pairwise cross-CPU TSC checks: a check_tsc_warp-style spinlock test\n",
+        "       [--clock tsc|reference]\n",
+        "      Pairwise cross-CPU clock checks: a check_tsc_warp-style spinlock test\n",
         "      and a ping-pong offset estimate, each running N ms per pair\n",
         "      (default 100). LIST looks like 0-3,6 (default: every CPU in the\n",
-        "      affinity mask). The bound defaults to 1000 ns.\n",
+        "      affinity mask). The bound defaults to 1000 ns. The clock is the TSC\n",
+        "      (default), or reference time, read through the Hyper-V reference TSC\n",
+        "      page at its fixed 10 MHz, without --tsc-hz.\n",
         "  clock [--measure-ms N] [--tsc-hz HZ] [--msr]\n",
         "      Clocks, clocksources, TSC flags, CPUID time leaves, hypervisor and\n",
         "      time kernel messages, and the /proc/timer_list clock event summary.\n",
-        "      --msr also reads the TSC, Hyper-V time, and kvmclock MSRs on CPU 0\n",
-        "      through /dev/cpu/0/msr (a #GP is reported, not raised).\n",
+        "      --msr also reads the TSC, Hyper-V identity and time, and kvmclock\n",
+        "      MSRs on CPU 0 through /dev/cpu/0/msr (a #GP is reported, not raised).\n",
         "  version\n",
         "\n",
         "The TSC rate comes from --tsc-hz, sysfs tsc_freq_khz, the kernel log, or\n",
@@ -1984,7 +1987,7 @@ fn time_probe_cli_and_small_diagnostics_run() {
             format!(
                 "NVX-TIME-PROBE warp-detail max_abs_offset_cycles=0.0 \
                  max_uncertainty_ns=0 max_skew_bound_ns=0 total_warps=0 \
-                 inconsistent_pairs=0 stalled_pairs=0 cpus={cpu} duration_ms=1 \
+                 inconsistent_pairs=0 stalled_pairs=0 cpus={cpu} duration_ms=1 clock=tsc \
                  tsc_hz=2500000000 tsc_hz_source=option conclusive=1\n"
             )
             .as_bytes()
@@ -2066,16 +2069,19 @@ fn time_test_mode_covers_remaining_events_records_and_workers() {
             [
                 "test",
                 "clocksource",
-                "tsc\n",
-                "tsc refined-jiffies jiffies\n"
+                "hyperv_clocksource_tsc_page\n",
+                "hyperv_clocksource_tsc_page refined-jiffies jiffies\n"
             ]
         )
         .1,
         b"ok\n"
     );
     for (current, available) in [
-        ("tsc-early\n", "tsc-early \n"),
-        ("tsc\n", "tsc kvm-clock \n"),
+        ("tsc\n", "tsc \n"),
+        (
+            "hyperv_clocksource_tsc_page\n",
+            "hyperv_clocksource_tsc_page tsc \n",
+        ),
         ("refined-jiffies\n", "refined-jiffies \n"),
     ] {
         assert!(

@@ -1,6 +1,8 @@
 use super::*;
 use crate::guest::sys::{ClockAdjustment, FrequencyHold};
-use crate::guest::time::system::tests::{FakeOps, isolated_time_test, sample_input, sample_tsc};
+use crate::guest::time::system::tests::{
+    FakeOps, isolated_time_test, sample_input, sample_reference,
+};
 
 #[test]
 fn daemon_timing_constants_match_the_abi() {
@@ -53,7 +55,7 @@ fn a_poll_records_its_sample_and_reports_a_disruption() {
     // A rejection keeps the counter, and records its reason.
     for reason in [
         SampleRejection::Uncertain,
-        SampleRejection::Tsc,
+        SampleRejection::Reference,
         SampleRejection::Invalid,
     ] {
         assert!(!apply_poll(
@@ -131,13 +133,13 @@ fn polling_daemon(polls: i32) -> Daemon {
     }
 }
 
-/// One accepted sample, 1,050 ns ahead of the guest clock, with a host disruption counter.
+/// One accepted sample, 1,200 ns ahead of the guest clock, with a host disruption counter.
 fn polling_ops(disruption: u32) -> FakeOps {
     FakeOps::new(
         std::iter::once(u32::from(system::PORTB_TIME_WINDOW)).chain(sample_input(
             0,
             FakeOps::REALTIME_NS as u64 + 1_000,
-            sample_tsc(0),
+            sample_reference(0),
             400,
             decoders::HostClock {
                 disruption,
@@ -168,7 +170,7 @@ fn discipline_polls_accept_samples_with_the_initial_and_steady_correction_modes(
                     (state.samples, state.rejected_samples, state.synchronized),
                     (1, 0, true)
                 );
-                assert_eq!((state.host_disruption, state.offset_ns), (5, 1_050));
+                assert_eq!((state.host_disruption, state.offset_ns), (5, 1_200));
                 let corrections = ops
                     .adjustments
                     .lock()
@@ -249,7 +251,7 @@ fn discipline_polls_report_only_nonzero_stall_counts() {
         "guest::time::daemon::tests::discipline_polls_report_only_nonzero_stall_counts",
         || {
             let _kernel =
-                sys::TmpfsMount::mount(c"nvx-test", c"/sys/kernel", c"mode=0755").unwrap();
+                sys::tests::TmpfsMount::mount(c"nvx-test", c"/sys/kernel", c"mode=0755").unwrap();
             for stalls in [0, 1] {
                 std::fs::write("/sys/kernel/rcu_stall_count", format!("{stalls}\n")).unwrap();
                 system::state_store(&TimeState::default()).unwrap();
@@ -275,11 +277,17 @@ fn discipline_polls_report_only_nonzero_stall_counts() {
 /// Supplies the processor register, clocksource, and timer information for one online CPU.
 fn restore_runtime_ops() -> FakeOps {
     let mut ops = FakeOps::new([]);
-    for (path, text) in [
-        (kernel::CURRENT_CLOCKSOURCE, b"tsc\n".as_slice()),
-        (kernel::AVAILABLE_CLOCKSOURCES, b"tsc\n".as_slice()),
-    ] {
-        ops.files.insert(path.to_owned(), Ok(text.to_vec()));
+    ops.msrs
+        .insert(sys::x86::msr::HV_TSC_FREQUENCY, Ok(2_000_000_000));
+    ops.msrs.insert(
+        sys::x86::msr::HV_REFERENCE_TSC,
+        Ok(0x0123_4000 | sys::x86::msr::HV_REFERENCE_TSC_ENABLE),
+    );
+    for path in [kernel::CURRENT_CLOCKSOURCE, kernel::AVAILABLE_CLOCKSOURCES] {
+        ops.files.insert(
+            path.to_owned(),
+            Ok(b"hyperv_clocksource_tsc_page\n".to_vec()),
+        );
     }
     ops.files.insert(
         kernel::TIMER_LIST.to_owned(),
@@ -293,19 +301,22 @@ fn restore_runtime_ops() -> FakeOps {
 }
 
 /// Test-owned processor information and cleanup settings, never the host's sysfs settings.
-fn restore_files() -> (sys::TmpfsMount<'static>, sys::TmpfsMount<'static>) {
-    let kernel = sys::TmpfsMount::mount(c"nvx-test", c"/sys/kernel", c"mode=0755").unwrap();
-    let devices = sys::TmpfsMount::mount(c"nvx-test", c"/sys/devices", c"mode=0755").unwrap();
+fn restore_files() -> (
+    sys::tests::TmpfsMount<'static>,
+    sys::tests::TmpfsMount<'static>,
+) {
+    let kernel = sys::tests::TmpfsMount::mount(c"nvx-test", c"/sys/kernel", c"mode=0755").unwrap();
+    let devices =
+        sys::tests::TmpfsMount::mount(c"nvx-test", c"/sys/devices", c"mode=0755").unwrap();
     std::fs::create_dir_all("/sys/devices/system/cpu").unwrap();
     std::fs::write("/sys/devices/system/cpu/possible", b"0\n").unwrap();
     std::fs::write("/sys/devices/system/cpu/online", b"0\n").unwrap();
-    std::fs::write("/sys/kernel/rcu_normal", b"0\n").unwrap();
     std::fs::write("/sys/kernel/rcu_stall_count", b"0\n").unwrap();
     std::fs::write("/proc/self/comm", DAEMON_NAME.to_bytes()).unwrap();
     std::fs::write("/run/nvx/time/daemon.pid", std::process::id().to_string()).unwrap();
     let mut state = TimeState::default();
     state.generation = 7;
-    state.tsc_hz = FakeOps::TSC_HZ;
+    state.tsc_hz = 2_000_000_000;
     state.lapic_hz = 100_000_000;
     system::state_store(&state).unwrap();
     (kernel, devices)
@@ -322,9 +333,9 @@ fn restore_timing() -> RestoreTiming {
 }
 
 #[test]
-fn restore_work_records_successful_checks_and_restores_the_cleanup_setting() {
+fn restore_work_records_successful_checks() {
     isolated_time_test(
-        "guest::time::daemon::tests::restore_work_records_successful_checks_and_restores_the_cleanup_setting",
+        "guest::time::daemon::tests::restore_work_records_successful_checks",
         || {
             let _files = restore_files();
             let ops = restore_runtime_ops();
@@ -335,12 +346,7 @@ fn restore_work_records_successful_checks_and_restores_the_cleanup_setting() {
                 + (clock_ns(sys::Clock::Monotonic) - timing.start_ns) / NSEC_PER_USEC;
             let cpu_min_us =
                 (timing.prior_cpu_ns + cpu_time_ns() - timing.cpu_base_ns) / NSEC_PER_USEC;
-            assert!(restore_work(
-                &Runtime::new(&ops, true),
-                CpuMask::EMPTY,
-                false,
-                &timing,
-            ));
+            restore_work(&Runtime::new(&ops, true), CpuMask::EMPTY, &timing);
             let elapsed_max_us = timing.readiness_us
                 + (clock_ns(sys::Clock::Monotonic) - timing.start_ns) / NSEC_PER_USEC;
             let cpu_max_us =
@@ -362,12 +368,6 @@ fn restore_work_records_successful_checks_and_restores_the_cleanup_setting() {
                 "cpu_us: {} outside {cpu_min_us}..={cpu_max_us}",
                 check.cpu_us
             );
-            assert_eq!(
-                std::fs::read_to_string("/sys/kernel/rcu_normal")
-                    .unwrap()
-                    .trim(),
-                "0"
-            );
             assert!(ops.console.lock().unwrap().is_empty());
         },
     );
@@ -381,12 +381,7 @@ fn restore_work_reports_unreadable_cpu_sets_and_skips_processor_checks() {
             let _files = restore_files();
             std::fs::remove_file("/sys/devices/system/cpu/online").unwrap();
             let ops = restore_runtime_ops();
-            assert!(restore_work(
-                &Runtime::new(&ops, true),
-                CpuMask::EMPTY,
-                false,
-                &restore_timing(),
-            ));
+            restore_work(&Runtime::new(&ops, true), CpuMask::EMPTY, &restore_timing());
             assert!(ops.msr_cpus.lock().unwrap().is_empty());
             let state = state_load().unwrap();
             let check = state.check(Phase::Restore).unwrap();
@@ -396,43 +391,6 @@ fn restore_work_reports_unreadable_cpu_sets_and_skips_processor_checks() {
             assert!(console.contains("G_CONFORMANCE_C6"), "{console}");
             assert!(console.contains("phase=restore"), "{console}");
             assert!(console.contains("cannot read the CPU sets"), "{console}");
-        },
-    );
-}
-
-#[test]
-fn restore_work_reports_failed_cleanup_but_still_releases_suppression_and_records() {
-    isolated_time_test(
-        "guest::time::daemon::tests::restore_work_reports_failed_cleanup_but_still_releases_suppression_and_records",
-        || {
-            let _files = restore_files();
-            std::fs::remove_file("/sys/kernel/rcu_normal").unwrap();
-            std::fs::write("/run/nvx/detector", b"1").unwrap();
-            std::fs::write("/run/nvx/time-suppression", b"/run/nvx/detector=0\n").unwrap();
-            let ops = restore_runtime_ops();
-            assert!(!restore_work(
-                &Runtime::new(&ops, true),
-                CpuMask::EMPTY,
-                false,
-                &restore_timing(),
-            ));
-            assert_eq!(std::fs::read("/run/nvx/detector").unwrap(), b"0");
-            assert!(!std::path::Path::new("/run/nvx/time-suppression").exists());
-            assert!(
-                state_load()
-                    .unwrap()
-                    .check(Phase::Restore)
-                    .unwrap()
-                    .status
-                    .is_some()
-            );
-            let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
-            assert!(console.contains("G_REPAIR_SUPPRESSION"), "{console}");
-            assert!(console.contains("phase=restore"), "{console}");
-            assert!(
-                console.contains("the RCU grace-period release failed"),
-                "{console}"
-            );
         },
     );
 }
@@ -461,7 +419,7 @@ fn a_dropped_promoter_cancels_its_promotion() {
 fn a_failed_revocation_stops_the_daemon_before_it_starts_anything() {
     let mut ops = FakeOps::new([]);
     ops.revoke_error = Some(Errno::ENOMEM);
-    Runtime::new(&ops, true).repair_failure(ViolationCode::RepairSuppression, b"revoke");
+    Runtime::new(&ops, true).repair_failure(ViolationCode::RepairChecks, b"revoke");
     let refused = Err(SpawnError::Ports(PortError::Revoke(Errno::ENOMEM)));
     // Without the check, `fork` itself would refuse with `EBUSY`, in a process with more
     // than one thread, such as the test harness.
@@ -523,79 +481,4 @@ fn a_finished_restore_is_acknowledged_before_its_handoff() {
             .unwrap()
             .contains(&(Port::Snapshot, SNAPSHOT_ACKNOWLEDGE))
     );
-}
-
-/// Work for [`run_with_deadline`] that succeeds.
-fn succeeding_work() -> bool {
-    true
-}
-
-/// Work for [`run_with_deadline`] that fails.
-fn failing_work() -> bool {
-    false
-}
-
-/// Work for [`run_with_deadline`] that would fail, after a deadline of one second.
-fn stalled_work() -> bool {
-    thread::sleep(Duration::from_secs(3));
-    false
-}
-
-/// Runs [`run_with_deadline`] with work that succeeds, work that fails, and work that
-/// outlives its deadline, in a process that has only the calling thread, and returns whether
-/// a call went wrong: returned the wrong verdict, waited for the stalled work, left the
-/// process a child, or left the stalled work a descriptor of the process's.
-fn deadline_calls_fail() -> bool {
-    // The reader must see its end of file once the process closes the writer, a
-    // close-on-exec descriptor, while the stalled work still runs.
-    let Ok((reader, writer)) = sys::create_pipe() else {
-        return true;
-    };
-    let start = std::time::Instant::now();
-    let wrong = !run_with_deadline(1, succeeding_work)
-        || run_with_deadline(1, failing_work)
-        // Work that outlives the deadline counts as done.
-        || !run_with_deadline(1, stalled_work);
-    drop(writer);
-    let held = reader.set_nonblocking().is_err() || reader.read(&mut [0]) != Ok(0);
-    wrong || held || start.elapsed() >= Duration::from_secs(3) || sys::tests::has_child()
-}
-
-#[test]
-fn work_with_a_deadline_leaves_no_child_whatever_the_child_signal_disposition() {
-    if crate::guest::managed_agent::tests::isolate_process_test(
-        "NVX_TIME_DEADLINE_TEST_CHILD",
-        "guest::time::daemon::tests::work_with_a_deadline_leaves_no_child_whatever_the_child_signal_disposition",
-    ) {
-        return;
-    }
-    // `fork_process` refuses the harness's process, which has more than one thread, so a
-    // child that has only this thread makes the calls. Its standard streams are on the null
-    // device, which the stalled work, left to init, keeps open after the test.
-    match sys::tests::fork_isolated_test().expect("fork the caller") {
-        ForkResult::Child => {
-            let flags = OpenFlags::O_RDWR | OpenFlags::O_CLOEXEC;
-            let null = sys::open(kernel::NULL_DEVICE, flags, Mode::empty()).ok();
-            let detached = null.is_some() && sys::detach(null.as_ref()).is_ok();
-            let failures = [
-                !detached,
-                deadline_calls_fail(),
-                sys::tests::reap_children_automatically(true).is_err() || deadline_calls_fail(),
-                sys::tests::reap_children_automatically(false).is_err() || deadline_calls_fail(),
-            ];
-            let status = failures
-                .iter()
-                .enumerate()
-                .fold(0, |status, (bit, &failed)| status | u8::from(failed) << bit);
-            sys::exit_immediately(status);
-        }
-        ForkResult::Parent(caller) => {
-            assert_eq!(
-                sys::wait(caller),
-                Some(ChildStatus::Exited(0)),
-                "failure bits, from the lowest: detach, then the calls under SIGCHLD's \
-                     default disposition, SIG_IGN, and SA_NOCLDWAIT"
-            );
-        }
-    }
 }

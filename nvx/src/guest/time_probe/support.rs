@@ -40,6 +40,9 @@ pub(super) enum TscRateSource {
     CpuinfoCpuMhz,
     /// A measurement against `CLOCK_MONOTONIC_RAW`.
     MeasuredMonotonicRaw,
+    /// The fixed rate of reference time, which a probe reads through the reference TSC page
+    /// instead of the TSC.
+    ReferenceTime,
 }
 
 impl fmt::Display for TscRateSource {
@@ -53,6 +56,7 @@ impl fmt::Display for TscRateSource {
             Self::KmsgDetectedProcessor => "kmsg-detected-processor",
             Self::CpuinfoCpuMhz => "cpuinfo-cpu-mhz",
             Self::MeasuredMonotonicRaw => "measured-monotonic-raw",
+            Self::ReferenceTime => "reference-time",
         })
     }
 }

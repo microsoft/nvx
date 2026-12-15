@@ -1,16 +1,15 @@
 //! A fake of the privileged operations, and checks of the runtime over it.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::ffi::OsStr;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::Path;
-use std::sync::atomic::AtomicUsize;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::ffi::CString;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use super::*;
 use crate::guest::sys::tests::PortBackend;
+use crate::guest::sys::x86::msr;
 use crate::guest::time::NSEC_PER_MSEC;
 use crate::guest::time::events::CheckId;
 use crate::guest::time::state::HostClockStatus;
@@ -20,7 +19,7 @@ pub(crate) fn isolated_time_test(test: &str, check: fn()) {
     use std::io::Write;
 
     if std::env::var_os("NVX_TIME_POLL_TEST_CHILD").is_some() {
-        let _run = sys::TmpfsMount::mount(c"nvx-test", c"/run", c"mode=0755").unwrap();
+        let _run = sys::tests::TmpfsMount::mount(c"nvx-test", c"/run", c"mode=0755").unwrap();
         make_runtime_directories();
         check();
         writeln!(std::io::stderr(), "NVX_TIME_POLL_ASSERTIONS_EXERCISED").unwrap();
@@ -80,26 +79,6 @@ impl Runtime<'_> {
     }
 }
 
-impl Suppression<'_> {
-    /// Runs the shared save without a caller deadline for the legacy cases below.
-    fn save(&self) -> Result<(), SaveError> {
-        self.save_with(sys::write_number)
-    }
-
-    /// Runs the same save with the test's detector writer.
-    fn save_with(
-        &self,
-        write: impl FnMut(&CStr, i64) -> Result<(), Errno>,
-    ) -> Result<(), SaveError> {
-        self.save_until(None, write)
-    }
-
-    /// Runs the shared restore without a caller deadline for the legacy cases below.
-    fn restore(&self, missing_ok: bool) -> Result<(), Vec<u8>> {
-        self.restore_until(missing_ok, None)
-    }
-}
-
 /// One scripted register write: its register, value, and result.
 type MsrWriteResult = (u32, u64, Result<(), Errno>);
 
@@ -115,7 +94,7 @@ pub(crate) struct FakeOps {
     pub(crate) numbers: BTreeMap<CString, Result<i64, Errno>>,
     /// Explicit existence results for kernel paths.
     pub(crate) paths: BTreeMap<CString, bool>,
-    /// Per-register results, overriding the legacy frequency response.
+    /// Per-register results; any other register's read faults.
     pub(crate) msrs: BTreeMap<u32, Result<u64, Errno>>,
     /// Error returned when opening a processor's MSR device.
     pub(crate) msr_open_error: Option<Errno>,
@@ -159,21 +138,24 @@ pub(crate) struct FakeOps {
     console_device: Option<CString>,
     /// Caller deadlines passed to kernel-log and console output, respectively.
     diagnostic_deadlines: Mutex<Vec<(bool, Option<Instant>)>>,
-    /// What the frequency MSR reads: the declared TSC rate, or an error.
-    pub(crate) tsc_hz: Result<u64, Errno>,
-    /// The next TSC read, which each read advances by [`FakeOps::TSC_STEP`].
-    pub(crate) tsc: AtomicU64,
+    /// The next read of reference time, which each read advances by
+    /// [`FakeOps::REFERENCE_STEP`].
+    pub(crate) reference: AtomicU64,
+    /// Why every read of reference time fails, if it does.
+    pub(crate) reference_error: Option<ReferenceError>,
     /// What every read of the realtime clock returns.
     pub(crate) realtime_ns: i64,
+    /// The downtimes that the fake's sleep injection took, with their generation IDs, in order.
+    pub(crate) injections: Mutex<Vec<(GenerationId, u64)>>,
+    /// The error with which the sleep injection refuses every injection, if any.
+    pub(crate) injection_error: Option<Errno>,
 }
 
 impl FakeOps {
-    /// The fake's declared TSC rate: 2 GHz, two cycles a nanosecond.
-    pub(crate) const TSC_HZ: u64 = 2_000_000_000;
-    /// The fake's first TSC read.
-    pub(crate) const TSC_START: u64 = 1_000_000;
-    /// The cycles by which each TSC read advances the next.
-    pub(crate) const TSC_STEP: u64 = 100;
+    /// The fake's first read of reference time, in 100 ns ticks.
+    pub(crate) const REFERENCE_START: u64 = 10_000;
+    /// The ticks by which each read of reference time advances the next: 200 ns.
+    pub(crate) const REFERENCE_STEP: u64 = 2;
     /// The fake's realtime clock.
     pub(crate) const REALTIME_NS: i64 = 1_790_841_600_000_000_000;
 
@@ -207,9 +189,11 @@ impl FakeOps {
             console: Mutex::new(Vec::new()),
             console_device: None,
             diagnostic_deadlines: Mutex::new(Vec::new()),
-            tsc_hz: Ok(Self::TSC_HZ),
-            tsc: AtomicU64::new(Self::TSC_START),
+            reference: AtomicU64::new(Self::REFERENCE_START),
+            reference_error: None,
             realtime_ns: Self::REALTIME_NS,
+            injections: Mutex::new(Vec::new()),
+            injection_error: None,
         }
     }
 
@@ -221,13 +205,13 @@ impl FakeOps {
     }
 }
 
-/// Returns the port input of a time sample of `generation` whose guest TSC is `tsc` and whose
-/// host UTC is `utc_ns`, paired within `pairing_ns`, and which publishes `host`: the window's
-/// four-byte reads.
+/// Returns the port input of a time sample of `generation` whose reference time is
+/// `reference_time` and whose host UTC is `utc_ns`, paired within `pairing_ns`, and which
+/// publishes `host`: the window's four-byte reads.
 pub(crate) fn sample_input(
     generation: u32,
     utc_ns: u64,
-    tsc: u64,
+    reference_time: u64,
     pairing_ns: u32,
     host: HostClock,
 ) -> Vec<u32> {
@@ -236,7 +220,7 @@ pub(crate) fn sample_input(
     sample[..4].copy_from_slice(&[1, 0, host_status_byte(host.status), 0]);
     sample[4..8].copy_from_slice(&generation.to_le_bytes());
     sample[8..16].copy_from_slice(&utc_ns.to_le_bytes());
-    sample[16..24].copy_from_slice(&tsc.to_le_bytes());
+    sample[16..24].copy_from_slice(&reference_time.to_le_bytes());
     sample[24..28].copy_from_slice(&pairing_ns.to_le_bytes());
     sample[28..32].copy_from_slice(&host.disruption.to_le_bytes());
     sample[32..40].copy_from_slice(&host.correction.to_le_bytes());
@@ -258,11 +242,11 @@ fn host_status_byte(status: HostClockStatus) -> u8 {
     }
 }
 
-/// Returns a guest TSC midway between the fake's reads around the selector write of the
-/// `index`th time sample that it latches, counting from zero: each sample reads the TSC three
-/// times.
-pub(crate) fn sample_tsc(index: u64) -> u64 {
-    FakeOps::TSC_START + 3 * index * FakeOps::TSC_STEP + FakeOps::TSC_STEP / 2
+/// Returns reference time midway between the fake's reads around the selector write of the
+/// `index`th time sample that it latches, counting from zero: each sample reads reference time
+/// three times.
+pub(crate) fn sample_reference(index: u64) -> u64 {
+    FakeOps::REFERENCE_START + 3 * index * FakeOps::REFERENCE_STEP + FakeOps::REFERENCE_STEP / 2
 }
 
 impl PortBackend for FakeOps {
@@ -333,8 +317,13 @@ impl PrivilegedOps for FakeOps {
             .unwrap_or_else(|| panic!("unexpected CPUID read: leaf {leaf:#x}, subleaf {subleaf}"))
     }
 
-    fn read_tsc(&self) -> u64 {
-        self.tsc.fetch_add(Self::TSC_STEP, Ordering::Relaxed)
+    fn read_reference(&self) -> Result<u64, ReferenceError> {
+        match self.reference_error {
+            Some(error) => Err(error),
+            None => Ok(self
+                .reference
+                .fetch_add(Self::REFERENCE_STEP, Ordering::Relaxed)),
+        }
     }
 
     fn realtime_ns(&self) -> i64 {
@@ -359,13 +348,7 @@ impl PrivilegedOps for FakeOps {
             assert_eq!(register, expected);
             return result;
         }
-        if let Some(result) = self.msrs.get(&register) {
-            return *result;
-        }
-        match register {
-            msr::HV_TSC_FREQUENCY => self.tsc_hz,
-            _ => Err(Errno::EIO),
-        }
+        self.msrs.get(&register).copied().unwrap_or(Err(Errno::EIO))
     }
 
     fn write_msr(&self, _: &MsrDescriptor, register: u32, value: u64) -> Result<(), Errno> {
@@ -385,6 +368,17 @@ impl PrivilegedOps for FakeOps {
             Some(error) if adjustment != ClockAdjustment::Query => Err(error),
             _ => Ok(*self.discipline.lock().unwrap()),
         }
+    }
+
+    fn inject_downtime(&self, generation_id: GenerationId, downtime_ns: u64) -> Result<(), Errno> {
+        if let Some(error) = self.injection_error {
+            return Err(error);
+        }
+        self.injections
+            .lock()
+            .unwrap()
+            .push((generation_id, downtime_ns));
+        Ok(())
     }
 
     fn power_off(&self, status: PowerOffStatus) {
@@ -514,8 +508,8 @@ fn a_failed_revocation_keeps_the_time_tools_from_starting_a_process() {
 fn each_event_writes_the_debug_console_in_a_transaction_of_its_own() {
     let ops = FakeOps::new([]);
     let runtime = Runtime::new(&ops, true);
-    runtime.repair_failure(ViolationCode::RepairSuppression, b"one");
-    runtime.repair_failure(ViolationCode::RepairSuppression, b"two");
+    runtime.repair_failure(ViolationCode::RepairChecks, b"one");
+    runtime.repair_failure(ViolationCode::RepairChecks, b"two");
     assert_eq!(ops.transactions(), 2);
     assert_eq!(sys::check_released(), Ok(()));
     let console = ops.console.lock().unwrap().clone();
@@ -531,7 +525,7 @@ fn an_event_skips_the_debug_console_without_the_port_permission() {
     let mut ops = FakeOps::new([]);
     ops.grant_error = Some(Errno::EPERM);
     let runtime = Runtime::new(&ops, true);
-    runtime.repair_failure(ViolationCode::RepairSuppression, b"cannot restore");
+    runtime.repair_failure(ViolationCode::RepairChecks, b"cannot restore");
     assert!(!ops.console.lock().unwrap().is_empty());
     assert!(!ops.kernel_log.lock().unwrap().is_empty());
     assert!(ops.output.lock().unwrap().is_empty());
@@ -543,7 +537,7 @@ fn an_event_logs_a_failed_revocation_after_its_debug_console_write() {
     let mut ops = FakeOps::new([]);
     ops.revoke_error = Some(Errno::ENOMEM);
     let runtime = Runtime::new(&ops, true);
-    runtime.repair_failure(ViolationCode::RepairSuppression, b"cannot restore");
+    runtime.repair_failure(ViolationCode::RepairChecks, b"cannot restore");
     let line = ops.console.lock().unwrap().clone();
     let port: Vec<_> = line.iter().map(|&byte| (Port::PortbData, byte)).collect();
     assert_eq!(*ops.output.lock().unwrap(), port);
@@ -579,7 +573,13 @@ fn window_input(samples: impl IntoIterator<Item = Vec<u32>>) -> Vec<u32> {
 
 #[test]
 fn a_sample_from_another_generation_is_a_generation_error() {
-    let ops = FakeOps::new(window_input([sample_input(7, 1, sample_tsc(0), 0, HOST)]));
+    let ops = FakeOps::new(window_input([sample_input(
+        7,
+        1,
+        sample_reference(0),
+        0,
+        HOST,
+    )]));
     let runtime = Runtime::new(&ops, false);
     let error = best_sample(&runtime, 1, NSEC_PER_MSEC, 6).unwrap_err();
     assert_eq!(
@@ -597,33 +597,34 @@ fn a_sample_from_another_generation_is_a_generation_error() {
 }
 
 #[test]
-fn a_sample_pairs_its_guest_tsc_with_the_realtime_clock() {
-    // The sample's TSC is midway between the reads around the selector write, 100 cycles,
-    // 50 ns, before the realtime read, whose own reads are 100 cycles apart.
+fn a_sample_pairs_its_reference_time_with_the_realtime_clock() {
+    // The sample's reference time is midway between the reads around the selector write, two
+    // ticks, 200 ns, before the realtime read, between reads two ticks apart.
     let utc_ns = FakeOps::REALTIME_NS as u64 + 1_000;
     let ops = FakeOps::new(window_input([sample_input(
         0,
         utc_ns,
-        sample_tsc(0),
+        sample_reference(0),
         400,
         HOST,
     )]));
     let runtime = Runtime::new(&ops, false);
     let (result, sample) = best_sample(&runtime, 3, SAMPLE_BOUND_NS, 0).unwrap();
     assert_eq!(result, SampleResult::Accepted);
+    // The uncertainty adds the skew bound, a tick each for the half of the reads around the
+    // realtime read and for their rounding down, and 1 ns of a slew over the 200 ns.
     assert_eq!(
         sample,
         BestSample {
-            theta: 1_050,
-            epsilon: 400 + 1_000 + 25 + 1,
+            theta: 1_200,
+            epsilon: 400 + 1_000 + 200 + 1,
             host: HOST,
             frequency: 6_553_600,
             limited: false,
             test_hooks: false,
         }
     );
-    // One transaction latched one sample, after the rate's MSR read and a query of the
-    // frequency.
+    // One transaction latched one sample, after a query of the frequency.
     assert_eq!(ops.transactions(), 1);
     assert_eq!(
         ops.output.lock().unwrap().as_slice(),
@@ -638,7 +639,7 @@ fn a_sample_pairs_its_guest_tsc_with_the_realtime_clock() {
 #[test]
 fn a_sample_reports_whether_host_test_hooks_altered_it() {
     let utc_ns = FakeOps::REALTIME_NS as u64 + 1_000;
-    let mut hooked = sample_input(0, utc_ns, sample_tsc(0), 400, HOST);
+    let mut hooked = sample_input(0, utc_ns, sample_reference(0), 400, HOST);
     // The sample's first word holds its version, flags, status, and reserved bytes.
     hooked[0] |= u32::from_ne_bytes([0, 0x08, 0, 0]);
     let ops = FakeOps::new(window_input([hooked]));
@@ -648,12 +649,13 @@ fn a_sample_reports_whether_host_test_hooks_altered_it() {
 }
 
 #[test]
-fn a_sample_outside_the_guest_tsc_reads_is_rejected() {
-    // The tolerance is the pairing and the skew bound, 1.4 µs: 2,800 cycles.
+fn a_sample_outside_the_guest_reads_of_reference_time_is_rejected() {
+    // The tolerance is the pairing and the skew bound, 1.4 µs: 14 ticks.
+    let reference_time = FakeOps::REFERENCE_START - 15;
     let ops = FakeOps::new(window_input([sample_input(
         0,
         1,
-        FakeOps::TSC_START - 2_801,
+        reference_time,
         400,
         HOST,
     )]));
@@ -661,13 +663,13 @@ fn a_sample_outside_the_guest_tsc_reads_is_rejected() {
     let error = best_sample(&runtime, 1, SAMPLE_BOUND_NS, 0).unwrap_err();
     assert_eq!(
         error,
-        SampleError::Invalid(Some(TimeSampleError::Tsc {
-            tsc: FakeOps::TSC_START - 2_801,
-            before: FakeOps::TSC_START,
-            after: FakeOps::TSC_START + FakeOps::TSC_STEP,
+        SampleError::Invalid(Some(TimeSampleError::Reference {
+            reference_time,
+            before: FakeOps::REFERENCE_START,
+            after: FakeOps::REFERENCE_START + FakeOps::REFERENCE_STEP,
         }))
     );
-    assert_eq!(error.rejection(), SampleRejection::Tsc);
+    assert_eq!(error.rejection(), SampleRejection::Reference);
     assert_eq!(
         SampleError::Invalid(Some(TimeSampleError::Version(1))).rejection(),
         SampleRejection::Invalid
@@ -681,53 +683,56 @@ fn a_sample_outside_the_guest_tsc_reads_is_rejected() {
 #[test]
 fn a_wide_sample_gives_way_to_a_narrow_one() {
     let utc_ns = FakeOps::REALTIME_NS as u64;
-    let wide = sample_input(0, utc_ns, sample_tsc(0), 150_000, HOST);
+    let wide = sample_input(0, utc_ns, sample_reference(0), 150_000, HOST);
     let ops = FakeOps::new(window_input([wide.clone()]));
     let runtime = Runtime::new(&ops, false);
     let (result, sample) = best_sample(&runtime, 1, SAMPLE_BOUND_NS, 0).unwrap();
-    assert_eq!((result, sample.epsilon), (SampleResult::Wide, 151_026));
-    let narrow = sample_input(0, utc_ns, sample_tsc(1), 600, HOST);
+    assert_eq!((result, sample.epsilon), (SampleResult::Wide, 151_201));
+    let narrow = sample_input(0, utc_ns, sample_reference(1), 600, HOST);
     let ops = FakeOps::new(window_input([wide, narrow]));
     let runtime = Runtime::new(&ops, false);
     let (result, sample) = best_sample(&runtime, 3, SAMPLE_BOUND_NS, 0).unwrap();
-    assert_eq!((result, sample.epsilon), (SampleResult::Accepted, 1_626));
+    assert_eq!((result, sample.epsilon), (SampleResult::Accepted, 1_801));
     assert_eq!(ops.output.lock().unwrap().len(), 2);
 }
 
 #[test]
-fn a_sample_needs_the_declared_tsc_rate() {
-    for (rate, message) in [
+fn a_sample_needs_the_reference_tsc_page() {
+    for (error, message) in [
         (
-            Err(Errno::EACCES),
-            format!("MSR 0x40000022 read: {}", Errno::EACCES.desc()),
+            ReferenceError::Unavailable(Errno::ENODEV),
+            "the clocksource is not hyperv_clocksource_tsc_page".to_owned(),
         ),
         (
-            Ok(999_999),
-            "MSR 0x40000022 (TSC rate) is 999999 Hz".to_owned(),
+            ReferenceError::Unavailable(Errno::ENOENT),
+            format!(
+                "the reference TSC page is unavailable: {}",
+                Errno::ENOENT.desc()
+            ),
+        ),
+        (
+            ReferenceError::Invalid,
+            "the reference TSC page is invalid".to_owned(),
         ),
     ] {
-        let mut ops = FakeOps::new(window_input([]));
-        ops.tsc_hz = rate;
+        let mut ops = FakeOps::new(window_input([sample_input(
+            0,
+            1,
+            sample_reference(0),
+            400,
+            HOST,
+        )]));
+        ops.reference_error = Some(error);
         let runtime = Runtime::new(&ops, false);
-        let error = best_sample(&runtime, 1, SAMPLE_BOUND_NS, 0).unwrap_err();
-        assert_eq!(error, SampleError::TscRate(rate));
-        assert_eq!(error.to_string(), message);
-        // The sample took no port transaction.
-        assert!(ops.permissions.lock().unwrap().is_empty());
+        let failure = best_sample(&runtime, 3, SAMPLE_BOUND_NS, 0).unwrap_err();
+        assert_eq!(failure, SampleError::Reference(error));
+        assert_eq!(failure.to_string(), message);
+        assert_eq!(failure.rejection(), SampleRejection::Invalid);
+        // The failure ends the attempts before a selector write, in a transaction that ended.
+        assert!(ops.output.lock().unwrap().is_empty());
+        assert_eq!(ops.transactions(), 1);
+        assert_eq!(sys::check_released(), Ok(()));
     }
-    // The rate that the boot checks recorded needs no MSR.
-    let mut ops = FakeOps::new([]);
-    ops.tsc_hz = Err(Errno::EIO);
-    let runtime = Runtime::new(&ops, false);
-    runtime.set_tsc_hz(0);
-    assert!(runtime.tsc_hz().is_err());
-    runtime.set_tsc_hz(3_000_000_000);
-    assert_eq!(runtime.tsc_hz(), Ok(3_000_000_000));
-    // The MSR's rate is read once.
-    let ops = FakeOps::new([]);
-    let runtime = Runtime::new(&ops, false);
-    assert_eq!(runtime.tsc_hz(), Ok(FakeOps::TSC_HZ));
-    assert_eq!(runtime.tsc_hz.load(Ordering::Relaxed), FakeOps::TSC_HZ);
 }
 
 #[test]
@@ -792,91 +797,6 @@ fn a_synchronization_steps_then_holds_the_host_frequency() {
 }
 
 #[test]
-fn a_capture_holds_the_declared_rate_and_keeps_the_discipline_that_it_found() {
-    // The kernel counts a declared rate of 2,300,000,123 Hz as 2.3 GHz, 123 Hz short, so the
-    // correction that counts the TSC at the declared rate is 0.0535 ppm negative: -3,505 in the
-    // kernel's scaled ppm, which count 65,536 to the ppm.
-    let mut ops = FakeOps::new([]);
-    ops.tsc_hz = Ok(2_300_000_123);
-    let found = ClockDiscipline {
-        scaled_ppm: -2_000_000,
-        maximum_error_us: 70,
-        estimated_error_us: 3,
-        status: 0x2081,
-    };
-    *ops.discipline.lock().unwrap() = found;
-    let runtime = Runtime::new(&ops, false);
-    let hold = hold_declared_rate(&runtime).unwrap();
-    assert_eq!(
-        ops.adjustments.lock().unwrap().as_slice(),
-        [
-            ClockAdjustment::Query,
-            ClockAdjustment::Pin {
-                hold: FrequencyHold {
-                    scaled_ppm: -3_505,
-                    maximum_error_us: 70,
-                    estimated_error_us: 3,
-                },
-                status: 0x2081,
-            },
-        ]
-    );
-    // A capture that continues resumes the frequency correction that it found, and no more.
-    resume_rate(&runtime, hold).unwrap();
-    assert_eq!(
-        ops.adjustments.lock().unwrap().last(),
-        Some(&ClockAdjustment::SetFrequency(-2_000_000))
-    );
-    assert_eq!(ops.adjustments.lock().unwrap().len(), 3);
-}
-
-#[test]
-fn a_capture_holds_no_correction_at_a_rate_that_the_kernel_counts_exactly() {
-    // A rate of a whole number of kHz is the kernel's own.
-    let ops = FakeOps::new([]);
-    let runtime = Runtime::new(&ops, false);
-    hold_declared_rate(&runtime).unwrap();
-    let adjustments = ops.adjustments.lock().unwrap();
-    assert!(
-        matches!(
-            adjustments.as_slice(),
-            [
-                ClockAdjustment::Query,
-                ClockAdjustment::Pin {
-                    hold: FrequencyHold { scaled_ppm: 0, .. },
-                    ..
-                },
-            ]
-        ),
-        "{adjustments:?}"
-    );
-}
-
-#[test]
-fn a_capture_that_cannot_hold_the_rate_reports_why() {
-    // Without the declared rate, which neither the boot checks nor the MSR gave, the capture
-    // touches nothing.
-    let mut ops = FakeOps::new([]);
-    ops.tsc_hz = Err(Errno::EACCES);
-    let runtime = Runtime::new(&ops, false);
-    let detail = hold_declared_rate(&runtime).unwrap_err();
-    assert_eq!(
-        String::from_utf8(detail).unwrap(),
-        format!("MSR 0x40000022 read: {}", Errno::EACCES.desc())
-    );
-    assert!(ops.adjustments.lock().unwrap().is_empty());
-    // A kernel that refuses the pin, or the resumption, is the diagnostic of its error.
-    let mut ops = FakeOps::new([]);
-    ops.adjust_error = Some(Errno::EPERM);
-    let runtime = Runtime::new(&ops, false);
-    let refused = format!("adjtimex: {}", Errno::EPERM.desc());
-    let detail = hold_declared_rate(&runtime).unwrap_err();
-    assert_eq!(String::from_utf8(detail).unwrap(), refused);
-    let detail = resume_rate(&runtime, RateHold { frequency: 7 }).unwrap_err();
-    assert_eq!(String::from_utf8(detail).unwrap(), refused);
-}
-
-#[test]
 fn repair_failures_report_restore_events_and_power_off_only_when_enforcing() {
     for (report_only, strict, prefix, power) in [
         (false, false, "NVX-TIME-ABI", PowerOffStatus::Repair.code()),
@@ -889,10 +809,10 @@ fn repair_failures_report_restore_events_and_power_off_only_when_enforcing() {
         let runtime = if strict { runtime.strict() } else { runtime };
         assert_eq!(runtime.is_strict(), strict && !report_only);
         runtime.set_generation(4);
-        runtime.repair_failure(ViolationCode::RepairSuppression, b"cannot restore");
+        runtime.repair_failure(ViolationCode::RepairChecks, b"cannot restore");
         let line = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
         let start = format!(
-            "{prefix}-VIOLATION: v=1 code=G_REPAIR_SUPPRESSION source=repair phase=restore \
+            "{prefix}-VIOLATION: v=1 code=G_REPAIR_CHECKS source=repair phase=restore \
                  generation=4 boottime_ns="
         );
         assert!(line.starts_with(&start), "{line}");
@@ -910,7 +830,7 @@ fn repair_failures_report_restore_events_and_power_off_only_when_enforcing() {
             let violation = kept.unwrap();
             assert_eq!(
                 (violation.status(), violation.code(), violation.detail()),
-                (195, "G_REPAIR_SUPPRESSION", "cannot restore")
+                (195, "G_REPAIR_CHECKS", "cannot restore")
             );
         } else {
             assert_eq!(kept, None);
@@ -927,7 +847,7 @@ fn a_strict_runtime_keeps_its_first_violation_and_never_powers_off() {
         Phase::Boot,
         b"first",
     );
-    runtime.repair_failure(ViolationCode::RepairSuppression, b"second");
+    runtime.repair_failure(ViolationCode::RepairChecks, b"second");
     runtime.fail_fatal(
         PowerOffStatus::Violation,
         ViolationCode::RcuStall,
@@ -1081,8 +1001,6 @@ fn the_status_directory_holds_no_lock_or_private_record() {
     }
     for path in [
         STATE_LOCK_PATH,
-        SUPPRESSION_PATH,
-        SUPPRESSION_LOCK_PATH,
         RESTORE_PATH,
         RESTORE_TEMP_PATH,
         PORTB_LOCK_PATH,
@@ -1090,274 +1008,4 @@ fn the_status_directory_holds_no_lock_or_private_record() {
         assert!(!within(path), "{path:?}");
         assert!(path.to_bytes().starts_with(b"/run/nvx/"), "{path:?}");
     }
-}
-
-/// Stall detectors in a temporary directory, as files that hold their settings, and the
-/// record and the lock of their suppression beside them.
-struct TestDetectors {
-    /// The temporary directory, which holds the files until the test ends.
-    _directory: tempfile::TempDir,
-    /// The detectors' files: RCU's stall warnings, the soft-lockup detector, and the
-    /// hung-task detector.
-    paths: [CString; 3],
-    /// The suppression record.
-    record: CString,
-    /// The suppression lock.
-    lock: CString,
-}
-
-impl TestDetectors {
-    /// Returns detectors whose files hold `settings`, and are missing for `None`.
-    fn new(settings: [Option<&str>; 3]) -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let path = |name: &str| {
-            CString::new(directory.path().join(name).into_os_string().into_vec()).unwrap()
-        };
-        let paths = ["rcu", "soft-lockup", "hung-task"].map(&path);
-        for (path, setting) in paths.iter().zip(settings) {
-            if let Some(setting) = setting {
-                std::fs::write(std_path(path), format!("{setting}\n")).unwrap();
-            }
-        }
-        let record = path("suppression");
-        let lock = path("suppression.lock");
-        Self {
-            _directory: directory,
-            paths,
-            record,
-            lock,
-        }
-    }
-
-    /// Returns the detectors, with the value that suppresses each, as the guest's.
-    fn detectors(&self) -> [(&CStr, i64); 3] {
-        let [rcu, soft_lockup, hung_task] = &self.paths;
-        [
-            (rcu.as_c_str(), 1),
-            (soft_lockup.as_c_str(), 0),
-            (hung_task.as_c_str(), 0),
-        ]
-    }
-
-    /// Returns the suppression of `detectors`, with the record and the lock.
-    fn suppression<'a>(&'a self, detectors: &'a [(&'a CStr, i64)]) -> Suppression<'a> {
-        Suppression {
-            detectors,
-            record: &self.record,
-            lock: &self.lock,
-        }
-    }
-
-    /// Returns the first line of each detector's file, or `None` for one that can't be read.
-    fn settings(&self) -> [Option<String>; 3] {
-        self.paths.each_ref().map(|path| {
-            let text = sys::read_file(path).ok()?;
-            let text = String::from_utf8(text).unwrap();
-            Some(text.lines().next().unwrap_or_default().to_owned())
-        })
-    }
-}
-
-/// Returns `path` as a standard path.
-fn std_path(path: &CStr) -> &Path {
-    Path::new(OsStr::from_bytes(path.to_bytes()))
-}
-
-/// Returns `settings` as the detectors' settings that [`TestDetectors::settings`] returns.
-fn settings(settings: [Option<&str>; 3]) -> [Option<String>; 3] {
-    settings.map(|setting| setting.map(str::to_owned))
-}
-
-#[test]
-fn a_suppression_saves_the_settings_and_suppresses_the_detectors_until_its_restore() {
-    let test = TestDetectors::new([Some("0"), Some("60"), Some("120")]);
-    let detectors = test.detectors();
-    let suppression = test.suppression(&detectors);
-    suppression.save().unwrap();
-    let suppressed = settings([Some("1"), Some("0"), Some("0")]);
-    assert_eq!(test.settings(), suppressed);
-    let [rcu, soft_lockup, hung_task] = test.paths.each_ref().map(|path| path.to_str().unwrap());
-    let record = format!("{rcu}=0\n{soft_lockup}=60\n{hung_task}=120\n");
-    assert_eq!(sys::read_file(&test.record).unwrap(), record.as_bytes());
-
-    // Another save finds the pending capture's record, and changes nothing.
-    assert_eq!(suppression.save(), Err(SaveError::Undone(Errno::EEXIST)));
-    assert_eq!(test.settings(), suppressed);
-    assert_eq!(sys::read_file(&test.record).unwrap(), record.as_bytes());
-
-    suppression.restore(false).unwrap();
-    assert_eq!(
-        test.settings(),
-        settings([Some("0"), Some("60"), Some("120")])
-    );
-    assert_eq!(sys::check_exists(&test.record), Err(Errno::ENOENT));
-    // Without a record, only a restore that allows a missing one succeeds.
-    assert_eq!(
-        suppression.restore(false).unwrap_err(),
-        format!("read /run/nvx/time-suppression: {}", Errno::ENOENT.desc()).into_bytes()
-    );
-    suppression.restore(true).unwrap();
-}
-
-#[test]
-fn a_save_that_fails_before_its_record_changes_nothing() {
-    // The first detector, which must exist, is missing.
-    let test = TestDetectors::new([None, Some("60"), Some("120")]);
-    let detectors = test.detectors();
-    let suppression = test.suppression(&detectors);
-    let unchanged = settings([None, Some("60"), Some("120")]);
-    assert_eq!(suppression.save(), Err(SaveError::Undone(Errno::ENOENT)));
-    assert_eq!(sys::check_exists(&test.record), Err(Errno::ENOENT));
-    assert_eq!(test.settings(), unchanged);
-
-    // A detector that can't be read, while another capture is pending, leaves that capture's
-    // record and the settings as they were.
-    std::fs::create_dir(std_path(&test.paths[0])).unwrap();
-    let pending = b"/proc/sys/kernel/hung_task_timeout_secs=120\n";
-    std::fs::write(std_path(&test.record), pending).unwrap();
-    let error = suppression.save().unwrap_err();
-    assert!(matches!(error, SaveError::Undone(_)), "{error:?}");
-    assert_eq!(sys::read_file(&test.record).unwrap(), pending);
-    assert_eq!(test.settings(), unchanged);
-}
-
-/// Returns a save's write of a detector's setting, which fails with `EIO` for each detector
-/// and value of `failing`, and writes the others.
-fn failing_writes<'a>(
-    failing: &'a [(&'a CStr, i64)],
-) -> impl FnMut(&CStr, i64) -> Result<(), Errno> + 'a {
-    move |path, value| {
-        let fails = failing
-            .iter()
-            .any(|&(failing, failing_value)| failing == path && failing_value == value);
-        if fails {
-            Err(Errno::EIO)
-        } else {
-            sys::write_number(path, value)
-        }
-    }
-}
-
-#[test]
-fn a_save_that_fails_to_suppress_a_detector_undoes_its_writes_and_removes_its_record() {
-    let test = TestDetectors::new([Some("0"), Some("60"), Some("120")]);
-    let detectors = test.detectors();
-    let suppression = test.suppression(&detectors);
-    let failing = [(test.paths[1].as_c_str(), 0)];
-    assert_eq!(
-        suppression.save_with(failing_writes(&failing)),
-        Err(SaveError::Undone(Errno::EIO))
-    );
-    assert_eq!(
-        test.settings(),
-        settings([Some("0"), Some("60"), Some("120")])
-    );
-    assert_eq!(sys::check_exists(&test.record), Err(Errno::ENOENT));
-}
-
-#[test]
-fn a_save_that_fails_to_undo_a_write_keeps_its_record_for_a_restore() {
-    let test = TestDetectors::new([Some("0"), Some("60"), Some("120")]);
-    let detectors = test.detectors();
-    let suppression = test.suppression(&detectors);
-    // The soft-lockup detector can't be suppressed, nor RCU's stall warnings restored.
-    let failing = [(test.paths[1].as_c_str(), 0), (test.paths[0].as_c_str(), 0)];
-    assert_eq!(
-        suppression.save_with(failing_writes(&failing)),
-        Err(SaveError::Kept(Errno::EIO))
-    );
-    assert_eq!(
-        test.settings(),
-        settings([Some("1"), Some("60"), Some("120")])
-    );
-    // The record keeps the settings, which a restore restores.
-    suppression.restore(false).unwrap();
-    assert_eq!(
-        test.settings(),
-        settings([Some("0"), Some("60"), Some("120")])
-    );
-    assert_eq!(sys::check_exists(&test.record), Err(Errno::ENOENT));
-}
-
-#[test]
-fn a_save_waits_for_the_suppression_lock() {
-    let test = TestDetectors::new([Some("0"), Some("60"), Some("120")]);
-    let detectors = test.detectors();
-    let suppression = test.suppression(&detectors);
-    let lock = sys::lock_file(&test.lock, PRIVATE_FILE_MODE).unwrap();
-    let (sender, receiver) = mpsc::channel();
-    thread::scope(|scope| {
-        scope.spawn(|| sender.send(suppression.save()).unwrap());
-        // While a restore holds the lock, the save reads and changes nothing.
-        assert_eq!(
-            receiver.recv_timeout(Duration::from_millis(200)),
-            Err(RecvTimeoutError::Timeout)
-        );
-        assert_eq!(
-            test.settings(),
-            settings([Some("0"), Some("60"), Some("120")])
-        );
-        drop(lock);
-        assert_eq!(receiver.recv().unwrap(), Ok(()));
-    });
-    assert_eq!(test.settings(), settings([Some("1"), Some("0"), Some("0")]));
-}
-
-#[test]
-fn capture_suppression_and_rollback_share_the_deadline_of_their_runtime_lock() {
-    let test = TestDetectors::new([Some("0"), Some("60"), Some("120")]);
-    let detectors = test.detectors();
-    let suppression = test.suppression(&detectors);
-    let held = sys::lock_file(&test.lock, PRIVATE_FILE_MODE).unwrap();
-    let deadline = Instant::now() + Duration::from_millis(20);
-    assert_eq!(
-        suppression.save_until(Some(deadline), sys::write_number),
-        Err(SaveError::Undone(Errno::ETIMEDOUT))
-    );
-    assert_eq!(
-        test.settings(),
-        settings([Some("0"), Some("60"), Some("120")])
-    );
-    assert_eq!(sys::check_exists(&test.record), Err(Errno::ENOENT));
-    drop(held);
-
-    suppression.save().unwrap();
-    let held = sys::lock_file(&test.lock, PRIVATE_FILE_MODE).unwrap();
-    let deadline = Instant::now() + Duration::from_millis(20);
-    assert!(suppression.restore_until(false, Some(deadline)).is_err());
-    assert_eq!(test.settings(), settings([Some("1"), Some("0"), Some("0")]));
-    assert!(sys::read_file(&test.record).is_ok());
-    drop(held);
-    suppression.restore(false).unwrap();
-    assert_eq!(
-        test.settings(),
-        settings([Some("0"), Some("60"), Some("120")])
-    );
-}
-
-#[test]
-fn a_deadline_during_suppression_keeps_the_record_when_rollback_cannot_finish() {
-    let test = TestDetectors::new([Some("0"), Some("60"), Some("120")]);
-    let detectors = test.detectors();
-    let suppression = test.suppression(&detectors);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let result = suppression.save_until(Some(deadline), |path, value| {
-        sys::write_number(path, value)?;
-        thread::sleep(
-            deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
-        );
-        Ok(())
-    });
-    assert_eq!(result, Err(SaveError::Kept(Errno::ETIMEDOUT)));
-    assert_eq!(
-        test.settings(),
-        settings([Some("1"), Some("60"), Some("120")])
-    );
-    assert!(sys::read_file(&test.record).is_ok());
-    assert!(suppression.restore_until(false, Some(deadline)).is_err());
-    suppression.restore(false).unwrap();
-    assert_eq!(
-        test.settings(),
-        settings([Some("0"), Some("60"), Some("120")])
-    );
 }

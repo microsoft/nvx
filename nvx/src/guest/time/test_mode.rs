@@ -22,8 +22,8 @@ use std::sync::mpsc;
 use super::cpu_mask::CpuMask;
 use super::daemon::{self, Promoter};
 use super::decoders::{
-    self, ClockRates, GENERATION_ID_SIZE, GuestReads, PACKET_HEADER_SIZE, PacketHeader,
-    RestorePacket, SAMPLE_SIZE, TimeSample,
+    self, GENERATION_ID_SIZE, GuestReads, PACKET_HEADER_SIZE, PacketHeader, RestorePacket,
+    SAMPLE_SIZE, TimeSample,
 };
 use super::events::{CheckId, DETAIL_MAX, EventSource, ViolationCode, escape_text, format_event};
 use super::state::TimeState;
@@ -170,13 +170,11 @@ fn test_packet(arguments: &[&[u8]], out: &mut dyn Write) -> Result<(), CommandEr
     }
     let _ = write!(
         out,
-        "ok flags={} online={} ranges={} generation={} rate_deviation={} downtime_ns={} \
-         generation_id={}",
+        "ok flags={} online={} ranges={} generation={} downtime_ns={} generation_id={}",
         header.flags,
         header.online_vp_count,
         header.range_count,
         header.generation,
-        header.rate_deviation,
         header.downtime_ns,
         hex(packet.generation_id())
     );
@@ -217,13 +215,13 @@ fn test_sample(arguments: &[&[u8]], out: &mut dyn Write) -> Result<(), CommandEr
             let host = &sample.host;
             let _ = writeln!(
                 out,
-                "ok flags={} generation={} status={} utc_ns={} tsc={} pairing_ns={} \
+                "ok flags={} generation={} status={} utc_ns={} reference_time={} pairing_ns={} \
                  disruption={} correction={} correction_bound={} max_error_us={}",
                 sample.flags,
                 sample.generation,
                 host.status,
                 sample.utc_ns,
-                sample.tsc,
+                sample.reference_time,
                 sample.pairing_ns,
                 host.disruption,
                 host.correction,
@@ -235,26 +233,25 @@ fn test_sample(arguments: &[&[u8]], out: &mut dyn Write) -> Result<(), CommandEr
     Ok(())
 }
 
-/// Pairs a synthetic time sample's guest TSC and host UTC with synthetic reads of the guest's
-/// clocks, and prints the offset and its uncertainty, or why the pairing failed.
+/// Pairs a synthetic time sample's reference time and host UTC with synthetic reads of the
+/// guest's clocks, and prints the offset and its uncertainty, or why the pairing failed.
 fn test_pair(arguments: &[&[u8]], out: &mut dyn Write) -> Result<(), CommandError> {
     let [
         utc_ns,
-        tsc,
+        reference_time,
         pairing_ns,
         before,
         after,
         realtime_ns,
-        realtime_tsc,
-        half_cycles,
-        tsc_hz,
+        realtime_reference,
+        half_ticks,
         frequency,
     ] = exactly(arguments)?;
     let sample = TimeSample {
         flags: 0,
         generation: 0,
         utc_ns: number(utc_ns)?,
-        tsc: number(tsc)?,
+        reference_time: number(reference_time)?,
         pairing_ns: number(pairing_ns)?,
         host: decoders::HostClock::default(),
     };
@@ -262,14 +259,10 @@ fn test_pair(arguments: &[&[u8]], out: &mut dyn Write) -> Result<(), CommandErro
         before: number(before)?,
         after: number(after)?,
         realtime_ns: number(realtime_ns)?,
-        realtime_tsc: number(realtime_tsc)?,
-        realtime_half_cycles: number(half_cycles)?,
+        realtime_reference: number(realtime_reference)?,
+        realtime_half_ticks: number(half_ticks)?,
     };
-    let rates = ClockRates {
-        tsc_hz: number(tsc_hz)?,
-        frequency: number(frequency)?,
-    };
-    match decoders::pair_sample(&sample, &reads, rates) {
+    match decoders::pair_sample(&sample, &reads, number(frequency)?) {
         Ok((theta, epsilon)) => writeln!(out, "theta_ns={theta} epsilon_ns={epsilon}"),
         Err(error) => writeln!(out, "error {error}"),
     }
@@ -480,21 +473,16 @@ fn test_correction(arguments: &[&[u8]], out: &mut dyn Write) -> Result<(), Comma
                 hold.estimated_error_us
             );
         }
-        ClockAdjustment::Query
-        | ClockAdjustment::Frequency(_)
-        | ClockAdjustment::ClearPhase
-        | ClockAdjustment::SetFrequency(_)
-        | ClockAdjustment::Pin { .. } => {}
+        ClockAdjustment::Query | ClockAdjustment::Frequency(_) | ClockAdjustment::ClearPhase => {}
     }
     Ok(())
 }
 
-/// Converts one host clock correction, against the TSC counted at a declared rate, to the
-/// frequency correction that the discipline holds, its parts per billion, and whether Linux's
-/// limit clamped it.
+/// Converts one host clock correction, against reference time, to the frequency correction that
+/// the discipline holds, its parts per billion, and whether Linux's limit clamped it.
 fn test_frequency(arguments: &[&[u8]], out: &mut dyn Write) -> Result<(), CommandError> {
-    let [correction, tsc_hz] = exactly(arguments)?;
-    let (frequency, limited) = decoders::guest_frequency(number(correction)?, number(tsc_hz)?);
+    let [correction] = exactly(arguments)?;
+    let (frequency, limited) = decoders::guest_frequency(number(correction)?);
     let _ = writeln!(
         out,
         "frequency={frequency} ppb={} limited={}",

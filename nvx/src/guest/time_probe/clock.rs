@@ -24,10 +24,14 @@ const LAST_PRINTED_HYPERVISOR_LEAF: u32 = 0x4000_0010;
 /// Hyper-V's vendor signature in CPUID leaf 0x40000000.
 const HYPERV_VENDOR: &str = "Microsoft Hv";
 /// The MSRs that `--msr` prints, with their architectural names.
-const PRINTED_MSRS: [(u32, &str); 7] = [
+const PRINTED_MSRS: [(u32, &str); 11] = [
     (msr::IA32_TSC, "IA32_TSC"),
     (msr::IA32_TSC_ADJUST, "IA32_TSC_ADJUST"),
+    (msr::HV_GUEST_OS_ID, "HV_X64_MSR_GUEST_OS_ID"),
+    (msr::HV_HYPERCALL, "HV_X64_MSR_HYPERCALL"),
     (msr::HV_VP_INDEX, "HV_X64_MSR_VP_INDEX"),
+    (msr::HV_TIME_REF_COUNT, "HV_X64_MSR_TIME_REF_COUNT"),
+    (msr::HV_REFERENCE_TSC, "HV_X64_MSR_REFERENCE_TSC"),
     (msr::HV_TSC_FREQUENCY, "HV_X64_MSR_TSC_FREQUENCY"),
     (msr::HV_APIC_FREQUENCY, "HV_X64_MSR_APIC_FREQUENCY"),
     (
@@ -451,10 +455,11 @@ fn print_cpuid(output: &mut dyn Write) -> CpuidSummary {
     if summary.vendor == HYPERV_VENDOR && summary.max_leaf >= cpuid::LEAF_HYPERV_FEATURES {
         let _ = writeln!(
             output,
-            "hyperv.features: hypercall={} vp_index={} access_frequency_msrs={} \
-             access_tsc_invariant={} frequency_msrs_available={}",
+            "hyperv.features: hypercall={} vp_index={} access_reference_tsc={} \
+             access_frequency_msrs={} access_tsc_invariant={} frequency_msrs_available={}",
             bit(summary.features_eax, cpuid::HYPERV_EAX_HYPERCALL),
             bit(summary.features_eax, cpuid::HYPERV_EAX_VP_INDEX),
+            bit(summary.features_eax, cpuid::HYPERV_EAX_ACCESS_REFERENCE_TSC),
             bit(summary.features_eax, cpuid::HYPERV_EAX_ACCESS_FREQUENCY),
             bit(summary.features_eax, cpuid::HYPERV_EAX_ACCESS_TSC_INVARIANT),
             bit(summary.features_edx, cpuid::HYPERV_EDX_FREQUENCY_MSRS)

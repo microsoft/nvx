@@ -47,9 +47,12 @@
 //! wrap seccomp. Each such call says why.
 //!
 //! The x86 instructions of the time tools are `core::arch` intrinsics, except the port
-//! instructions, which only `port` executes, as inline assembly. The constants of the kernel's
-//! and the processor's interfaces, such as procfs and sysfs paths, OpenVMM's ports, CPUID
-//! leaves, and MSRs, are defined here once, so that the programs name them.
+//! instructions, which only `port` executes, as inline assembly. The time tools read the Hyper-V
+//! reference TSC page, which the kernel maps into every process for its vDSO, with volatile
+//! loads, as the vDSO does, since neither `nix` nor the C library exposes a read of it. The
+//! constants of the kernel's and the processor's interfaces, such as procfs and sysfs paths,
+//! OpenVMM's ports, CPUID leaves, and MSRs, are defined here once, so that the programs name
+//! them.
 
 mod clock;
 mod discipline;
@@ -64,6 +67,8 @@ mod msr;
 mod poll;
 mod port;
 mod process;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod reference;
 mod rooted;
 mod scheduler;
 mod secret;
@@ -92,8 +97,6 @@ pub(crate) use entry::{
     DEV, DEV_PTS, DEV_SHM, FileSystem, PROC, RUN, SYS, create_devices, file_size, mount_detached,
     restrict_tree, set_hostname,
 };
-#[cfg(target_arch = "x86_64")]
-pub(crate) use fd::close_inherited_descriptors;
 pub(crate) use fd::{
     CreatedFile, FileDescriptor, FileLock, Mode, OpenFlags, create_directory, create_pipe,
     lock_file, open, page_size, try_lock_directory, unlink,
@@ -101,8 +104,7 @@ pub(crate) use fd::{
 #[cfg(target_arch = "x86_64")]
 pub(crate) use filesystem::mount_cgroup2;
 pub(crate) use filesystem::{
-    MountFlags, PATH_MAX, ScratchDirectory, TmpfsMount, check_exists, chmod, chown,
-    enter_private_mount_namespace, mount, mount_id, path_c_string, path_exists, read_file,
+    MountFlags, PATH_MAX, chmod, chown, mount, mount_id, path_c_string, path_exists, read_file,
     read_line, read_number, unmount, write_file, write_number,
 };
 pub(crate) use ioctl::{
@@ -140,8 +142,7 @@ pub(crate) use secret::zeroize;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use signal::write_standard_error_without_sigpipe;
 pub(crate) use signal::{
-    ChildSignalWait, SignalDescriptor, ignore_signals, queue_user_signal, reset_child_signal,
-    write_without_sigpipe,
+    SignalDescriptor, ignore_signals, queue_user_signal, reset_child_signal, write_without_sigpipe,
 };
 pub(crate) use sock_diag::{
     INET_DIAG_BUFFER_LENGTH, InetDiagMessage, decode_inet_diag_dump, dump_ipv6_tcp_sockets,

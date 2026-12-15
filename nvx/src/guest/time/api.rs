@@ -17,8 +17,8 @@ use super::state::{CheckState, CheckStatus, Discontinuity, DowntimeSource, TimeS
 use super::system::{
     self, BestSample, PORTB_GENERATION_ID_AVAILABLE, PORTB_PACKET_AVAILABLE, PRIVATE_FILE_MODE,
     PowerOffStatus, RESTORE_PATH, RESTORE_TEMP_PATH, RealOps, Runtime, SAMPLE_ATTEMPTS,
-    SAMPLE_BOUND_NS, SELECT_GENERATION_ID, SELECT_PACKET, SampleError, SampleResult, SaveError,
-    SpawnError, clock_ns, cpu_time_ns, current_frequency, fork_process, initial_sample, portb_read,
+    SAMPLE_BOUND_NS, SELECT_GENERATION_ID, SELECT_PACKET, SampleError, SampleResult, SpawnError,
+    clock_ns, cpu_time_ns, current_frequency, fork_process, initial_sample, portb_read,
     state_apply, state_load, state_store,
 };
 use super::{NSEC_PER_USEC, Phase};
@@ -41,9 +41,9 @@ const REPORT_ONLY_TOKEN: Token<'static> = Token {
 /// [`snapshot::capture`](crate::guest::snapshot::capture) run them.
 ///
 /// A call needs the privileges of `nvx-time`: `CAP_SYS_RAWIO` for OpenVMM's I/O ports, and
-/// write access to `/run/nvx`; the cold boot and the capture request, which set the wall clock or
-/// its rate, need `CAP_SYS_TIME` too, the capture request whether or not the VM then restores,
-/// since it holds the clock's rate before it writes the snapshot port. A call takes the
+/// write access to `/run/nvx`; the cold boot and a capture request that repairs a restore, which
+/// set the wall clock, need `CAP_SYS_TIME` too, and the repair needs write access to the NVX
+/// kernel's sleep injection, which only root has. A call takes the
 /// permission for the ports only for each of its port transactions, on the calling thread, and
 /// returns only once the thread holds none of it, or fails with [`TimeError::PortRelease`],
 /// after which the thread must start neither a thread nor a process, which would inherit the
@@ -131,9 +131,10 @@ impl TimeAbi {
     /// the wall clock to it, holds the frequency correction that the host's clock correction
     /// asks for, and publishes the time state, which starts at generation zero.
     ///
-    /// The sample pairs the frequency MSR's declared TSC rate, which it reads through
-    /// `/dev/cpu/0/msr`, so devtmpfs must be mounted first. A sample that cannot be taken within
-    /// its bound is a violation of check C12, which does not fail the call in report-only mode:
+    /// The sample pairs host UTC with reference time, which the guest reads through the
+    /// Hyper-V reference TSC page that the kernel maps for its vDSO, and finds through procfs
+    /// and sysfs, so both must be mounted first. A sample that cannot be taken within its bound
+    /// is a violation of check C12, which does not fail the call in report-only mode:
     /// the step then leaves the wall clock unsynchronized, which [`ColdBoot::synchronized`]
     /// tells. The step starts no process: [`start_daemon`](Self::start_daemon) starts the time
     /// daemon from its outcome, separately, which `nvx-time boot` does next.
@@ -192,22 +193,18 @@ impl TimeAbi {
     }
 
     /// Requests a capture through the snapshot port, preparation step 5, and, in a VM that a
-    /// snapshot restored, repairs the restore: reads and validates the restore packet, steps and
-    /// slews the wall clock, hands over the packet's fresh entropy, and records the restore,
-    /// repair steps 1 to 3.
+    /// snapshot restored, repairs the restore: reads and validates the restore packet, adds the
+    /// restore's downtime to boot time and the wall clock, steps and slews the wall clock, hands
+    /// over the packet's fresh entropy, and records the restore, repair steps 1 to 3.
     ///
-    /// Just before it writes the port, the call holds the wall clock at the declared TSC rate,
-    /// without the host's clock correction and without a phase slew in flight, so that the
-    /// kernel counts a restore's advance of the TSC by the downtime in its monotonic and
-    /// boot-time clocks as the downtime itself. The hold sets the clock's discipline, which
-    /// needs `CAP_SYS_TIME`, in a VM that continues without a restore as in one that a snapshot
-    /// restored. The repair holds the host's correction again in a restored VM, and the call
-    /// does in a VM that continues without a restore, before it returns
-    /// [`CaptureOutcome::Continued`]. A hold that fails, because the kernel refuses it or the
-    /// declared rate is unknown, is a violation of check C10 that fails the call before it
-    /// writes the port, and so is a refusal to hold the host's correction again afterwards. A
-    /// repair that fails before it steps the clock leaves the declared rate in force; the failure
-    /// stops the VM, unless the call is report-only or strict.
+    /// A restored guest's clocks resume where the capture stopped them, so its monotonic time
+    /// and its scheduler clock hide the downtime, as across a pause. The repair adds the
+    /// packet's downtime to boot time and the wall clock, as a resume from suspend adds the time
+    /// asleep, through the NVX kernel's sleep injection, once for the restore's new VM
+    /// generation ID, and then steps the wall clock to host UTC. A downtime that the kernel
+    /// refuses, because boot time or the wall clock cannot represent it, fails the repair before
+    /// it changes either clock; the failure stops the VM, unless the call is report-only or
+    /// strict.
     ///
     /// The request's mode selects how the entropy is handed over. In the file mode of
     /// [`CaptureRequest::new`], the call creates, or truncates, the entropy file before it
@@ -238,16 +235,11 @@ impl TimeAbi {
     /// Finishes a restore that [`capture`](Self::capture) left unfinished, after the caller
     /// activated its processors and memory and refreshed its entropy and identity: records the
     /// CPUs that it brought online, acknowledges it when asked, repair step 6, and hands repair
-    /// step 7, the restore checks and the release of the stall detectors, to the time daemon.
+    /// step 7, the restore checks, to the time daemon.
     ///
     /// Without a running daemon, an enforcing or strict call reports a violation of check C10,
-    /// and a report-only call runs step 7 itself, which needs a process that has no other
-    /// thread. Step 7 forces an RCU grace period in a grandchild, which a child of the call waits
-    /// for until the RCU stall timeout at the latest. The call waits for that child alone,
-    /// whatever the process's disposition of `SIGCHLD`, so a release that outlives the timeout
-    /// passes to init, or to the nearest subreaper, without the process's descriptors. The call
-    /// returns when step 7 ends, which reports its failures by their events only, as
-    /// `nvx-time restore-finish` does.
+    /// and a report-only call runs step 7 itself. The call returns when step 7 ends, which
+    /// reports its failures by their events only, as `nvx-time restore-finish` does.
     pub(crate) fn restore_finish(&self, request: RestoreFinish) -> Result<(), TimeError> {
         let runtime = self.runtime();
         settled(&runtime, restore_finish(&runtime, request))
@@ -255,19 +247,13 @@ impl TimeAbi {
 
     /// Prepares the guest for a capture, as `nvx-time pre-capture` does: waits until the boot
     /// checks have completed, for 30 seconds at most, since they start the time daemon that the
-    /// capture checks require, runs the capture checks, saves the stall detectors' settings and
-    /// suppresses the detectors, and records the capture checks.
+    /// capture checks require, runs the capture checks, and records them.
     ///
     /// A capture check that fails reports a violation, which stops the VM in enforcing mode, and
     /// in strict mode too, in which the preparation enforces the ABI, as `nvx-time pre-capture`
-    /// does; a report-only call goes on, as `nvx-time` does. A call that fails leaves the
-    /// detectors as they were, and never touches those of a capture that is pending already,
-    /// [`PreCaptureError::Pending`], unless it
-    /// [holds their suppression](PreCaptureError::holds_suppression), which the caller then
-    /// releases with [`cancel_capture`](Self::cancel_capture), as after a call that succeeded.
-    /// Like the other calls, it fails with [`TimeError::PortRelease`], as
-    /// [`PreCaptureError::PortRelease`], if the thread may still hold some of the permission for
-    /// the ports.
+    /// does; a report-only call goes on, as `nvx-time` does. Like the other calls, it fails with
+    /// [`TimeError::PortRelease`], as [`PreCaptureError::PortRelease`], if the thread may still
+    /// hold some of the permission for the ports.
     pub(crate) fn pre_capture(&self) -> Result<(), PreCaptureError> {
         released_preparation(
             pre_capture(&self.enforcing_runtime()),
@@ -276,27 +262,11 @@ impl TimeAbi {
         )
     }
 
-    /// Prepares strictly by one deadline and retains suppression ownership on every failure.
-    pub(crate) fn pre_capture_until(
-        &self,
-        deadline: Instant,
-    ) -> Result<(), (PreCaptureError, bool)> {
+    /// Prepares strictly by one deadline.
+    pub(crate) fn pre_capture_until(&self, deadline: Instant) -> Result<(), PreCaptureError> {
         let mut runtime = self.runtime();
         runtime.deadline = Some(deadline);
         finished_preparation(&runtime, pre_capture(&runtime))
-    }
-
-    /// Restores the stall detectors' settings that [`pre_capture`](Self::pre_capture) saved, and
-    /// removes their record, as `nvx-time cancel-capture` does, or fails with its diagnostic,
-    /// such as `read /run/nvx/time-suppression: No such file or directory`. It takes no
-    /// permission for the ports.
-    pub(crate) fn cancel_capture(&self) -> Result<(), Vec<u8>> {
-        system::suppression_restore(false)
-    }
-
-    /// Restores detectors with a deadline only before the capture request.
-    pub(crate) fn cancel_capture_until(&self, deadline: Option<Instant>) -> Result<(), Vec<u8>> {
-        system::suppression_restore_until(false, deadline)
     }
 }
 
@@ -350,21 +320,18 @@ fn finished_capture(
     settled(runtime, result).map_err(|error| (error, unbounded))
 }
 
-/// Ends bounded preparation with its original revocation cause and suppression ownership.
+/// Ends bounded preparation with its original revocation cause, or a strict call's first
+/// violation.
 fn finished_preparation(
     runtime: &Runtime<'_>,
     result: Result<(), PreCaptureError>,
-) -> Result<(), (PreCaptureError, bool)> {
-    let suppressed = result
-        .as_ref()
-        .map_or_else(PreCaptureError::holds_suppression, |()| true);
+) -> Result<(), PreCaptureError> {
     released_preparation(result, runtime.check_released(), runtime.take_violation())
-        .map_err(|error| (error, suppressed))
 }
 
 /// Ends a preparation of a capture with `result`, unless the calling thread may still hold port
-/// permission, as `released` tells, which the preparation reports instead, with whether it holds
-/// the stall detectors' suppression.
+/// permission, as `released` tells, which the preparation reports instead, or, but for a wait for
+/// the boot checks that failed, a strict call reported `violation`, with which it fails.
 fn released_preparation(
     result: Result<(), PreCaptureError>,
     released: Result<(), PortError>,
@@ -378,13 +345,7 @@ fn released_preparation(
             _ => result,
         };
     };
-    let suppressed = result
-        .as_ref()
-        .map_or_else(PreCaptureError::holds_suppression, |()| true);
-    Err(PreCaptureError::PortRelease {
-        error: error.into(),
-        suppressed,
-    })
+    Err(PreCaptureError::PortRelease(error.into()))
 }
 
 /// The outcome of the cold-boot time step, from which [`TimeAbi::start_daemon`] starts the time
@@ -472,43 +433,13 @@ pub(crate) enum PreCaptureError {
     /// The boot checks were still pending when the wait ended: a violation of check C10, which
     /// a report-only call reports with its event.
     BootChecks(TimeError),
-    /// The capture checks could not read the CPU sets: a violation of check C6, which a
-    /// report-only call reports with its event.
+    /// The capture checks could not read the CPU sets, a violation of check C6, which a
+    /// report-only call reports with its event, a strict call reported a violation, or the
+    /// caller's deadline expired.
     CaptureChecks(TimeError),
-    /// The stall detectors' settings are saved already, by a capture that is still pending.
-    Pending,
-    /// The stall detectors' settings could not be saved, or the detectors not suppressed, with
-    /// this error. The call left the settings as they were.
-    Suppression(Errno),
-    /// The stall detectors could not be suppressed, with this error, nor the ones that the call
-    /// suppressed restored, so it kept the record of their settings: the call
-    /// [holds their suppression](PreCaptureError::holds_suppression).
-    Unrestored(Errno),
     /// The thread may still hold some of the permission for the ports, a
     /// [`TimeError::PortRelease`], after which it must start neither a thread nor a process.
-    PortRelease {
-        /// The error.
-        error: TimeError,
-        /// Whether the call [holds the suppression](PreCaptureError::holds_suppression) of the
-        /// stall detectors, as one that succeeded does.
-        suppressed: bool,
-    },
-}
-
-impl PreCaptureError {
-    /// Returns whether the call that failed holds the suppression of the stall detectors, as a
-    /// call that succeeded does: their record stays, and the caller restores their settings with
-    /// [`TimeAbi::cancel_capture`].
-    pub(crate) fn holds_suppression(&self) -> bool {
-        matches!(
-            self,
-            Self::Unrestored(_)
-                | Self::PortRelease {
-                    suppressed: true,
-                    ..
-                }
-        )
-    }
+    PortRelease(TimeError),
 }
 
 /// The preparation of [`TimeAbi::pre_capture`].
@@ -549,12 +480,6 @@ fn pre_capture(runtime: &Runtime<'_>) -> Result<(), PreCaptureError> {
     }
     let elapsed = clock_ns(sys::Clock::Monotonic).wrapping_sub(start);
     let cpu = cpu_time_ns().wrapping_sub(cpu_start);
-    match system::suppression_save_until(runtime.deadline) {
-        Ok(()) => {}
-        Err(SaveError::Undone(Errno::EEXIST)) => return Err(PreCaptureError::Pending),
-        Err(SaveError::Undone(error)) => return Err(PreCaptureError::Suppression(error)),
-        Err(SaveError::Kept(error)) => return Err(PreCaptureError::Unrestored(error)),
-    }
     if let Err(error) = checks::record_check(
         runtime,
         &checks,
@@ -570,8 +495,8 @@ fn pre_capture(runtime: &Runtime<'_>) -> Result<(), PreCaptureError> {
             format!("cannot record the capture check: {}", error.desc()),
         );
     }
-    sys::FileLock::check_deadline(runtime.deadline).map_err(PreCaptureError::Unrestored)?;
-    Ok(())
+    sys::FileLock::check_deadline(runtime.deadline)
+        .map_err(|_| PreCaptureError::CaptureChecks(TimeError::Deadline))
 }
 
 /// How a snapshot treats the guest's scratch disk, which the capture request selects.
@@ -888,28 +813,13 @@ fn capture(
         },
         None => EntropySink::Seed,
     };
+    // The lock keeps the time daemon's polls, which sample the time window, from the request
+    // and the repair's reads of the packet and its time sample.
     let _lock = match system::lock_file(system::PORTB_LOCK_PATH, runtime.deadline) {
         Ok(lock) => lock,
         Err(error) => {
             entropy.discard();
             return Err(TimeError::PortLock(error.into()));
-        }
-    };
-    // The request holds the clock at the declared rate, so that the restore's advance of the TSC
-    // by the downtime is counted at that rate: see `hold_declared_rate`. The lock keeps the time
-    // daemon's polls from changing the rate until the request returns.
-    let hold = match system::hold_declared_rate(runtime) {
-        Ok(hold) => hold,
-        Err(detail) => {
-            entropy.discard();
-            // The failure's event writes the debug console in a transaction of its own.
-            drop(ports);
-            return Err(check_failed(
-                runtime,
-                Phase::Capture,
-                CheckId::C10,
-                prefixed(b"cannot hold the clock at the declared rate: ", &detail),
-            ));
         }
     };
     runtime.deadline = None;
@@ -920,7 +830,7 @@ fn capture(
     drop(ports);
     let Some(read) = read else {
         entropy.discard();
-        return resume_rate(runtime, hold);
+        return Ok(CaptureOutcome::Continued);
     };
     let target = RepairTarget {
         previous_id: generation_id,
@@ -928,37 +838,13 @@ fn capture(
         finish,
         daemon_pid,
     };
-    match repair_restore(runtime, read, target, start)? {
-        CaptureOutcome::Continued => resume_rate(runtime, hold),
-        restored @ CaptureOutcome::Restored(_) => Ok(restored),
-    }
+    repair_restore(runtime, read, target, start)
 }
 
-/// Ends a capture that continued without a restore, once the clock holds the host's correction
-/// again, which the capture's [hold](system::hold_declared_rate) interrupted.
-fn resume_rate(runtime: &Runtime<'_>, hold: system::RateHold) -> Result<CaptureOutcome, TimeError> {
-    match system::resume_rate(runtime, hold) {
-        Ok(()) => Ok(CaptureOutcome::Continued),
-        Err(detail) => Err(check_failed(
-            runtime,
-            Phase::Capture,
-            CheckId::C10,
-            prefixed(b"cannot resume the host's clock correction: ", &detail),
-        )),
-    }
-}
-
-/// Returns `detail` after `prefix`, as a violation's diagnostic.
-fn prefixed(prefix: &[u8], detail: &[u8]) -> Vec<u8> {
-    [prefix, detail].concat()
-}
-
-/// Loads the persisted generation, and the declared TSC rate that the boot checks recorded, with
-/// which repair pairs its time sample without reading the frequency MSR, into the runtime.
+/// Loads the persisted generation into the runtime.
 pub(crate) fn load_generation(runtime: &Runtime<'_>) {
     if let Ok(state) = state_load() {
         runtime.set_generation(state.generation as u32);
-        runtime.set_tsc_hz(state.tsc_hz);
     }
 }
 
@@ -1045,16 +931,14 @@ fn read_packet(runtime: &Runtime<'_>, ports: &PortAccess<'_>, recorded: u32) -> 
     // The packet owns its entropy now, in the seed's allocation.
     sys::zeroize(&mut body);
     PacketRead::Packet(packet.map(|packet| {
-        let sample = system::clock_rates(runtime).and_then(|rates| {
-            system::select_sample(
-                ports,
-                runtime.ops,
-                SAMPLE_ATTEMPTS,
-                SAMPLE_BOUND_NS,
-                header.generation,
-                rates,
-            )
-        });
+        let sample = system::select_sample(
+            ports,
+            runtime.ops,
+            SAMPLE_ATTEMPTS,
+            SAMPLE_BOUND_NS,
+            header.generation,
+            current_frequency(runtime),
+        );
         (packet, sample)
     }))
 }
@@ -1072,8 +956,12 @@ struct RepairTarget {
 }
 
 /// Repair steps 2 and 3, once the port transaction that read the packet and its time sample
-/// ended: validates them, steps the clock to the sample and holds the frequency correction that
-/// its host clock correction asks for, hands over the packet's entropy, and records the restore.
+/// ended: validates them, adds the packet's downtime to boot time and the wall clock, steps the
+/// wall clock to the sample and holds the frequency correction that its host clock correction
+/// asks for, hands over the packet's entropy, and records the restore.
+///
+/// The sample paired host UTC with the wall clock before the downtime's injection moved it, so
+/// the step is the sample's offset less the downtime.
 fn repair_restore(
     runtime: &Runtime<'_>,
     read: PacketRead,
@@ -1146,6 +1034,22 @@ fn repair_restore(
                 error.to_string(),
             ));
         }
+    };
+    if let Err(error) = runtime
+        .ops
+        .inject_downtime(generation_id, header.downtime_ns)
+    {
+        return Err(repair_failed(
+            runtime,
+            ViolationCode::RepairClock,
+            format!("inject the downtime: {}", error.desc()),
+        ));
+    }
+    let sample = BestSample {
+        theta: sample
+            .theta
+            .saturating_sub(i64::try_from(header.downtime_ns).unwrap_or(i64::MAX)),
+        ..sample
     };
     if let Err(error) = system::synchronize(runtime, &sample) {
         return Err(repair_failed(
@@ -1352,7 +1256,7 @@ fn restore_finish(runtime: &Runtime<'_>, request: RestoreFinish) -> Result<(), T
     }
     let Some(daemon) = daemon else {
         let timing = daemon::inline_restore_timing(start);
-        let _ = daemon::restore_work(runtime, new_cpus, true, &timing);
+        daemon::restore_work(runtime, new_cpus, &timing);
         return Ok(());
     };
     daemon::queue_restore(daemon, start).map_err(|_| {

@@ -130,7 +130,6 @@ variant nvx::guest::restore::CaptureCause::Io
 field nvx::guest::restore::CaptureCause::Io::0
 variant nvx::guest::restore::CaptureCause::Mounted
 field nvx::guest::restore::CaptureCause::Mounted::0
-variant nvx::guest::restore::CaptureCause::Pending
 variant nvx::guest::restore::CaptureCause::Repair
 field nvx::guest::restore::CaptureCause::Repair::0
 variant nvx::guest::restore::CaptureCause::Time
@@ -142,9 +141,7 @@ variant nvx::guest::restore::CaptureStage::CaptureChecks
 variant nvx::guest::restore::CaptureStage::Fence
 variant nvx::guest::restore::CaptureStage::GenerationId
 variant nvx::guest::restore::CaptureStage::Mounts
-variant nvx::guest::restore::CaptureStage::Release
 variant nvx::guest::restore::CaptureStage::Repair
-variant nvx::guest::restore::CaptureStage::Suppression
 struct nvx::guest::restore::GuestRestore
 method nvx::guest::restore::GuestRestore::accept
 method nvx::guest::restore::GuestRestore::complete
@@ -268,7 +265,6 @@ variant nvx::guest::snapshot::CaptureCause::Io
 field nvx::guest::snapshot::CaptureCause::Io::0
 variant nvx::guest::snapshot::CaptureCause::Mounted
 field nvx::guest::snapshot::CaptureCause::Mounted::0
-variant nvx::guest::snapshot::CaptureCause::Pending
 variant nvx::guest::snapshot::CaptureCause::Repair
 field nvx::guest::snapshot::CaptureCause::Repair::0
 variant nvx::guest::snapshot::CaptureCause::Time
@@ -284,9 +280,7 @@ variant nvx::guest::snapshot::CaptureStage::CaptureChecks
 variant nvx::guest::snapshot::CaptureStage::Fence
 variant nvx::guest::snapshot::CaptureStage::GenerationId
 variant nvx::guest::snapshot::CaptureStage::Mounts
-variant nvx::guest::snapshot::CaptureStage::Release
 variant nvx::guest::snapshot::CaptureStage::Repair
-variant nvx::guest::snapshot::CaptureStage::Suppression
 enum nvx::guest::snapshot::Captured
 variant nvx::guest::snapshot::Captured::Continued
 variant nvx::guest::snapshot::Captured::Restored

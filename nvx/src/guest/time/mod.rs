@@ -122,7 +122,6 @@ const USAGE: &[u8] = br#"usage: nvx-time [--report-only] COMMAND
   check --phase capture|restore [--new-cpus LIST]
   pre-capture
   capture 0|1 GENERATION_ID ENTROPY_FILE [--finish]
-  cancel-capture
   restore-finish [--ack] [--new-cpus LIST]
   status
   sample

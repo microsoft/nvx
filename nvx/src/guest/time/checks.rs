@@ -49,12 +49,12 @@ const TIME_ABI_VERSION: u32 = 1;
 /// The build of leaf 0x40000002, OpenVMM's NVX build: "NVX", then the time ABI version as the
 /// major version in the upper half of EBX, version 2.0.
 const HYPERV_BUILD: [u32; 2] = [u32::from_le_bytes(*b"NVX\0"), TIME_ABI_VERSION << 16];
-/// The partition privileges of leaf 0x40000003's EAX: the hypercall, VP-index, frequency, and
-/// TSC invariant-control MSRs.
+/// The partition privileges of leaf 0x40000003's EAX: the hypercall, VP-index, reference TSC
+/// page, and frequency MSRs.
 const HYPERV_PRIVILEGES: u32 = (1 << cpuid::HYPERV_EAX_HYPERCALL)
     | (1 << cpuid::HYPERV_EAX_VP_INDEX)
-    | (1 << cpuid::HYPERV_EAX_ACCESS_FREQUENCY)
-    | (1 << cpuid::HYPERV_EAX_ACCESS_TSC_INVARIANT);
+    | (1 << cpuid::HYPERV_EAX_ACCESS_REFERENCE_TSC)
+    | (1 << cpuid::HYPERV_EAX_ACCESS_FREQUENCY);
 /// The features of leaf 0x40000003's EDX: the frequency MSRs are available.
 const HYPERV_FEATURES: u32 = 1 << cpuid::HYPERV_EDX_FREQUENCY_MSRS;
 /// The spinlock-retry recommendation of leaf 0x40000004's EBX: never notify the hypervisor.
@@ -62,25 +62,21 @@ const HYPERV_NEVER_NOTIFY: u32 = u32::MAX;
 
 /// The LAPIC timer rates that OpenVMM declares in the APIC-frequency MSR: 1 GHz or 200 MHz.
 const LAPIC_RATES_HZ: [u64; 2] = [1_000_000_000, 200_000_000];
-/// The value of the TSC invariant-control MSR that exposes the invariant TSC.
-const TSC_INVARIANT_ENABLED: u64 = 1;
-/// The invariant-control value that the MSR rejects, the first above its one valid bit.
-const TSC_INVARIANT_REJECTED: u64 = 2;
-/// The Hyper-V MSRs whose reads must fault, because OpenVMM does not implement them for NVX.
-const FAULTING_READS: [u32; 3] = [
-    msr::HV_GUEST_OS_ID,
-    msr::HV_HYPERCALL,
-    msr::HV_TIME_REF_COUNT,
-];
-/// The MSRs whose writes must fault in the exhaustive check.
-const FAULTING_WRITES: [u32; 6] = [
-    msr::HV_GUEST_OS_ID,
-    msr::HV_HYPERCALL,
+/// The Hyper-V MSRs whose reads must fault, because the time ABI withholds them: the reference
+/// counter, on which the kernel would keep time with the reference TSC page invalid, and the
+/// invariant-TSC control, without which the kernel never trusts the TSC as a clock.
+const FAULTING_READS: [u32; 2] = [msr::HV_TIME_REF_COUNT, msr::HV_TSC_INVARIANT_CONTROL];
+/// The Hyper-V MSRs whose writes must fault in the exhaustive check: the read-only ones, and the
+/// withheld reference counter.
+const FAULTING_WRITES: [u32; 4] = [
     msr::HV_VP_INDEX,
     msr::HV_TIME_REF_COUNT,
     msr::HV_TSC_FREQUENCY,
     msr::HV_APIC_FREQUENCY,
 ];
+/// The values that the exhaustive check writes to the withheld invariant-TSC control, each of
+/// which must fault: the one that hides the invariant TSC, and the one that exposes it.
+const INVARIANT_CONTROL_WRITES: [u64; 2] = [0, 1];
 /// The architectural MSRs whose reads must fault in the exhaustive check.
 const FAULTING_ARCHITECTURAL_READS: [u32; 2] = [msr::IA32_TSC_ADJUST, msr::IA32_TSC_DEADLINE];
 /// The hypervisor leaves that the exhaustive check scans one by one, after the identity leaves.
@@ -480,8 +476,11 @@ fn check_time_bits(runtime: &Runtime<'_>, cpu: usize) -> Verdict {
     check_leaf(runtime, cpu, cpuid::LEAF_ADVANCED_POWER, invariant_tsc)
 }
 
-/// Validates one CPU's VP index MSR, CPU zero's TSC rate MSR, and, with `full`, CPU zero's
-/// LAPIC rate, invariant-control, and faulting MSRs. Records the validated rates in `checks`.
+/// Validates one CPU's VP index MSR, with `full`, and CPU zero's TSC rate MSR and the reference
+/// TSC page's MSR, which must enable the page, and, with `full`, CPU zero's LAPIC rate and its
+/// faulting MSRs. With `full`, which only the boot checks pass, it records the validated rates
+/// in `checks`: the TSC rate that the kernel calibrated at boot, which a restore at another TSC
+/// rate leaves behind the frequency MSR's.
 fn check_msrs(runtime: &Runtime<'_>, checks: &mut Checks, cpu: usize, full: bool) -> Verdict {
     let failure = |detail: String| Failure::new(CheckId::C3, format!("cpu {cpu}: {detail}"));
     let descriptor = runtime
@@ -502,21 +501,29 @@ fn check_msrs(runtime: &Runtime<'_>, checks: &mut Checks, cpu: usize, full: bool
     if cpu != 0 {
         return Ok(());
     }
-    let tsc = read(msr::HV_TSC_FREQUENCY).map_err(|error| {
-        failure(format!(
-            "MSR {:#010x} read: {}",
-            msr::HV_TSC_FREQUENCY,
-            error.desc()
-        ))
-    })?;
-    if checks.tsc_hz != 0 && tsc != checks.tsc_hz {
+    let tsc = read(msr::HV_TSC_FREQUENCY);
+    match tsc {
+        Ok(rate) if rate != 0 => {
+            if full {
+                checks.tsc_hz = rate;
+            }
+        }
+        _ => {
+            let (value, error) = value_and_error(&tsc);
+            return Err(failure(format!(
+                "MSR {:#010x} (TSC rate) is {value} (error {error})",
+                msr::HV_TSC_FREQUENCY
+            )));
+        }
+    }
+    let page = read(msr::HV_REFERENCE_TSC);
+    if !page.is_ok_and(|page| page & msr::HV_REFERENCE_TSC_ENABLE != 0) {
+        let (value, error) = value_and_error(&page);
         return Err(failure(format!(
-            "MSR {:#010x} is {tsc} Hz, expected {} Hz",
-            msr::HV_TSC_FREQUENCY,
-            checks.tsc_hz
+            "MSR {:#010x} (reference TSC page) is {value:#x} (error {error})",
+            msr::HV_REFERENCE_TSC
         )));
     }
-    checks.tsc_hz = tsc;
     if !full {
         return Ok(());
     }
@@ -535,14 +542,6 @@ fn check_msrs(runtime: &Runtime<'_>, checks: &mut Checks, cpu: usize, full: bool
                 msr::HV_APIC_FREQUENCY
             )));
         }
-    }
-    let control = read(msr::HV_TSC_INVARIANT_CONTROL);
-    if control != Ok(TSC_INVARIANT_ENABLED) {
-        let (value, error) = value_and_error(&control);
-        return Err(failure(format!(
-            "MSR {:#010x} is {value} (error {error})",
-            msr::HV_TSC_INVARIANT_CONTROL
-        )));
     }
     for register in FAULTING_READS {
         let result = read(register);
@@ -1017,6 +1016,8 @@ struct Exhaustive {
     tsc_hz: u64,
     /// First validated LAPIC rate.
     lapic_hz: u64,
+    /// The first validated value of the reference TSC page's MSR, which is the partition's.
+    reference_tsc: u64,
     /// Parsed CPU frequency evidence.
     cpuinfo: CpuInfo,
 }
@@ -1074,14 +1075,25 @@ fn exhaustive_leaves(
     }
 }
 
-/// Validates one CPU's VP index, rate, invariant-control, and faulting MSRs for X3, against
-/// the first CPU's rates and cpuinfo, and returns the CPU's TSC and LAPIC rates.
+/// The MSRs that X3 validates on one CPU.
+#[derive(Debug, PartialEq, Eq)]
+struct Rates {
+    /// The TSC rate MSR's value.
+    tsc_hz: u64,
+    /// The LAPIC rate MSR's value.
+    lapic_hz: u64,
+    /// The reference TSC page's MSR's value.
+    reference_tsc: u64,
+}
+
+/// Validates one CPU's VP index, rate, reference TSC page, and faulting MSRs for X3, against the
+/// first CPU's MSRs and cpuinfo, and returns the CPU's.
 fn exhaustive_rates(
     runtime: &Runtime<'_>,
     state: &Exhaustive,
     descriptor: &MsrDescriptor,
     cpu: usize,
-) -> Result<(u64, u64), String> {
+) -> Result<Rates, String> {
     let read = |register| runtime.ops.read_msr(descriptor, register);
     let index = read(msr::HV_VP_INDEX);
     if index != Ok(cpu as u64) {
@@ -1118,12 +1130,15 @@ fn exhaustive_rates(
             state.lapic_hz
         ));
     }
-    let control = read(msr::HV_TSC_INVARIANT_CONTROL);
-    if control != Ok(TSC_INVARIANT_ENABLED) {
-        let (control, error) = value_and_error(&control);
+    let (page, error) = value_and_error(&read(msr::HV_REFERENCE_TSC));
+    if error != 0
+        || page & msr::HV_REFERENCE_TSC_ENABLE == 0
+        || (state.reference_tsc != 0 && page != state.reference_tsc)
+    {
         return Err(format!(
-            "MSR {:#010x} is {control} (error {error})",
-            msr::HV_TSC_INVARIANT_CONTROL
+            "MSR {:#010x} (reference TSC page) is {page:#x} (error {error}; first CPU {:#x})",
+            msr::HV_REFERENCE_TSC,
+            state.reference_tsc
         ));
     }
     for register in FAULTING_READS {
@@ -1135,56 +1150,33 @@ fn exhaustive_rates(
             ));
         }
     }
-    Ok((tsc, lapic))
+    Ok(Rates {
+        tsc_hz: tsc,
+        lapic_hz: lapic,
+        reference_tsc: page,
+    })
 }
 
-/// Writes 0 and 1 to the invariant-control MSR, reading each back, then the rejected 2.
-fn probe_invariant_control(
-    runtime: &Runtime<'_>,
-    descriptor: &MsrDescriptor,
-) -> Result<(), String> {
+/// Validates for X4 that the invariant-TSC control, which the time ABI withholds, faults: its
+/// read, and its writes of 0 and of 1.
+fn exhaustive_invariant_control(runtime: &Runtime<'_>, descriptor: &MsrDescriptor) -> Outcome {
     let control = msr::HV_TSC_INVARIANT_CONTROL;
-    for written in 0..=TSC_INVARIANT_ENABLED {
-        let write_error = msr_error(&runtime.ops.write_msr(descriptor, control, written));
-        let (value, read_error) = value_and_error(&runtime.ops.read_msr(descriptor, control));
-        let error = if write_error != 0 {
-            write_error
-        } else {
-            read_error
-        };
-        if error != 0 || value != written {
+    let read = runtime.ops.read_msr(descriptor, control);
+    if read != Err(Errno::EIO) {
+        let (value, error) = value_and_error(&read);
+        return Err(format!(
+            "read of MSR {control:#010x} gave {value} (error {error}), not EIO"
+        ));
+    }
+    for written in INVARIANT_CONTROL_WRITES {
+        let error = msr_error(&runtime.ops.write_msr(descriptor, control, written));
+        if error != -(Errno::EIO as i32) {
             return Err(format!(
-                "after writing {written}, MSR {control:#010x} is {value} (error {error})"
+                "write of {written} to MSR {control:#010x} did not fail with EIO (error {error})"
             ));
         }
     }
-    let rejected = runtime
-        .ops
-        .write_msr(descriptor, control, TSC_INVARIANT_REJECTED);
-    if rejected != Err(Errno::EIO) {
-        return Err(format!(
-            "write of {TSC_INVARIANT_REJECTED} to MSR {control:#010x} did not fail with EIO \
-             (error {})",
-            msr_error(&rejected)
-        ));
-    }
-    Ok(())
-}
-
-/// Validates for X4 that the invariant-control MSR takes 0 and 1 and rejects 2, and leaves it
-/// at 1, which exposes the invariant TSC, whatever it found.
-fn exhaustive_invariant_control(runtime: &Runtime<'_>, descriptor: &MsrDescriptor) -> Outcome {
-    let control = msr::HV_TSC_INVARIANT_CONTROL;
-    let probed = probe_invariant_control(runtime, descriptor);
-    let _ = runtime
-        .ops
-        .write_msr(descriptor, control, TSC_INVARIANT_ENABLED);
-    probed?;
-    let (value, error) = value_and_error(&runtime.ops.read_msr(descriptor, control));
-    if error != 0 || value != TSC_INVARIANT_ENABLED {
-        return Err(format!("MSR {control:#010x} is {value} after the check"));
-    }
-    Ok("0 and 1 accepted, 2 rejected, left at 1".to_owned())
+    Ok("its read and writes of 0 and 1 fail with EIO".to_owned())
 }
 
 /// Validates that writes of zero to the Hyper-V MSRs fault with `EIO`, for X5, or that reads of
@@ -1319,6 +1311,7 @@ pub(crate) fn exhaustive(
         failures: 0,
         tsc_hz: 0,
         lapic_hz: 0,
+        reference_tsc: 0,
         cpuinfo: CpuInfo::default(),
     };
     let online = sys::read_line(kernel::ONLINE_CPUS)
@@ -1359,12 +1352,16 @@ pub(crate) fn exhaustive(
                 continue;
             }
         };
-        let rates = exhaustive_rates(runtime, &state, &descriptor, cpu).map(|(tsc, lapic)| {
+        let rates = exhaustive_rates(runtime, &state, &descriptor, cpu).map(|rates| {
             if state.tsc_hz == 0 {
-                state.tsc_hz = tsc;
-                state.lapic_hz = lapic;
+                state.tsc_hz = rates.tsc_hz;
+                state.lapic_hz = rates.lapic_hz;
+                state.reference_tsc = rates.reference_tsc;
             }
-            format!("vp_index={cpu} tsc_hz={tsc} lapic_hz={lapic} invariant_control=1")
+            format!(
+                "vp_index={cpu} tsc_hz={} lapic_hz={} reference_tsc=enabled",
+                rates.tsc_hz, rates.lapic_hz
+            )
         });
         exhaustive_report(output, &mut state, "X3", cpu, &rates);
         let control = exhaustive_invariant_control(runtime, &descriptor);

@@ -775,7 +775,7 @@ fn native_boot() -> Layered {
     assert!(nix::unistd::geteuid().is_root());
     let command_line = std::fs::read("/proc/cmdline").unwrap();
     let expected = Tokens::parse(&command_line).unwrap().view;
-    sys::enter_private_mount_namespace().unwrap();
+    sys::tests::enter_private_mount_namespace().unwrap();
     nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWUTS).unwrap();
     let boot = cold_boot(&command_line).unwrap();
     assert_eq!(boot.command_line, command_line);

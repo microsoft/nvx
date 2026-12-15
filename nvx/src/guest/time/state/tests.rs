@@ -106,6 +106,7 @@ fn malformed_known_values_fail_but_unknown_keys_do_not() {
         b"host_correction_bound_ppb=none\n",
         b"host_test_hooks=yes\n",
         b"last_sample_error=G_SAMPLE_LATE\n",
+        b"last_sample_error=G_SAMPLE_TSC\n",
     ] {
         assert_eq!(TimeState::parse(text), None, "{}", text.escape_ascii());
     }
@@ -117,7 +118,7 @@ fn host_fields_round_trip_with_unknown_bounds() {
     let state = TimeState::parse(
         b"host_status=free-running\nhost_correction_ppb=200000\n\
               host_correction_bound_ppb=unknown\nhost_max_error_us=unknown\n\
-              frequency_limited=1\nlast_sample_error=G_SAMPLE_TSC\n",
+              frequency_limited=1\nlast_sample_error=G_SAMPLE_REFERENCE\n",
     )
     .unwrap();
     assert_eq!(state.host_status, HostClockStatus::FreeRunning);
@@ -127,12 +128,12 @@ fn host_fields_round_trip_with_unknown_bounds() {
         (None, None)
     );
     assert!(state.frequency_limited);
-    assert_eq!(state.last_sample_error, SampleRejection::Tsc);
+    assert_eq!(state.last_sample_error, SampleRejection::Reference);
     let text = state.to_string();
     for line in [
         "\nfrequency_limited=1\nhost_status=free-running\nhost_correction_ppb=200000\n\
              host_correction_bound_ppb=unknown\nhost_max_error_us=unknown\nhost_disruption=0\n",
-        "\nlast_sample_error=G_SAMPLE_TSC\n",
+        "\nlast_sample_error=G_SAMPLE_REFERENCE\n",
     ] {
         assert!(text.contains(line), "{text}");
     }
