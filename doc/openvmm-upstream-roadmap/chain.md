@@ -34,7 +34,8 @@ The physical branch is one first-parent chain:
   -> reference-time capture and restore [274-282]
   -> reference-time guest TSC writes [283-284]
   -> reference-time verification and page invalidation [285-287]
-  -> bddeced59 (NVX pin)
+  -> reference time as the only time path [288-289]
+  -> 231703cea (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -78,13 +79,15 @@ at its tip; see [Conflicts of the v10.1 rebase](releases/v10.1.md).
 
 ## Commits after the mapped tip
 
-The NVX pin, position 287, is twenty-five commits past the mapped tip, position 262: the v10.1
+The NVX pin, position 289, is twenty-seven commits past the mapped tip, position 262: the v10.1
 rebase's fixups, positions 263 and 264; positions 265 and 266, which carry the CPU profile outside
 the time ABI's configuration as the first step of microsoft/nvx#2686; positions 267-273, which add
 the time ABI's reference-time mode behind an opt-in as its second; positions 274-282, which capture
 and restore microVMs in the mode as its third; positions 283 and 284, which reject guest TSC
-writes in the mode on KVM and WHP as its fourth; and positions 285-287, which add a test hook that
-invalidates the mode's reference TSC page and verify the mode, as its fifth. Position 263 adapts the
+writes in the mode on KVM and WHP as its fourth; positions 285-287, which add a test hook that
+invalidates the mode's reference TSC page and verify the mode, as its fifth; and positions 288 and
+289, which make reference time the only microVM time path and remove the raw-TSC mode, as its
+sixth. Position 263 adapts the
 chain to
 microsoft/openvmm#5455, which adds
 `VmRpc::ForceRemovePcieDevice`, so that PR17's 058, whose filter of management RPCs during a microVM
@@ -129,6 +132,8 @@ to PRs.
 | 285 | `50f8e80c2` | virt, openvmm: add a test hook that invalidates the reference TSC page (microsoft/openvmm#5521) |
 | 286 | `4a3b0a055` | vmm_tests: test a restore that invalidates the reference TSC page (microsoft/openvmm#5521) |
 | 287 | `bddeced59` | openvmm: verify the time ABI's reference-time mode (microsoft/openvmm#5521) |
+| 288 | `8d4bdd6d6` | openvmm: make reference time the only microVM time path (microsoft/openvmm#5528) |
+| 289 | `231703cea` | virt: remove the time ABI's raw-TSC mode (microsoft/openvmm#5528) |
 
 Position 265 gives the CPU profile a configuration, `CpuProfileConfig`, and a backend interface,
 `CpuProfileBackend`, of its own in `virt::cpu_profile`, beside the time ABI's, which keeps only the
@@ -264,3 +269,25 @@ and 283.
 
 Positions 285-287 conflict on upstream main at `00acc9bee`, which has no time ABI, so they follow
 PR28 and PR30 upstream, as positions 265-284 do.
+
+Positions 288 and 289 make reference time the only microVM time path and remove the raw-TSC mode,
+which PR28 added. Position 288 removes the opt-in that position 272 added to the command line of
+PR28's 119 and 131, and the raw-TSC paths of the worker's time ABI code of PR28's 119 and 123,
+which positions 265-267, 272, 274, 276, 280, 281, 285, and 287 changed, among them the raw-TSC
+restore's LAPIC advance of PR30's 163; of the snapshot's time contract that PR28's 116 and 123
+define and 120's manifest carries, which position 280 extended; and of the verification of PR28's
+123, 128, and 129, which position 287 changed. It rewrites the snapshot guide's time sections of
+PR28's 131 for reference time alone, folding in the section that position 281 added and positions
+283 and 287 extended. Position 289 removes what PR28 added to `virt` and to the KVM, MSHV, and WHP
+backends for the raw-TSC mode, chiefly in 116-118, 124, and 132, whose `tsc` module goes whole,
+with the stable codes that only the mode raised, and moves what the mode shared with the
+reference-time code of positions 269-271 and 277-279 and with PR28's CPU profiles into the
+backends' `reftime` and `cpu_profile` modules. It also removes the saved state's dated LAPIC timer
+that PR30's 163 added and the raw-TSC branch of the KVM partition capabilities of PR30's 173, with
+their tests, and adapts a helper of PR30's 185. Apart from comments of PR17's 057 and PR20's 082,
+both change only what PR28, PR30's 163, 173, and 185, and positions 265-287 added, so the rebase
+that folds the reference-time mode into PR28 folds them too, with their changes of PR30's commits
+going into those commits.
+
+Positions 288 and 289 conflict on upstream main at `00acc9bee`, which has no time ABI, so they
+follow PR28 and PR30 upstream, as positions 265-287 do.
