@@ -760,11 +760,10 @@ class BenchmarkTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            command[2:9],
+            command[2:8],
             [
                 "--machine",
                 "microvm",
-                "--x-time-abi-reftime",
                 "--processors",
                 "4",
                 "--hypervisor",
@@ -845,11 +844,10 @@ class BenchmarkTests(unittest.TestCase):
 
         command = run.call_args.args[0]
         self.assertEqual(
-            command[2:9],
+            command[2:8],
             [
                 "--machine",
                 "microvm",
-                "--x-time-abi-reftime",
                 "--processors",
                 "4",
                 "--hypervisor",

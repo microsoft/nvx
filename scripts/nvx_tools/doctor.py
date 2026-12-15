@@ -666,8 +666,6 @@ def check_openvmm_preflight(context: DoctorContext) -> CheckResult:
         )
         if "unexpected argument '--x-time-abi-verify'" in output:
             last = "this OpenVMM predates the time ABI's --x-time-abi-verify mode"
-        elif "unexpected argument '--x-time-abi-reftime'" in output:
-            last = "this OpenVMM predates the time ABI's reference-time mode"
         return CheckResult(
             "H3",
             False,
