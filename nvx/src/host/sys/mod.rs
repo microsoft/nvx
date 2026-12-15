@@ -34,7 +34,8 @@ pub(crate) use process::inherit_only;
 pub(crate) use process::{LAST_STANDARD_STREAM, PidFd, detach, process_exists};
 #[cfg(target_os = "linux")]
 pub(crate) use socket::{
-    connect_nonblocking, peer_pid, send_nonblocking, wait_readable, wait_writable,
+    connect_nonblocking, peer_pid, send_nonblocking, try_send_nonblocking, wait_readable,
+    wait_writable,
 };
 
 /// Permission bits of a mode that grant access to the group and to others, 0o077: those that a

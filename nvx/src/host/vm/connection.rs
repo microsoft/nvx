@@ -25,11 +25,12 @@ use crate::{Error, ErrorKind, Result};
 /// unspecified, and need not match the guest's writes, so the program's protocol frames its own
 /// messages.
 ///
-/// Each call takes a deadline, or `None` to wait without one. A receive that times out keeps what
+/// Blocking calls take a deadline, or `None` to wait without one. A receive that times out keeps what
 /// arrived, and a send whose deadline passed before it began sends nothing: the connection stays
 /// usable after either. A receive whose deadline has passed waits for nothing: it returns bytes
-/// that have arrived, or fails with [`ConnectionErrorKind::TimedOut`]. Any other failure,
-/// including a send that times out while it writes, ends the connection, after which every call
+/// that have arrived, or fails with [`ConnectionErrorKind::TimedOut`]. A send also stays usable
+/// if its deadline expires just after flushing an earlier tail, before it encodes new data.
+/// Any other failure ends the connection, after which every fallible call
 /// fails with [`ConnectionErrorKind::Ended`]. [`ConnectionError::is_lost`] tells a session that
 /// the VM closed or reset, after which the program may connect again.
 ///
@@ -80,13 +81,41 @@ impl Connection {
     }
 
     /// Sends `data` to the guest, after the bytes of earlier sends, by `deadline`, or without a
-    /// time limit. Empty data sends nothing.
+    /// time limit. On Linux, empty data flushes any pending tail.
     ///
-    /// A send whose deadline passed before it began sends nothing, and leaves the connection
-    /// usable. One that times out while it writes ends the connection, since the guest could see
-    /// the stream cut short.
+    /// A passed deadline leaves any tail intact and the connection usable. An earlier tail drains
+    /// before new data is encoded; if the deadline expires at that boundary, the call times out
+    /// without new data and stays usable. A timeout while draining the tail, or after writing any
+    /// of this call's data, ends the connection: the guest could see the stream cut short.
     pub fn send(&mut self, data: &[u8], deadline: Option<Instant>) -> Result<(), ConnectionError> {
         Ok(self.inner.send(data, deadline)?)
+    }
+
+    /// Accepts at most 65,536 payload bytes into one record and attempts to send without waiting.
+    ///
+    /// The count is accepted input, not delivery. `Ok(0)` means empty input or an earlier tail
+    /// still blocked; no new record is encoded until that tail drains.
+    #[cfg(target_os = "linux")]
+    pub fn try_send(&mut self, data: &[u8]) -> Result<usize, ConnectionError> {
+        Ok(self.inner.try_send(data)?)
+    }
+
+    /// Attempts to flush pending output without waiting; `Ok(())` can still mean backpressure.
+    ///
+    /// Arm writable readiness while `has_pending_send()` or the caller has sendable data. Flush
+    /// pending output before a blocking receive awaiting its reply, but keep draining receives
+    /// with a passed deadline before every readable wait, even while writes are blocked.
+    #[cfg(target_os = "linux")]
+    pub fn flush_send(&mut self) -> Result<(), ConnectionError> {
+        Ok(self.inner.flush_send()?)
+    }
+
+    /// Reports retained encoded bytes, even after an error ends the connection.
+    ///
+    /// It is false after attachment and completed writes; retained bytes cannot resume once ended.
+    #[cfg(target_os = "linux")]
+    pub fn has_pending_send(&self) -> bool {
+        self.inner.has_pending_send()
     }
 
     /// Returns the next bytes from the guest, at least one, waiting until `deadline`, or without a
@@ -119,8 +148,8 @@ impl std::os::fd::AsFd for Connection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ConnectionErrorKind {
-    /// The deadline passed. The connection stays usable after a receive, and after a send whose
-    /// deadline passed before it began, but not after a send that timed out while it wrote.
+    /// The deadline passed. A receive, a send not begun, or a send that only finished an earlier
+    /// tail leaves the connection usable; a timeout during a tail or this call's writes ends it.
     TimedOut,
     /// The VM's process exited before the connection opened.
     Exited,

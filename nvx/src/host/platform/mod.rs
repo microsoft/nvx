@@ -354,6 +354,14 @@ pub(crate) trait Transport: Send {
     /// reads meanwhile.
     fn write_all(&mut self, data: &[u8], timeout: Option<Duration>) -> io::Result<()>;
 
+    /// Writes a prefix without waiting or changing the shared blocking mode.
+    ///
+    /// Preserves would-block, interruption and closed-stream errors.
+    #[cfg(target_os = "linux")]
+    fn try_write(&mut self, _data: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// Returns the connected socket, whose readiness tells when the endpoint sent data, or `None`
     /// for transports without one.
     #[cfg(target_os = "linux")]
