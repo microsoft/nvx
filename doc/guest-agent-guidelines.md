@@ -1,9 +1,9 @@
 # Guest-agent guidelines
 
 `nvx` parses the contracts, captures the guest and drives a guest restore, but
-builds no space and runs no executions: each init agent does both, and `nvx`
-enforces none of the obligations below. The one exception is the time daemon,
-which `TimeAbi::start_daemon` forks.
+builds no space and runs no executions: each init agent does both. The library
+guards the custom control connection's send order and forks the time daemon
+through `TimeAbi::start_daemon`; the other obligations below belong to the init.
 
 These guidelines give an init agent's contract: how it builds its guest's
 space, runs its executions, coordinates a capture with its host and completes
@@ -445,6 +445,28 @@ For `Disks::Fresh`, an init captures before it mounts anything from devices that
 replaces: the `distro` image, the scratch and the host filesystem device, and
 any overlay. `capture` refuses while one is mounted, but the decision to
 capture, and the cleanup before it, are the init's.
+
+## Serve a custom control session
+
+`guest::control::Connection` attaches over a raw byte stream, such as
+`/dev/hvc2`. Receive its initial `Event::Reset`, abandon the earlier session's
+work, and acknowledge the reset. Repeat for every reset. RESET and its
+acknowledgement are session control traffic, not application bytes.
+
+The host speaks first in each session. `Connection::is_host_ready` is false
+after attach, reset, and acknowledge; it becomes true only after `receive`
+returns the host's first `Event::Data`. On a live connection, a premature
+nonempty `send` fails with `OutOfOrder`, writes nothing, and leaves it usable.
+A refused acknowledgement changes nothing. Readiness is not a liveness check.
+An empty send always succeeds without I/O, even after the connection ended.
+
+Poll the stream through `get_ref` before calling `receive` when waiting for
+other work or a deadline. The receive still blocks for the rest of a record
+and for the broker to take its credit; there is no guest nonblocking I/O
+promise. Writes to `/dev/hvc2` may spin in the guest kernel while the host is
+not draining it, so continuous host drain is required. The write-spin behavior
+and drain-stall bound still require re-verification on the pinned Linux
+6.18.38 kernel during runtime qualification.
 
 ## Keep the transport silent
 

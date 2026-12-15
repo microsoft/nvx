@@ -93,6 +93,11 @@ impl<S: Read + Write> GuestConnection<S> {
         &self.session
     }
 
+    /// Returns whether an earlier failure ended the connection.
+    pub(crate) fn is_ended(&self) -> bool {
+        self.ended
+    }
+
     /// Returns the stream, for example to poll it for readiness. Reading or writing it directly
     /// would corrupt the session.
     pub(crate) fn get_ref(&self) -> &S {

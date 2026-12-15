@@ -28,6 +28,7 @@ struct nvx::guest::control::Connection
 method nvx::guest::control::Connection::acknowledge
 method nvx::guest::control::Connection::attach
 method nvx::guest::control::Connection::get_ref
+method nvx::guest::control::Connection::is_host_ready
 method nvx::guest::control::Connection::receive
 method nvx::guest::control::Connection::send
 struct nvx::guest::control::ConnectionError

@@ -78,13 +78,16 @@ pub enum Event {
 /// The VM holds the program's bytes back while the guest has not received enough of the earlier
 /// ones: what the guest received, it holds itself.
 ///
-/// A failure of the stream, or bytes that break the session's protocol, end the connection, after
-/// which every call fails with [`ConnectionErrorKind::Ended`]. So does a send that fails after it
-/// wrote anything, since the rest of its bytes cannot follow. A call out of the session's order
-/// fails with [`ConnectionErrorKind::OutOfOrder`], and changes nothing.
+/// A failure of the stream, or bytes that break the session's protocol, end the connection. So
+/// does a send that fails after it wrote anything, since the rest of its bytes cannot follow.
+/// Later I/O calls fail with [`ConnectionErrorKind::Ended`], except an empty send, which always
+/// succeeds without I/O. A call out of the session's order fails with
+/// [`ConnectionErrorKind::OutOfOrder`], and changes nothing.
 pub struct Connection<S> {
     /// The guest's NVXS connection to the VM's broker.
     inner: GuestConnection<S>,
+    /// Whether the host's first bytes of the current session arrived.
+    host_seen: bool,
 }
 
 impl<S: Read + Write> Connection<S> {
@@ -93,7 +96,17 @@ impl<S: Read + Write> Connection<S> {
     pub fn attach(stream: S) -> Result<Self, ConnectionError> {
         let mut inner = GuestConnection::new(stream);
         inner.attach()?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            host_seen: false,
+        })
+    }
+
+    /// Returns whether the host's first bytes of the current session have arrived.
+    ///
+    /// This does not report whether the connection is still usable.
+    pub fn is_host_ready(&self) -> bool {
+        self.host_seen
     }
 
     /// Blocks until the VM's next reset, or the next bytes of the host's program, arrive.
@@ -105,11 +118,15 @@ impl<S: Read + Write> Connection<S> {
             return Err(GuestConnectionError::Protocol(SessionError::InvalidState).into());
         }
         match self.inner.next_event()? {
-            GuestEvent::Reset(_) => Ok(Event::Reset),
+            GuestEvent::Reset(_) => {
+                self.host_seen = false;
+                Ok(Event::Reset)
+            }
             GuestEvent::Data(bytes) => {
                 // A DATA payload has 1 through `OUTER_MAX_PAYLOAD` bytes, which the session
                 // counted outstanding, so its length fits a `u32` and the credit is valid.
                 self.inner.credit(bytes.len() as u32)?;
+                self.host_seen = true;
                 Ok(Event::Data(bytes))
             }
         }
@@ -119,15 +136,27 @@ impl<S: Read + Write> Connection<S> {
     ///
     /// Fails with [`ConnectionErrorKind::OutOfOrder`] unless a reset waits for it.
     pub fn acknowledge(&mut self) -> Result<(), ConnectionError> {
-        Ok(self.inner.acknowledge(OUTER_RECEIVE_WINDOW)?)
+        self.inner.acknowledge(OUTER_RECEIVE_WINDOW)?;
+        self.host_seen = false;
+        Ok(())
     }
 
     /// Sends `data` to the host's program, after the bytes of earlier sends. Empty data sends
-    /// nothing.
+    /// nothing, and succeeds even after the connection ended.
     ///
-    /// Fails with [`ConnectionErrorKind::OutOfOrder`] while the guest has not acknowledged the
-    /// session's latest reset.
+    /// Unless an earlier failure ended the connection, fails with
+    /// [`ConnectionErrorKind::OutOfOrder`] until the guest acknowledges the latest reset and
+    /// receives the host's first bytes of the session.
     pub fn send(&mut self, data: &[u8]) -> Result<(), ConnectionError> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        if self.inner.is_ended() {
+            return Err(GuestConnectionError::Ended.into());
+        }
+        if !self.host_seen {
+            return Err(GuestConnectionError::Protocol(SessionError::InvalidState).into());
+        }
         Ok(self.inner.send(data)?)
     }
 
@@ -153,8 +182,9 @@ pub enum ConnectionErrorKind {
     /// The VM sent what the session's protocol does not allow.
     Protocol,
     /// The call came out of the session's order: a receive or a send while the guest has not
-    /// acknowledged a reset, a send before the first reset, or an acknowledgement without a reset
-    /// to acknowledge. It changed nothing, and the connection stays usable.
+    /// acknowledged a reset, a send before the first reset, a send before the host's first bytes of
+    /// the session, or an acknowledgement without a reset to acknowledge. It changed nothing, and
+    /// the connection stays usable.
     OutOfOrder,
     /// The stream failed.
     Io,
