@@ -1477,6 +1477,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         let name = argument.as_str();
         if name == "--single-process"
             || name == "--microvm-control-auth-stdin"
+            || name == "--x-time-abi-reftime"
             || (run && name == "--restore-network-policy")
         {
             flags.insert(name);
@@ -1532,6 +1533,10 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
     };
     if !flags.contains("--single-process") {
         return Err("--single-process is required".to_owned());
+    }
+    // NVX runs every microVM in the time ABI's reference-time mode.
+    if !flags.contains("--x-time-abi-reftime") {
+        return Err("--x-time-abi-reftime is required".to_owned());
     }
     if cold_sandbox {
         if !matches!(lifecycle, Lifecycle::Managed) {

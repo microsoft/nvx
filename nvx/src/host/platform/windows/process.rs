@@ -1,6 +1,6 @@
 //! Processes that this user may query, wait for, and terminate, held through handles that keep
-//! their IDs from naming any other process, the bytes that processes read, the identities of this
-//! boot and host, and the host's monotonic time.
+//! their IDs from naming any other process, the bytes that processes read, and the identity of
+//! this boot.
 
 use std::io;
 use std::os::windows::io::OwnedHandle;
@@ -13,17 +13,16 @@ use windows_sys::Win32::Foundation::{
     WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, RRF_RT_REG_DWORD, RegGetValueW,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetProcessIoCounters, GetProcessTimes, INFINITE, IO_COUNTERS,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
     WaitForSingleObject,
 };
-use windows_sys::Win32::System::WindowsProgramming::QueryInterruptTimePrecise;
 
 use super::{last_error, open_handle, os_error, raw, wide};
-use crate::host::platform::{parse_host_id, unless_exited};
+use crate::host::platform::unless_exited;
 
 /// Returns the process creation `FILETIME`, used with the PID as a stable identity.
 pub(super) fn creation_time(process: &OwnedHandle) -> io::Result<u64> {
@@ -291,43 +290,12 @@ pub(crate) fn boot_id() -> io::Result<[u8; 16]> {
 pub(super) const BOOT_ID_KEY: &str =
     r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters";
 
-/// The registry key of the machine GUID, under `HKEY_LOCAL_MACHINE`.
-const MACHINE_GUID_KEY: &str = r"SOFTWARE\Microsoft\Cryptography";
-
-/// Returns the identity of this host, as OpenVMM records it in a capture's time contract: the
-/// machine GUID that Windows keeps in the registry value `MachineGuid` of [`MACHINE_GUID_KEY`], as
-/// 16 bytes in the order of its text.
-pub(crate) fn host_id() -> io::Result<[u8; 16]> {
-    /// `RegGetValueW` reports bytes; each UTF-16 code unit occupies two bytes.
-    const UTF16_CODE_UNIT_BYTES: usize = 2;
-    /// Bounds one registry read in UTF-16 units, including the terminator, with room beyond a
-    /// canonical 36-unit MachineGuid; this is a read budget, not a GUID format limit.
-    const MACHINE_GUID_BUFFER_UNITS: usize = 64;
-    let mut value = [0u16; MACHINE_GUID_BUFFER_UNITS];
-    let size = read_machine_value(MACHINE_GUID_KEY, "MachineGuid", RRF_RT_REG_SZ, &mut value)?;
-    let units = &value[..(size / UTF16_CODE_UNIT_BYTES).min(value.len())];
-    let end = units
-        .iter()
-        .position(|&unit| unit == 0)
-        .unwrap_or(units.len());
-    parse_host_id(&String::from_utf16_lossy(&units[..end])).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "the registry value HKLM\\{MACHINE_GUID_KEY}\\MachineGuid has an unexpected format"
-            ),
-        )
-    })
-}
-
 /// A buffer that `RegGetValueW` may fill with any bytes, since every bit pattern of it is a valid
-/// value: the `u32` of a `REG_DWORD`, or the UTF-16 units of a `REG_SZ`. Only these types
-/// implement it, which keeps [`read_machine_value`] safe to call.
+/// value: the `u32` of a `REG_DWORD`. Only it implements it, which keeps [`read_machine_value`]
+/// safe to call.
 pub(super) trait RegistryBuffer {}
 
 impl RegistryBuffer for u32 {}
-
-impl<const N: usize> RegistryBuffer for [u16; N] {}
 
 /// Reads the registry value `name` of the key `key`, under `HKEY_LOCAL_MACHINE`, into `value`,
 /// admitting only the types of `flags`, and returns the size in bytes that `RegGetValueW` reports
@@ -362,17 +330,4 @@ pub(super) fn read_machine_value<T: RegistryBuffer>(
         ));
     }
     Ok(size as usize)
-}
-
-/// Returns the host's monotonic time, as OpenVMM measures the downtime of a capture within one
-/// boot: the interrupt time, which counts the time that the host was asleep, in nanoseconds.
-pub(crate) fn monotonic_ns() -> io::Result<u64> {
-    /// Nanoseconds per interrupt-time unit: `QueryInterruptTimePrecise` returns 100-nanosecond units.
-    const NANOS_PER_INTERRUPT_TICK: u64 = 100;
-    let mut intervals = 0u64;
-    // SAFETY: the output pointer is valid.
-    unsafe { QueryInterruptTimePrecise(&mut intervals) };
-    intervals
-        .checked_mul(NANOS_PER_INTERRUPT_TICK)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the interrupt time overflows"))
 }

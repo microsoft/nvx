@@ -23,6 +23,7 @@ fn run_microvm(directory: &Path, arguments: &[&str]) -> std::process::Output {
             "--single-process",
             "--machine",
             "microvm",
+            "--x-time-abi-reftime",
             "--processors",
             "2",
         ])

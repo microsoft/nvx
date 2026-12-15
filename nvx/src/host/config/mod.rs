@@ -740,11 +740,16 @@ impl VmConfig {
 
     /// Renders only the configuration's devices, for a `restore` or a cold boot; no runtime or
     /// output name is needed.
+    ///
+    /// The microVM runs OpenVMM's time ABI in its reference-time mode, whose clock is the Hyper-V
+    /// reference TSC page, which `--x-time-abi-reftime` selects for a cold boot and requires of a
+    /// restore, whose snapshot a capture in that mode took.
     fn device_arguments(&self, restore: bool) -> Result<Vec<OsString>> {
         let capture = self.boot.as_ref().and_then(|boot| boot.capture.as_ref());
         let mut arguments = vec![
             "--machine".into(),
             "microvm".into(),
+            "--x-time-abi-reftime".into(),
             "--processors".into(),
             capture
                 .map_or(u64::from(self.processors), |capture| {

@@ -76,9 +76,13 @@ the key that the vector's bytes decode to.
   that its runtime's caller names in place of NVX's boot contract, control
   contract, and control session versions, drops the restore packet version,
   and appends the full capture-time contract, while its compatibility identity
-  still digests only the preceding compatibility fields: its encoding has not
-  been released, and no snapshot outlives a deployment, so no key that an
-  earlier build encoded is supported, since nothing migrates it.
+  still digests only the preceding compatibility fields, and it holds the time
+  contract of the time ABI's reference-time mode: the LAPIC timer rate alone in
+  its compatibility identity, and the guest's TSC rate and the capture's
+  reference time, without a TSC rate tolerance or VM-time cut, among its
+  capture-time fields. Its encoding has not been released, and no snapshot
+  outlives a deployment, so no key that an earlier build encoded is supported,
+  since nothing migrates it.
 - The bytes come from the protocol's definition, never from the code that they
   check, and so do the values of each vector.
 

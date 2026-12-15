@@ -1,6 +1,5 @@
 //! Processes that this user may wait for and kill, held through pidfds that keep their IDs from
-//! naming any other process, the bytes that processes read, the identities of the boot and of the
-//! host, and the host's monotonic time.
+//! naming any other process, the bytes that processes read, and the identity of the boot.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -9,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::BOOT_ID_PATH;
 use crate::hex::parse_hex;
-use crate::host::platform::{parse_host_id, unless_exited};
+use crate::host::platform::unless_exited;
 use crate::host::sys::{self, Errno, PidFd};
 
 /// Returns the start time of a live process, `None` if the process no longer exists, or an error
@@ -312,35 +311,6 @@ pub(crate) fn boot_id() -> io::Result<[u8; 16]> {
             format!("{BOOT_ID_PATH} has an unexpected format"),
         )
     })
-}
-
-/// The file of the host's machine ID.
-const MACHINE_ID_PATH: &str = "/etc/machine-id";
-
-/// Returns the identity of this host, as OpenVMM records it in a capture's time contract: its
-/// machine ID, from [`MACHINE_ID_PATH`], as 16 bytes in the order in which it is written.
-pub(crate) fn host_id() -> io::Result<[u8; 16]> {
-    let text = fs::read_to_string(MACHINE_ID_PATH)?;
-    parse_host_id(&text).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{MACHINE_ID_PATH} has an unexpected format"),
-        )
-    })
-}
-
-/// Returns the host's monotonic time, as OpenVMM measures the downtime of a capture within one
-/// boot: `CLOCK_BOOTTIME`, in nanoseconds, which counts the time that the host was suspended.
-pub(crate) fn monotonic_ns() -> io::Result<u64> {
-    /// Nanoseconds in a second.
-    const NANOS_PER_SECOND: u64 = 1_000_000_000;
-    let time = nix::time::clock_gettime(nix::time::ClockId::CLOCK_BOOTTIME)?;
-    u64::try_from(time.tv_sec())
-        .ok()
-        .and_then(|seconds| seconds.checked_mul(NANOS_PER_SECOND))
-        .zip(u64::try_from(time.tv_nsec()).ok())
-        .and_then(|(seconds, nanos)| seconds.checked_add(nanos))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CLOCK_BOOTTIME is out of range"))
 }
 
 #[cfg(test)]

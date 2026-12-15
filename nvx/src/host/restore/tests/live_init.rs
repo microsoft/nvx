@@ -297,6 +297,7 @@ fn run() -> Result<(), AnyError> {
     let mut options: Vec<OsString> = vec![
         "--machine".into(),
         "microvm".into(),
+        "--x-time-abi-reftime".into(),
         "--microvm-sandbox-block".into(),
         format!("distro:file:{},ro", distro.display()).into(),
         "--restore-absent-scratch".into(),

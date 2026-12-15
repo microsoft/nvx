@@ -95,7 +95,7 @@ impl Fixture {
 
     /// Returns the fixture of [`new`](Self::new), whose snapshot `backend` captured.
     fn captured_by(nic: bool, backend: Hypervisor) -> Self {
-        let mut restore = RestoreFixture::current(nic);
+        let mut restore = RestoreFixture::new(nic);
         restore.captured_by(backend);
         let root = tempfile::tempdir().unwrap();
         let store = Store::create(&root.path().join("store")).unwrap();

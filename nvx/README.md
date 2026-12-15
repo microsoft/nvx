@@ -115,7 +115,7 @@ changes only when the module's purpose does.
 | [`nvx::host::runtime`](#nvxhostruntime) | `Runtime`: what every launch shares, the runtime's files and their identity, the hypervisor and its probe, and the launch options |
 | [`nvx::host::vm`](#nvxhostvm) | A private VM directory, cold, capture and restore preparation, owned launch commands, verified detached launch, confirmed stop, and control and console connections |
 | [`nvx::host::agent`](#nvxhostagent) | `Agent`: the client of the guest agent that a layered root runs, which maps host paths, runs workloads, and stops the VM, its `Workload`, and its `AgentError` |
-| [`nvx::host::snapshot`](#nvxhostsnapshot) | Strict private snapshots, post-exit capture finishing, verified metadata, VM compatibility, captured NIC addresses, and time eligibility |
+| [`nvx::host::snapshot`](#nvxhostsnapshot) | Strict private snapshots, post-exit capture finishing, verified metadata, VM compatibility, captured NIC addresses, and time contracts |
 | [`nvx::host::config`](#nvxhostconfig) | `VmConfig` and `CaptureConfig`: pure configuration, cold-boot kernel/OpenVMM arguments, portable length checks, and capture identity |
 | [`nvx::host::restore`](#nvxhostrestore) | A caller-driven restore to Ready without I/O or a clock, and its peer-verified restore-ready listener |
 | [`nvx::host::network`](#nvxhostnetwork) | The one lowering of a network posture into OpenVMM options, for the CLI and external orchestrators |
@@ -670,7 +670,7 @@ must exist, but its contents are never read. Opening retains no file handle or
 lock: the caller keeps the directory and its entries private and immutable
 while it uses the snapshot.
 
-`Snapshot::accepts(&config, &runtime, &now)` checks a restore against the
+`Snapshot::accepts(&config, &runtime)` checks a restore against the
 snapshot's verified metadata: a layered root; processors and memory between
 what the capture booted with and its capacity; an image that fits the
 placeholder, with its block sizes, and a scratch upper with the dormant
@@ -678,12 +678,13 @@ scratch's geometry, which it reads from the requested disks' metadata; the
 NIC's presence, and its address, which an unnamed address inherits; the boot
 console's attachment, a listener for a console captured as one, and a listener
 or none for one captured disconnected; and the same backend, CPU profile, and
-runtime identity. Its refusals are `Unsupported`, and a time contract that is
-not eligible at `now` is `Unavailable`. The refusal of another runtime identity
-names the parts that differ, as `vm::verify` does.
+runtime identity. Its refusals are `Unsupported`, and the refusal of another
+runtime identity names the parts that differ, as `vm::verify` does. No downtime
+refuses a restore: the restore resumes the guest's clocks from the capture, and
+the guest adds the downtime to its boot time and wall clock.
 `Snapshot::accepts_configuration`, internal to `nvx::host`, makes those of
 these checks that the configuration and the snapshot decide alone, all but the
-backend, CPU profile, runtime identity, and time, and
+backend, CPU profile, and runtime identity, and
 `Snapshot::accepts_hypervisor`, also internal, the backend's check alone, so
 that `snapshot restore` can refuse them before it provisions anything.
 `Snapshot::nic` returns the captured NIC's presence and address, never a
@@ -696,27 +697,20 @@ compatibility key that NVX derives from a capture's context and manifest: the
 runtime identity, and the versions of OpenVMM's snapshot format, of the schema
 of its saved device state, which only OpenVMM interprets, of its time ABI, and
 of the guest-restore record, through which it is restored, the backend, CPU
-profile and effective CPUID, topology, rates, resources, kernel command line,
-disks, and devices of its machine, with the NIC's addresses and the identity of
-the complete deny-all policy under which the capture attached it. A key has one
-canonical, versioned encoding, which ends with the capture's time anchors and
-identities, and a domain-separated SHA-256 digest of the rest, its
+profile and effective CPUID, topology, LAPIC timer rate, resources, kernel
+command line, disks, and devices of its machine, with the NIC's addresses and
+the identity of the complete deny-all policy under which the capture attached
+it. A key has one canonical, versioned encoding, which ends with the capture's
+time fields: the guest's TSC rate, its time anchors, among them the reference
+time, and its identities. A domain-separated SHA-256 digest of the rest, its
 compatibility prefix, is its identity, a `KeyIdentity`; the
 [conformance vectors](tests/vectors/README.md) of version 1,
 `tests/vectors/snapshot-key-v1.txt`, pin its encoding and identity.
-`TimeContract::eligibility` decides whether a VM may restore a capture at a
-host's time, a `HostTime`, which `HostTime::now` samples as OpenVMM does: the
-downtime must not be negative, and the interval by which a restore advances
-the VM's time at most `MAX_DOWNTIME_NS`, the
-[time ABI's 365 days](../doc/design/3.2-clock-and-time.md#328-downtime-and-continuity).
-The bound, which the time ABI raised from 30 days, holds only where the
-snapshot's guest and the restoring OpenVMM both have it, as those of each NVX
-release either both have it or both lack it, and a snapshot restores only
-under its runtime identity. An earlier OpenVMM refuses a restore beyond 30 days
-before the guest runs, and an earlier guest refuses one too, but beyond about
-104 days its kernel can hang the restore first, so a caller whose runtime pairs
-a later OpenVMM with an earlier guest restores its snapshots within 30 days
-itself.
+`TimeContract` is a capture's time contract, of the
+[time ABI's reference-time mode](../doc/design/3.2-clock-and-time.md): the
+manifest of a capture in the raw-TSC mode, whose contract records no reference
+time, is refused as `FormatUnsupported`, so that the snapshot is captured
+again.
 
 `finish_capture(&VmDir, &CaptureContext, &Exited)` finishes a capture once its
 VM provably exited: it requires a successful outcome, checks OpenVMM's snapshot

@@ -40,7 +40,7 @@ use crate::host::platform;
 use crate::host::report::{self, Report};
 use crate::host::restore::ReadyListener;
 use crate::host::runtime::{Hypervisor, Runtime, RuntimeIdentity, differing_parts};
-use crate::host::snapshot::{CaptureContext, HostTime, Snapshot, mib_bytes};
+use crate::host::snapshot::{CaptureContext, Snapshot, mib_bytes};
 use crate::host::spawn;
 #[cfg(feature = "cli")]
 use crate::host::transport::{self, HostConnection};
@@ -530,8 +530,8 @@ impl Prepared {
 
 /// Creates an inspectable cold launch or snapshot restore in `dir`, without starting a process.
 ///
-/// A cold launch needs [`VmConfig::boot`]; a restore refuses it and calls [`Snapshot::accepts`]
-/// with this host's actual time. A restore hard-links only the snapshot's OpenVMM files into the
+/// A cold launch needs [`VmConfig::boot`]; a restore refuses it and calls [`Snapshot::accepts`].
+/// A restore hard-links only the snapshot's OpenVMM files into the
 /// new, fixed `openvmm/` view, requiring the same filesystem, and binds its ready listener before
 /// any spawn. Both launch paths retain that same listener. Nothing is copied or restored from a
 /// snapshot-parent fallback. The successful view and all output paths remain caller-owned.
@@ -577,7 +577,7 @@ pub fn create(
                 "restoring a Snapshot does not take Boot",
             ));
         }
-        snapshot.accepts(config, runtime, &HostTime::now()?)?;
+        snapshot.accepts(config, runtime)?;
     } else if config.boot.is_none() {
         return Err(Error::unsupported("creating a cold VM needs Boot"));
     }

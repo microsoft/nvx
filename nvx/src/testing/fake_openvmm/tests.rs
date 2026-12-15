@@ -134,10 +134,11 @@ fn parse_run_in(
 }
 
 /// The options of every run, before those of its boot or restore.
-const RUN: [&str; 7] = [
+const RUN: [&str; 8] = [
     "--single-process",
     "--machine",
     "microvm",
+    "--x-time-abi-reftime",
     "--processors",
     "4",
     "--hypervisor",
@@ -380,13 +381,21 @@ fn runs_refuse_what_their_boot_or_restore_does_not_take() {
         assert_eq!(options.err().as_deref(), Some(message), "{arguments:?}");
     }
     let mut missing = RUN.to_vec();
-    missing.truncate(3);
+    missing.truncate(4);
     missing.extend(["--hypervisor", "kvm", "--memory", "128M"]);
     missing.extend(CONSOLE);
     let (_temporary, options) = parse_run(&missing);
     assert_eq!(
         options.err().as_deref(),
         Some("--processors must be given exactly once")
+    );
+    // NVX runs every microVM in the time ABI's reference-time mode.
+    let mut boot = boot(&[]);
+    boot.retain(|argument| *argument != "--x-time-abi-reftime");
+    let (_temporary, options) = parse_run(&boot);
+    assert_eq!(
+        options.err().as_deref(),
+        Some("--x-time-abi-reftime is required")
     );
 }
 
@@ -715,6 +724,7 @@ fn runs_refuse_the_cli_tokens_that_their_guest_refuses() {
 const CAPTURE: &[&str] = &[
     "--machine",
     "microvm",
+    "--x-time-abi-reftime",
     "--microvm-sandbox-block",
     "distro:file:{dir}/placeholder,ro",
     "--microvm-sandbox-block",
@@ -997,7 +1007,7 @@ fn captures_refuse_what_a_template_does_not_take() {
         .unwrap();
     unbounded.drain(at..at + 2);
     let mut without_blocks = CAPTURE.to_vec();
-    without_blocks.drain(2..6);
+    without_blocks.drain(3..7);
     let invalid_generation = "invalid --snapshot-generation-id";
     let capacity = "--memory-capacity must be a multiple of 128 MiB no smaller than --memory";
     let cases: Vec<(Vec<&str>, String)> = vec![
