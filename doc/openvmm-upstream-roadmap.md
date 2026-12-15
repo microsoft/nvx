@@ -6,15 +6,17 @@
   The v9.0 reorganization moved the chain from `2df58398b634dc67ec0106cc35776953d69592d3`, the fork base of v8.1.
 - Mapped fork tip: `2fe7c87e1f25f41448dfb6859b1bc609455fc759`, position 126. The graph, PR summary, and exact mapping
   cover positions 001-126.
-- NVX's pinned OpenVMM revision: `f54097e7c0d8fcb0cceb07af7dc8ecb953a373f7`, position 426, proposed
-  by nanvix/openvmm#180. Its parent is the preceding NVX pin,
+- NVX's pinned OpenVMM revision: `1eccc6e332757b372141fac231b3bcee5e532f43`, position 431, an unmerged
+  filesystem and inherited-TAP integration with musl fixes (see the unassigned table).
+  This is a content union, not ancestry or patch equivalence with those source heads.
+  Its filesystem history descends from the common dev pin,
   `6c9130136be49f80284514120d86daf55f284b5c`, position 425. Positions 395-425 were already included
   in that dev pin; they are inherited history, not new source introduced by this promotion.
   Positions 001-394 reorganize the v8.1 line through its last NVX pin,
   `8a41259cf5222fa61a0b3cf36b925e702b683bf3`, with its nine fixups folded into the commits that
   they fix. The historical `feature/microvm/release/v9.0` head is
   `78536a30a9252d24343fb8419017d20a6d5f8b6a`, position 394.
-  The pin is 300 commits past the mapped tip. Positions 127-426 remain unassigned to upstream
+  The pin is 305 commits past the mapped tip. Positions 127-431 remain unassigned to upstream
   roadmap PRs.
 - Upstream main: `c47844ce83f6b2e0f0270326568afdb2445e180e` (2026-11-30), 21 commits past the
   fork base; see [Upstream main past the fork base](#upstream-main-past-the-fork-base).
@@ -1969,8 +1971,9 @@ de11aa1b6
   -> directory listings that close a descriptor that fdopendir refuses [393]
   -> IA32_FEATURE_CONTROL written only where KVM runs on VMX [394]
   -> inherited RAM-upper snapshot, recapture and private-overlay tail [395-425]
-  -> GNU/musl mount identity and HugeTLB comparisons (nanvix/openvmm#180) [426]
-  -> f54097e7c (NVX pin)
+  -> opt-in filesystem ownership, capacity and enumeration [426-430]
+  -> inherited-TAP and musl content union [431]
+  -> 1eccc6e33 (NVX pin)
 ```
 
 For upstream review, PR01-PR03, PR05, PR06, and PR14 can be rebased independently onto current
@@ -1995,9 +1998,9 @@ see [The v6.0 reorganization](#the-v60-reorganization),
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past position 126 without merges, by 300 commits. None is assigned
-to an upstream roadmap PR. Positions 395-425 were already included in the preceding NVX dev pin,
-`6c9130136`; position 426 is the musl build fix proposed in nanvix/openvmm#180.
+The NVX pin extends the chain past position 126 without merges, by 305 commits. None is assigned
+to an upstream roadmap PR. Positions 395-425 were already included in the common NVX dev pin,
+`6c9130136`; positions 426-430 add filesystem controls, and 431 combines inherited TAP and musl fixes.
 Each of positions 127-181 combines the v2.4 commits that the table lists, as
 v3.0 positions 145-160 and 162-200 did, which developed one concept; "(part)" marks a v2.4 fixup
 that split across commits. Positions 182-186 followed the v3.0 reorganization, positions 187-200 are
@@ -2332,14 +2335,23 @@ whose first 220 commits are those of `feature/microvm/release/v6.0`, and a v4.0 
 | 423 | `8277458d9` | - | - | - | - | - | - | - | - | - | microvm: add explicit in-place RAM capture provenance and RPC |
 | 424 | `f7f418174` | - | - | - | - | - | - | - | - | - | microvm: capture claimed and KVM cold RAM through private overlays |
 | 425 | `6c9130136` | - | - | - | - | - | - | - | - | - | snapshot: remove shared direct RAM publication and document private overlays |
-| 426 | `f54097e7c` | - | - | - | - | - | - | - | - | - | membacking: fix mount identity lookup for musl (nanvix/openvmm#180; unassigned) |
+| 426 | `63e95fd98` | - | - | - | - | - | - | - | - | - | fs: add opt-in passthrough creation primitives (nanvix/openvmm#182; unassigned) |
+| 427 | `4edd0df69` | - | - | - | - | - | - | - | - | - | fs: test failed creation credential switches (nanvix/openvmm#182; unassigned) |
+| 428 | `7afacc374` | - | - | - | - | - | - | - | - | - | virtiofs: add opt-in passthrough ownership mode (nanvix/openvmm#183; unassigned) |
+| 429 | `46dd0fa1a` | - | - | - | - | - | - | - | - | - | virtiofs: add provisional workload capacity and scalable enumeration (nanvix/openvmm#187; unassigned) |
+| 430 | `d60777d23` | - | - | - | - | - | - | - | - | - | virtiofs: plumb filesystem owner and capacity controls (nanvix/openvmm#188; unassigned) |
+| 431 | `1eccc6e33` | - | - | - | - | - | - | - | - | - | microvm: combine filesystem and inherited TAP resources (nanvix/openvmm#181, nanvix/openvmm#185 and nanvix/openvmm#180 content; unassigned) |
 
 Positions 395-425 are inherited from the preceding NVX dev pin and remain unassigned to upstream
-roadmap PRs. Position 426 changes lines introduced in that unassigned tail: the worker-local
+roadmap PRs. The musl content combined at 431 changes earlier-tail code: the worker-local
 HugeTLB guard at 413, mount-ID lookup at 415, raw-name and unlink regression at 416, and private
 in-place HugeTLB guard at 422. It reuses the existing descriptor-based PAL mount-ID lookup and
 compares filesystem types losslessly across GNU and musl. It is not a fixup of a mapped PR; no
 existing position 001-126 mapping or fold is reassigned.
+
+Positions 426-430 add filesystem creation, ownership, capacity and enumeration; 431 combines
+that history with TAP sources and the previous `f54097e7c0d8fcb0cceb07af7dc8ecb953a373f7` pin's musl fix.
+Independent upstream applicability and combined static-musl runtime qualification are not established.
 
 Current upstream PR state, upstream-main applicability and standalone type-checking were not
 evaluated for positions 395-426. The historical upstream evidence below is unchanged.

@@ -858,6 +858,10 @@ method nvx::net::Ipv4Cidr::address
 method nvx::net::Ipv4Cidr::new
 method nvx::net::Ipv4Cidr::parse
 method nvx::net::Ipv4Cidr::prefix_len
+struct nvx::net::MacAddress
+method nvx::net::MacAddress::new
+method nvx::net::MacAddress::octets
+method nvx::net::MacAddress::parse
 mod nvx::net::cidr
 struct nvx::net::cidr::Cidr
 method nvx::net::cidr::Cidr::contains

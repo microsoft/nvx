@@ -1,6 +1,10 @@
 use crate::host::filesystem::FilesystemConfig;
 use std::ffi::OsStr;
 use std::fs;
+#[cfg(target_os = "linux")]
+use std::io::Read;
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 #[cfg(any(target_os = "linux", windows))]
 use std::process::{Command, Stdio};
 #[cfg(any(target_os = "linux", windows))]
@@ -3328,4 +3332,227 @@ fn guest_aggregate_preparation_is_cold_only_and_has_no_guest_restore_record() {
         error.to_string().contains("guest-managed aggregate"),
         "{error}"
     );
+}
+
+#[cfg(target_os = "linux")]
+fn assert_tap_closed(peer: &mut std::os::unix::net::UnixStream) {
+    // Another test's fork may retain its copy until that child reaches exec.
+    peer.set_nonblocking(false).unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+}
+
+#[cfg(target_os = "linux")]
+fn test_tap() -> network::TapConfig {
+    network::TapConfig {
+        mac: crate::net::MacAddress::parse("02:00:00:00:00:01").unwrap(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn tap_pair() -> (InheritedHandle, std::os::unix::net::UnixStream, i32) {
+    let (stream, peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    peer.set_nonblocking(true).unwrap();
+    let number = stream.as_raw_fd();
+    let owned: OwnedFd = stream.into();
+    (owned.into(), peer, number)
+}
+
+#[cfg(target_os = "linux")]
+fn assert_tap_refusal(prepared: &mut Prepared, expected: &str) {
+    let arguments = prepared.arguments().to_vec();
+    let prior = (prepared.tap(), prepared.inherit.len(), prepared.nic());
+    let (handle, mut peer, _) = tap_pair();
+    let error = prepared.attach_tap(test_tap(), handle).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+    assert!(error.to_string().contains(expected), "{error}");
+    assert_eq!(prepared.arguments(), arguments);
+    assert_eq!(
+        (prepared.tap(), prepared.inherit.len(), prepared.nic()),
+        prior
+    );
+    assert_tap_closed(&mut peer);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tap_keeps_parent_flags_and_the_same_owned_handle_until_drop() {
+    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+    for into_command in [false, true] {
+        let (_directory, vm) = vm_dir();
+        let mut prepared = create(&cold_runtime(), &cold_config(), None, &vm).unwrap();
+        let configuration = prepared.configuration.clone();
+        let (handle, mut peer, number) = tap_pair();
+        let flags = fcntl(handle.as_fd(), FcntlArg::F_GETFD).unwrap();
+        assert!(FdFlag::from_bits_retain(flags).contains(FdFlag::FD_CLOEXEC));
+        prepared.attach_tap(test_tap(), handle).unwrap();
+        assert_eq!(prepared.tap(), Some(test_tap()));
+        assert_eq!(prepared.configuration, configuration);
+        assert_eq!(
+            prepared
+                .arguments()
+                .iter()
+                .filter(|x| *x == "--net")
+                .count(),
+            0
+        );
+        assert_eq!(
+            argument_values(prepared.arguments(), "--net-tap-fd"),
+            [OsStr::new(&number.to_string())]
+        );
+        assert_eq!(
+            fcntl(prepared.inherit[0].as_fd(), FcntlArg::F_GETFD).unwrap(),
+            flags
+        );
+        if into_command {
+            let command = prepared.into_command();
+            assert_eq!(command.inherit.len(), 1);
+            assert_eq!(command.inherit[0].as_fd().as_raw_fd(), number);
+            assert_eq!(
+                fcntl(command.inherit[0].as_fd(), FcntlArg::F_GETFD).unwrap(),
+                flags
+            );
+            drop(command);
+        } else {
+            drop(prepared);
+        }
+        assert_tap_closed(&mut peer);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn taps_refuse_restore_capture_and_portable_nics_without_taking_state() {
+    use crate::host::snapshot::tests::RestoreFixture;
+    let fixture = RestoreFixture::current(false);
+    let snapshot = fixture.opened();
+    for kind in 0..3 {
+        let (_directory, vm) = vm_dir();
+        let mut portable = cold_config();
+        portable.network = Some(NetworkConfig {
+            guest_network: None,
+            policy: NetworkPolicy::new(Access::Allow),
+        });
+        let mut prepared = match kind {
+            0 => create(&fixture.runtime, &fixture.config, Some(&snapshot), &vm).unwrap(),
+            1 => create(&cold_runtime(), &capture_config(&vm), None, &vm).unwrap(),
+            _ => create(&cold_runtime(), &portable, None, &vm).unwrap(),
+        };
+        assert_tap_refusal(
+            &mut prepared,
+            if kind == 2 {
+                "already has a NIC"
+            } else {
+                "cold launches"
+            },
+        );
+    }
+    let (_directory, vm) = vm_dir();
+    let mut prepared = create(&cold_runtime(), &cold_config(), None, &vm).unwrap();
+    let (handle, mut peer, _) = tap_pair();
+    prepared.attach_tap(test_tap(), handle).unwrap();
+    assert_tap_refusal(&mut prepared, "already has a NIC");
+    assert_eq!(
+        peer.read(&mut [0]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    drop(prepared);
+    assert_tap_closed(&mut peer);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tap_flag_and_command_line_refusals_close_only_the_new_handle() {
+    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+    for kind in 0..3 {
+        let (_directory, vm) = vm_dir();
+        let mut prepared = create(&cold_runtime(), &cold_config(), None, &vm).unwrap();
+        let (handle, mut peer, _) = tap_pair();
+        match kind {
+            0 => {
+                fcntl(handle.as_fd(), FcntlArg::F_SETFD(FdFlag::empty())).unwrap();
+            }
+            1 => prepared.arguments.push(OsString::from("invalid\0argument")),
+            _ => {
+                let length =
+                    process_command_line_units(prepared.program.as_os_str(), prepared.arguments());
+                prepared
+                    .program
+                    .as_mut_os_string()
+                    .push("x".repeat(PROCESS_COMMAND_LINE_LIMIT - length));
+                assert_eq!(
+                    process_command_line_units(prepared.program.as_os_str(), prepared.arguments()),
+                    PROCESS_COMMAND_LINE_LIMIT
+                );
+            }
+        }
+        let before = prepared.arguments().to_vec();
+        let error = prepared.attach_tap(test_tap(), handle).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+        assert_eq!(prepared.arguments(), before);
+        assert_eq!(prepared.tap(), None);
+        assert!(prepared.inherit.is_empty());
+        assert_tap_closed(&mut peer);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_valid_layered_guest_record_refuses_a_tap_before_encoding_no_network() {
+    let (_directory, vm) = vm_dir();
+    let mut config = layered_config();
+    config.network = None;
+    let mut prepared = create(&cold_runtime(), &config, None, &vm).unwrap();
+    let tx = TransactionId::from_bytes([0x72; 16]);
+    prepared.guest_restore_record(tx).unwrap();
+    let (handle, _peer, _) = tap_pair();
+    prepared.attach_tap(test_tap(), handle).unwrap();
+    let error = prepared.guest_restore_record(tx).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert!(error.to_string().contains("TAP NIC"), "{error}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tap_standard_descriptors_are_refused_in_isolated_children() {
+    if let Some(number) = std::env::var_os("NVX_TAP_TEST_STANDARD_DESCRIPTOR") {
+        let number: i32 = number.to_str().unwrap().parse().unwrap();
+        assert!((0..=2).contains(&number));
+        let (directory, vm) = vm_dir();
+        let mut prepared = create(&cold_runtime(), &cold_config(), None, &vm).unwrap();
+        let (stream, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        assert!(stream.as_raw_fd() > 2);
+        // Only this isolated child closes a standard stream and owns its replacement.
+        nix::unistd::close(number).unwrap();
+        let owned = nix::unistd::dup(&stream).unwrap();
+        assert_eq!(owned.as_raw_fd(), number);
+        nix::fcntl::fcntl(
+            &owned,
+            nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC),
+        )
+        .unwrap();
+        drop(stream);
+        let error = prepared.attach_tap(test_tap(), owned).unwrap_err();
+        assert!(error.to_string().contains("greater than two"), "{error}");
+        assert_tap_closed(&mut peer);
+        drop(prepared);
+        drop(vm);
+        drop(directory);
+        std::process::exit(0);
+    }
+    for number in 0..=2 {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "host::vm::tests::tap_standard_descriptors_are_refused_in_isolated_children",
+                "--nocapture",
+            ])
+            .env("NVX_TAP_TEST_STANDARD_DESCRIPTOR", number.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "descriptor {number}: {output:?}");
+    }
 }

@@ -45,12 +45,26 @@ use std::net::{IpAddr, Ipv4Addr};
 use crate::guest_restore::{Network, Publication};
 
 pub use self::arguments::openvmm_arguments;
+#[cfg(target_os = "linux")]
+pub(in crate::host) use self::arguments::tap_arguments;
 pub(crate) use self::arguments::{dns_server, template_arguments};
 pub use self::loopback::{ForwardProtocol, HostLoopback, LoopbackForward};
 pub use self::proxy::{NetworkProxy, ProxyScheme};
 pub use self::rule::{Access, Destination, EgressRule, EgressRules, PortSelector, Protocol};
 
 use crate::error::Result;
+
+/// The guest identity of an already configured, caller-owned TAP.
+///
+/// The creator supplies a single-queue TAP with the vnet header and verifies IFF_NO_PI before
+/// transfer. NO_PI remains creator-attested, not independently guaranteed by NVX or OpenVMM.
+/// The descriptor is a runtime resource, not part of a cloneable VM configuration.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TapConfig {
+    /// The guest interface's nonzero unicast MAC address.
+    pub mac: crate::net::MacAddress,
+}
 
 /// Largest number of allow rules, and of deny rules, that OpenVMM accepts.
 pub const MAX_RULES: usize = 256;

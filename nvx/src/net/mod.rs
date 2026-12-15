@@ -7,8 +7,10 @@ use std::net::Ipv4Addr;
 use std::ops::RangeInclusive;
 
 pub mod cidr;
+mod mac;
 
 pub use cidr::Cidr;
+pub use mac::MacAddress;
 
 /// Prefix lengths of a guest network: those that OpenVMM's microVM network identity accepts
 /// (`MICROVM_NETWORK_PREFIX_LENGTHS`), since a /31 or /32 network has no address for both the

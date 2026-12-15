@@ -69,6 +69,29 @@ this way, and so do `cold_boot` and `stop` in the compile-only
 [`external-launch`](../nvx/examples/external-launch.rs) runs a cold boot end
 to end, through a launcher of its own.
 
+### A caller-owned TAP
+
+A cold launch without a NIC or capture can take `Prepared::attach_tap` with a
+`host::network::TapConfig` and an owned descriptor. `net::MacAddress` validates
+the guest's nonzero unicast MAC and uses canonical colon-separated text.
+Attachment reads `F_GETFD`, requires parent `FD_CLOEXEC`, and transfers the
+same number without duplication or reopening. A refusal closes that new
+handle and leaves the preparation unchanged. TAP capture, restore and guest
+restore records remain unsupported.
+
+The creator configures and verifies a single-queue TAP with the vnet header
+and `IFF_NO_PI` before handoff, binding its `TUNGETIFF` name to `RTM_GETLINK`
+in the existing creation namespace. NO_PI stays creator-attested, not an
+independent guarantee by NVX or OpenVMM. The inherited startup RawFd contract
+is bounded: the number was inherited, is not owned elsewhere and is claimed
+once; later reuse clones OpenVMM's retained owned descriptor.
+
+A custom `VmmCommand` launcher writes the capability whole and closes every
+parent pipe writer before spawning, routes stdout/stderr to the log, uses
+`working_dir`, and inherits exactly the listed original numbers without
+remapping. Only the child clears CLOEXEC between fork and exec; parent
+copies close after spawn. The VMM needs no `CAP_NET_ADMIN`.
+
 ## Restore from a snapshot
 
 A restore starts a VM from a snapshot: a directory of exactly `key.bin`,

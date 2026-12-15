@@ -1405,9 +1405,29 @@ fn program_name() -> String {
         .unwrap_or_else(|| "nvx-fake-openvmm".to_owned())
 }
 
+/// Checks the inherited TAP number without owning or modifying its descriptor.
+fn check_tap_descriptor(descriptor: i32) -> Result<(), String> {
+    if descriptor <= 2 {
+        return Err("--net-tap-fd must be greater than two".to_owned());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // F_GETFD only inspects the number and reports EBADF for a closed descriptor.
+        let flags = unsafe { nix::libc::fcntl(descriptor, nix::libc::F_GETFD) };
+        if flags < 0 || flags & nix::libc::FD_CLOEXEC != 0 {
+            return Err(
+                "the inherited TAP descriptor must be open and not close-on-exec".to_owned(),
+            );
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err("TAP networking requires Linux".to_owned())
+}
+
 /// Parses the OpenVMM command line plus fake controls, rejecting unsupported combinations.
 fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
-    const VALUED: [&str; 29] = [
+    const VALUED: [&str; 31] = [
         "--mount-aggregate",
         "--mount-child",
         "--mount-deny",
@@ -1431,6 +1451,8 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         "--microvm-control-console",
         "--microvm-report",
         "--net",
+        "--net-tap-fd",
+        "--net-mac",
         "--network-profile",
         "--network-egress",
         "--network-ingress",
@@ -1915,17 +1937,55 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
     {
         return Err("--host-loopback-forward requires explicit --host-loopback allow".to_owned());
     }
-    // OpenVMM attaches a NIC at boot with `--net`, and restores one with the addressing that its
-    // snapshot saved, which `--network-profile` selects without `--net`.
     let net = values.contains_key("--net");
-    if net || values.contains_key("--network-profile") {
-        expect("--network-profile", "portable")?;
-    }
-    if net && restore.is_some() {
-        return Err("restore takes microVM network addressing from saved state".to_owned());
-    }
-    if !net && restore.is_none() && values.contains_key("--network-profile") {
-        return Err("--network-profile portable requires --net or --restore-snapshot".to_owned());
+    let tap = values.get("--network-profile").map(Vec::as_slice) == Some(&["tap"][..]);
+    if tap {
+        if net || restore.is_some() || lifecycle == Lifecycle::Capture {
+            return Err("a TAP supports only a cold launch without --net or capture".to_owned());
+        }
+        for option in [
+            "--network-egress",
+            "--network-ingress",
+            "--network-egress-allow",
+            "--network-egress-deny",
+            "--network-proxy",
+            "--host-loopback",
+            "--host-loopback-forward",
+        ] {
+            if values.contains_key(option) {
+                return Err(format!("TAP networking does not support {option}"));
+            }
+        }
+        if flags.contains("--restore-network-policy") {
+            return Err("TAP networking does not support --restore-network-policy".to_owned());
+        }
+        let one = |option| {
+            values
+                .get(option)
+                .and_then(|given| given.first())
+                .copied()
+                .ok_or_else(|| format!("--network-profile tap requires {option}"))
+        };
+        let descriptor = one("--net-tap-fd")?
+            .parse::<i32>()
+            .map_err(|_| "invalid --net-tap-fd".to_owned())?;
+        crate::net::MacAddress::parse(one("--net-mac")?)?;
+        check_tap_descriptor(descriptor)?;
+    } else {
+        if values.contains_key("--net-tap-fd") || values.contains_key("--net-mac") {
+            return Err("--net-tap-fd and --net-mac require --network-profile tap".to_owned());
+        }
+        if net || values.contains_key("--network-profile") {
+            expect("--network-profile", "portable")?;
+        }
+        if net && restore.is_some() {
+            return Err("restore takes microVM network addressing from saved state".to_owned());
+        }
+        if !net && restore.is_none() && values.contains_key("--network-profile") {
+            return Err(
+                "--network-profile portable requires --net or --restore-snapshot".to_owned(),
+            );
+        }
     }
     // A restore installs a policy of its own, which may publish the guest's listeners and forward
     // host ports, only with `--restore-network-policy`, which OpenVMM admits for a NIC template;

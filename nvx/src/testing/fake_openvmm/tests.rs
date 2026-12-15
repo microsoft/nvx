@@ -1417,3 +1417,81 @@ fn recapture_refuses_new_filesystem_limit_metadata_before_reading_a_manifest() {
         .unwrap();
     assert!(error.contains("host shares"), "{error}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cold_tap_arguments_require_an_open_child_descriptor_and_unicast_mac() {
+    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+    use std::os::fd::AsRawFd;
+    let descriptor = tempfile::tempfile().unwrap();
+    let number = descriptor.as_raw_fd().to_string();
+    let tap = [
+        "--network-profile",
+        "tap",
+        "--net-tap-fd",
+        &number,
+        "--net-mac",
+        "02:00:00:00:00:01",
+    ];
+    let arguments = boot_with("hostname=box", &tap);
+    assert!(parse_run_in(&arguments, private_directory).1.is_err());
+    fcntl(&descriptor, FcntlArg::F_SETFD(FdFlag::empty())).unwrap();
+    parse_run_in(&arguments, private_directory).1.unwrap();
+    for (flag, value) in [
+        ("--net-mac", "01:00:00:00:00:01"),
+        ("--net-mac", "invalid"),
+        ("--net-tap-fd", "2147483647"),
+        ("--net-tap-fd", "2"),
+        ("--network-profile", "portable"),
+    ] {
+        let mut refused = arguments.clone();
+        let at = refused.iter().position(|x| *x == flag).unwrap();
+        refused[at + 1] = value;
+        assert!(
+            parse_run_in(&refused, private_directory).1.is_err(),
+            "{flag} {value}"
+        );
+    }
+    for extra in [
+        &["--net", "10.0.0.2/24"][..],
+        &["--network-egress", "deny"][..],
+        &["--restore-network-policy"][..],
+    ] {
+        let mut refused = arguments.clone();
+        refused.extend(extra);
+        assert!(
+            parse_run_in(&refused, private_directory).1.is_err(),
+            "{extra:?}"
+        );
+    }
+    for missing in ["--net-tap-fd", "--net-mac"] {
+        let mut refused = arguments.clone();
+        let at = refused.iter().position(|x| *x == missing).unwrap();
+        refused.drain(at..at + 2);
+        assert!(
+            parse_run_in(&refused, private_directory).1.is_err(),
+            "{missing}"
+        );
+    }
+    let mut restore = run_with(&[
+        "--restore-snapshot",
+        "{dir}/snapshot",
+        "--restore-processors",
+        "2",
+        "--restore-memory",
+        "512M",
+        "--restore-ready-path",
+        "{dir}/ready.sock",
+        "--cmdline",
+        "fake_exit_status=3",
+        "--microvm-report",
+        "{dir}/share/report.json",
+    ]);
+    parse_run_in(&restore, private_directory).1.unwrap();
+    restore.extend(tap);
+    assert!(parse_run_in(&restore, private_directory).1.is_err());
+    assert_eq!(
+        fcntl(&descriptor, FcntlArg::F_GETFD).unwrap() & FdFlag::FD_CLOEXEC.bits(),
+        0
+    );
+}

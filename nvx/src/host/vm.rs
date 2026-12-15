@@ -340,6 +340,12 @@ pub(crate) fn attach_with_transport(
 /// spawning, and uses the opened log for stdout and stderr. It allows only the standard streams
 /// and `inherit`, under their original descriptor or handle numbers, into the child.
 ///
+/// A descriptor-based launcher clears close-on-exec only in the child between fork and exec,
+/// never in the parent, and closes its parent copies after spawning. The TAP creator verifies
+/// IFF_NO_PI, a single queue and the vnet header before transfer; NO_PI remains creator-attested.
+/// Inherited raw-descriptor startup relies on that creator's ownership contract, not a general
+/// RawFd soundness guarantee. The VMM needs no CAP_NET_ADMIN for the preconfigured TAP.
+///
 /// Follow [`spawn`](fn@spawn)'s launch contract: detach on Linux, clear only the child's owner
 /// umask bits, and keep allowed descriptors close-on-exec in the caller; on Windows, use an
 /// explicit handle list, restore temporary inheritability, give `CreateProcessW` the
@@ -403,6 +409,9 @@ pub struct Prepared {
     configuration: VmConfig,
     /// The effective NIC, whose presence and address a snapshot fixes for a restore.
     nic: Option<NicConfig>,
+    /// A runtime-owned cold TAP attachment, separate from the cloneable configuration.
+    #[cfg(target_os = "linux")]
+    tap: Option<network::TapConfig>,
     /// Already opened resources added by the caller, retained until the preparation is dropped.
     inherit: Vec<InheritedHandle>,
     /// The checked context of a capture, absent for an ordinary cold launch or restore.
@@ -432,6 +441,64 @@ impl Prepared {
         self.nic
     }
 
+    /// Returns this preparation's runtime TAP configuration, if one was attached.
+    #[cfg(target_os = "linux")]
+    pub fn tap(&self) -> Option<network::TapConfig> {
+        self.tap
+    }
+
+    /// Attaches an already configured TAP to a cold launch without a NIC or capture.
+    ///
+    /// Takes ownership of the same descriptor, which must be greater than two and close-on-exec
+    /// in this process. It changes no descriptor flags. A refusal closes the supplied handle
+    /// and changes no prepared state. The creator meets the preconditions of
+    /// [`network::TapConfig`]; the launcher follows [`VmmCommand`]'s exact-number, child-only
+    /// inheritance contract. The VMM needs no network-administration capability.
+    ///
+    /// Fails with [`crate::ErrorKind::Unsupported`] for an incompatible launch, descriptor or
+    /// command line, and [`crate::ErrorKind::Io`] when reading descriptor flags fails.
+    #[cfg(target_os = "linux")]
+    pub fn attach_tap(
+        &mut self,
+        config: network::TapConfig,
+        descriptor: impl Into<InheritedHandle>,
+    ) -> Result<()> {
+        use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+        use std::os::fd::{AsFd, AsRawFd};
+
+        let handle = descriptor.into();
+        if self.ready.is_some() || self.capture_context.is_some() {
+            return Err(Error::unsupported(
+                "a TAP supports only cold launches without capture",
+            ));
+        }
+        if self.nic.is_some() || self.tap.is_some() {
+            return Err(Error::unsupported("the prepared launch already has a NIC"));
+        }
+        let descriptor = handle.as_fd().as_raw_fd();
+        if descriptor <= 2 {
+            return Err(Error::unsupported(
+                "a TAP descriptor must be greater than two",
+            ));
+        }
+        let flags = fcntl(handle.as_fd(), FcntlArg::F_GETFD).map_err(|error| {
+            Error::io("cannot inspect the TAP descriptor flags").with_source(error)
+        })?;
+        if !FdFlag::from_bits_retain(flags).contains(FdFlag::FD_CLOEXEC) {
+            return Err(Error::unsupported(
+                "a TAP descriptor must be close-on-exec in the caller",
+            ));
+        }
+        let mut arguments = self.arguments.clone();
+        arguments.extend(network::tap_arguments(descriptor, config).map(OsString::from));
+        check_argument_nuls(&arguments)?;
+        fit_process_command_line(self.program.as_os_str(), &arguments, 0)?;
+        self.arguments = arguments;
+        self.tap = Some(config);
+        self.inherit.push(handle);
+        Ok(())
+    }
+
     /// Builds a layered root's guest-restore record from this launch's checked, owned settings,
     /// preserving `tx` as its transaction. Reads no host path and opens no snapshot.
     ///
@@ -442,6 +509,12 @@ impl Prepared {
     /// root, which guest-restore records do not represent, memory that cannot fit in the record's
     /// byte count, or settings that [`Configuration::check`] refuses.
     pub fn guest_restore_record(&self, tx: TransactionId) -> Result<GuestRestoreRecord> {
+        #[cfg(target_os = "linux")]
+        if self.tap.is_some() {
+            return Err(Error::unsupported(
+                "a guest restore record does not support a TAP NIC",
+            ));
+        }
         if self
             .restored_tier
             .is_some_and(|tier| tier != SnapshotTier::Platform)
@@ -1069,6 +1142,8 @@ fn prepare(
             arguments,
             configuration: config,
             nic,
+            #[cfg(target_os = "linux")]
+            tap: None,
             inherit: Vec::new(),
             capture_context,
             ready,
