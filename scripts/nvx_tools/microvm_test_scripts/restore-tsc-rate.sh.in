@@ -1,0 +1,102 @@
+# The restore-tsc-rate scenario's guest report (doc/ci.md), after a restore at
+# a TSC rate that OpenVMM's dest-rate-offset-ppm hook may have changed: CPU 0's
+# TSC rate MSR, 0x40000022, the TSC's rate measured over @MEASURE_MS@ ms
+# against the raw monotonic clock, which counts reference time through the
+# reference TSC page, and the rate that the kernel calibrated at its cold boot,
+# then two time samples @SPACING_SECONDS@ seconds apart, after one that it
+# discards: the first sample after a restore can read the guest's clock late
+# while the restored memory that it touches faults in. Up to @MEASUREMENTS@
+# measurements retry one more than @MEASURED_PPM@ ppm from the MSR's rate, which
+# a vCPU descheduled between its reads of the clock and of the TSC at either
+# end skews by the time that it lost. Up to @ATTEMPTS@ windows retry a sample
+# that fails to pair or that the guest read reference time around more than
+# @BRACKET_TICKS@ ticks apart, as when its vCPU was descheduled, since its
+# latch lies anywhere in between, and a window between whose samples host
+# UTC's disruption counter changed or the host's time service updated host
+# UTC, which may step or slew it: the host's checker uses an updated window
+# only if host UTC ran at its published correction, and never a disrupted one.
+# Whether the TSC rate $1 that the guest measured lies within @MEASURED_PPM@
+# ppm of the rate $2 that its TSC rate MSR reads.
+within_rate() {
+    for rate in "$1" "$2"; do
+        case $rate in
+            '' | *[!0-9]*) return 1 ;;
+        esac
+    done
+    [ "$2" -gt 0 ] || return 1
+    difference=$(($1 - $2))
+    if [ "$difference" -lt 0 ]; then
+        difference=$((-difference))
+    fi
+    [ $((difference * 1000000)) -le $((@MEASURED_PPM@ * $2)) ]
+}
+measurement=1
+while :; do
+    clock=$(nvx-time-probe clock --msr --measure-ms @MEASURE_MS@ 2>&1)
+    msr=$(printf '%s\n' "$clock" | sed -n 's/^msr 0x40000022 .*(\([0-9]*\))$/\1/p')
+    measured=$(printf '%s\n' "$clock" | sed -n 's/^tsc_hz_measured=\([0-9]*\) .*/\1/p')
+    kernel=$(printf '%s\n' "$clock" | sed -n 's/^tsc_hz=\([0-9]*\) .*/\1/p')
+    if [ "$measurement" -ge @MEASUREMENTS@ ] || within_rate "$measured" "$msr"; then
+        break
+    fi
+    measurement=$((measurement + 1))
+done
+echo "@PREFIX@msr_tsc_hz=$msr measured_tsc_hz=$measured kernel_tsc_hz=$kernel measurements=$measurement"
+# The value of the field $2 of the nvx-time sample report $1.
+sample_field() {
+    printf '%s\n' "$1" | sed -n "s/.*[[:space:]]$2=\([^ ]*\).*/\1/p"
+}
+# Whether the nvx-time sample report $1 paired its sample, between reads of
+# reference time at most @BRACKET_TICKS@ ticks apart.
+conclusive() {
+    case $1 in
+        *" epsilon_ns="*) ;;
+        *) return 1 ;;
+    esac
+    before=$(printf '%s\n' "$1" | sed -n 's/.*[[:space:]]before=\([0-9]*\).*/\1/p')
+    after=$(printf '%s\n' "$1" | sed -n 's/.*[[:space:]]after=\([0-9]*\).*/\1/p')
+    [ -n "$before" ] && [ -n "$after" ] && [ $((after - before)) -le @BRACKET_TICKS@ ]
+}
+# Whether host UTC's disruption counter held between the nvx-time sample
+# reports $1 and $2.
+undisrupted() {
+    first_disruption=$(sample_field "$1" disruption)
+    [ -n "$first_disruption" ] && [ "$first_disruption" = "$(sample_field "$2" disruption)" ]
+}
+# Whether the host's time service updated host UTC between the nvx-time sample
+# reports $1 and $2: while it synchronizes host UTC, Linux grows host UTC's
+# maximum error by @MAX_ERROR_GROWTH_US@ us each second, and the service sets
+# it at each update, so the second's grew by less over the whole seconds
+# between them. Windows reports no maximum error.
+updated_between() {
+    for report in "$1" "$2"; do
+        [ "$(sample_field "$report" status)" = synchronized ] || return 1
+        for name in max_error_us utc_ns; do
+            case $(sample_field "$report" "$name") in
+                '' | *[!0-9]*) return 1 ;;
+            esac
+        done
+    done
+    first_error=$(sample_field "$1" max_error_us)
+    second_error=$(sample_field "$2" max_error_us)
+    first_utc=$(sample_field "$1" utc_ns)
+    second_utc=$(sample_field "$2" utc_ns)
+    seconds=$(((second_utc - first_utc) / 1000000000))
+    if [ "$seconds" -lt 0 ]; then
+        seconds=0
+    fi
+    [ "$second_error" -lt $((first_error + @MAX_ERROR_GROWTH_US@ * seconds)) ]
+}
+nvx-time sample >/dev/null 2>&1 || true
+attempt=1
+while :; do
+    first=$(nvx-time sample 2>&1)
+    sleep @SPACING_SECONDS@
+    second=$(nvx-time sample 2>&1)
+    if [ "$attempt" -ge @ATTEMPTS@ ] || { conclusive "$first" && conclusive "$second" && undisrupted "$first" "$second" && ! updated_between "$first" "$second"; }; then
+        break
+    fi
+    attempt=$((attempt + 1))
+done
+echo "@SAMPLE_PREFIX@index=1 $first"
+echo "@SAMPLE_PREFIX@index=2 $second"

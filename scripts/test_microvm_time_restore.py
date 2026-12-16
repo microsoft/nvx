@@ -869,6 +869,486 @@ class TimeRestoreTests(unittest.TestCase):
                 ["sleep 1", "probe", "adjtimex -o 5000", "sleep 1.2"],
             )
 
+    # A KVM restore of restore-tsc-rate at +2000 ppm: OpenVMM's records of the
+    # restore's partition rates and of its clock, then the guest's report.
+    TSC_RATE_RATES = (
+        "   0.002805806s  INFO openvmm_core::worker::dispatch::time_abi:  time ABI "
+        'reference-time rates hypervisor="kvm" cpu_profile="intel.alderlake.v2" '
+        "tsc_hz=0xadf34000 lineage_tsc_hz=0xadf34000 apic_hz=0x3b9aca00"
+    )
+    TSC_RATE_CLOCK = (
+        "   0.004341973s  INFO openvmm_core::worker::dispatch::time_abi:  time ABI "
+        "reference-time restore clock reference_time=0x80d4d1 capture_tsc=0x92a52681 "
+        "downtime_ns=62930487 source=HostMonotonic pairing_ns=0x139 "
+        "resumed_tsc=0x92a5599f tsc_hz=0xae4c4ce0 lineage_tsc_hz=0xadf34000 "
+        "restart_us=0x5e total_us=0xb8"
+    )
+    TSC_RATE_REPORT = (
+        "NVX-RESTORE-TSC-RATE: msr_tsc_hz=2924236000 measured_tsc_hz=2924235007 "
+        "kernel_tsc_hz=2918400000 measurements=1"
+    )
+    TSC_RATE_SAMPLES = (
+        "NVX-RESTORE-TSC-RATE-SAMPLE: index=1 flags=0x08 generation=1 "
+        "status=free-running utc_ns=1797316215722029863 reference_time=33292204 "
+        "pairing_ns=100 disruption=0 correction=0 correction_bound=66 "
+        "max_error_us=16000000 before=33292143 after=33292423 "
+        "realtime_ns=1797316215722049020 theta_ns=3943 epsilon_ns=2447 frequency=0 "
+        "frequency_limited=0",
+        "NVX-RESTORE-TSC-RATE-SAMPLE: index=2 flags=0x08 generation=1 "
+        "status=free-running utc_ns=1797316220725046839 reference_time=83322373 "
+        "pairing_ns=100 disruption=0 correction=0 correction_bound=66 "
+        "max_error_us=16000000 before=83322281 after=83322822 "
+        "realtime_ns=1797316220725090020 theta_ns=3419 epsilon_ns=2994 frequency=0 "
+        "frequency_limited=0",
+    )
+    TSC_RATE_REFUSAL = (
+        b"fatal error: [E_TEST_HOOK] failed to launch vm worker\n"
+        b"    1: [E_TEST_HOOK] WHP cannot run the guest TSC at another rate than the "
+        b"hypervisor's\n"
+    )
+    # The replacements that make the samples those of a host whose time
+    # service synchronizes host UTC and updated it between them: their maximum
+    # error, 3000 us at the first, would otherwise have grown to at least
+    # 5500 us in their 5 s.
+    TSC_RATE_UPDATED = (
+        ("status=free-running", "status=synchronized"),
+        ("max_error_us=16000000 before=33292143", "max_error_us=3000 before=33292143"),
+        ("max_error_us=16000000 before=83322281", "max_error_us=1000 before=83322281"),
+    )
+
+    def _tsc_rate_output(
+        self, *replacements: tuple[str, str], drop: str | None = None
+    ) -> bytes:
+        """Return the output of the +2000 ppm restore, with each of
+        ``replacements`` made, and without the lines that hold ``drop``."""
+        lines = (
+            self.TSC_RATE_RATES,
+            self.TSC_RATE_CLOCK,
+            self.TSC_RATE_REPORT,
+            *self.TSC_RATE_SAMPLES,
+            "OPENVMM-SNAPSHOT-RESTORE-OK",
+        )
+        text = "".join(
+            f"{line}\r\n" for line in lines if drop is None or drop not in line
+        )
+        for old, new in replacements:
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        return text.encode()
+
+    def test_restore_tsc_rate_check_accepts_a_restore_at_the_scaled_rate(self):
+        summary = microvm_tests.check_restore_tsc_rate(
+            self._tsc_rate_output(), ppm=2000, context="scaled"
+        )
+        for fact in (
+            "scaled: OpenVMM ran the guest TSC at 2924236000 Hz, +1999.7 ppm off the "
+            "destination's 2918400000 Hz",
+            "the guest measured 2924235007 Hz against its raw monotonic clock "
+            "(-0.3 ppm)",
+            "its time samples paired within 2994 ns",
+            "host UTC ran at -2.0 ppm against its reference time (published +0.0 ppm)",
+            "its kernel keeps the 2918400000 Hz",
+        ):
+            self.assertIn(fact, summary)
+        # A restore without the hook, at a hypervisor's rate that is no whole
+        # number of kHz, as WHP's.
+        microvm_tests.check_restore_tsc_rate(
+            self._tsc_rate_output(
+                ("tsc_hz=0xadf34000 lineage", "tsc_hz=0xadf3421d lineage"),
+                ("tsc_hz=0xae4c4ce0", "tsc_hz=0xadf3421d"),
+                ("msr_tsc_hz=2924236000", "msr_tsc_hz=2918400541"),
+                ("measured_tsc_hz=2924235007", "measured_tsc_hz=2918400657"),
+            ),
+            ppm=0,
+            context="control",
+        )
+        # Samples latched anywhere within brackets of reads 9280 and 9541
+        # ticks wide widen the rate check's allowance by 188.1 ppm, past the
+        # 1081.8 ppm by which host UTC then runs from its published correction.
+        microvm_tests.check_restore_tsc_rate(
+            self._tsc_rate_output(
+                ("before=33292143", "before=33283143"),
+                ("after=83322822", "after=83331822"),
+                ("correction=0 ", f"correction={900 << 16} "),
+            ),
+            ppm=2000,
+            context="wide",
+        )
+        # A window between whose samples the host's time service updated host
+        # UTC still times the rate when host UTC ran at its published
+        # correction.
+        microvm_tests.check_restore_tsc_rate(
+            self._tsc_rate_output(*self.TSC_RATE_UPDATED),
+            ppm=2000,
+            context="updated",
+        )
+
+    def test_restore_tsc_rate_check_names_each_failure(self):
+        unscaled = (
+            ("tsc_hz=0xae4c4ce0", "tsc_hz=0xadf34000"),
+            ("msr_tsc_hz=2924236000", "msr_tsc_hz=2918400000"),
+            ("measured_tsc_hz=2924235007", "measured_tsc_hz=2918400038"),
+        )
+        # Within the 250 ppm in which KVM leaves a requested rate unscaled, the
+        # MSR reads the requested rate while the TSC runs on at the host's, so
+        # the guest's report measures it three times.
+        tolerated = (
+            ("tsc_hz=0xae4c4ce0", f"tsc_hz={2_918_983_000:#x}"),
+            ("msr_tsc_hz=2924236000", "msr_tsc_hz=2918983000"),
+            ("measured_tsc_hz=2924235007", "measured_tsc_hz=2918400038"),
+            ("measurements=1", "measurements=3"),
+        )
+        # A reference TSC page that counted the TSC at its old rate ran the
+        # guest's reference time 2000 ppm fast.
+        old_rate = ("before=83322281 after=83322822", "before=83422281 after=83422822")
+        cases = (
+            (
+                2000,
+                self._tsc_rate_output(*unscaled),
+                "OpenVMM ran VP 0's TSC at 2918400000 Hz, not the 2924236000 Hz of "
+                "the destination's 2918400000 Hz +2000 ppm",
+            ),
+            (
+                200,
+                self._tsc_rate_output(*tolerated),
+                "the guest measured its TSC at 2918400038 Hz against its raw "
+                "monotonic clock, -199.7 ppm off its TSC rate MSR's 2918983000 Hz, "
+                "beyond 100 ppm, in 3 measurements",
+            ),
+            (
+                2000,
+                self._tsc_rate_output(("msr_tsc_hz=2924236000", "msr_tsc_hz=1")),
+                "the guest's TSC rate MSR reads 1 Hz, not the 2924236000 Hz at which "
+                "OpenVMM ran its TSC",
+            ),
+            (
+                2000,
+                self._tsc_rate_output(
+                    (
+                        " theta_ns=3419 epsilon_ns=2994 frequency=0 frequency_limited=0",
+                        "",
+                    )
+                ),
+                "time sample 2 did not pair with the guest's clocks: index=2 "
+                "flags=0x08",
+            ),
+            # A reference TSC page that counted the TSC at its old rate ran the
+            # guest's reference time 2000 ppm fast.
+            (
+                2000,
+                self._tsc_rate_output(old_rate),
+                "host UTC ran at -1996.8 ppm against the guest's reference time in "
+                "5.0 s, not at its published correction of +0.0 ppm, within "
+                "1008.2 ppm",
+            ),
+            # The same rate between samples around an update of host UTC by the
+            # host's time service, which may begin a slew of it, leaves the last
+            # window inconclusive.
+            (
+                2000,
+                self._tsc_rate_output(*self.TSC_RATE_UPDATED, old_rate),
+                "the host's time service updated host UTC between the samples: its "
+                "maximum error went from 3000 to 1000 us in 5 whole seconds, not to "
+                "at least 5500 us, and host UTC ran at -1996.8 ppm against the "
+                "guest's reference time in 5.0 s, not at its published correction "
+                "of +0.0 ppm, within 1008.2 ppm, in 3 attempts",
+            ),
+            # Samples between which host UTC was stepped can't time the rate.
+            (
+                2000,
+                self._tsc_rate_output(
+                    (
+                        "disruption=0 correction=0 correction_bound=66 "
+                        "max_error_us=16000000 before=83322281",
+                        "disruption=1 correction=0 correction_bound=66 "
+                        "max_error_us=16000000 before=83322281",
+                    )
+                ),
+                "host UTC's disruption counter went from 0 to 1 between the time "
+                "samples, so they can't time the rate, in 3 attempts",
+            ),
+            # A sample whose latch the guest bracketed loosely, as when its
+            # vCPU was descheduled, can't time the rate.
+            (
+                2000,
+                self._tsc_rate_output(
+                    ("before=83322281 after=83322822", "before=83302281 after=83322822")
+                ),
+                "the guest read its reference time 20541 ticks apart around a time "
+                "sample, beyond the 10000 that the rate check allows, in 3 attempts",
+            ),
+            (
+                2000,
+                self._tsc_rate_output(drop="restore clock"),
+                "OpenVMM logged no 'time ABI reference-time restore clock' record",
+            ),
+            (
+                2000,
+                self._tsc_rate_output(drop="index=2"),
+                "the guest printed 1 time samples, not samples 1 and 2",
+            ),
+        )
+        for ppm, output, message in cases:
+            with (
+                self.subTest(message=message),
+                self.assertRaisesRegex(RuntimeError, f"^rate: {re.escape(message)}"),
+            ):
+                microvm_tests.check_restore_tsc_rate(output, ppm=ppm, context="rate")
+
+    def test_restore_tsc_rate_refusal_needs_e_test_hook_before_the_guest(self):
+        microvm_tests.check_restore_tsc_rate_refusal(
+            1, self.TSC_RATE_REFUSAL, context="refused"
+        )
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "^refused: OpenVMM exited with status 0; OpenVMM's output lacks "
+            r"'fatal error: \[E_TEST_HOOK\]' and 'cannot run the guest TSC at "
+            "another rate'; the restored guest reached its marker$",
+        ):
+            microvm_tests.check_restore_tsc_rate_refusal(
+                0, b"OPENVMM-SNAPSHOT-RESTORE-OK\r\n", context="refused"
+            )
+
+    def _run_restore_tsc_rate(
+        self, backend: str, refused: openvmm_process.OpenvmmProcessResult | None = None
+    ) -> tuple[MagicMock, MagicMock, MagicMock, MagicMock]:
+        """Run the restore-tsc-rate scenario on ``backend``, whose hooked
+        restore, if OpenVMM runs one alone, gives ``refused``, and return the
+        mocks of the capture, OpenvmmProcess, the measured restores, and the
+        rate check."""
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            patch.object(microvm_tests, "capture_snapshot") as capture,
+            patch.object(microvm_tests, "OpenvmmProcess") as process,
+            patch.object(
+                microvm_tests, "_measure_restore", return_value=b"restored"
+            ) as measure,
+            patch.object(microvm_tests, "_check_restore_warp"),
+            patch.object(microvm_tests, "_check_restore_status"),
+            patch.object(
+                microvm_tests, "check_restore_tsc_rate", return_value="checked"
+            ) as check,
+            redirect_stdout(io.StringIO()),
+        ):
+            process.return_value.__enter__.return_value.wait.return_value = refused
+            microvm_tests.run_restore_tsc_rate(
+                Path("openvmm"),
+                Path("vmlinux"),
+                Path("initrd"),
+                backend,
+                memory_mib=128,
+                timeout=60,
+                output_dir=Path(temporary),
+            )
+        return capture, process, measure, check
+
+    def test_restore_tsc_rate_restores_faster_and_slower_on_kvm(self):
+        capture, process, measure, check = self._run_restore_tsc_rate("kvm")
+        captured = capture.call_args
+        command = captured.args[0]
+        self.assertEqual(command[command.index("--processors") + 1], "2")
+        self.assertEqual(captured.kwargs["processors"], 2)
+        self.assertEqual(
+            captured.kwargs["post_restore_script"],
+            time_abi.warp_probe_script()
+            + time_abi.status_script()
+            + microvm_tests.restore_tsc_rate_script(),
+        )
+        process.assert_not_called()
+        commands = [call.args[0] for call in measure.call_args_list]
+        self.assertEqual(
+            [command[-2:] for command in commands],
+            [
+                ["--x-time-abi-test-hook", "dest-rate-offset-ppm=2000"],
+                ["--x-time-abi-test-hook", "dest-rate-offset-ppm=-2000"],
+            ],
+        )
+        for call in measure.call_args_list:
+            self.assertIn("--restore-snapshot", call.args[0])
+            self.assertEqual(
+                call.kwargs["environment"]["OPENVMM_LOG"],
+                microvm_tests.TIME_ABI_RESTORE_LOG_FILTER,
+            )
+        self.assertEqual(
+            [(call.args, call.kwargs["ppm"]) for call in check.call_args_list],
+            [((b"restored",), 2000), ((b"restored",), -2000)],
+        )
+
+    def test_restore_tsc_rate_is_refused_on_mshv_and_whp(self):
+        refused = openvmm_process.OpenvmmProcessResult(1, self.TSC_RATE_REFUSAL)
+        for backend in ("mshv", "whp"):
+            with self.subTest(backend=backend):
+                _, process, measure, check = self._run_restore_tsc_rate(
+                    backend, refused
+                )
+                hooked = process.call_args.args[0]
+                self.assertEqual(
+                    hooked[-2:], ["--x-time-abi-test-hook", "dest-rate-offset-ppm=2000"]
+                )
+                # The snapshot then restores without the hook, at the
+                # hypervisor's rate.
+                self.assertEqual(measure.call_args.args[0], hooked[:-2])
+                self.assertEqual(check.call_args.kwargs["ppm"], 0)
+        with self.assertRaisesRegex(
+            RuntimeError,
+            r"^restore at a TSC rate \+2000 ppm off: OpenVMM exited with status 0",
+        ):
+            self._run_restore_tsc_rate(
+                "whp",
+                openvmm_process.OpenvmmProcessResult(
+                    0, b"OPENVMM-SNAPSHOT-RESTORE-OK\r\n"
+                ),
+            )
+
+    def _run_tsc_rate_script(
+        self, samples: tuple[str, ...], measured: tuple[str, ...] = ("2924235007",)
+    ) -> list[str]:
+        """Run the restore-tsc-rate report on what nvx-time-probe clock
+        prints after the restore, with ``measured`` as the rate that each of
+        its measurements gives in turn, and ``samples`` as what each nvx-time
+        sample prints in turn, and return its output's lines."""
+        shell = _posix_shell()
+        if shell is None:
+            self.skipTest("POSIX shell is unavailable")
+        script = microvm_tests.restore_tsc_rate_script()
+        for guest, host in (
+            ("nvx-time-probe clock --msr --measure-ms 1000", "nvx_time_probe"),
+            ("nvx-time sample", "nvx_time_sample"),
+        ):
+            self.assertIn(guest, script)
+            script = script.replace(guest, host)
+        # What nvx-time-probe clock prints, in part, after the restore.
+        probe = (
+            "nvx-time-probe 1.1 clock\n== clocks\n"
+            "TSC                  123 on cpu 0 (0.000000042 s; "
+            "tsc_minus_monotonic_ns=1)\n"
+            "tsc_hz=2918400000 tsc_hz_source=kmsg-detected-processor\n"
+            "tsc_hz_measured=@MEASURED@ (over 1000 ms against CLOCK_MONOTONIC_RAW)\n"
+            "== msr (cpu 0)\n"
+            f"msr {0x40000020:#010x} {'HV_X64_MSR_TIME_REF_COUNT':<34} : read "
+            "faulted (#GP)\n"
+            f"msr {0x40000022:#010x} {'HV_X64_MSR_TSC_FREQUENCY':<34} = 0xae4c4ce0 "
+            "(2924236000)\n"
+            f"msr {0x40000023:#010x} {'HV_X64_MSR_APIC_FREQUENCY':<34} = 0x3b9aca00 "
+            "(1000000000)\n"
+            "NVX-TIME-PROBE clock clocksource=hyperv_clocksource_tsc_page "
+            "tsc_hz=2918400000\n"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for index, rate in enumerate(measured):
+                (root / f"probe{index}").write_text(
+                    probe.replace("@MEASURED@", rate), encoding="utf-8"
+                )
+            for index, sample in enumerate(samples):
+                (root / f"sample{index}").write_text(f"{sample}\n", encoding="utf-8")
+            posix = root.as_posix()
+            prelude = (
+                "nvx_time_probe() {\n"
+                f"    probed=$(cat '{posix}/probed' 2>/dev/null || echo 0)\n"
+                f"    echo $((probed + 1)) >'{posix}/probed'\n"
+                f"    cat '{posix}/probe'$probed\n"
+                "}\n"
+                "nvx_time_sample() {\n"
+                f"    taken=$(cat '{posix}/taken' 2>/dev/null || echo 0)\n"
+                f"    echo $((taken + 1)) >'{posix}/taken'\n"
+                f"    cat '{posix}/sample'$taken\n"
+                "}\n"
+                "sleep() { :; }\n"
+            )
+            result = subprocess.run(
+                [shell],
+                input=prelude + script,
+                text=True,
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            taken = int((root / "taken").read_text(encoding="utf-8"))
+            probed = int((root / "probed").read_text(encoding="utf-8"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(taken, len(samples))
+        self.assertEqual(probed, len(measured))
+        return result.stdout.splitlines()
+
+    def test_restore_tsc_rate_script_reports_what_the_check_reads(self):
+        first, second = (sample.split(" ", 2)[2] for sample in self.TSC_RATE_SAMPLES)
+        # The sample that the report discards, then the two that it prints.
+        lines = self._run_tsc_rate_script(("flags=0x08 discarded", first, second))
+        self.assertEqual(lines, [self.TSC_RATE_REPORT, *self.TSC_RATE_SAMPLES])
+        microvm_tests.check_restore_tsc_rate(
+            "\n".join((self.TSC_RATE_RATES, self.TSC_RATE_CLOCK, *lines)).encode(),
+            ppm=2000,
+            context="script",
+        )
+
+    def test_restore_tsc_rate_script_retries_inconclusive_samples(self):
+        first, second = (sample.split(" ", 2)[2] for sample in self.TSC_RATE_SAMPLES)
+        wide = first.replace("before=33292143", "before=33192143")
+        unpaired = second.split(" theta_ns=", 1)[0]
+        disrupted = second.replace("disruption=0", "disruption=1")
+        synchronized = [
+            sample.replace("status=free-running", "status=synchronized")
+            for sample in (first, second)
+        ]
+        # The host's time service updated host UTC between samples whose
+        # maximum error, 3000 us at the first, grew by less than 500 us a
+        # second in their 5 s, and not between those whose grew by that much.
+        synced = synchronized[0].replace("max_error_us=16000000", "max_error_us=3000")
+        updated, grown = (
+            synchronized[1].replace("max_error_us=16000000", f"max_error_us={error}")
+            for error in (5499, 5500)
+        )
+        # A window with a sample read around more than 10000 ticks, one that
+        # failed to pair, or one between whose samples host UTC's disruption
+        # counter changed or the host's time service updated host UTC takes
+        # another, up to three.
+        for samples, printed in (
+            (("discarded", wide, second, first, second), (first, second)),
+            (("discarded", first, unpaired, first, second), (first, second)),
+            (("discarded", first, disrupted, first, second), (first, second)),
+            (("discarded", synced, updated, synced, grown), (synced, grown)),
+            (
+                ("discarded", wide, second, first, unpaired, wide, unpaired),
+                (wide, unpaired),
+            ),
+            (
+                ("discarded", synced, updated, first, disrupted, synced, updated),
+                (synced, updated),
+            ),
+        ):
+            with self.subTest(samples=samples):
+                self.assertEqual(
+                    self._run_tsc_rate_script(samples),
+                    [
+                        self.TSC_RATE_REPORT,
+                        *(
+                            f"NVX-RESTORE-TSC-RATE-SAMPLE: index={index} {sample}"
+                            for index, sample in enumerate(printed, 1)
+                        ),
+                    ],
+                )
+
+    def test_restore_tsc_rate_script_retries_skewed_measurements(self):
+        first, second = (sample.split(" ", 2)[2] for sample in self.TSC_RATE_SAMPLES)
+        # A measurement more than 100 ppm off the TSC rate MSR's 2924236000 Hz,
+        # as a vCPU descheduled at one of its ends gives, takes another, up to
+        # three; one within 100 ppm ends them.
+        for measured, printed in (
+            (("2924559000", "2924235007"), ("2924235007", 2)),
+            (("2923900000", "2924528423"), ("2924528423", 2)),
+            (("2923900000", "2924559000", "2924558000"), ("2924558000", 3)),
+        ):
+            with self.subTest(measured=measured):
+                lines = self._run_tsc_rate_script(
+                    ("discarded", first, second), measured
+                )
+                self.assertEqual(
+                    lines[0],
+                    "NVX-RESTORE-TSC-RATE: msr_tsc_hz=2924236000 measured_tsc_hz="
+                    f"{printed[0]} kernel_tsc_hz=2918400000 measurements={printed[1]}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
