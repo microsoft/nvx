@@ -35,7 +35,8 @@ The physical branch is one first-parent chain:
   -> reference-time guest TSC writes [283-284]
   -> reference-time verification and page invalidation [285-287]
   -> reference time as the only time path [288-289]
-  -> 231703cea (NVX pin)
+  -> removal of the downtime machinery [290-291]
+  -> 6e007e59e (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -79,15 +80,16 @@ at its tip; see [Conflicts of the v10.1 rebase](releases/v10.1.md).
 
 ## Commits after the mapped tip
 
-The NVX pin, position 289, is twenty-seven commits past the mapped tip, position 262: the v10.1
+The NVX pin, position 291, is twenty-nine commits past the mapped tip, position 262: the v10.1
 rebase's fixups, positions 263 and 264; positions 265 and 266, which carry the CPU profile outside
 the time ABI's configuration as the first step of microsoft/nvx#2686; positions 267-273, which add
 the time ABI's reference-time mode behind an opt-in as its second; positions 274-282, which capture
 and restore microVMs in the mode as its third; positions 283 and 284, which reject guest TSC
 writes in the mode on KVM and WHP as its fourth; positions 285-287, which add a test hook that
-invalidates the mode's reference TSC page and verify the mode, as its fifth; and positions 288 and
+invalidates the mode's reference TSC page and verify the mode, as its fifth; positions 288 and
 289, which make reference time the only microVM time path and remove the raw-TSC mode, as its
-sixth. Position 263 adapts the
+sixth; and positions 290 and 291, which remove the machinery that advanced guest time across a
+downtime, as its seventh. Position 263 adapts the
 chain to
 microsoft/openvmm#5455, which adds
 `VmRpc::ForceRemovePcieDevice`, so that PR17's 058, whose filter of management RPCs during a microVM
@@ -134,6 +136,8 @@ to PRs.
 | 287 | `bddeced59` | openvmm: verify the time ABI's reference-time mode (microsoft/openvmm#5521) |
 | 288 | `8d4bdd6d6` | openvmm: make reference time the only microVM time path (microsoft/openvmm#5528) |
 | 289 | `231703cea` | virt: remove the time ABI's raw-TSC mode (microsoft/openvmm#5528) |
+| 290 | `b7030127d` | vmcore, state_unit: remove the advance of stopped guest time (microsoft/openvmm#5553) |
+| 291 | `6e007e59e` | virt: remove the LAPIC restore clock's downtime and dated timers (microsoft/openvmm#5553) |
 
 Position 265 gives the CPU profile a configuration, `CpuProfileConfig`, and a backend interface,
 `CpuProfileBackend`, of its own in `virt::cpu_profile`, beside the time ABI's, which keeps only the
@@ -291,3 +295,28 @@ going into those commits.
 
 Positions 288 and 289 conflict on upstream main at `00acc9bee`, which has no time ABI, so they
 follow PR28 and PR30 upstream, as positions 265-287 do.
+
+Positions 290 and 291 remove the machinery that advanced guest time across a downtime, which no
+caller has used since position 288. Position 290 removes all that PR10's 014 added but its `anyhow`
+dependency of `chipset_device_resources`, which PR13's 158 uses: the advance of stopped guest time
+through the state units, the devices' state changes, and the VM time keeper, which PR28's 116 and
+132 made run from the instant at which the downtime ended, and which PR33's 135 tested. It also
+removes the advance of the RTC's time of PR10's 015, whose persisted state and held time stay; the
+stop clock that PR28's 131 added to VM time's saved state; the cancel tests of a dropped advance and
+of the stop clock of PR28's 253, whose cancel-safe stop stays; and the constant of PR19's 139 that
+nothing read. It rewords the docs of PR09's 013 and PR13's 158 that named a time advance, and two
+comments of upstream's catch-up of periodic timers, microsoft/openvmm#5477, which named VM time
+skipping across a downtime. Position 291 removes the downtime and the dated timers that PR30's 163
+gave the LAPIC restore clock, the advance of a timer by a downtime of PR28's 123, and the tick rule
+over a downtime of PR28's 116, adapts the take of an anchored timer of position 276, the restore
+clocks of position 281, and the tests that position 289 adapted, and rewrites the KVM LAPIC restore
+tests of PR30's 163 for the reference-time sequence. It rewords comments of PR28's 127 and PR30's
+200 that named a timer that expired during a downtime, and of PR28's 123 and positions 281 and 289
+that named dated or undated timers. Apart from comments, both change only what PR10's 014 and 015,
+PR19's 139, PR28, PR30's 163, PR33's 135, and positions 276, 281, and 289 added: folded into the
+commits that they change, they leave 014 only its `anyhow` dependency, which belongs with 158, and
+015 only its persistence of the RTC's state.
+
+Positions 290 and 291 conflict on upstream main at `00acc9bee`, which has no time ABI and no advance
+of guest time, so they follow PR10, PR28, PR30, and PR33 upstream, as positions 265-289 follow PR28
+and PR30.

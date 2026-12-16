@@ -31,10 +31,12 @@ say when it changes.
   rebased onto the fork base. The graph, PR summary, and exact mapping cover positions 001-262: the
   v10.1 rebase kept each commit in the PR of its v10.0 commit; see [Conflicts of the v10.1
   rebase](releases/v10.1.md).
-- NVX's pinned OpenVMM revision: `231703cead12fd1e3cf8175f749125be21923004`, position 289,
-  twenty-seven commits past the mapped tip. microsoft/openvmm#5528 proposes positions 288 and 289,
-  which make reference time the only microVM time path and remove the time ABI's raw-TSC mode,
-  and are unassigned, on `bddeced59`, position 287, the head of `feature/microvm/dev`, to which
+- NVX's pinned OpenVMM revision: `6e007e59ee93d8e43beb0cfc4baca3b641b83a27`, position 291,
+  twenty-nine commits past the mapped tip. microsoft/openvmm#5553 proposes positions 290 and 291,
+  which remove the machinery that advanced guest time across a downtime, and are unassigned, on
+  `231703cea`, position 289, the head of `feature/microvm/dev`, to which microsoft/openvmm#5528
+  landed positions 288 and 289, which make reference time the only microVM time path and remove the
+  time ABI's raw-TSC mode, and are unassigned too, on `bddeced59`, position 287, to which
   microsoft/openvmm#5521 landed positions 285-287, which add a test hook that invalidates the
   reference TSC page of the time ABI's reference-time mode and verify the mode, and are unassigned
   too, on `31bfae740`, position 284, to which microsoft/openvmm#5508 landed positions 283 and
