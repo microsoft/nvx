@@ -177,6 +177,8 @@ class CiConfigurationTests(unittest.TestCase):
         # Only ci.yml's release job may enter the trusted crates-io environment.
         permitted = {
             "ci.yml:crate-release",
+            "agentic-fix-issue.lock.yml:activation",
+            "agentic-fix-issue.lock.yml:conclusion",
             "agentic-smoke.lock.yml:activation",
             "agentic-smoke.lock.yml:conclusion",
         }

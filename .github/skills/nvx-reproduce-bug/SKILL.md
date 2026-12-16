@@ -10,7 +10,13 @@ Take the `microsoft/nvx` bug `N` that the user names to a pushed topic
 branch whose regression tests fail at its base, the latest `dev`, as the issue
 reports, or to an issue comment showing that it needs no change. When the
 user names no issue, ask for one; otherwise ask only where this skill or the
-[repository instructions](../../copilot-instructions.md) say to. When
+[repository instructions](../../copilot-instructions.md) say to.
+For the declared manual agentic issue-fix workflow, run
+`python3 scripts/agentic_issue.py guard` first. Only if it succeeds, follow
+[the unattended procedure](../../workflows/shared/issue-fix.md) instead of
+the workstation procedures below, confirming the reproduction locally and
+leaving signed publication to the safe-output handler.
+Otherwise, when
 `NVX_COPILOT_SETUP` is set or `GITHUB_ACTIONS` is `true`, stop before changing
 anything and say so. Commands use `python3`; use `python` on Windows.
 

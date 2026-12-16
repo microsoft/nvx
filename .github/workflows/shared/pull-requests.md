@@ -5,14 +5,25 @@ import-schema:
     items:
       type: string
     required: true
+  branch-prefix:
+    type: string
+    default: ""
+  allowed-branches:
+    type: array
+    items:
+      type: string
+    default: []
+  preserve-branch-name:
+    type: boolean
+    default: false
 safe-outputs:
+  require-agent-success: true
   create-pull-request:
     max: 1
     draft: false
     base-branch: dev
     allowed-base-branches: [dev]
     allowed-files: ${{ github.aw.import-inputs.allowed-files }}
-    excluded-files: [openvmm, "openvmm/**", "data/**"]
     protected-files: blocked
     max-patch-size: 128
     max-patch-files: 20
@@ -20,16 +31,26 @@ safe-outputs:
     auto-merge: false
     fallback-as-issue: false
     github-token-for-extra-empty-commit: none
+    branch-prefix: ${{ github.aw.import-inputs.branch-prefix }}
+    allowed-branches: ${{ github.aw.import-inputs.allowed-branches }}
+    preserve-branch-name: ${{ github.aw.import-inputs.preserve-branch-name }}
+    recreate-ref: false
+    stacked: false
+    auto-close-issue: false
 ---
 
 Open at most one Ready pull request for the validated change, referencing its
 issue and using the repository's pull request template. Keep the patch inside
 the workflow's explicit file allowlist; never use a broad allowlist to bypass
 protected-file restrictions.
-The output strips OpenVMM submodule and baseline-data changes from the patch,
-even when the file allowlist would otherwise include them.
+Out-of-scope changes must block publication, not be stripped from a validated
+patch. Keep OpenVMM and baseline data outside every consumer's allowlist.
+Do not configure file exclusions: the pinned transport replaces commit
+messages when filtering. Unfiltered signed publication preserves the local
+commit messages and identifying trailers.
 
-Automatic CI triggering is not configured by this import. Do not claim that
-opening the pull request starts CI or that its checks have passed. A
-maintainer must configure and verify the CI-trigger credential mechanism
-before enabling a workflow that uses this output.
+Use GitHub's native PR-event approval mechanism with the Actions token.
+If checks await approval, maintainers select **Approve workflows to run**,
+then verify the normal PR checks on the actual head. Do not use an extra
+CI-trigger credential or dispatch a substitute workflow. Opening a PR does
+not mean its checks ran or passed; hand missing checks off to maintainers.

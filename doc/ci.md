@@ -2370,8 +2370,12 @@ another run. The token can read the repository's contents and write pull
 requests, with which GitHub labels and comments on them, but not issues.
 The [nightly failure report](#nightly-failure-reports) and
 [new issue labeling](#new-issue-labels) instead have `issues: write`
-permission, which permits changing issues and their labels. A change
-to the workflow or to the script takes effect once it merges into `dev`, and
+permission, which permits changing issues and their labels.
+The manual agentic issue-fix workflow's native safe-output job also has
+`issues: write`, as required by its PR handler; its AI job remains read-only
+for repository resources.
+A change to the workflow or to the script takes effect once it merges into
+`dev`, and
 the script itself counts as test policy, so a pull request that changes it is
 flagged once it does.
 
@@ -2598,9 +2602,10 @@ only `dev` may deploy to, so the repository stores no registry token.
 `Publish nvx crate` alone deploys to that environment, and only its publish
 step sees the registry token, which the
 [authentication action](https://github.com/rust-lang/crates-io-auth-action)
-revokes when the job ends. The agentic smoke workflow's generated preparation
-and conclusion jobs may also request identity tokens, but do not use that
-environment or receive registry credentials. To set publication up, once:
+revokes when the job ends. The agentic smoke and manual issue-fix workflows'
+generated activation and conclusion jobs may also request identity tokens,
+but do not use that environment or receive registry credentials.
+To set publication up, once:
 
 1. A crate owner adds a trusted publisher in the settings of the `nvx` crate
    on crates.io: GitHub, owner `microsoft`, repository `nvx`, workflow
@@ -2818,6 +2823,7 @@ triggers and produce no executable workflows of their own:
 | [issues.md](../.github/workflows/shared/issues.md) | One issue with explicit labels, title deduplication, and native failure reporting |
 | [assignment.md](../.github/workflows/shared/assignment.md) | One assignment to an explicitly allowed user, restricted by the workflow's issue labels |
 | [pull-requests.md](../.github/workflows/shared/pull-requests.md) | One signed Ready pull request to `dev`, restricted to explicitly allowed files, with protected files blocked |
+| [issue-fix.md](../.github/workflows/shared/issue-fix.md) | Explicit unattended skill mode, selected-issue preparation, validation, and maintainer handoff |
 
 Import only the capabilities the workflow needs. The smoke workflow imports
 only the environment; it does not inherit the maintenance instructions,
@@ -2843,7 +2849,9 @@ Pass nonempty, reviewed lists: labels must identify the workflow's work,
 assignment requires explicit `users` and `labels`, and the PR file allowlist
 must exclude `openvmm/`, `data/`, and unrelated paths. The quality gate
 checks the compiler-expanded restrictions, including nested imports, and
-rejects empty effective file, user, and label scopes. The
+rejects empty effective file, user, and label scopes. PR allowlist patterns
+must start with a literal root file or directory other than `openvmm` or
+`data`; broad root globs and parent-directory traversal are rejected. The
 assignment handler requires those labels on its target, but labels are
 not proof that an issue belongs to the current run. The shared instructions
 restrict which matching issues the agent may select. Duplicate investigation
@@ -2873,10 +2881,13 @@ the historical 512-KB signed-push limit for encoding and metadata. These are
 conservative input limits, not a guarantee about the final API payload.
 Oversized changes must be reduced or left for a human, not retried with
 unsigned commits. Ready status does not authorize merging or bypass review.
-The output strips changes to the `openvmm` gitlink, anything under
-`openvmm/`, and `data/` from the proposed patch even if the allowlist includes
-them. This omits those changes rather than rejecting the entire proposal;
-validate the remaining patch before relying on its results.
+The output rejects changes outside its reviewed file allowlist, including
+the `openvmm` gitlink, anything under `openvmm/`, and `data/`. It does not strip
+files from a validated patch: filtering in the pinned transport replaces
+commit messages and loses the identifying trailers used for resuming work.
+The quality gate rejects file-exclusion overrides and allowlists that could
+admit OpenVMM or baseline data. PR outputs require a successful agent job,
+including its final validation steps, before publication.
 
 Permissions, triggers, the `microsoft/nvx` and `dev` execution guards, network
 access, and tools remain explicit in each executable workflow. Imported
@@ -2894,7 +2905,6 @@ promise one issue per workflow across all different failure causes.
 Native reporting can grant `issues: write` to activation. With PR outputs,
 the compiler also grants repository-write permissions to conclusion and
 safe-output jobs; the AI job remains read-only for repository resources.
-Review those exact jobs before enabling a consumer.
 Do not add an independent reporting service just to normalize that count.
 The shared instructions stop repeated requests after a rate limit and
 preserve the reason; they cannot guarantee that an engine-side HTTP 429
@@ -2954,6 +2964,124 @@ The workflow is not dispatched by compilation or unit tests.
 This does not test correctness of future
 agent changes or how agent-created pull requests start CI. Pause the smoke
 workflow with `gh workflow disable agentic-smoke.lock.yml`.
+
+### Manual issue-to-PR trial
+
+[`agentic-fix-issue.md`](../.github/workflows/agentic-fix-issue.md) and its
+[compiled workflow](../.github/workflows/agentic-fix-issue.lock.yml) handle
+one existing `Task` or `Bug`. It is available for manual dispatch on `dev`
+without a custom enable variable, opt-in label, or CI-trigger secret. It does
+not run automatically on merge, discover issues on a schedule, or repair
+CI/review feedback.
+
+GitHub settings must permit the Actions token to create pull requests.
+An issue number is optional: supply one to select that issue, or leave it
+empty for automatic selection. Preparation lists open Tasks and Bugs,
+oldest first, prioritizing issues with this workflow's preserved branches.
+The agent considers them in that order and skips issues with an existing
+open or closed PR, duplicates, work outside the allowed paths, and work
+requiring human decisions or more validation than the run can provide.
+It chooses the first suitable issue, or reports no work when none qualifies.
+Both explicit preparation and automatic selection check PR references and
+manual Development-sidebar links, including links to closed or merged PRs.
+API failures are reported as incomplete work, never as an empty search.
+Suspected vulnerabilities receive only a neutral private-review handoff:
+issue context and execution diagnostics may be public.
+
+CI uses GitHub's native approval mechanism, with the default Actions token
+and no extra CI-trigger credential. GitHub documents that `opened`,
+`synchronize`, and `reopened` PR events caused by that token create workflow
+runs awaiting approval. A maintainer with write access selects
+**Approve workflows to run** on the PR, then verifies normal CI on the
+actual PR head. See [Triggering a workflow](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+If those runs are absent, hand off to a maintainer to inspect repository
+policy; do not treat a missing check as passing or dispatch a substitute full
+CI run. Never merge an unvalidated PR.
+Native handlers retain their generated permissions: repository writes are
+confined to safe-output and conclusion jobs; identity tokens remain confined
+to activation and conclusion, with no publishing environment or registry
+credential.
+
+On the Actions page select **Agentic issue fix**, choose `dev`, and optionally
+enter an issue number. Leave the reserved caller-context input empty.
+Alternatively, let the agent select an issue:
+
+```bash
+gh workflow run agentic-fix-issue.lock.yml --ref dev
+```
+
+Or select one explicitly:
+
+```bash
+gh workflow run agentic-fix-issue.lock.yml --ref dev -f issue=NUMBER
+```
+
+The shared environment first verifies setup and KVM.
+[`agentic_issue.py`](../scripts/agentic_issue.py) then checks the exact
+workflow identity, event, repository, branch, issue number, open state,
+and Task/Bug type without printing the issue body. The origin check accepts
+only `https://github.com/microsoft/nvx`, with or without the `.git` suffix
+added by the credential helper. With automatic selection,
+it first writes candidate context, excluding linked PRs and collecting
+preserved-branch metadata, without creating a branch. Once the agent chooses,
+it prepares that issue from the collected metadata. GitHub API access uses
+the read-only Actions token only in the preparation step, not the agent.
+An explicit input cannot be replaced with another issue.
+It refuses an issue with an existing PR reference, including closed PRs,
+instead of reopening rejected work. It also refuses a run whose checkout is
+already behind the fetched `dev`, so the dispatched source and patch base
+do not silently diverge.
+
+Preparation looks for an orphan branch under
+`agents/agentic-fix-issue/issue-N-`. Only a signed `github-actions[bot]` commit
+with matching workflow/issue trailers can be resumed, and only by a
+fast-forward from current `dev`. Multiple branches, unverified ownership,
+or a stale/conflicting base require maintainer intervention. A resumed patch
+is published from a fresh run branch, never by overwriting the old remote
+branch. Existing issues and PRs also need the agent's semantic duplicate
+investigation; matching metadata alone does not establish eligibility.
+
+The [unattended import](../.github/workflows/shared/issue-fix.md) selects the
+skills' narrower workflow mode; ordinary Actions and Copilot cloud sessions
+still stop. The marker is not a security boundary: generated permissions,
+network policy, and output restrictions provide that boundary. The agent can
+edit and run tests in its disposable workspace but cannot push repository
+changes directly. It gets GitHub read access and dependency-network access
+for GitHub, Python, and Rust, not a publishing token.
+
+Allowed output paths are `scripts/nvx_tools/**`, `scripts/test_*.py`,
+`nvx/src/**`, `nvx/tests/**`, and `doc/**`. OpenVMM, baseline data, workflow
+files, and other paths remain outside that scope; the local patch check also
+rejects deletions. The shared PR policy retains signed publication, protected
+files, `dev` as the only base, no auto-merge, and 128-KB/twenty-file limits.
+The quality gate checks those fixed restrictions on actual compiled
+consumers, not only the representative fixture.
+
+For a Bug, local test-only and fix commits let `reproduction_check.py`
+confirm failure before and success after the fix. Local commits are
+temporary checkpoints and need no runner signing key; only the output
+handler publishes, with `signed-commits: true` configured and the local
+commit messages and trailers retained.
+Applicable local gates must pass before the agent requests a Ready
+PR. The agent attempts affected KVM scenarios when relevant. If a required
+KVM check fails or cannot run, it reports incomplete work without requesting
+a PR. Unavailable WHP/MSHV and other platform checks are explicitly left to
+CI. Do not claim a scenario or guest was tested just because setup succeeded.
+The final patch-scope check must also pass: a failed agent job blocks PR
+publication even when it already recorded a PR request and detection passed.
+
+The PR must use the repository template, include exact validation evidence
+and its Actions run URL, and explain modified existing tests. The run ends
+with a maintainer handoff: humans verify the published patch and signed
+commit, approve waiting PR workflow runs, and handle their results on the
+actual head and review feedback. Only maintainers merge through the queue. The agent must
+not wait for review, merge, approve, rerun jobs, or request more authority.
+If blocked, it reports incomplete work. If it encounters a potentially
+sensitive finding, it emits a neutral no-work result directing maintainers
+to private review under `SECURITY.md`, without publishing details.
+
+Pause with `gh workflow disable agentic-fix-issue.lock.yml`. Failed/orphan branches need
+maintainer cleanup; runs do not delete remote work.
 
 ## Compilation cache
 
