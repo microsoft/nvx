@@ -17,9 +17,10 @@ kernel, guest agents and public API, host, scripts, CI, and documentation,
 landed together as the switch, so NVX's time ABI runs on reference time
 ([phase 5](#phase-5-nvx-kernel)); phase 9 validated it across hosts, at
 another TSC rate, against the raw-TSC mode's performance, and in 24-hour
-soaks ([phase 9](#phase-9-validation-and-the-switch)); and phase 10, which
-landed as #2747, removed the raw-TSC mode from OpenVMM and its flag from
-NVX ([phase 10](#phase-10-deletion)). Last updated: 2026-12-16.
+soaks ([phase 9](#phase-9-validation-and-the-switch)); and phase 10 removed
+the raw-TSC mode from OpenVMM and its flag from NVX, in #2747, and then the
+machinery that advanced the VM's clocks across a downtime
+([phase 10](#phase-10-deletion)). Last updated: 2026-12-16.
 
 This plan moves the [time ABI](design/3.2-clock-and-time.md) from a raw
 invariant TSC, behind a hypervisor identity that OpenVMM serves itself, to
@@ -1580,9 +1581,11 @@ and AMD EPYC 9V74 CPUs, and on the i9-12900H:
   - `downtime` and `host` stay in `virt::time_abi`.
 - **NVX.** A pin bump drops the flag.
 
-**Status.** Done on `agents/issue-2686-reftime-deletion`, which pins
-commits 23 and 24, `8d4bdd6d6` and `231703cea`, from
-microsoft/openvmm#5528:
+**Status.** Done. #2747, merged as `2253e2d2`, pins commits 23 and 24,
+`8d4bdd6d6` and `231703cea`, from microsoft/openvmm#5528, and
+`agents/issue-2686-reftime-downtime` pins commits 25 and 26, `b7030127d`
+and `6e007e59e`, from microsoft/openvmm#5553, which remove what #2747 left
+for later:
 
 - **OpenVMM.** Commit 23 makes reference time the only microVM time path:
   `--x-time-abi-reftime` goes, and OpenVMM refuses it as an unknown
@@ -1608,26 +1611,44 @@ microsoft/openvmm#5528:
   commands no longer pass the flag, and the clock and restore designs no
   longer select a time ABI mode. No ABI or format version changes, and
   neither does the guest.
-- **Left for later.** The machinery that advanced the VM's clocks by a
-  downtime keeps no caller that passes one: `state_unit`'s advance of VM
-  time, the RTC's advance, `VmTimeKeeper::with_stop_clock`, and the
-  downtime and dated timers of the LAPIC restore clock, which reference time
-  sets to 0 and leaves undated.
-- **Validation.** OpenVMM's changed packages passed cargo check, clippy,
-  doc, and nextest, 1151 tests on Windows and 1334 on Linux under WSL 2,
-  where vmm_tests, openvmm, and virt_mshv_vtl built too. The backends'
-  hardware tests passed: virt_whp's 15, virt_kvm's 58 under WSL 2, and
-  virt_mshv's 102 on `azure-intel-mshv-1` and 99 of 102 on
+- **The downtime machinery.** Since commit 23, nothing advances the VM's
+  clocks by a downtime, and commits 25 and 26 remove the machinery that
+  did. Commit 25 removes `state_unit`'s advance of stopped guest time, the
+  devices' and the RTC's advances, `VmTimeKeeper::advance` and
+  `with_stop_clock`, and the stop clock's reading in VM time's saved state,
+  which the decoder skips in a snapshot that an earlier pin captured. The
+  time keeper's cancel-safe stop and the RTC's held time stay. Commit 26
+  removes the downtime and the dated timers of the LAPIC restore clock: a
+  restored LAPIC timer resumes from its count at the capture anchor,
+  counted down only by the TSC's time since the restore anchor, as before,
+  and KVM's LAPIC restore tests follow the reference-time sequence. A
+  microVM behaves as before.
+- **Validation of commits 23 and 24.** OpenVMM's changed packages passed
+  cargo check, clippy, doc, and nextest, 1151 tests on Windows and 1334 on
+  Linux under WSL 2, where vmm_tests, openvmm, and virt_mshv_vtl built too.
+  The backends' hardware tests passed: virt_whp's 15, virt_kvm's 58 under
+  WSL 2, and virt_mshv's 102 on `azure-intel-mshv-1` and 99 of 102 on
   `azure-amd-mshv-1`, whose other three fail at `bddeced59` too. So did the
   virt backend tests: 34 on WHP, 39 on KVM, and 18 on each MSHV host. With
   the pin, `nvx`'s tests and its comparisons of OpenVMM's vectors and CPU
   profiles passed, and, with OpenVMM at `64bec32b3`, whose code the review
-  left unchanged, so did 16 microVM scenarios on WHP on the i9-12900H and
-  on KVM under WSL 2: `guest-boot`, `cpu-profile-fallback`,
-  `vm-lifecycle`, `managed-lifecycle`, `smp`, `smp-lapic`, `smp-snapshot`,
+  left unchanged, so did 16 microVM scenarios on WHP on the i9-12900H and on
+  KVM under WSL 2: `guest-boot`, `cpu-profile-fallback`, `vm-lifecycle`,
+  `managed-lifecycle`, `smp`, `smp-lapic`, `smp-snapshot`,
   `restore-processors`, `restore-downtime`, `snapshot-core`,
   `snapshot-rollback`, and the five time scenarios. On WHP, `doctor`'s H2
   and H3 passed, and OpenVMM refused `--x-time-abi-reftime`. MSHV's
+  scenarios are left to CI.
+- **Validation of commits 25 and 26.** OpenVMM's changed packages passed
+  cargo check, clippy, doc, and nextest, 872 tests on Windows and 1122 on
+  Linux under WSL 2, where vmm_tests, openvmm, and virt_mshv_vtl built too,
+  and the hardware tests of virt_whp, 15, and of virt_kvm, 58 under WSL 2,
+  among them the rewritten LAPIC restore tests. With the pin, `nvx`'s
+  comparisons of OpenVMM's vectors and CPU profiles passed, and so did the
+  16 microVM scenarios that commits 23 and 24 ran, with a guest built from
+  `dev`'s sources, on WHP on the i9-12900H and on KVM under WSL 2, where
+  `restore-tsc-rate` passed too. The warp probe measured no offset and no
+  backward step on either, and on WHP, `doctor`'s H2 and H3 passed. MSHV's
   scenarios are left to CI.
 
 ### 2.4 OpenVMM Commit Plan
@@ -1661,6 +1682,8 @@ can also go upstream.
 | 22 | 2 | `openvmm`: verify the time ABI's reference-time mode (phase 7, `bddeced59`) | |
 | 23 | 3 | `openvmm`: make reference time the only microVM time path (phase 10, `8d4bdd6d6`) | |
 | 24 | 3 | `virt`: remove the time ABI's raw-TSC mode (phase 10, `231703cea`) | |
+| 25 | 3 | `vmcore`, `state_unit`: remove the advance of stopped guest time (phase 10, `b7030127d`) | |
+| 26 | 3 | `virt`: remove the LAPIC restore clock's downtime and dated timers (phase 10, `6e007e59e`) | |
 
 Each pin promotion maps its commits in the
 [OpenVMM upstream roadmap](openvmm-upstream-roadmap/README.md), in a
