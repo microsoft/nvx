@@ -20,7 +20,7 @@ use crate::guest::sys::{ClockAdjustment, FrequencyHold};
 use crate::protocol::cmdline::{self, Parameter};
 
 /// Fixed restore-packet header length.
-pub(crate) const PACKET_HEADER_SIZE: usize = 24;
+pub(crate) const PACKET_HEADER_SIZE: usize = 20;
 /// Encoded length of one memory range.
 pub(crate) const PACKET_RANGE_SIZE: usize = 16;
 /// Entropy payload length appended to every restore packet: a restore's [`Seed`].
@@ -43,9 +43,7 @@ const PACKET_MAGIC: [u8; 3] = *b"OVR";
 /// replaces the network policy of a snapshot without a tier flags the packet's network: the new
 /// policy's DNS server, and whether the guest announces its listeners under it. A platform
 /// restore may flag a guest-restore record, which then ends the packet: the settings of the clone's
-/// own launch, which its launcher supplied. The flag was a reserved bit, which a guest that
-/// predates it refuses, so a packet that sets it fails on such a guest, and a packet that does not
-/// keeps the version's layout and meaning.
+/// own launch, which its launcher supplied.
 const PACKET_VERSION: u8 = 1;
 /// The bits of the network byte that give the DNS server's address family.
 const PACKET_DNS_MASK: u8 = 0x03;
@@ -159,11 +157,6 @@ impl<'a, E: Copy> Fields<'a, E> {
         self.bytes().map(u32::from_le_bytes)
     }
 
-    /// Reads the next signed 32-bit field.
-    fn i32(&mut self) -> Result<i32, E> {
-        self.bytes().map(i32::from_le_bytes)
-    }
-
     /// Reads the next 64-bit field.
     fn u64(&mut self) -> Result<u64, E> {
         self.bytes().map(u64::from_le_bytes)
@@ -197,9 +190,6 @@ pub(crate) enum PacketError {
     NetworkByte(u8),
     /// The generation is zero.
     ZeroGeneration,
-    /// The reserved field, which held a rate deviation before the time ABI's reference-time
-    /// mode, is not zero.
-    Reserved(i32),
     /// The packet ends before the memory ranges, the entropy, and the DNS server that its header
     /// gives.
     IncompleteBody,
@@ -244,9 +234,6 @@ impl Display for PacketError {
                 "restore packet network byte 0x{byte:02x} is invalid"
             ),
             Self::ZeroGeneration => formatter.write_str("restore packet generation is 0"),
-            Self::Reserved(value) => {
-                write!(formatter, "restore packet reserved field is {value}")
-            }
             Self::IncompleteBody => formatter.write_str("restore packet body is incomplete"),
             Self::Range(index) => write!(formatter, "restore memory range {index} is invalid"),
             Self::DnsServer => formatter.write_str("restore packet DNS server is invalid"),
@@ -287,7 +274,6 @@ impl PacketHeader {
         let magic: [u8; 3] = fields.bytes()?;
         let [version, flags, online_vp_count, range_count, network] = fields.bytes()?;
         let generation = fields.u32()?;
-        let reserved = fields.i32()?;
         let header = Self {
             flags,
             online_vp_count,
@@ -323,9 +309,6 @@ impl PacketHeader {
         }
         if header.generation == 0 {
             return Err(PacketError::ZeroGeneration);
-        }
-        if reserved != 0 {
-            return Err(PacketError::Reserved(reserved));
         }
         Ok(header)
     }

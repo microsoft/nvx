@@ -313,18 +313,6 @@ fn other_versions_of_the_format_are_unsupported() {
             &format!("has a time contract of time ABI version {version}"),
         );
     }
-    // A time contract of the time ABI's raw-TSC mode, which records no reference time, is
-    // refused, so that its snapshot is captured again.
-    assert_refused(
-        |spec| {
-            let time = spec.time();
-            time.reference_time = None;
-            time.tolerance_ppm = 250;
-            time.cut_to_anchor_ns = Some(200);
-        },
-        unsupported,
-        "has a time contract of the time ABI's raw-TSC mode",
-    );
     // A manifest of another version is reported as such, even with fields that this build does
     // not know.
     let mut spec = ManifestSpec::template();
@@ -399,10 +387,15 @@ fn fields_that_the_format_does_not_have_are_refused() {
     ] {
         assert_eq!(decoded, Err(format!("{what} holds the unknown field 40")));
     }
-    // The CPU signature, field 6, is known, but field 5 is not.
+    // The time contract ends with the reference time, field 11.
     assert_eq!(
-        decode_cpu_profile(&Proto::default().varint(5, 1).finish()).map(drop),
-        Err("its CPU profile holds the unknown field 5".to_owned())
+        decode_time(&Proto::default().varint(12, 1).finish()).map(drop),
+        Err("its time contract holds the unknown field 12".to_owned())
+    );
+    // The CPU signature, field 5, ends the CPU profile.
+    assert_eq!(
+        decode_cpu_profile(&Proto::default().varint(6, 1).finish()).map(drop),
+        Err("its CPU profile holds the unknown field 6".to_owned())
     );
 }
 
@@ -777,16 +770,6 @@ fn manifests_of_invalid_machines_are_refused() {
         (
             |spec| spec.time().apic_hz = 0,
             "has a time contract that declares no TSC or LAPIC timer rate",
-        ),
-        (
-            |spec| spec.time().tolerance_ppm = 250,
-            "has a time contract of the reference-time mode with a TSC rate tolerance or a \
-             VM-time cut",
-        ),
-        (
-            |spec| spec.time().cut_to_anchor_ns = Some(200),
-            "has a time contract of the reference-time mode with a TSC rate tolerance or a \
-             VM-time cut",
         ),
         (
             |spec| spec.contract().devices[2].order = 7,

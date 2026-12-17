@@ -421,8 +421,8 @@ fn port_reader_uses_one_four_byte_read_per_chunk() {
 }
 
 #[test]
-fn packet_without_ranges_costs_exactly_twenty_six_data_reads() {
-    let ops = FakeOps::new(0..26);
+fn packet_without_ranges_costs_exactly_twenty_five_data_reads() {
+    let ops = FakeOps::new(0..25);
     let ports = ops.open_ports().unwrap();
     let mut header = [0; decoders::PACKET_HEADER_SIZE];
     let mut entropy = [0; decoders::PACKET_ENTROPY_SIZE];

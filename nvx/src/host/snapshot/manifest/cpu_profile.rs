@@ -16,13 +16,13 @@ pub(super) struct RawCpuProfile {
 }
 
 /// Decodes `openvmm.snapshot.SnapshotCpuProfile`. Its canonical document, field 3, which its
-/// digest names, and the capturing host's CPU signature, field 6, which is diagnostic, are not
+/// digest names, and the capturing host's CPU signature, field 5, which is diagnostic, are not
 /// kept.
 pub(super) fn decode_cpu_profile(data: &[u8]) -> Result<RawCpuProfile, String> {
     let what = "its CPU profile";
     let wire = field_error(what);
     let mut raw = RawCpuProfile::default();
-    decode(data, what, &[1, 2, 3, 4, 6], &[], |field| {
+    decode(data, what, &[1, 2, 3, 4, 5], &[], |field| {
         match field.number {
             1 => raw.id = field.text().map_err(&wire)?.to_owned(),
             2 => raw.digest = field.bytes().map_err(&wire)?.to_vec(),
@@ -30,7 +30,7 @@ pub(super) fn decode_cpu_profile(data: &[u8]) -> Result<RawCpuProfile, String> {
                 field.bytes().map_err(&wire)?;
             }
             4 => raw.effective_cpuid = field.bytes().map_err(&wire)?.to_vec(),
-            6 => {
+            5 => {
                 field.uint32().map_err(&wire)?;
             }
             _ => unreachable!("the message refuses unknown fields"),
