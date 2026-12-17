@@ -33,7 +33,7 @@ imports:
   - shared/issue-fix.md
 timeout-minutes: 30
 max-turns: 50
-max-ai-credits: 5
+max-ai-credits: 50
 concurrency:
   group: agentic-fix-issue
   cancel-in-progress: false

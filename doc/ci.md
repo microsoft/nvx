@@ -2868,8 +2868,10 @@ is never committed as an executable workflow or dispatched.
 
 The pinned compiler does not import top-level `timeout-minutes`, `max-turns`,
 `max-ai-credits`, or `concurrency`. Every executable source must declare them
-explicitly. Policy tests cap an agent at thirty minutes, fifty turns, and
-five AI credits; the smoke workflow keeps its smaller limits. Use a unique
+explicitly. Policy tests cap an agent at thirty minutes and fifty turns,
+and enforce named credit ceilings. The smoke workflow keeps its smaller
+limits. Configure credit budgets in each workflow source and keep the policy
+constants in `scripts/test_nvx_ci_setup.py` consistent. Use a unique
 concurrency group equal to the workflow source's stem, with
 `cancel-in-progress: false`, so a new run does not interrupt earlier work.
 Keep the compiler's `job-discriminator: ${{ github.run_id }}` when needed
@@ -2947,9 +2949,9 @@ checked-out OpenVMM pin, and opens `/dev/kvm` read/write and checks that
 Shared setup runs on the host outside gh-aw's firewall. The agent's
 direct network allowlist is empty; inference uses gh-aw's managed proxy.
 The only authored shell tool reads the preflight result. The agent has five
-turns, one AI credit, and ten minutes of execution; its job has sixty minutes
-to include environment preparation. Threat detection has a separate one-credit
-budget and a ten-minute job timeout.
+turns and ten minutes of execution; its job has sixty minutes to include
+environment preparation. Agent and threat-detection credit budgets are
+declared in the workflow source. Threat detection has a ten-minute job timeout.
 
 Acceptance requires both the `NVX-SMOKE-PREFLIGHT-OK` summary and a staged
 issue preview titled `NVX agentic smoke preview` containing that preflight

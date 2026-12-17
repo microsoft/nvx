@@ -12,8 +12,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
-from check_agentic_workflows import mapping
-from nvx_tools.common import ScriptError, require_success, run_capture
+from nvx_tools.common import ScriptError, require_object, require_success, run_capture
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "microsoft/nvx"
@@ -81,12 +80,12 @@ def pages(root: Path, endpoint: str) -> list[object]:
 
 
 def eligible_issue(value: object, number: int) -> dict[str, object]:
-    issue = mapping(value, "issue")
+    issue = require_object(value, "issue")
     if issue.get("number") != number or "pull_request" in issue:
         raise ScriptError("the selected item must be an issue, not a pull request")
     if issue.get("state") != "open":
         raise ScriptError("the selected issue is not open")
-    issue_type = mapping(issue.get("type"), "issue type")
+    issue_type = require_object(issue.get("type"), "issue type")
     if issue_type.get("name") not in {"Task", "Bug"}:
         raise ScriptError("the selected issue must have type Task or Bug")
     if not isinstance(issue.get("body"), (str, type(None))):
@@ -114,10 +113,10 @@ def write_context(value: Mapping[str, object]) -> None:
 
 def has_linked_pr(root: Path, number: int) -> bool:
     for item in pages(root, f"issues/{number}/timeline?per_page=100"):
-        event = mapping(item, "timeline event")
+        event = require_object(item, "timeline event")
         if event.get("event") == "cross-referenced":
-            source = mapping(event.get("source"), "cross-reference")
-            linked = mapping(source.get("issue"), "linked issue")
+            source = require_object(event.get("source"), "cross-reference")
+            linked = require_object(source.get("issue"), "linked issue")
             if "pull_request" in linked:
                 return True
         elif event.get("event") == "connected":
@@ -134,7 +133,7 @@ def has_linked_pr(root: Path, number: int) -> bool:
                   }
                 }
             """
-            response = mapping(
+            response = require_object(
                 json.loads(
                     command(
                         root,
@@ -149,10 +148,10 @@ def has_linked_pr(root: Path, number: int) -> bool:
                 ),
                 "connected event response",
             )
-            data = mapping(response.get("data"), "connected event data")
-            node = mapping(data.get("node"), "connected event")
+            data = require_object(response.get("data"), "connected event data")
+            node = require_object(data.get("node"), "connected event")
             for name in ("source", "subject"):
-                linked = mapping(node.get(name), "connected item")
+                linked = require_object(node.get(name), "connected item")
                 if linked.get("__typename") == "PullRequest":
                     return True
     return False
@@ -161,7 +160,7 @@ def has_linked_pr(root: Path, number: int) -> bool:
 def candidates(root: Path) -> list[dict[str, object]]:
     preserved: dict[int, list[dict[str, object]]] = {}
     for item in pages(root, f"git/matching-refs/heads/{BRANCH_PREFIX}?per_page=100"):
-        ref = mapping(item, "branch").get("ref")
+        ref = require_object(item, "branch").get("ref")
         if not isinstance(ref, str):
             raise ScriptError("invalid preserved branch reference")
         match = re.fullmatch(
@@ -169,16 +168,18 @@ def candidates(root: Path) -> list[dict[str, object]]:
             ref,
         )
         if match:
-            preserved.setdefault(int(match[1]), []).append(mapping(item, "branch"))
+            preserved.setdefault(int(match[1]), []).append(
+                require_object(item, "branch")
+            )
     result: list[dict[str, object]] = []
     for item in pages(
         root, "issues?state=open&sort=created&direction=asc&per_page=100"
     ):
-        issue = mapping(item, "issue")
+        issue = require_object(item, "issue")
         if "pull_request" in issue or issue.get("state") != "open":
             continue
         kind = issue.get("type")
-        if kind is None or mapping(kind, "issue type").get("name") not in {
+        if kind is None or require_object(kind, "issue type").get("name") not in {
             "Task",
             "Bug",
         }:
@@ -191,7 +192,7 @@ def candidates(root: Path) -> list[dict[str, object]]:
         refs = preserved.get(number, [])
         commit: object = None
         if len(refs) == 1:
-            tip = mapping(refs[0].get("object"), "branch object").get("sha")
+            tip = require_object(refs[0].get("object"), "branch object").get("sha")
             if not isinstance(tip, str) or re.fullmatch(r"[0-9a-f]{40}", tip) is None:
                 raise ScriptError("invalid preserved branch revision")
             commit = api(root, f"commits/{tip}")
@@ -215,14 +216,14 @@ def prepare(
         if requested is not None and selected != requested:
             raise ScriptError("cannot replace the explicitly selected issue")
         if requested is None:
-            context = mapping(
+            context = require_object(
                 json.loads(CONTEXT.read_text(encoding="utf-8")), "context"
             )
             choices = context.get("candidates")
             if not isinstance(choices, list):
                 raise ScriptError("select only an issue from the prepared candidates")
             for item in cast(list[object], choices):
-                choice = mapping(item, "candidate")
+                choice = require_object(item, "candidate")
                 if choice.get("number") == selected:
                     candidate = choice
                     break
@@ -262,7 +263,7 @@ def prepare(
     )
     if not isinstance(branch_data, list):
         raise ScriptError("prepared branches must be a list")
-    refs = [mapping(item, "branch") for item in cast(list[object], branch_data)]
+    refs = [require_object(item, "branch") for item in cast(list[object], branch_data)]
     if len(refs) > 1:
         raise ScriptError("multiple preserved branches need maintainer selection")
     command(root, "git", "switch", "--detach", base)
@@ -271,18 +272,20 @@ def prepare(
         ref = refs[0].get("ref")
         if not isinstance(ref, str) or not ref.startswith(f"refs/heads/{prefix}"):
             raise ScriptError("unexpected preserved branch")
-        tip = mapping(refs[0].get("object"), "branch object").get("sha")
+        tip = require_object(refs[0].get("object"), "branch object").get("sha")
         if not isinstance(tip, str) or re.fullmatch(r"[0-9a-f]{40}", tip) is None:
             raise ScriptError("invalid preserved branch revision")
-        commit = mapping(
+        commit = require_object(
             candidate.get("commit")
             if candidate is not None
             else api(root, f"commits/{tip}"),
             "preserved commit",
         )
-        author = mapping(commit.get("author"), "preserved commit author")
-        details = mapping(commit.get("commit"), "preserved commit details")
-        verification = mapping(details.get("verification"), "commit verification")
+        author = require_object(commit.get("author"), "preserved commit author")
+        details = require_object(commit.get("commit"), "preserved commit details")
+        verification = require_object(
+            details.get("verification"), "commit verification"
+        )
         message = details.get("message")
         if (
             author.get("login") != "github-actions[bot]"
@@ -313,7 +316,7 @@ def prepare(
     write_context(
         {
             "number": number,
-            "type": mapping(issue["type"], "issue type")["name"],
+            "type": require_object(issue["type"], "issue type")["name"],
             "title": issue.get("title"),
             "body": issue.get("body") or "",
             "base": base,

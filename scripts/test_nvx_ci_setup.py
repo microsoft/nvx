@@ -43,6 +43,9 @@ from nvx_tools_testing import workflow_job as _workflow_job
 from nvx_tools_testing import yaml_field as _yaml_field
 from powershell_testing import run_powershell  # noqa: E402
 
+DEFAULT_AGENT_MAX_AI_CREDITS = 5
+ISSUE_FIX_MAX_AI_CREDITS = 50
+
 
 def _yaml_uses(node: yaml.Node | None) -> list[yaml.Node]:
     """Return the value node of every `uses` key in a composed workflow or
@@ -85,6 +88,28 @@ class AgenticIssueTests(unittest.TestCase):
             "title": "Small task",
             "body": "Untrusted issue content",
         }
+
+    def test_guard_runs_without_site_packages_and_still_rejects_other_workflows(self):
+        for ref, expected in (("refs/heads/dev", 0), ("refs/heads/other", 1)):
+            with self.subTest(ref=ref):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-S",
+                        str(BuildConstants.REPO_ROOT / "scripts" / "agentic_issue.py"),
+                        "guard",
+                    ],
+                    env={**os.environ, **self.environment, "GITHUB_REF": ref},
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected:
+                    self.assertIn(
+                        "requires the declared manual dev workflow", result.stderr
+                    )
 
     def test_only_declared_manual_workflow_can_select_unattended_mode(self):
         self.assertEqual(agentic_issue.require_workflow(self.environment), 2595)
@@ -2260,7 +2285,12 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
                 for field, limit in (
                     ("timeout-minutes", 30),
                     ("max-turns", 50),
-                    ("max-ai-credits", 5),
+                    (
+                        "max-ai-credits",
+                        ISSUE_FIX_MAX_AI_CREDITS
+                        if path.stem == "agentic-fix-issue"
+                        else DEFAULT_AGENT_MAX_AI_CREDITS,
+                    ),
                 ):
                     self.assertIsInstance(definition[field], int)
                     self.assertGreater(definition[field], 0)
