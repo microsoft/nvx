@@ -120,6 +120,259 @@ fn a_correction_slews_or_steps_while_holding_the_host_frequency() {
     );
 }
 
+/// A nonblocking log reader whose test-owned input preserves kernel record boundaries.
+fn kernel_log_records(records: &[&[u8]]) -> FileDescriptor {
+    let (reader, writer) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    reader.set_nonblocking(true).unwrap();
+    for record in records {
+        assert_eq!(writer.send(record).unwrap(), record.len());
+    }
+    FileDescriptor::from_owned(reader.into())
+}
+
+#[test]
+fn kernel_log_draining_delivers_valid_messages_in_order_and_skips_malformed_records() {
+    let log = kernel_log_records(&[
+        b"6,1,100,-;first message\n SUBSYSTEM=test\n",
+        b"no record header",
+        b"4,2,200,-;second message\n",
+        b"6,3,300,-;\xff\n",
+    ]);
+    let mut messages = Vec::new();
+    assert_eq!(
+        kmsg_drain(&log, |message| messages.push(message.to_vec())),
+        Ok(())
+    );
+    assert_eq!(
+        messages,
+        [
+            b"first message".to_vec(),
+            b"second message".to_vec(),
+            vec![0xff],
+        ]
+    );
+    assert_eq!(
+        kmsg_drain(&log, |_| panic!("the log was already drained")),
+        Ok(())
+    );
+}
+
+#[test]
+fn kernel_log_draining_returns_at_end_of_file() {
+    let (reader, writer) = sys::create_pipe().unwrap();
+    writer.write_all(b"6,1,100,-;last message\n").unwrap();
+    drop(writer);
+    let mut messages = Vec::new();
+    assert_eq!(
+        kmsg_drain(&reader, |message| messages.push(message.to_vec())),
+        Ok(())
+    );
+    assert_eq!(messages, [b"last message".to_vec()]);
+}
+
+#[test]
+fn kernel_log_draining_propagates_read_errors() {
+    let directory = sys::open(
+        c"/",
+        OpenFlags::O_RDONLY | OpenFlags::O_DIRECTORY,
+        Mode::empty(),
+    )
+    .unwrap();
+    assert_eq!(
+        kmsg_drain(&directory, |_| panic!("a failed read has no message")),
+        Err(Errno::EISDIR)
+    );
+}
+
+#[test]
+fn opening_the_kernel_log_skips_old_records_and_reads_new_ones() {
+    isolated_time_test(
+        "guest::time::daemon::tests::opening_the_kernel_log_skips_old_records_and_reads_new_ones",
+        || {
+            use std::io::Write;
+
+            let _devices =
+                sys::tests::TmpfsMount::mount(c"nvx-test", c"/dev", c"mode=0755").unwrap();
+            std::fs::write("/dev/kmsg", b"6,1,100,-;old message\n").unwrap();
+            let ops = FakeOps::new([]);
+            let runtime = Runtime::new(&ops, true);
+            let mut checks = Checks::empty(Phase::Boot);
+            let log = open_kernel_log(&runtime, &mut checks).unwrap();
+            assert_eq!(
+                kmsg_drain(&log, |_| panic!("old records must be skipped")),
+                Ok(())
+            );
+            let mut writer = std::fs::OpenOptions::new()
+                .append(true)
+                .open("/dev/kmsg")
+                .unwrap();
+            writer.write_all(b"6,2,200,-;new message\n").unwrap();
+            let mut messages = Vec::new();
+            assert_eq!(
+                kmsg_drain(&log, |message| messages.push(message.to_vec())),
+                Ok(())
+            );
+            assert_eq!(messages, [b"new message".to_vec()]);
+            assert_eq!(checks.failures, 0);
+            assert!(ops.console.lock().unwrap().is_empty());
+        },
+    );
+}
+
+#[test]
+fn opening_the_kernel_log_reports_open_and_seek_failures() {
+    isolated_time_test(
+        "guest::time::daemon::tests::opening_the_kernel_log_reports_open_and_seek_failures",
+        || {
+            let _devices =
+                sys::tests::TmpfsMount::mount(c"nvx-test", c"/dev", c"mode=0755").unwrap();
+            for error in [Errno::ENOENT, Errno::ESPIPE] {
+                if error == Errno::ESPIPE {
+                    sys::tests::create_fifo(c"/dev/kmsg", Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+                }
+                let ops = FakeOps::new([]);
+                let runtime = Runtime::new(&ops, false).strict();
+                let mut checks = Checks::empty(Phase::Boot);
+                assert!(open_kernel_log(&runtime, &mut checks).is_none());
+                assert_eq!(checks.failures, 1);
+                let violation = runtime.take_violation().unwrap();
+                assert_eq!(violation.code(), "G_CONFORMANCE_C4");
+                assert_eq!(violation.status(), 193);
+                assert_eq!(
+                    violation.detail(),
+                    format!("open /dev/kmsg: {}", error.desc())
+                );
+                let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+                assert_eq!(console.lines().count(), 1, "{console}");
+                assert!(
+                    console.contains("source=conformance phase=boot "),
+                    "{console}"
+                );
+                assert_eq!(ops.power.load(std::sync::atomic::Ordering::Relaxed), 0);
+            }
+        },
+    );
+}
+
+#[test]
+fn the_kernel_watcher_ignores_ordinary_malformed_and_own_records() {
+    isolated_time_test(
+        "guest::time::daemon::tests::the_kernel_watcher_ignores_ordinary_malformed_and_own_records",
+        || {
+            let mut state = TimeState::default();
+            state.violations = 9;
+            system::state_store(&state).unwrap();
+            let ops = FakeOps::new([]);
+            let runtime = Runtime::new(&ops, false);
+            let mut daemon = polling_daemon(0);
+            daemon.kmsg = kernel_log_records(&[
+                b"6,1,100,-;NET: Registered protocol family 2\n",
+                b"Marking TSC unstable due to missing header",
+                b"6,2,200,-;NVX-TIME-ABI-VIOLATION: detail=\"Marking TSC unstable due to test\"\n",
+                b"6,3,300,-;ordinary message\n Marking TSC unstable due to metadata\n",
+            ]);
+            watch_kernel_log(&runtime, &daemon);
+            assert!(ops.console.lock().unwrap().is_empty());
+            assert!(ops.kernel_log.lock().unwrap().is_empty());
+            assert!(ops.output.lock().unwrap().is_empty());
+            assert_eq!(ops.power.load(std::sync::atomic::Ordering::Relaxed), 0);
+            assert_eq!(state_load().unwrap().violations, 9);
+        },
+    );
+}
+
+#[test]
+fn the_kernel_watcher_reports_each_problem_and_respects_report_only_mode() {
+    isolated_time_test(
+        "guest::time::daemon::tests::the_kernel_watcher_reports_each_problem_and_respects_report_only_mode",
+        || {
+            for report_only in [false, true] {
+                system::state_store(&TimeState::default()).unwrap();
+                let ops = FakeOps::new([]);
+                let runtime = Runtime::new(&ops, report_only);
+                runtime.set_generation(7);
+                let mut daemon = polling_daemon(0);
+                daemon.kmsg = kernel_log_records(&[
+                    b"6,1,100,-;Marking TSC unstable due to test\n",
+                    b"6,2,200,-;ordinary message\n",
+                    b"4,3,300,-;rcu: INFO: test detected stalls on CPUs/tasks\n",
+                ]);
+                watch_kernel_log(&runtime, &daemon);
+                let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+                let lines = console.lines().collect::<Vec<_>>();
+                assert_eq!(lines.len(), 2, "{console}");
+                for (line, code, message) in [
+                    (
+                        lines[0],
+                        "G_TSC_UNSTABLE",
+                        "Marking TSC unstable due to test",
+                    ),
+                    (
+                        lines[1],
+                        "G_RCU_STALL",
+                        "rcu: INFO: test detected stalls on CPUs/tasks",
+                    ),
+                ] {
+                    let prefix = if report_only {
+                        "NVX-TIME-REPORT"
+                    } else {
+                        "NVX-TIME-ABI"
+                    };
+                    assert!(
+                        line.starts_with(&format!("{prefix}-VIOLATION: v=1 code={code} ")),
+                        "{line}"
+                    );
+                    assert!(
+                        line.contains("source=watcher phase=runtime generation=7 "),
+                        "{line}"
+                    );
+                    assert!(line.ends_with(&format!("detail=\"{message}\"")), "{line}");
+                }
+                assert_eq!(
+                    ops.power.load(std::sync::atomic::Ordering::Relaxed),
+                    if report_only { 0 } else { 194 }
+                );
+                assert_eq!(state_load().unwrap().violations, 2);
+                watch_kernel_log(&runtime, &daemon);
+                assert_eq!(
+                    String::from_utf8(ops.console.lock().unwrap().clone()).unwrap(),
+                    console
+                );
+                assert_eq!(state_load().unwrap().violations, 2);
+            }
+        },
+    );
+}
+
+#[test]
+fn the_kernel_watcher_limits_details_without_limiting_problem_detection() {
+    isolated_time_test(
+        "guest::time::daemon::tests::the_kernel_watcher_limits_details_without_limiting_problem_detection",
+        || {
+            for length in [399, 400, 464] {
+                system::state_store(&TimeState::default()).unwrap();
+                let message = format!("{}TSC ADJUST", "x".repeat(length - "TSC ADJUST".len()));
+                let record = format!("6,1,100,-;{message}\n");
+                let ops = FakeOps::new([]);
+                let runtime = Runtime::new(&ops, false).strict();
+                let mut daemon = polling_daemon(0);
+                daemon.kmsg = kernel_log_records(&[record.as_bytes()]);
+                watch_kernel_log(&runtime, &daemon);
+                let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+                assert_eq!(console.lines().count(), 1, "{console}");
+                assert!(console.contains("code=G_TSC_ADJUST "), "{console}");
+                // The retained detail precedes the event formatter's separate size limit.
+                let violation = runtime.take_violation().unwrap();
+                assert_eq!(violation.detail(), &message[..length.min(400)]);
+                assert_eq!(violation.code(), "G_TSC_ADJUST");
+                assert_eq!(violation.status(), 194);
+                assert_eq!(state_load().unwrap().violations, 1);
+                assert_eq!(ops.power.load(std::sync::atomic::Ordering::Relaxed), 0);
+            }
+        },
+    );
+}
+
 /// A daemon with valid, unused descriptors; polling does not start its event loop.
 fn polling_daemon(polls: i32) -> Daemon {
     Daemon {
