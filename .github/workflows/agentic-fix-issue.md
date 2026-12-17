@@ -9,7 +9,7 @@ on:
         required: false
         type: string
   admission: false
-if: github.repository == 'microsoft/nvx' && github.ref == 'refs/heads/dev'
+if: github.repository == 'microsoft/nvx' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/agentic-test/'))
 permissions:
   contents: read
   issues: read
@@ -32,8 +32,7 @@ imports:
         - "doc/**"
   - shared/issue-fix.md
 timeout-minutes: 30
-max-turns: 50
-max-ai-credits: 50
+max-ai-credits: -1
 concurrency:
   group: agentic-fix-issue
   cancel-in-progress: false
@@ -52,12 +51,12 @@ tools:
   bash: [":*"]
 post-steps:
   - name: Check final issue patch scope
-    run: python3 scripts/agentic_issue.py check
+    run: python3 "$NVX_AGENTIC_HELPER" check
 safe-outputs:
   report-issues: false
   report-failure-as-issue: false
   threat-detection:
-    max-ai-credits: 1
+    max-ai-credits: -1
 ---
 
 # Manual issue-to-PR trial

@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -14,25 +15,31 @@ from typing import cast
 
 from nvx_tools.common import ScriptError, require_object, require_success, run_capture
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("GITHUB_WORKSPACE", Path(__file__).resolve().parents[1]))
 REPOSITORY = "microsoft/nvx"
 WORKFLOW = ".github/workflows/agentic-fix-issue.lock.yml"
 BRANCH_PREFIX = "agents/agentic-fix-issue/"
 ALLOWED_FILES = ("scripts/nvx_tools/", "nvx/src/", "nvx/tests/", "doc/")
 CONTEXT = Path("/tmp/gh-aw/agent/nvx-issue.json")
+TRIAL_REF_PREFIX = "refs/heads/agentic-test/"
+TRIAL_TOOLS = Path("/tmp/gh-aw/agent/nvx-issue-tools")
 
 
 def workflow_mode(environment: Mapping[str, str]) -> bool:
+    ref = environment.get("GITHUB_REF", "")
     return (
         environment.get("NVX_AGENTIC_WORKFLOW") == "issue-to-pr"
         and environment.get("GITHUB_ACTIONS") == "true"
         and environment.get("GITHUB_REPOSITORY") == REPOSITORY
         and environment.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-        and environment.get("GITHUB_REF") == "refs/heads/dev"
-        and environment.get("GITHUB_WORKFLOW_REF")
-        == f"{REPOSITORY}/{WORKFLOW}@refs/heads/dev"
+        and (ref == "refs/heads/dev" or is_trial_ref(ref))
+        and environment.get("GITHUB_WORKFLOW_REF") == f"{REPOSITORY}/{WORKFLOW}@{ref}"
         and environment.get("NVX_COPILOT_SETUP") == "complete"
     )
+
+
+def is_trial_ref(ref: str) -> bool:
+    return ref.startswith(TRIAL_REF_PREFIX) and len(ref) > len(TRIAL_REF_PREFIX)
 
 
 def issue_number(value: str) -> int:
@@ -43,8 +50,12 @@ def issue_number(value: str) -> int:
 
 def require_workflow(environment: Mapping[str, str]) -> int | None:
     if not workflow_mode(environment):
-        raise ScriptError("issue-to-PR mode requires the declared manual dev workflow")
+        raise ScriptError(
+            "issue-to-PR mode requires the declared manual issue-fix workflow"
+        )
     number = environment.get("NVX_AGENTIC_ISSUE", "")
+    if is_trial_ref(environment.get("GITHUB_REF", "")) and not number:
+        raise ScriptError("branch trials require an explicit issue number")
     return issue_number(number) if number else None
 
 
@@ -206,6 +217,34 @@ def candidates(root: Path) -> list[dict[str, object]]:
     return sorted(result, key=lambda issue: not issue["branches"])
 
 
+def prepare_trial(root: Path, environment: Mapping[str, str]) -> None:
+    require_workflow(environment)
+    if not is_trial_ref(environment.get("GITHUB_REF", "")):
+        raise ScriptError("branch trial preparation requires the allowed trial branch")
+    if command(root, "git", "remote", "get-url", "origin") not in {
+        f"https://github.com/{REPOSITORY}",
+        f"https://github.com/{REPOSITORY}.git",
+    }:
+        raise ScriptError("unexpected origin")
+    if command(root, "git", "status", "--porcelain"):
+        raise ScriptError("branch trial preparation requires a clean checkout")
+    if command(root, "git", "rev-parse", "HEAD") != environment.get("GITHUB_SHA"):
+        raise ScriptError(
+            "branch trial checkout does not match the dispatched revision"
+        )
+    if command(root, "git", "rev-parse", "HEAD:openvmm") != command(
+        root, "git", "rev-parse", "origin/dev:openvmm"
+    ):
+        raise ScriptError("branch trials require the same OpenVMM pin as dev")
+    shutil.copytree(
+        root / "scripts",
+        TRIAL_TOOLS / "scripts",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    command(root, "git", "switch", "--detach", "origin/dev")
+    prepare(root, environment)
+
+
 def prepare(
     root: Path, environment: Mapping[str, str], selected: int | None = None
 ) -> None:
@@ -332,14 +371,18 @@ def prepare(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("guard", "prepare", "check"))
+    parser.add_argument(
+        "operation", choices=("guard", "prepare", "prepare-trial", "check")
+    )
     parser.add_argument("--issue", help="prepare a candidate chosen by the agent")
     args = parser.parse_args()
     if args.issue is not None and args.operation != "prepare":
         parser.error("--issue is only valid with prepare")
     try:
         require_workflow(os.environ)
-        if args.operation == "prepare":
+        if args.operation == "prepare-trial":
+            prepare_trial(ROOT, os.environ)
+        elif args.operation == "prepare":
             prepare(
                 ROOT,
                 os.environ,
