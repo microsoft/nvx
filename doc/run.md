@@ -774,7 +774,12 @@ manifests of versions 2 to 6 of its own. It reads no snapshot of an earlier
 OpenVMM, whose manifest it refuses with `E_SNAPSHOT_VERSION` by its version,
 or by its missing format magic for upstream OpenVMM's earlier manifests of
 version 1, before it decodes the rest: capture such a snapshot again, as
-[Upgrades](#upgrades) says of every snapshot of other artifacts.
+[Upgrades](#upgrades) says of every snapshot of other artifacts. Its v11.0
+reorganization changed the time contract and the CPU profile record of version
+1 in place, so it cannot decode the manifest of a snapshot that it captured
+between its v10.1 rebase and its v11.0 reorganization, which passes those
+checks, and `nvx` refuses that manifest as malformed: capture such a snapshot
+again too.
 
 A manifest holds the snapshot ID of upstream OpenVMM's SaveVM in field 18. A
 manifest without the field has no ID, as the zero ID of a microVM capture

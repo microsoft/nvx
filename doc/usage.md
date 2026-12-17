@@ -552,9 +552,11 @@ as `OpenVMM, initramfs`, and the snapshot must be captured again; see
 guest's monotonic time resumes where the capture stopped it, and the guest
 adds the downtime to its boot time and wall clock, as the time ABI's
 [Downtime and Continuity](design/3.2-clock-and-time.md#328-downtime-and-continuity)
-describes. A snapshot that NVX captured before its time ABI moved to the
-Hyper-V reference TSC page records no reference time: the command refuses it
-with `format-unsupported`, and the snapshot must be captured again.
+describes. A snapshot that OpenVMM captured before its v11.0 microVM, in
+version 1 of its snapshot format, holds a time contract of an earlier layout:
+the command refuses it as malformed, with `io`, and the snapshot must be
+captured again; see
+[Snapshots of an earlier OpenVMM](run.md#snapshots-of-an-earlier-openvmm).
 
 The sandbox's NIC comes from the snapshot, with its presence and its address:
 `--net` belongs to [`snapshot capture`](#snapshot-capture), which gives a
