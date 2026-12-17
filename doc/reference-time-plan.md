@@ -797,6 +797,17 @@ The work lands in four stages. Each stage leaves `dev` releasable.
    the time ABI on reference time. The KVM hypervisor-bit fix goes upstream
    separately.
 
+   **Status.** Done in the microVM v11.0 reorganization, which folded
+   commits 1 through 26 of [2.4](#24-openvmm-commit-plan) into the commits
+   that they change, chiefly PR28's, all but commit 3, the KVM
+   hypervisor-bit fix, which stays a commit of its own in PR05. It also dropped what the raw TSC had left in
+   the formats, without a version change: the restore packet's reserved
+   field, so its header has 20 bytes, and the time contract's TSC rate
+   tolerance and VM-time cut, so its fields and those of the CPU profile
+   record are numbered contiguously. A snapshot of an earlier pin must be
+   captured again; see
+   [The v11.0 reorganization](openvmm-upstream-roadmap/releases/v11.0.md).
+
 ```mermaid
 flowchart LR
   P0["0 Feasibility spike"] --> P1["1 CPU profiles out of the time ABI"]
