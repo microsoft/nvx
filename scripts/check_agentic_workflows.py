@@ -37,6 +37,20 @@ SHARED_OUTPUTS: dict[str, dict[str, tuple[str, ...]]] = {
     "assignment.md": {"assign_to_user": ("allowed", "required_labels")},
     "pull-requests.md": {"create_pull_request": ("allowed_files",)},
 }
+PR_RESTRICTIONS: dict[str, object] = {
+    "protected_files_policy": "blocked",
+    "max_patch_size": 128,
+    "max_patch_files": 20,
+    "max": 1,
+    "draft": False,
+    "auto_merge": False,
+    "signed_commits": True,
+    "fallback_as_issue": False,
+    "base_branch": "dev",
+    "allowed_base_branches": ["dev"],
+    "stacked": False,
+    "auto_close_issue": False,
+}
 
 
 class ImportReference(TypedDict, total=False):
@@ -157,6 +171,14 @@ def check_output_scopes(
             if output == "create_issue" and output not in expected:
                 continue
             handler = mapping(config[output], f"{source}: {output}")
+            if output == "create_pull_request" and (
+                any(handler.get(key) != value for key, value in PR_RESTRICTIONS.items())
+                or handler.get("excluded_files")
+                or handler.get("exclude_lock_yml")
+            ):
+                raise ScriptError(
+                    f"{source}: compiled pull-request restrictions changed"
+                )
             for field in fields:
                 values = handler.get(field)
                 if (
@@ -170,6 +192,18 @@ def check_output_scopes(
                     raise ScriptError(
                         f"{source}: {output}.{field} requires a nonempty string list"
                     )
+                if output == "create_pull_request":
+                    for pattern in cast(list[str], values):
+                        root_path = pattern.split("/", 1)[0]
+                        if (
+                            re.fullmatch(r"[A-Za-z0-9_.-]+", root_path) is None
+                            or root_path in {".", "..", "openvmm", "data"}
+                            or ".." in pattern.split("/")
+                            or "\\" in pattern
+                        ):
+                            raise ScriptError(
+                                f"{source}: PR allowlist must not match OpenVMM or data"
+                            )
     if missing := expected - found:
         raise ScriptError(
             f"{source}: compiled shared outputs missing: {sorted(missing)}"
@@ -232,17 +266,8 @@ def check_shared_consumer(root: Path) -> None:
             "max": 1,
         },
         "create_pull_request": {
+            **PR_RESTRICTIONS,
             "allowed_files": ["nvx/src/**"],
-            "excluded_files": ["openvmm", "openvmm/**", "data/**"],
-            "protected_files_policy": "blocked",
-            "max_patch_size": 128,
-            "max_patch_files": 20,
-            "max": 1,
-            "draft": False,
-            "auto_merge": False,
-            "signed_commits": True,
-            "base_branch": "dev",
-            "allowed_base_branches": ["dev"],
         },
     }
     for output, restrictions in expected.items():

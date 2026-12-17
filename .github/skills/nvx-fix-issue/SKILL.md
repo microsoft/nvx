@@ -11,7 +11,13 @@ pull request that awaits only a maintainer's approval, and the landing of its
 OpenVMM pull request when it has one, or to an issue comment showing that it
 needs no change. When the user names no issue, ask for one; otherwise ask
 only where this skill, [nvx-reproduce-bug](../nvx-reproduce-bug/SKILL.md), or
-the [repository instructions](../../copilot-instructions.md) say to. When
+the [repository instructions](../../copilot-instructions.md) say to.
+For the declared manual agentic issue-fix workflow, run
+`python3 scripts/agentic_issue.py guard` first. Only if it succeeds, follow
+[the unattended procedure](../../workflows/shared/issue-fix.md) instead of
+the workstation procedures below; its narrower authority and maintainer
+handoff apply. A mode flag alone grants no authority.
+Otherwise, when
 `NVX_COPILOT_SETUP` is set or `GITHUB_ACTIONS` is `true`, stop before changing
 anything and say so. Commands use `python3`; use `python` on Windows.
 

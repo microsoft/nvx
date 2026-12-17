@@ -86,6 +86,12 @@
 
 ## Copilot Cloud Agent Sessions
 
+- The manual `agentic-fix-issue` workflow has a separate, bounded
+  [unattended procedure](./workflows/shared/issue-fix.md). Use it instead of
+  workstation issue-fixing and reproduction procedures only when
+  `python3 scripts/agentic_issue.py guard` succeeds. A mode flag alone grants
+  no authority. Other Actions and cloud agent sessions retain the skills'
+  refusal; publication belongs only to the workflow's safe-output job.
 - Sessions started from GitHub, such as from an issue, a pull request, or the
   agents panel, run on a GitHub-hosted Ubuntu runner that
   [copilot-setup-steps](./workflows/copilot-setup-steps.yml) prepares. It

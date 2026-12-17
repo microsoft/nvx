@@ -2032,7 +2032,7 @@ class WorkflowTests(unittest.TestCase):
                 "issues": "write",
             },
         )
-        # Only the report and the new-issue labeler can write issues.
+        # Native PR outputs also need issues permission for their handler.
         writers: list[str] = []
         for path in sorted(WORKFLOWS.glob("*.yml")):
             workflow = _workflow(path.name)
@@ -2046,7 +2046,12 @@ class WorkflowTests(unittest.TestCase):
                 ):
                     writers.append(f"{path.name}:{name}")
         self.assertEqual(
-            writers, ["label-issues.yml:label", "nightly-ci-report.yml:report"]
+            writers,
+            [
+                "agentic-fix-issue.lock.yml:safe_outputs",
+                "label-issues.yml:label",
+                "nightly-ci-report.yml:report",
+            ],
         )
 
     def test_the_report_runs_the_default_branch_without_credentials(self):

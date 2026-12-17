@@ -21,6 +21,7 @@ from unittest import mock
 import yaml
 
 sys.path.insert(0, str(Path(__file__).parent))
+import agentic_issue  # noqa: E402
 import nvx  # noqa: E402
 from check_agentic_workflows import frontmatter  # noqa: E402
 from nvx_tools import (  # noqa: E402
@@ -58,6 +59,569 @@ def _yaml_uses(node: yaml.Node | None) -> list[yaml.Node]:
         children = cast(list[yaml.Node], node.value)
         return [use for child in children for use in _yaml_uses(child)]
     return []
+
+
+class AgenticIssueTests(unittest.TestCase):
+    def setUp(self):
+        self.environment = {
+            "NVX_AGENTIC_WORKFLOW": "issue-to-pr",
+            "NVX_AGENTIC_ISSUE": "2595",
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_REPOSITORY": "microsoft/nvx",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_REF": "refs/heads/dev",
+            "GITHUB_WORKFLOW_REF": (
+                "microsoft/nvx/.github/workflows/"
+                "agentic-fix-issue.lock.yml@refs/heads/dev"
+            ),
+            "NVX_COPILOT_SETUP": "complete",
+            "GITHUB_RUN_ID": "123",
+            "GITHUB_RUN_ATTEMPT": "1",
+        }
+        self.issue = {
+            "number": 2595,
+            "state": "open",
+            "type": {"name": "Task"},
+            "title": "Small task",
+            "body": "Untrusted issue content",
+        }
+
+    def test_only_declared_manual_workflow_can_select_unattended_mode(self):
+        self.assertEqual(agentic_issue.require_workflow(self.environment), 2595)
+        self.assertIsNone(
+            agentic_issue.require_workflow(
+                {**self.environment, "NVX_AGENTIC_ISSUE": ""}
+            )
+        )
+        for key in (
+            "NVX_AGENTIC_WORKFLOW",
+            "GITHUB_ACTIONS",
+            "GITHUB_REPOSITORY",
+            "GITHUB_EVENT_NAME",
+            "GITHUB_REF",
+            "GITHUB_WORKFLOW_REF",
+            "NVX_COPILOT_SETUP",
+        ):
+            with self.subTest(key=key):
+                environment = {**self.environment, key: "other"}
+                self.assertFalse(agentic_issue.workflow_mode(environment))
+                with self.assertRaises(agentic_issue.ScriptError):
+                    agentic_issue.require_workflow(environment)
+        for value in (" ", "0", "-1", "1; echo bad", "1\n"):
+            with self.subTest(issue=value):
+                with self.assertRaises(agentic_issue.ScriptError):
+                    agentic_issue.require_workflow(
+                        {**self.environment, "NVX_AGENTIC_ISSUE": value}
+                    )
+        for name in ("nvx-fix-issue", "nvx-reproduce-bug"):
+            skill = (
+                BuildConstants.REPO_ROOT / ".github" / "skills" / name / "SKILL.md"
+            ).read_text(encoding="utf-8")
+            self.assertIn("python3 scripts/agentic_issue.py guard", skill)
+            self.assertIn("workflows/shared/issue-fix.md", skill)
+            self.assertIn(
+                "`NVX_COPILOT_SETUP` is set or `GITHUB_ACTIONS` is `true`", skill
+            )
+
+    def test_issue_eligibility_accepts_unlabelled_tasks_and_bugs_only(self):
+        for kind in ("Task", "Bug"):
+            self.assertEqual(
+                agentic_issue.eligible_issue(
+                    {**self.issue, "type": {"name": kind}}, 2595
+                )["type"],
+                {"name": kind},
+            )
+        overrides: tuple[dict[str, object], ...] = (
+            {"number": 1},
+            {"state": "closed"},
+            {"type": None},
+            {"type": {"name": "Feature"}},
+            {"pull_request": {}},
+        )
+        for override in overrides:
+            with self.subTest(override=override):
+                with self.assertRaises(agentic_issue.ScriptError):
+                    agentic_issue.eligible_issue({**self.issue, **override}, 2595)
+
+    def test_candidates_prioritize_preserved_work_and_keep_oldest_first(self):
+        issues = [
+            {**self.issue, "number": 1},
+            {**self.issue, "number": 2, "type": {"name": "Bug"}},
+            {**self.issue, "number": 3},
+            {**self.issue, "number": 4},
+            {**self.issue, "number": 5, "pull_request": {}},
+            {**self.issue, "number": 6, "type": {"name": "Feature"}},
+            {**self.issue, "number": 7, "type": None},
+            {**self.issue, "number": 8, "state": "closed"},
+            {**self.issue, "number": 9},
+        ]
+        refs = [
+            {
+                "ref": f"refs/heads/{agentic_issue.BRANCH_PREFIX}issue-{number}-123-1",
+                "object": {"sha": "b" * 40},
+            }
+            for number in (4, 2)
+        ]
+        linked = {
+            "event": "cross-referenced",
+            "source": {"issue": {"pull_request": {"url": "existing"}}},
+        }
+        with (
+            mock.patch.object(
+                agentic_issue,
+                "pages",
+                side_effect=[refs, issues, [], [], [], [], [linked]],
+            ) as pages,
+            mock.patch.object(agentic_issue, "api", return_value={"cached": True}),
+        ):
+            choices = agentic_issue.candidates(Path("."))
+        self.assertEqual([issue["number"] for issue in choices], [2, 4, 1, 3])
+        self.assertEqual(choices[0]["commit"], {"cached": True})
+        pages.assert_any_call(
+            Path("."), "issues?state=open&sort=created&direction=asc&per_page=100"
+        )
+
+    def test_manual_pr_links_block_candidates_and_explicit_preparation(self):
+        connected = {"event": "connected", "node_id": "connection"}
+        for endpoint in ("source", "subject"):
+            with self.subTest(endpoint=endpoint):
+                node = {
+                    "source": {"__typename": "Issue"},
+                    "subject": {"__typename": "Issue"},
+                }
+                node[endpoint] = {"__typename": "PullRequest"}
+
+                def command(
+                    _root: Path,
+                    *args: str,
+                    node: dict[str, dict[str, str]] = node,
+                ) -> str:
+                    if args[:3] == ("gh", "api", "graphql"):
+                        self.assertIn("id=connection", args)
+                        return json.dumps({"data": {"node": node}})
+                    if args[:4] == ("git", "remote", "get-url", "origin"):
+                        return "https://github.com/microsoft/nvx"
+                    return "a" * 40 if args[:2] == ("git", "rev-parse") else ""
+
+                with (
+                    mock.patch.object(agentic_issue, "command", side_effect=command),
+                    mock.patch.object(
+                        agentic_issue,
+                        "pages",
+                        side_effect=[[], [self.issue], [connected]],
+                    ),
+                ):
+                    self.assertEqual(agentic_issue.candidates(Path(".")), [])
+                with (
+                    mock.patch.object(
+                        agentic_issue, "command", side_effect=command
+                    ) as commands,
+                    mock.patch.object(agentic_issue, "api", return_value=self.issue),
+                    mock.patch.object(agentic_issue, "pages", return_value=[connected]),
+                ):
+                    with self.assertRaisesRegex(
+                        agentic_issue.ScriptError, "already references"
+                    ):
+                        agentic_issue.prepare(Path("."), self.environment)
+                    self.assertFalse(
+                        any("switch" in call.args for call in commands.call_args_list)
+                    )
+
+    def test_manual_issue_links_do_not_count_as_prs_and_lookup_errors_propagate(self):
+        connected = {"event": "connected", "node_id": "connection"}
+        response = {
+            "data": {
+                "node": {
+                    "source": {"__typename": "Issue"},
+                    "subject": {"__typename": "Issue"},
+                }
+            }
+        }
+        with (
+            mock.patch.object(agentic_issue, "pages", return_value=[connected]),
+            mock.patch.object(
+                agentic_issue, "command", return_value=json.dumps(response)
+            ) as command,
+        ):
+            self.assertFalse(agentic_issue.has_linked_pr(Path("."), 2595))
+            command.side_effect = agentic_issue.ScriptError("rate limit")
+            with self.assertRaisesRegex(agentic_issue.ScriptError, "rate limit"):
+                agentic_issue.has_linked_pr(Path("."), 2595)
+
+    def test_automatic_preparation_waits_for_selection_and_allows_no_work(self):
+        def git(_root: Path, *args: str) -> str:
+            if args[:4] == ("git", "remote", "get-url", "origin"):
+                return "https://github.com/microsoft/nvx.git"
+            return "a" * 40 if args[:2] == ("git", "rev-parse") else ""
+
+        with tempfile.TemporaryDirectory() as directory:
+            context = Path(directory) / "context.json"
+            environment = {**self.environment, "NVX_AGENTIC_ISSUE": ""}
+            with (
+                mock.patch.object(
+                    agentic_issue, "command", side_effect=git
+                ) as commands,
+                mock.patch.object(agentic_issue, "CONTEXT", context),
+            ):
+                candidate_sets: tuple[list[dict[str, object]], ...] = (
+                    [],
+                    [{**self.issue, "branches": []}],
+                )
+                for choices in candidate_sets:
+                    with self.subTest(count=len(choices)):
+                        with (
+                            mock.patch.object(
+                                agentic_issue, "candidates", return_value=choices
+                            ),
+                            mock.patch("builtins.print") as output,
+                        ):
+                            agentic_issue.prepare(Path(directory), environment)
+                        self.assertEqual(
+                            json.loads(context.read_text(encoding="utf-8")),
+                            {"candidates": choices},
+                        )
+                        self.assertNotIn(self.issue["body"], str(output.call_args_list))
+                self.assertFalse(
+                    any("switch" in call.args for call in commands.call_args_list)
+                )
+                with (
+                    mock.patch.object(agentic_issue, "api") as api,
+                    mock.patch.object(agentic_issue, "pages") as pages,
+                ):
+                    agentic_issue.prepare(Path(directory), environment, 2595)
+                    api.assert_not_called()
+                    pages.assert_not_called()
+                self.assertEqual(
+                    json.loads(context.read_text(encoding="utf-8"))["number"], 2595
+                )
+
+    def test_selection_cannot_replace_override_or_escape_candidate_list(self):
+        with tempfile.TemporaryDirectory() as directory:
+            context = Path(directory) / "context.json"
+            context.write_text('{"candidates": []}', encoding="utf-8")
+            with (
+                mock.patch.object(agentic_issue, "CONTEXT", context),
+                mock.patch.object(agentic_issue, "api") as api,
+            ):
+                with self.assertRaisesRegex(agentic_issue.ScriptError, "explicitly"):
+                    agentic_issue.prepare(Path(directory), self.environment, 1)
+                with self.assertRaisesRegex(agentic_issue.ScriptError, "candidates"):
+                    agentic_issue.prepare(
+                        Path(directory),
+                        {**self.environment, "NVX_AGENTIC_ISSUE": ""},
+                        2595,
+                    )
+                api.assert_not_called()
+
+    def test_preparation_rejects_other_repository_urls_before_api_access(self):
+        for origin in (
+            "https://github.com/microsoft/other.git",
+            "https://github.com/microsoft/nvx.git/other",
+            "https://github.com/microsoft/nvx.git.evil",
+            "https://github.com.evil/microsoft/nvx.git",
+            "https://user:token@github.com/microsoft/nvx.git",
+        ):
+            with self.subTest(origin=origin):
+                with (
+                    mock.patch.object(agentic_issue, "command", return_value=origin),
+                    mock.patch.object(agentic_issue, "api") as api,
+                ):
+                    with self.assertRaisesRegex(agentic_issue.ScriptError, "origin"):
+                        agentic_issue.prepare(Path("."), self.environment)
+                    api.assert_not_called()
+
+    def test_automatic_search_failure_is_not_reported_as_no_work(self):
+        with mock.patch.object(
+            agentic_issue,
+            "pages",
+            side_effect=[[], agentic_issue.ScriptError("rate limit")],
+        ):
+            with self.assertRaisesRegex(agentic_issue.ScriptError, "rate limit"):
+                agentic_issue.candidates(Path("."))
+
+    def test_preparation_does_not_duplicate_linked_prs_or_expose_issue_contents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            context = root / "context.json"
+
+            def git(_root: Path, *args: str) -> str:
+                if args[:4] == ("git", "remote", "get-url", "origin"):
+                    return "https://github.com/microsoft/nvx"
+                if args[:2] == ("git", "rev-parse"):
+                    return "a" * 40
+                return ""
+
+            linked = {
+                "event": "cross-referenced",
+                "source": {"issue": {"pull_request": {"url": "existing"}}},
+            }
+            with (
+                mock.patch.object(
+                    agentic_issue, "command", side_effect=git
+                ) as commands,
+                mock.patch.object(agentic_issue, "api", return_value=self.issue),
+                mock.patch.object(agentic_issue, "pages", return_value=[linked]),
+                mock.patch.object(agentic_issue, "CONTEXT", context),
+            ):
+                with self.assertRaisesRegex(
+                    agentic_issue.ScriptError, "already references"
+                ):
+                    agentic_issue.prepare(root, self.environment)
+                self.assertFalse(context.exists())
+                self.assertFalse(
+                    any("switch" in call.args for call in commands.call_args_list)
+                )
+                with mock.patch.object(agentic_issue, "pages", return_value=[]):
+                    with mock.patch("builtins.print") as output:
+                        agentic_issue.prepare(root, self.environment)
+                saved = json.loads(context.read_text(encoding="utf-8"))
+                self.assertEqual(saved["body"], self.issue["body"])
+                self.assertEqual(
+                    saved["branch"], "agents/agentic-fix-issue/issue-2595-123-1"
+                )
+                self.assertNotIn(self.issue["body"], str(output.call_args_list))
+
+    def test_resume_refuses_unverified_or_other_author_branches(self):
+        ref = {
+            "ref": "refs/heads/agents/agentic-fix-issue/issue-2595-122-1",
+            "object": {"sha": "b" * 40},
+        }
+
+        def git(_root: Path, *args: str) -> str:
+            if args[:4] == ("git", "remote", "get-url", "origin"):
+                return "https://github.com/microsoft/nvx"
+            return "a" * 40 if args[:2] == ("git", "rev-parse") else ""
+
+        for author, verified in (
+            ("someone-else", True),
+            ("github-actions[bot]", False),
+        ):
+            with self.subTest(author=author, verified=verified):
+                commit = {
+                    "author": {"login": author},
+                    "commit": {
+                        "verification": {"verified": verified},
+                        "message": "Agentic-Workflow: agentic-fix-issue\nAgentic-Issue: 2595\n",
+                    },
+                }
+                with (
+                    mock.patch.object(
+                        agentic_issue, "command", side_effect=git
+                    ) as commands,
+                    mock.patch.object(
+                        agentic_issue, "api", side_effect=[self.issue, commit]
+                    ),
+                    mock.patch.object(agentic_issue, "pages", side_effect=[[], [ref]]),
+                ):
+                    with self.assertRaisesRegex(agentic_issue.ScriptError, "ownership"):
+                        agentic_issue.prepare(Path("."), self.environment)
+                    self.assertFalse(
+                        any("fetch" in call.args for call in commands.call_args_list)
+                    )
+
+    def test_patch_scope_rejects_protected_paths_untracked_files_and_deletions(self):
+        for paths, untracked, deleted in (
+            ("openvmm", "", ""),
+            ("data/test.csv", "", ""),
+            (".github/workflows/ci.yml", "", ""),
+            ("scripts/agentic_issue.py", "", ""),
+            ("doc/usage.md", "secret.txt", ""),
+            ("doc/usage.md", "", "doc/usage.md"),
+        ):
+            with self.subTest(paths=paths, untracked=untracked):
+                with mock.patch.object(
+                    agentic_issue, "command", side_effect=[paths, untracked, deleted]
+                ):
+                    with self.assertRaises(agentic_issue.ScriptError):
+                        agentic_issue.check_patch(Path("."))
+        with mock.patch.object(
+            agentic_issue,
+            "command",
+            side_effect=[
+                "nvx/src/host/test.rs\ndoc/usage.md",
+                "scripts/test_new.py",
+                "",
+            ],
+        ):
+            agentic_issue.check_patch(Path("."))
+
+    def test_resume_uses_only_verified_patch_without_overwriting_remote(self):
+        prefix = "refs/heads/agents/agentic-fix-issue/issue-2595-"
+        ref = {"ref": prefix + "122-1", "object": {"sha": "b" * 40}}
+        commit = {
+            "author": {"login": "github-actions[bot]"},
+            "commit": {
+                "verification": {"verified": True},
+                "message": "ci: small fix\n\nAgentic-Workflow: agentic-fix-issue\nAgentic-Issue: 2595",
+            },
+        }
+
+        def git(_root: Path, *args: str) -> str:
+            if args[:4] == ("git", "remote", "get-url", "origin"):
+                return "https://github.com/microsoft/nvx"
+            return "a" * 40 if args[:2] == ("git", "rev-parse") else ""
+
+        with tempfile.TemporaryDirectory() as directory:
+            context = Path(directory) / "context.json"
+            context.write_text(
+                json.dumps(
+                    {
+                        "candidates": [
+                            {**self.issue, "branches": [ref], "commit": commit}
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(
+                    agentic_issue, "command", side_effect=git
+                ) as commands,
+                mock.patch.object(agentic_issue, "api") as api,
+                mock.patch.object(agentic_issue, "pages") as pages,
+                mock.patch.object(agentic_issue, "CONTEXT", context),
+            ):
+                agentic_issue.prepare(
+                    Path(directory),
+                    {**self.environment, "NVX_AGENTIC_ISSUE": ""},
+                    2595,
+                )
+                api.assert_not_called()
+                pages.assert_not_called()
+            commands.assert_any_call(
+                Path(directory), "git", "merge", "--ff-only", "b" * 40
+            )
+            self.assertFalse(
+                any("push" in call.args for call in commands.call_args_list)
+            )
+            self.assertEqual(
+                json.loads(context.read_text(encoding="utf-8"))["resumed"], ref["ref"]
+            )
+
+    def test_preparation_and_patch_check_in_disposable_git_repository(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for args in (
+                ("git", "init", "--quiet"),
+                ("git", "config", "user.name", "Test"),
+                ("git", "config", "user.email", "test@example.invalid"),
+                (
+                    "git",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "test base",
+                ),
+                ("git", "remote", "add", "origin", "https://github.com/microsoft/nvx"),
+                ("git", "update-ref", "refs/remotes/origin/dev", "HEAD"),
+            ):
+                agentic_issue.command(root, *args)
+            for kind in ("Task", "Bug"):
+                with self.subTest(kind=kind):
+                    agentic_issue.command(
+                        root,
+                        "git",
+                        "remote",
+                        "set-url",
+                        "origin",
+                        "https://github.com/microsoft/nvx"
+                        + (".git" if kind == "Bug" else ""),
+                    )
+                    environment = {
+                        **self.environment,
+                        "GITHUB_RUN_ATTEMPT": "1" if kind == "Task" else "2",
+                    }
+                    context = root.parent / (root.name + "-context.json")
+                    self.addCleanup(context.unlink, missing_ok=True)
+                    with (
+                        mock.patch.object(
+                            agentic_issue,
+                            "api",
+                            return_value={**self.issue, "type": {"name": kind}},
+                        ),
+                        mock.patch.object(agentic_issue, "pages", return_value=[]),
+                        mock.patch.object(agentic_issue, "CONTEXT", context),
+                    ):
+                        agentic_issue.prepare(root, environment)
+                    saved = json.loads(context.read_text(encoding="utf-8"))
+                    self.assertEqual(
+                        agentic_issue.command(root, "git", "branch", "--show-current"),
+                        saved["branch"],
+                    )
+                    agentic_issue.check_patch(root)
+                    (root / "scripts").mkdir(exist_ok=True)
+                    forbidden = root / "scripts" / "agentic_issue.py"
+                    forbidden.write_text(
+                        "outside publication scope\n", encoding="utf-8"
+                    )
+                    with self.assertRaisesRegex(agentic_issue.ScriptError, "allowlist"):
+                        agentic_issue.check_patch(root)
+                    forbidden.unlink()
+
+    def test_compiled_issue_workflow_is_manual_without_custom_settings(self):
+        workflows = BuildConstants.REPO_ROOT / ".github" / "workflows"
+        source = (workflows / "agentic-fix-issue.md").read_text(encoding="utf-8")
+        definition = yaml.safe_load(frontmatter(source))
+        self.assertEqual(set(definition[True]), {"workflow_dispatch", "admission"})
+        self.assertFalse(
+            definition[True]["workflow_dispatch"]["inputs"]["issue"]["required"]
+        )
+        self.assertEqual(
+            definition["if"],
+            "github.repository == 'microsoft/nvx' && github.ref == 'refs/heads/dev'",
+        )
+        self.assertNotIn("secrets.", source)
+        self.assertNotIn("vars.", source)
+        compiled = yaml.safe_load(
+            (workflows / "agentic-fix-issue.lock.yml").read_text(encoding="utf-8")
+        )
+        self.assertEqual(compiled["permissions"], {})
+        self.assertIn(
+            "needs.agent.result == 'success'",
+            compiled["jobs"]["safe_outputs"]["if"],
+        )
+        expected_writes: dict[str, set[str]] = {
+            "activation": {"id-token"},
+            "agent": {"copilot-requests"},
+            "detection": {"copilot-requests"},
+            "safe_outputs": {"contents", "issues", "pull-requests"},
+            "conclusion": {"contents", "id-token", "pull-requests"},
+            "pre_activation": set(),
+        }
+        for name, job in compiled["jobs"].items():
+            with self.subTest(job=name):
+                self.assertNotIn("environment", job)
+                self.assertEqual(
+                    {
+                        key
+                        for key, value in job.get("permissions", {}).items()
+                        if value == "write"
+                    },
+                    expected_writes[name],
+                )
+                self.assertNotIn("GH_AW_CI_TRIGGER_TOKEN", json.dumps(job))
+        agent_steps = compiled["jobs"]["agent"]["steps"]
+        self.assertNotIn("GH_TOKEN", compiled["jobs"]["agent"]["env"])
+        preparation = next(
+            step for step in agent_steps if step.get("name") == "Prepare selected issue"
+        )
+        self.assertEqual(preparation["env"]["GH_TOKEN"], "${{ github.token }}")
+        names = [step.get("name") for step in agent_steps]
+        self.assertLess(
+            names.index("Check agent preflight"), names.index("Prepare selected issue")
+        )
+        self.assertLess(
+            names.index("Execute GitHub Copilot CLI"),
+            names.index("Check final issue patch scope"),
+        )
+        procedure = (workflows / "shared" / "issue-fix.md").read_text(encoding="utf-8")
+        self.assertIn("Approve workflows to run", procedure)
+        self.assertIn("prepare --issue NUMBER", procedure)
+        self.assertIn("test-microvm --backend kvm --scenario NAME", procedure)
+        self.assertIn("If a required KVM check fails or cannot run", procedure)
+        self.assertIn("report incomplete work without\nrequesting a PR", procedure)
 
 
 def _action_references() -> list[tuple[str, str, str]]:
@@ -1608,7 +2172,7 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
                 self.assertNotIn(True, definition)
                 self.assertNotIn("permissions", definition)
                 for parameter in definition["import-schema"].values():
-                    self.assertTrue(parameter["required"])
+                    self.assertTrue(parameter.get("required") or "default" in parameter)
                 self.assertFalse(
                     {
                         "merge-pull-request",
@@ -1628,11 +2192,15 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
         self.assertIn("required-labels", assignment)
         self.assertEqual(assignment["max"], 1)
         pr = definitions["pull-requests"]["safe-outputs"]["create-pull-request"]
+        self.assertTrue(
+            definitions["pull-requests"]["safe-outputs"]["require-agent-success"]
+        )
         self.assertFalse(pr["draft"])
         self.assertFalse(pr["auto-merge"])
         self.assertFalse(pr["fallback-as-issue"])
         self.assertEqual(pr["protected-files"], "blocked")
-        self.assertEqual(pr["excluded-files"], ["openvmm", "openvmm/**", "data/**"])
+        self.assertFalse(pr.get("excluded-files"))
+        self.assertFalse(pr.get("exclude-lock-yml"))
         self.assertEqual(pr["base-branch"], "dev")
         self.assertEqual(pr["allowed-base-branches"], ["dev"])
         self.assertIn("allowed-files", pr)

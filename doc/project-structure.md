@@ -24,6 +24,7 @@ are build products or caches and are not part of the tracked source tree. The
 | `data` | Tracked performance history and generated benchmark data |
 | `scripts/nvx_tools` | Implementation of the `nvx.py` commands |
 | `scripts/nvx.py` | Canonical build, run, test, benchmark, and packaging CLI |
+| `scripts/agentic_issue.py` | Guard, eligibility, safe resume, and patch-scope checks for the manual issue-to-PR workflow |
 | `scripts/setup` | Development host and GitHub Actions runner bootstrap scripts, the manifest of the tool versions that they install, and the Python package that provisions NVX's CI runners on Azure |
 | `scripts/nvx_adversarial_executor.py` | Credential-free adversarial executor protocol entry point |
 | `.cache/linux` | Generated verified/patched Linux tree; ignored by Git |
@@ -43,6 +44,8 @@ nvx/
 |   |   |-- shared/              gh-aw imports for runner setup, maintenance rules, and optional safe outputs
 |   |   |-- agentic-smoke.md      Manual gh-aw smoke source; previews outputs without repository writes
 |   |   |-- agentic-smoke.lock.yml Compiled agentic smoke workflow
+|   |   |-- agentic-fix-issue.md  Opt-in manual Task/Bug-to-Ready-PR source
+|   |   |-- agentic-fix-issue.lock.yml Compiled manual issue-fix workflow
 |   |   |-- adversarial.yml      Trusted scheduled/manual adversarial campaigns
 |   |   |-- build-openvmm-binary.yml Reusable OpenVMM binary build
 |   |   |-- ci.yml               Main build, test, benchmark, and release workflow

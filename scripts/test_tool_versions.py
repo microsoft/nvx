@@ -652,7 +652,10 @@ class AgenticOutputScopeTests(unittest.TestCase):
                 "allowed": ["example-maintainer"],
                 "required_labels": ["code-quality"],
             },
-            "create_pull_request": {"allowed_files": ["nvx/src/**"]},
+            "create_pull_request": {
+                **check_agentic_workflows.PR_RESTRICTIONS,
+                "allowed_files": ["nvx/src/**"],
+            },
         }
 
     def write_lock(self) -> None:
@@ -728,6 +731,54 @@ class AgenticOutputScopeTests(unittest.TestCase):
         self.write_lock()
         with self.assertRaisesRegex(ScriptError, "compiled shared outputs missing"):
             check_agentic_workflows.check_output_scopes(self.root, self.source)
+
+    def test_consumers_cannot_override_fixed_pull_request_restrictions(self) -> None:
+        overrides: tuple[tuple[str, object], ...] = (
+            ("auto_merge", True),
+            ("signed_commits", False),
+            ("protected_files_policy", "request-review"),
+            ("base_branch", "other"),
+            ("max_patch_size", 4096),
+        )
+        for field, value in overrides:
+            with self.subTest(field=field):
+                original = self.config["create_pull_request"][field]
+                self.config["create_pull_request"][field] = value
+                self.write_lock()
+                with self.assertRaisesRegex(ScriptError, "pull-request restrictions"):
+                    check_agentic_workflows.check_output_scopes(self.root, self.source)
+                self.config["create_pull_request"][field] = original
+
+    def test_consumers_cannot_filter_commit_messages_or_allow_forbidden_paths(
+        self,
+    ) -> None:
+        for field in ("excluded_files", "exclude_lock_yml"):
+            with self.subTest(field=field):
+                self.config["create_pull_request"][field] = (
+                    ["data/**"] if field == "excluded_files" else True
+                )
+                self.write_lock()
+                with self.assertRaisesRegex(ScriptError, "pull-request restrictions"):
+                    check_agentic_workflows.check_output_scopes(self.root, self.source)
+                del self.config["create_pull_request"][field]
+        for pattern in (
+            "**",
+            "*/src/**",
+            "[od]*/**",
+            "openvmm",
+            "openvmm/**",
+            "data/**",
+            "./nvx/**",
+            "nvx/../data/**",
+            "nvx\\src\\**",
+        ):
+            with self.subTest(pattern=pattern):
+                self.config["create_pull_request"]["allowed_files"] = [pattern]
+                self.write_lock()
+                with self.assertRaisesRegex(
+                    ScriptError, "must not match OpenVMM or data"
+                ):
+                    check_agentic_workflows.check_output_scopes(self.root, self.source)
 
     def test_handler_configuration_is_checked_and_malformed_json_is_rejected(
         self,
