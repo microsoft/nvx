@@ -279,6 +279,150 @@ fn an_unrelated_child_does_not_change_the_restore_worker_or_polling() {
     );
 }
 
+#[test]
+fn restore_records_select_only_the_current_generations_new_cpus() {
+    isolated_time_test(
+        "guest::time::daemon::tests::restore_records_select_only_the_current_generations_new_cpus",
+        || {
+            let mut state = TimeState::default();
+            state.generation = 7;
+            system::state_store(&state).unwrap();
+            assert_eq!(parse_restore_state(), Ok((CpuMask::EMPTY, 7)));
+            for (record, expected) in [
+                (
+                    "generation=7\nnew_cpus=1,3-4\n",
+                    CpuMask::parse_new(b"1,3-4").unwrap(),
+                ),
+                ("generation=6\nnew_cpus=1,3-4\n", CpuMask::EMPTY),
+                ("generation=7\nnew_cpus=none\n", CpuMask::EMPTY),
+            ] {
+                std::fs::write("/run/nvx/time-restore", record).unwrap();
+                assert_eq!(parse_restore_state(), Ok((expected, 7)), "{record}");
+            }
+        },
+    );
+}
+
+#[test]
+fn invalid_restore_state_reports_a_failure_without_starting_a_worker() {
+    isolated_time_test(
+        "guest::time::daemon::tests::invalid_restore_state_reports_a_failure_without_starting_a_worker",
+        || {
+            for malformed_record in [false, true] {
+                if malformed_record {
+                    system::state_store(&TimeState::default()).unwrap();
+                    std::fs::write("/run/nvx/time-restore", b"generation=bad\n").unwrap();
+                }
+                let detail = if malformed_record {
+                    "the restore record is malformed"
+                } else {
+                    "the time state is unreadable"
+                };
+                assert_eq!(parse_restore_state(), Err(detail.as_bytes().to_vec()));
+                let ops = FakeOps::new([]);
+                let runtime = Runtime::new(&ops, true);
+                runtime.set_generation(19);
+                let mut daemon = polling_daemon(9);
+                start_restore(
+                    &runtime,
+                    &mut daemon,
+                    PendingRestore {
+                        due_ns: clock_ns(sys::Clock::Monotonic),
+                        readiness_us: 37,
+                    },
+                );
+                assert!(daemon.worker.is_none());
+                assert_eq!(daemon.polls, 9);
+                assert_eq!(runtime.generation(), 19);
+                assert!(!sys::tests::has_child());
+                let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+                assert!(console.contains("G_REPAIR_CHECKS"), "{console}");
+                assert!(console.contains("phase=restore"), "{console}");
+                assert!(console.contains(detail), "{console}");
+            }
+        },
+    );
+}
+
+#[test]
+fn a_refused_restore_fork_reports_a_failure_without_tracking_a_worker() {
+    isolated_time_test(
+        "guest::time::daemon::tests::a_refused_restore_fork_reports_a_failure_without_tracking_a_worker",
+        || {
+            let mut state = TimeState::default();
+            state.generation = 7;
+            system::state_store(&state).unwrap();
+            let ops = FakeOps::new([]);
+            let runtime = Runtime::new(&ops, true);
+            let mut daemon = polling_daemon(9);
+            // The harness's waiting thread makes the production fork refuse with EBUSY.
+            start_restore(
+                &runtime,
+                &mut daemon,
+                PendingRestore {
+                    due_ns: clock_ns(sys::Clock::Monotonic),
+                    readiness_us: 37,
+                },
+            );
+            assert!(daemon.worker.is_none());
+            assert_eq!(daemon.polls, 9);
+            assert_eq!(runtime.generation(), 7);
+            assert!(!sys::tests::has_child());
+            let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+            assert!(console.contains("G_REPAIR_CHECKS"), "{console}");
+            assert!(console.contains("phase=restore"), "{console}");
+            assert!(
+                console.contains(&format!(
+                    "cannot start the restore work: {}",
+                    Errno::EBUSY.desc()
+                )),
+                "{console}"
+            );
+        },
+    );
+}
+
+#[test]
+fn starting_restore_tracks_the_worker_and_its_promotion_deadline() {
+    isolated_time_test(
+        "guest::time::daemon::tests::starting_restore_tracks_the_worker_and_its_promotion_deadline",
+        || {
+            sys::reset_child_signal();
+            match sys::tests::fork_isolated_test().unwrap() {
+                ForkResult::Parent(child) => {
+                    assert_eq!(sys::wait(child), Some(ChildStatus::Exited(0)));
+                }
+                ForkResult::Child => {
+                    // This caller has one thread, so the real worker fork can succeed.
+                    // Normal process exit saves its coverage, unlike the worker's _exit.
+                    let outcome = std::panic::catch_unwind(|| {
+                        let _files = restore_files();
+                        let ops = restore_runtime_ops();
+                        let runtime = Runtime::new(&ops, true);
+                        let mut daemon = polling_daemon(9);
+                        let restore = PendingRestore {
+                            due_ns: clock_ns(sys::Clock::Monotonic) - NSEC_PER_SEC,
+                            readiness_us: 37,
+                        };
+                        start_restore(&runtime, &mut daemon, restore);
+                        let worker = daemon.worker.expect("restore worker was not started");
+                        let killed = sys::kill_process(worker.process);
+                        let status = sys::wait(worker.process);
+                        assert!(matches!(killed, Ok(()) | Err(Errno::ESRCH)), "{killed:?}");
+                        assert!(status.is_some(), "worker was not a waitable child");
+                        assert!(!sys::tests::has_child());
+                        assert_eq!(runtime.generation(), 7);
+                        assert_eq!(daemon.polls, 9);
+                        assert_eq!(worker.promote_ns, Some(restore.due_ns + IDLE_BOUND_NS));
+                        assert!(ops.console.lock().unwrap().is_empty());
+                    });
+                    std::process::exit(i32::from(outcome.is_err()));
+                }
+            }
+        },
+    );
+}
+
 /// One accepted sample, 1,200 ns ahead of the guest clock, with a host disruption counter.
 fn polling_ops(disruption: u32) -> FakeOps {
     FakeOps::new(
