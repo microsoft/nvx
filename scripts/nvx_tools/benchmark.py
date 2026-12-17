@@ -120,6 +120,13 @@ DEVICE_IO_LOG_FILENAME = "device-io.log"
 DEVICE_IO_MEMORY_MIB = 256
 DEVICE_IO_SIZE_MIB = 512
 DEVICE_IO_DURATION_SECONDS = 10.0
+# Each attempt gets its operation windows and this long for its unmeasured
+# work: the boot, the flush that follows a timed write, the virtio-fs sync, and
+# the teardown. The flush writes back every block that the timed write dirtied,
+# so it lengthens as the device gets faster and the scratch volume's random
+# writes get slower: after one second of virtio-fs writes, it can take more than
+# 30 s on the scratch volumes of the Windows runners.
+DEVICE_IO_UNMEASURED_SECONDS = 90.0
 DEVICE_IO_WARMUPS = 5
 DEVICE_IO_RUNS = 30
 DEVICE_IO_PORT = 5201
@@ -4036,7 +4043,7 @@ def benchmark_device_io_workload(
                                 args.timeout,
                                 args.device_io_duration_seconds
                                 * len(DEVICE_IO_OPERATIONS[device])
-                                + 30,
+                                + DEVICE_IO_UNMEASURED_SECONDS,
                             ),
                             windows_cpus=windows_cpus,
                             teardown_mode=args.teardown_mode,

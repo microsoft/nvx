@@ -489,6 +489,13 @@ the default output directory, so v1 and v2 records cannot mix. Changed controls 
 disks, shared directories, the UDP server, and each benchmark-owned VMM are cleaned on success,
 failure, or interruption.
 
+Each attempt may take the longer of `--timeout` and its operation windows plus 90 s, which
+cover its unmeasured work: the boot, the flush that follows a timed write, the virtio-fs `sync`,
+and the teardown. The flush writes back every block that the timed write dirtied, so it
+lengthens as the device gets faster and the scratch volume's random writes get slower: after
+one second of virtio-fs writes, it can take more than 30 s on the scratch volumes of the Windows
+runners, Premium SSDs without host caching.
+
 An attempt that times out also describes the host in its error before the harness kills
 OpenVMM: the files of the attempt's directory, with their sizes and modification times; the
 OpenVMM processes that still run; and, on Windows, the scratch volume's write rate, latency,
