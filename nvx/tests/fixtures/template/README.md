@@ -24,7 +24,7 @@ contract of time ABI version 1's reference-time mode, and of the CPU profile
 [`generate.rs`](generate.rs) builds each manifest as a capture does, with
 `microvm_machine_contract` of OpenVMM's `openvmm_helpers`, checks it with
 OpenVMM's own validation, and encodes it with `mesh`. It wrote these files at
-OpenVMM commit `f478c4113acf88e45df916c3b8c9f5336fc9145c`.
+OpenVMM commit `b1664dd57b3bed80e7c42b65e4e1f6203e51096f`.
 
 To write them again, as when a new version of the snapshot format, the time
 ABI, or the microVM ABI retires these, append `generate.rs` to

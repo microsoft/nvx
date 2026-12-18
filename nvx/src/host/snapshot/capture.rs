@@ -76,8 +76,6 @@ pub fn finish_capture(
         "memoryLen": manifest.memory_len(),
         "stateLen": manifest.state_len(),
         "time": {
-            "tscFrequencyHz": time.tsc_frequency_hz,
-            "apicFrequencyHz": time.apic_frequency_hz,
             "captureTsc": time.capture_tsc,
             "captureReferenceTime": time.capture_reference_time,
             "captureUtcNs": time.capture_utc_ns,

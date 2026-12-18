@@ -697,13 +697,15 @@ compatibility key that NVX derives from a capture's context and manifest: the
 runtime identity, and the versions of OpenVMM's snapshot format, of the schema
 of its saved device state, which only OpenVMM interprets, of its time ABI, and
 of the guest-restore record, through which it is restored, the backend, CPU
-profile and effective CPUID, topology, LAPIC timer rate, resources, kernel
-command line, disks, and devices of its machine, with the NIC's addresses and
-the identity of the complete deny-all policy under which the capture attached
-it. A key has one canonical, versioned encoding, which ends with the capture's
-time fields: the guest's TSC rate, its time anchors, among them the reference
-time, and its identities. A domain-separated SHA-256 digest of the rest, its
-compatibility prefix, is its identity, a `KeyIdentity`; the
+profile and effective CPUID, topology, resources, kernel command line, disks,
+and devices of its machine, with the NIC's addresses and the identity of the
+complete deny-all policy under which the capture attached it. A key has one
+canonical, versioned encoding, which ends with the capture's time fields: its
+time anchors, among them the reference time, and its identities. It holds no
+TSC or LAPIC timer rate: the hypervisor computes the reference TSC page for
+the restoring host's TSC rate, and the backend fixes the LAPIC timer rate. A
+domain-separated SHA-256 digest of the rest, its compatibility prefix, is its
+identity, a `KeyIdentity`; the
 [conformance vectors](tests/vectors/README.md) of version 1,
 `tests/vectors/snapshot-key-v1.txt`, pin its encoding and identity.
 `TimeContract` is a capture's time contract, of the

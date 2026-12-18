@@ -81,10 +81,8 @@ fn read_ranges(reader: &mut Reader<'_>, what: &str) -> Result<Vec<MemoryRange>, 
     })
 }
 
-/// Appends the capture-specific fields; the complete contract's LAPIC timer rate is in the machine
-/// prefix.
+/// Appends the capture-specific fields of the time contract.
 pub(super) fn write_time(writer: &mut Writer, time: &TimeContract) {
-    writer.u64(time.tsc_frequency_hz);
     writer.u64(time.capture_tsc);
     writer.u64(time.capture_reference_time);
     writer.u64(time.capture_utc_ns);
@@ -95,16 +93,8 @@ pub(super) fn write_time(writer: &mut Writer, time: &TimeContract) {
     writer.u32(time.lineage);
 }
 
-/// Reads the full capture contract, with the compatibility prefix's already-checked LAPIC timer
-/// rate, `apic_hz`.
-pub(super) fn read_time(
-    reader: &mut Reader<'_>,
-    apic_hz: u64,
-) -> Result<TimeContract, CanonicalError> {
-    let tsc_frequency_hz = reader.u64("the guest's TSC rate")?;
-    if tsc_frequency_hz == 0 {
-        return Err(CanonicalError::new("the guest's TSC rate is zero"));
-    }
+/// Reads the time contract, as [`write_time`] writes it.
+pub(super) fn read_time(reader: &mut Reader<'_>) -> Result<TimeContract, CanonicalError> {
     let capture_tsc = reader.u64("the capture TSC")?;
     let capture_reference_time = reader.u64("the capture reference time")?;
     let capture_utc_ns = reader.u64("the capture UTC anchor")?;
@@ -114,8 +104,6 @@ pub(super) fn read_time(
         CanonicalError::new(format!("the capture host clock {clock:?} is unknown"))
     })?;
     Ok(TimeContract {
-        tsc_frequency_hz,
-        apic_frequency_hz: apic_hz,
         capture_tsc,
         capture_reference_time,
         capture_utc_ns,
@@ -147,7 +135,6 @@ pub(super) fn write_machine(writer: &mut Writer, machine: &Machine, tag: &str) {
         writer.u32(count);
     }
     writer.list(&topology.apic_ids, |writer, id| writer.u32(*id));
-    writer.u64(machine.apic_hz);
     writer.u32(machine.processors);
     writer.u32(machine.boot_processors);
     let memory = &machine.memory;
@@ -231,7 +218,6 @@ pub(super) fn read_machine(reader: &mut Reader<'_>) -> Result<(Machine, String),
             reader.u32("an APIC ID")
         })?,
     };
-    let apic_hz = reader.u64("the LAPIC timer rate")?;
     let processors = reader.u32("the processor capacity")?;
     let boot_processors = reader.u32("the processors online at boot")?;
     let boot = reader.u64("the RAM")?;
@@ -321,7 +307,6 @@ pub(super) fn read_machine(reader: &mut Reader<'_>) -> Result<(Machine, String),
         hypervisor,
         cpu,
         topology,
-        apic_hz,
         processors,
         boot_processors,
         memory: Memory {

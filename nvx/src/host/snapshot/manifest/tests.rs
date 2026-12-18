@@ -44,8 +44,6 @@ fn a_templates_manifest_is_read_whole() {
     assert_eq!(
         manifest.time(),
         &TimeContract {
-            tsc_frequency_hz: 2_100_000_000,
-            apic_frequency_hz: 200_000_000,
             capture_tsc: 12_345_678,
             capture_reference_time: 987_654_321,
             capture_utc_ns: 1_700_000_000_000_000_000,
@@ -70,7 +68,6 @@ fn a_templates_manifest_is_read_whole() {
             apic_ids: vec![0, 1],
         }
     );
-    assert_eq!(machine.apic_hz, 200_000_000);
     assert_eq!((machine.processors, machine.boot_processors), (2, 0));
     assert_eq!(
         machine.memory,
@@ -392,6 +389,15 @@ fn fields_that_the_format_does_not_have_are_refused() {
         decode_time(&Proto::default().varint(12, 1).finish()).map(drop),
         Err("its time contract holds the unknown field 12".to_owned())
     );
+    // The retired rates, fields 2 and 3, of a manifest that an earlier OpenVMM wrote.
+    for number in [2, 3] {
+        assert_eq!(
+            decode_time(&Proto::default().varint(number, 1).finish()).map(drop),
+            Err(format!(
+                "its time contract holds the unknown field {number}"
+            ))
+        );
+    }
     // The CPU signature, field 5, ends the CPU profile.
     assert_eq!(
         decode_cpu_profile(&Proto::default().varint(6, 1).finish()).map(drop),
@@ -762,14 +768,6 @@ fn manifests_of_invalid_machines_are_refused() {
         (
             |spec| spec.contract().boot_online_vp_count = 4,
             "and 4 processors online at boot, which a microVM cannot have",
-        ),
-        (
-            |spec| spec.time().tsc_hz = 0,
-            "has a time contract that declares no TSC or LAPIC timer rate",
-        ),
-        (
-            |spec| spec.time().apic_hz = 0,
-            "has a time contract that declares no TSC or LAPIC timer rate",
         ),
         (
             |spec| spec.contract().devices[2].order = 7,
