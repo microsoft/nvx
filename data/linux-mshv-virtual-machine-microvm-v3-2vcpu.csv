@@ -678,3 +678,6 @@ linux-mshv-virtual-machine,3,2,2253e2d26c7bc81cf821488292cd3f1740327561,shell_sn
 linux-mshv-virtual-machine,3,2,bb2d775664a4e1dea2dd8b13b49e2bb58b0a9753,shell_snapshot_restore_512_mib,ms,lower,47.2
 linux-mshv-virtual-machine,3,2,7a21c5bceb14573841ff87bc790c0e13d14fae79,shell_snapshot_restore_512_mib,ms,lower,43.9
 linux-mshv-virtual-machine,3,2,742d29efb85c6f771f3e24c8ddbff333d9b040d9,shell_snapshot_restore_512_mib,ms,lower,43.3
+linux-mshv-virtual-machine,3,2,c54cb3a810d64f0c8a657160c6edc9ef7d79a901,shell_snapshot_restore_512_mib,ms,lower,47
+linux-mshv-virtual-machine,3,2,19b412127432cb9f54e1304b9162782161dbc9b2,shell_snapshot_restore_512_mib,ms,lower,45
+linux-mshv-virtual-machine,3,2,87033e612c9d5d2ad3a9f059b2069d65015bde9c,shell_snapshot_restore_512_mib,ms,lower,43.7
