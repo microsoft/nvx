@@ -4,7 +4,10 @@ jobs:
     timeout-minutes: 60
 steps:
   - name: Prepare agent environment
+    id: nvx-environment
     uses: ./.github/actions/setup-agent-environment
+    with:
+      python-environment: /tmp/gh-aw/agent/nvx-python
   - name: Check agent preflight
     shell: bash
     run: |

@@ -758,6 +758,7 @@ class PythonRuleTests(unittest.TestCase):
             ("import doctest\n", False),
             ("import test_nvx_ci_setup\n", False),
             ("from powershell_testing import run_powershell\n", False),
+            ("from unittest_diagnostics import DiagnosticRunner\n", False),
             ("from nvx_tools.guest_binaries import test_guest_binaries\n", True),
             ("def f(:\n", False),
         ):
@@ -767,6 +768,12 @@ class PythonRuleTests(unittest.TestCase):
         self.assertEqual(
             layout.python_problems(
                 "scripts/powershell_testing.py", "import unittest\n"
+            ),
+            [],
+        )
+        self.assertEqual(
+            layout.python_problems(
+                "scripts/unittest_diagnostics.py", "import unittest\n"
             ),
             [],
         )

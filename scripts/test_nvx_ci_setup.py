@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+import venv
 from pathlib import Path
 from typing import cast
 from unittest import mock
@@ -866,20 +867,203 @@ class AgenticIssueTests(unittest.TestCase):
             step for step in agent_steps if step.get("name") == "Prepare selected issue"
         )
         self.assertEqual(preparation["env"]["GH_TOKEN"], "${{ github.token }}")
+        python_selection = next(
+            step
+            for step in agent_steps
+            if step.get("name") == "Select prepared Python environment"
+        )
+        self.assertEqual(
+            python_selection["env"]["NVX_AGENTIC_PYTHON"],
+            "${{ steps.nvx-environment.outputs.python }}",
+        )
         names = [step.get("name") for step in agent_steps]
         self.assertLess(
             names.index("Check agent preflight"), names.index("Prepare selected issue")
         )
         self.assertLess(
+            names.index("Select prepared Python environment"),
+            names.index("Prepare selected issue"),
+        )
+        self.assertLess(
             names.index("Execute GitHub Copilot CLI"),
             names.index("Check final issue patch scope"),
         )
+        upload = next(
+            step for step in agent_steps if step.get("name") == "Upload validation logs"
+        )
+        self.assertEqual(upload["if"], "always()")
+        self.assertEqual(upload["with"]["name"], "nvx-validation")
+        self.assertEqual(upload["with"]["path"], "/tmp/gh-aw/agent/nvx-validation/")
         procedure = (workflows / "shared" / "issue-fix.md").read_text(encoding="utf-8")
         self.assertIn("Approve workflows to run", procedure)
         self.assertIn("prepare --issue NUMBER", procedure)
         self.assertIn("test-microvm --backend kvm --scenario NAME", procedure)
         self.assertIn("If a required KVM check fails or cannot run", procedure)
         self.assertIn("report incomplete work without\nrequesting a PR", procedure)
+
+
+class UnittestDiagnosticsTests(unittest.TestCase):
+    @unittest.skipUnless(
+        sys.platform == "linux", "uses Linux virtual environment paths"
+    )
+    def test_setup_preserves_default_and_accepts_shared_python_location(self):
+        action = yaml.safe_load(
+            (
+                BuildConstants.REPO_ROOT
+                / ".github"
+                / "actions"
+                / "setup-agent-environment"
+                / "action.yml"
+            ).read_text(encoding="utf-8")
+        )
+        step = next(
+            item for item in action["runs"]["steps"] if item.get("id") == "python-tools"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tools = root / "tools"
+            tools.mkdir()
+            bootstrap = tools / "python3"
+            bootstrap.write_text(
+                '#!/bin/sh\nset -eu\nmkdir -p "$3/bin"\n'
+                'printf "#!/bin/sh\\nexit 0\\n" > "$3/bin/python"\n'
+                'chmod +x "$3/bin/python"\n',
+                encoding="utf-8",
+            )
+            bootstrap.chmod(0o755)
+            for location in ("", str(root / "shared" / "nvx-python")):
+                with self.subTest(location=location):
+                    environment_file = root / "environment"
+                    path_file = root / "path"
+                    path_file.write_text("", encoding="utf-8")
+                    environment_file.write_text("", encoding="utf-8")
+                    result = subprocess.run(
+                        ["bash", "-c", step["run"]],
+                        env={
+                            **os.environ,
+                            "HOME": str(root / "home"),
+                            "PATH": f"{tools}:{os.environ['PATH']}",
+                            "PYTHON_ENVIRONMENT": location,
+                            "GITHUB_PATH": str(path_file),
+                            "GITHUB_OUTPUT": str(environment_file),
+                        },
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    expected = (
+                        Path(location) if location else root / "home" / ".venv" / "nvx"
+                    )
+                    self.assertTrue((expected / "bin" / "python").is_file())
+                    self.assertEqual(
+                        environment_file.read_text(encoding="utf-8"),
+                        f"python={expected}/bin/python\n",
+                    )
+                    self.assertEqual(
+                        path_file.read_text(encoding="utf-8"), f"{expected}/bin\n"
+                    )
+
+    def test_diagnostics_preserve_failures_and_print_captured_output(self):
+        runner = BuildConstants.REPO_ROOT / "scripts" / "unittest_diagnostics.py"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            (scripts / "fixture.py").write_text(
+                "import subprocess\n"
+                "import unittest\n"
+                "class Examples(unittest.TestCase):\n"
+                "    def test_pass(self):\n"
+                "        pass\n"
+                "    def test_error(self):\n"
+                "        raise subprocess.CalledProcessError("
+                "128, ['git'], output=b'captured-out', stderr=b'git-reason\\xff')\n"
+                "    def test_subtest(self):\n"
+                "        with self.subTest(case='nested'):\n"
+                "            raise subprocess.CalledProcessError("
+                "1, ['sh'], stderr='shell-reason')\n",
+                encoding="utf-8",
+            )
+            for name, status, expected in (
+                ("test_pass", 0, "OK"),
+                ("test_error", 1, "git-reason"),
+                ("test_subtest", 1, "shell-reason"),
+            ):
+                with self.subTest(name=name):
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            str(runner),
+                            f"scripts.fixture.Examples.{name}",
+                        ],
+                        cwd=root,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertIn(expected, result.stderr)
+                    if name == "test_error":
+                        self.assertIn("captured-out", result.stderr)
+
+    @unittest.skipUnless(
+        sys.platform == "linux", "uses Linux virtual environment paths"
+    )
+    def test_issue_workflow_selects_existing_python_environment(self):
+        source = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "workflows"
+            / "shared"
+            / "issue-fix.md"
+        ).read_text(encoding="utf-8")
+        step = yaml.safe_load(frontmatter(source))["steps"][0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prepared = root / "shared" / "nvx-python"
+            venv.EnvBuilder(with_pip=False).create(prepared)
+            packages = root / "packages"
+            packages.mkdir()
+            for name in ("pip", "yaml"):
+                (packages / f"{name}.py").write_text("", encoding="utf-8")
+            environment_file = root / "environment"
+            path_file = root / "path"
+            environment = {
+                **os.environ,
+                "HOME": str(root / "unavailable-home"),
+                "NVX_AGENTIC_PYTHON": str(prepared / "bin" / "python"),
+                "GITHUB_ENV": str(environment_file),
+                "GITHUB_PATH": str(path_file),
+                "PYTHONPATH": str(packages),
+            }
+            for exists in (True, False):
+                with self.subTest(exists=exists):
+                    if not exists:
+                        environment["NVX_AGENTIC_PYTHON"] = str(
+                            root / "missing" / "bin" / "python"
+                        )
+                    result = subprocess.run(
+                        ["bash", "-c", step["run"]],
+                        env=environment,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if exists:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(
+                            environment_file.read_text(encoding="utf-8"),
+                            f"NVX_AGENTIC_PYTHON={prepared}/bin/python\n",
+                        )
+                        self.assertEqual(
+                            path_file.read_text(encoding="utf-8"),
+                            f"{prepared}/bin\n",
+                        )
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
 
 
 class AgenticDuplicateReviewTests(unittest.TestCase):
@@ -2436,6 +2620,10 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
         )
         setup, preflight = environment["steps"]
         self.assertEqual(setup["uses"], "./.github/actions/setup-agent-environment")
+        self.assertEqual(setup["id"], "nvx-environment")
+        self.assertEqual(
+            setup["with"]["python-environment"], "/tmp/gh-aw/agent/nvx-python"
+        )
         for check in (
             "git remote get-url origin",
             "git fetch --no-tags --no-recurse-submodules origin dev",

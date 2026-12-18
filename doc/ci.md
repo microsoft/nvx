@@ -3039,6 +3039,21 @@ validation of the issue change uses the `dev` checkout's tools. Publication
 still targets `dev` with the same permissions, validation, and path restrictions.
 This is a live run, not a dry run.
 
+Agentic workflows ask setup to create its Python virtual environment in
+`/tmp/gh-aw/agent/nvx-python`, alongside the agent's other shared files.
+Other setup callers retain the default `~/.venv/nvx` location.
+The issue-fix workflow selects the executable that setup returns and checks
+its packages again inside the agent runtime before issue work;
+the agent uses `NVX_AGENTIC_PYTHON` and puts its directory first on `PATH`
+when running validation. Explicit issues are already prepared before the
+agent starts; only automatic selection calls preparation again.
+Validation output is retained in the `nvx-validation` artifact even for
+incomplete runs. For subprocess errors that hide their captured output,
+the agent reruns only the affected unittest methods through
+`scripts/unittest_diagnostics.py`. This
+prints captured stdout/stderr without changing the original gate result,
+test selection, or publication requirements.
+
 The shared environment first verifies setup and KVM. Its fetch refreshes
 NVX's `dev` reference without fetching submodules; setup already initialized
 OpenVMM, whose checked-out revision must still match the dispatched pin.

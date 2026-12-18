@@ -37,8 +37,8 @@ Python unit tests are the `test_*.py` modules of scripts/,
 .github/specula/tests/, and .github/skills/*/scripts/, and the end-to-end
 scenario drivers are the `*_tests.py` modules of scripts/nvx_tools/. No other
 module imports unittest, pytest, doctest, a `test_*` module, or the
-test support of powershell_testing.py, nvx_tools_testing.py, and
-microvm_testing.py.
+test support of powershell_testing.py, nvx_tools_testing.py,
+microvm_testing.py, and unittest_diagnostics.py.
 
 The checks read the files that Git tracks, so stage a new file before you run
 them.
@@ -82,6 +82,7 @@ PYTHON_TEST_SUPPORT = frozenset(
         "scripts/powershell_testing.py",
         "scripts/nvx_tools_testing.py",
         "scripts/microvm_testing.py",
+        "scripts/unittest_diagnostics.py",
     }
 )
 PYTHON_TEST_FRAMEWORKS = frozenset({"doctest", "pytest", "unittest"})

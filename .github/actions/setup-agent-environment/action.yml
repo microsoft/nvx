@@ -6,6 +6,15 @@ inputs:
     description: JSON of the caller's preceding steps, for setup failure reporting
     required: false
     default: "{}"
+  python-environment:
+    description: Python virtual environment directory; empty uses ~/.venv/nvx
+    required: false
+    default: ""
+
+outputs:
+  python:
+    description: Prepared Python virtual environment executable
+    value: ${{ steps.python-tools.outputs.python }}
 
 runs:
   using: composite
@@ -234,14 +243,17 @@ runs:
       id: python-tools
       continue-on-error: true
       shell: bash
+      env:
+        PYTHON_ENVIRONMENT: ${{ inputs.python-environment }}
       run: |
         set -euo pipefail
-        venv="${HOME}/.venv/nvx"
+        venv="${PYTHON_ENVIRONMENT:-${HOME}/.venv/nvx}"
         python3 -m venv "${venv}"
         "${venv}/bin/python" -m pip install --requirement requirements-dev.txt
         "${venv}/bin/python" -m ruff --version
         "${venv}/bin/python" -m pyright --version
         echo "${venv}/bin" >> "${GITHUB_PATH}"
+        echo "python=${venv}/bin/python" >> "${GITHUB_OUTPUT}"
 
     - name: Verify and summarize the environment
       shell: bash

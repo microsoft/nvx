@@ -51,7 +51,15 @@ tools:
   bash: [":*"]
 post-steps:
   - name: Check final issue patch scope
-    run: python3 "$NVX_AGENTIC_HELPER" check
+    run: '"$NVX_AGENTIC_PYTHON" "$NVX_AGENTIC_HELPER" check'
+  - name: Upload validation logs
+    if: always()
+    uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+    with:
+      name: nvx-validation
+      path: /tmp/gh-aw/agent/nvx-validation/
+      if-no-files-found: warn
+      retention-days: 7
 safe-outputs:
   report-issues: false
   report-failure-as-issue: false
