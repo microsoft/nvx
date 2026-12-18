@@ -80,7 +80,6 @@ flowchart TB
 
     subgraph Main["Wave 1 on upstream main: critical"]
         direction LR
-        S03["S03 014<br/>unit inventory"]
         S05["S05 026, 027<br/>snapshot publication,<br/>026 microsoft/openvmm#5417"]
         S06["S06 034<br/>virtio device state"]
         S07["S07 039-040<br/>TAP queue quiesce,<br/>039 microsoft/openvmm#5439<br/>and microsoft/openvmm#5440"]
@@ -102,6 +101,7 @@ flowchart TB
 
     subgraph Fixes["Wave 2: fixes"]
         direction LR
+        S03["S03 014<br/>state-unit inventory"]
         S09["S09 122<br/>VM time,<br/>122 microsoft/openvmm#5483"]
         S20["S20 008<br/>MSHV RUN_VP"]
         S21["S21 PR31: 8 commits<br/>request checks"]
@@ -193,8 +193,8 @@ flowchart TB
 
     class LB,M,F optional;
     class S01 open;
-    class S03,S05,S06,S07,S08,S10,S11,S12,S13,S14,S15,S17,S18,S19 critical;
-    class S09,S20,S21,S22,S23,S24,S25,S26,S27,S28,S30 fix;
+    class S05,S06,S07,S08,S10,S11,S12,S13,S14,S15,S17,S18,S19 critical;
+    class S03,S09,S20,S21,S22,S23,S24,S25,S26,S27,S28,S30 fix;
     class S31,S32,S33,S34,S35 optional;
     class P15,P16,P17,P18,P19,P20,P21,P22,P23,P24,P25,P27,P28,P29,P30 profile;
     class WD,FO,TAIL fork;
@@ -231,7 +231,7 @@ upstream main landed none of the chain's changes after the v10.1 fork base.
 | [PR06](prs/pr06.md) | U | Device fixes and hardening | 011 | `b972c339e` | 1 | Current upstream | T1: S11 |
 | [PR07](prs/pr07.md) | U | Consomme resource bounding | - | all landed upstream | 0 | Current upstream | - |
 | [PR08](prs/pr08.md) | U | Preparatory refactors | - | all landed upstream | 0 | Current upstream | - |
-| [PR09](prs/pr09.md) | U | Fallible VM lifecycle | 012-015, 143 | `dfc16c48c..a45df5104`, `2bad7c0fe` | 5 | PR33; adapt 236's lifecycle test to the fallible APIs in 012 and 015 | T1: S01 (012), S03 (014), S18 (015); T3: S34 (143) |
+| [PR09](prs/pr09.md) | U | Fallible VM lifecycle | 012-015, 143 | `dfc16c48c..a45df5104`, `2bad7c0fe` | 5 | PR33; adapt 236's lifecycle test to the fallible APIs in 012 and 015 | T1: S01 (012), S18 (015); T2: S03 (014); T3: S34 (143) |
 | [PR10](prs/pr10.md) | U | Portable CPU and clock state | 016-024 | `fbadbe9c6..93e3beb86` | 9 | PR09 | T1: S17 (016-017); 018-024 fold into PR28 |
 | [PR11](prs/pr11.md) | U | Snapshot publication protocol | 025-028 | `e1091a7f3..6d963c776` | 4 | PR10 | T1: S05 (026, 027); T3: S33 (028); F: 025 and the profiling spans of 027 and 028 |
 | [PR12](prs/pr12.md) | U | Immutable private-CoW restore | 029-033 | `63f08f380..555bd5499` | 5 | PR10 | T1: S15 (030-033); F: 029, the profiling spans of 031 and 032, and 032's use of 029's counters |

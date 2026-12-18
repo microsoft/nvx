@@ -456,6 +456,19 @@ the `unsafe` code of `sandbox`, `sparse_mmap`, `vmsocket`, `ucs2`, `term`, the g
 in `openvmm_entry`, and `68fdd3e62` (microsoft/openvmm#5523), which rings an NVMe submission queue's
 doorbell before it saves the queue.
 
+### Upstream state-unit inventory mismatch
+
+Upstream `state_unit::restore` checks saved unit names against the current machine, but does not
+check for current units absent from the snapshot. On upstream main `6c2bea7ca` (2026-12-18), a restore
+that added a virtio-rng device to a snapshot saved without one succeeded, but the guest did not
+enumerate the device and its state remained at its initial values.
+The reverse mismatch, restoring a snapshot with the rng after removing it, failed with
+`{virtio-rng-4160745472: unknown unit name}`. Upstream's
+[snapshot guide](https://github.com/microsoft/openvmm/blob/6c2bea7cad94556569e65303ed4c8ea07df4f223/Guide/src/user_guide/openvmm/snapshots.md#L109-L148)
+documents the added-device case as allowed, although it warns that the device may not be functional.
+This is the upstream bug addressed by S03 014: record and validate the complete state-unit inventory
+so that a configuration mismatch is rejected rather than silently restored as a different machine.
+
 Of the 45 commits that upstream main had past the v10.1 base, `00acc9bee`, none lands a change of
 the chain, so the v11.0 reorganization dropped no commit. It resolved ten of the 45 in the commits
 that they conflict with or break without a conflict: `962422c20` (microsoft/openvmm#5364), whose
