@@ -3,6 +3,7 @@ env:
   NVX_AGENTIC_WORKFLOW: issue-to-pr
   NVX_AGENTIC_ISSUE: ${{ inputs.issue }}
   NVX_AGENTIC_HELPER: ${{ startsWith(github.ref, 'refs/heads/agentic-test/') && '/tmp/gh-aw/agent/nvx-issue-tools/scripts/agentic_issue.py' || 'scripts/agentic_issue.py' }}
+  NVX_AGENTIC_VALIDATION_DIR: /tmp/gh-aw/nvx-validation
 steps:
   - name: Select prepared Python environment
     shell: bash
@@ -14,6 +15,11 @@ steps:
       "${python}" -c 'import sys; assert sys.prefix != sys.base_prefix, "prepared Python environment is missing"; import pip, yaml'
       printf 'NVX_AGENTIC_PYTHON=%s\n' "${python}" >> "${GITHUB_ENV}"
       dirname "${python}" >> "${GITHUB_PATH}"
+  - name: Prepare validation logs
+    shell: bash
+    run: |
+      set -euo pipefail
+      mkdir -p "$NVX_AGENTIC_VALIDATION_DIR"
   - name: Prepare selected issue
     env:
       GH_TOKEN: ${{ github.token }}
@@ -30,14 +36,17 @@ steps:
 This section replaces the interactive workstation procedures of
 `nvx-fix-issue` and `nvx-reproduce-bug` for this declared workflow only.
 Inside the agent runtime, first verify that the prepared executable and its
-packages are accessible:
+packages are accessible and that validation logs can be written:
 
 ```bash
+set -euo pipefail
 "$NVX_AGENTIC_PYTHON" -c 'import sys; assert sys.prefix != sys.base_prefix, "prepared Python environment is missing"; import pip, yaml'
+printf 'NVX-VALIDATION-WRITE-OK\n' |
+  tee "$NVX_AGENTIC_VALIDATION_DIR/runtime-preflight.log"
 ```
 
 Then run `"$NVX_AGENTIC_PYTHON" "$NVX_AGENTIC_HELPER" guard`.
-If either command fails, stop and report its exact error.
+If any startup check fails, stop and report its exact error before issue work.
 The mode flag is a routing convention, not a credential or permission grant.
 The generated job permissions, firewall, and safe-output handler enforce
 the publication boundary.
@@ -159,9 +168,8 @@ gates and retain their output:
 ```bash
 set -euo pipefail
 export PATH="$(dirname "$NVX_AGENTIC_PYTHON"):$PATH"
-mkdir -p /tmp/gh-aw/agent/nvx-validation
 "$NVX_AGENTIC_PYTHON" scripts/local_gates.py --base origin/dev --run 2>&1 |
-  tee /tmp/gh-aw/agent/nvx-validation/local-gates.log
+  tee "$NVX_AGENTIC_VALIDATION_DIR/local-gates.log"
 ```
 
 If unittest reports a subprocess error without its captured output, rerun
@@ -173,7 +181,7 @@ set -euo pipefail
 export PATH="$(dirname "$NVX_AGENTIC_PYTHON"):$PATH"
 "$NVX_AGENTIC_PYTHON" "$(dirname "$NVX_AGENTIC_HELPER")/unittest_diagnostics.py" \
   scripts.test_MODULE.CLASS.METHOD -v 2>&1 |
-  tee /tmp/gh-aw/agent/nvx-validation/subprocess-errors.log
+  tee "$NVX_AGENTIC_VALIDATION_DIR/subprocess-errors.log"
 ```
 
 Replace the example test name with the failed methods. This uses the
@@ -181,6 +189,8 @@ checked-out tests and adds captured stdout/stderr to subprocess tracebacks;
 it does not replace the required gate or permit publication after failure.
 Do not remove validation logs during cleanup. The workflow retains them as
 the `nvx-validation` artifact, including when the task is incomplete.
+Use the prepared `NVX_AGENTIC_VALIDATION_DIR`, outside the runtime's
+`/tmp/gh-aw/agent` directory, for all validation output.
 
 Run affected KVM scenarios when relevant, using this runner and
 `python3 scripts/nvx.py test-microvm --backend kvm --scenario NAME`.

@@ -893,7 +893,9 @@ class AgenticIssueTests(unittest.TestCase):
         )
         self.assertEqual(upload["if"], "always()")
         self.assertEqual(upload["with"]["name"], "nvx-validation")
-        self.assertEqual(upload["with"]["path"], "/tmp/gh-aw/agent/nvx-validation/")
+        self.assertEqual(
+            upload["with"]["path"], "${{ env.NVX_AGENTIC_VALIDATION_DIR }}/"
+        )
         procedure = (workflows / "shared" / "issue-fix.md").read_text(encoding="utf-8")
         self.assertIn("Approve workflows to run", procedure)
         self.assertIn("prepare --issue NUMBER", procedure)
@@ -901,8 +903,148 @@ class AgenticIssueTests(unittest.TestCase):
         self.assertIn("If a required KVM check fails or cannot run", procedure)
         self.assertIn("report incomplete work without\nrequesting a PR", procedure)
 
+    @unittest.skipUnless(sys.platform == "linux", "uses the Linux runner interpreter")
+    def test_final_scope_check_survives_removed_virtualenv_executable(self):
+        source = (
+            BuildConstants.REPO_ROOT / ".github" / "workflows" / "agentic-fix-issue.md"
+        ).read_text(encoding="utf-8")
+        step = next(
+            item
+            for item in yaml.safe_load(frontmatter(source))["post-steps"]
+            if item["name"] == "Check final issue patch scope"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkout = root / "checkout"
+            checkout.mkdir()
+            prepared = root / "nvx-python"
+            venv.EnvBuilder(with_pip=False, symlinks=True).create(prepared)
+            for path in (prepared / "bin").iterdir():
+                if path.is_symlink():
+                    path.unlink()
+            self.assertFalse((prepared / "bin" / "python").exists())
+            for args in (
+                ("git", "init", "--quiet"),
+                ("git", "config", "user.name", "Test"),
+                ("git", "config", "user.email", "test@example.invalid"),
+                (
+                    "git",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "test base",
+                ),
+                ("git", "update-ref", "refs/remotes/origin/dev", "HEAD"),
+            ):
+                agentic_issue.command(checkout, *args)
+            environment = {
+                **os.environ,
+                **self.environment,
+                "GITHUB_WORKSPACE": str(checkout),
+                "NVX_AGENTIC_HELPER": str(
+                    BuildConstants.REPO_ROOT / "scripts" / "agentic_issue.py"
+                ),
+                "NVX_AGENTIC_PYTHON": str(prepared / "bin" / "python"),
+                "PATH": f"{prepared}/bin:{os.environ['PATH']}",
+            }
+            for protected in (False, True):
+                with self.subTest(protected=protected):
+                    if protected:
+                        (checkout / "protected.txt").write_text(
+                            "outside publication scope\n", encoding="utf-8"
+                        )
+                    result = subprocess.run(
+                        ["bash", "-c", step["run"]],
+                        cwd=checkout,
+                        env=environment,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(
+                        result.returncode, 1 if protected else 0, result.stderr
+                    )
+                    if protected:
+                        self.assertIn("outside the issue-fix allowlist", result.stderr)
+
 
 class UnittestDiagnosticsTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "uses Linux filesystem permissions")
+    def test_validation_logs_work_outside_read_only_agent_directory(self):
+        if sys.platform == "linux" and os.geteuid() == 0:
+            self.skipTest("requires an unprivileged user for read-only directories")
+        source = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "workflows"
+            / "shared"
+            / "issue-fix.md"
+        ).read_text(encoding="utf-8")
+        definition = yaml.safe_load(frontmatter(source))
+        prepare = next(
+            step
+            for step in definition["steps"]
+            if step["name"] == "Prepare validation logs"
+        )
+        startup = source.split("```bash\n", 1)[1].split("```", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            agent = root / "agent"
+            prepared = agent / "nvx-python"
+            venv.EnvBuilder(with_pip=False).create(prepared)
+            packages = root / "packages"
+            packages.mkdir()
+            for name in ("pip", "yaml"):
+                (packages / f"{name}.py").write_text("", encoding="utf-8")
+            logs = root / Path(
+                definition["env"]["NVX_AGENTIC_VALIDATION_DIR"]
+            ).relative_to("/tmp/gh-aw")
+            environment = {
+                **os.environ,
+                "NVX_AGENTIC_PYTHON": str(prepared / "bin" / "python"),
+                "NVX_AGENTIC_VALIDATION_DIR": str(logs),
+                "PYTHONPATH": str(packages),
+            }
+            agent.chmod(0o555)
+            try:
+                result = subprocess.run(
+                    ["bash", "-c", prepare["run"]],
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for writable in (True, False):
+                    with self.subTest(writable=writable):
+                        result = subprocess.run(
+                            ["bash", "-c", startup],
+                            env={
+                                **environment,
+                                "NVX_AGENTIC_VALIDATION_DIR": str(
+                                    logs if writable else agent
+                                ),
+                            },
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        if writable:
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            self.assertEqual(
+                                (logs / "runtime-preflight.log").read_text(
+                                    encoding="utf-8"
+                                ),
+                                "NVX-VALIDATION-WRITE-OK\n",
+                            )
+                        else:
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn("runtime-preflight.log", result.stderr)
+            finally:
+                agent.chmod(0o755)
+
     @unittest.skipUnless(
         sys.platform == "linux", "uses Linux virtual environment paths"
     )

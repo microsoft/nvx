@@ -3047,8 +3047,15 @@ its packages again inside the agent runtime before issue work;
 the agent uses `NVX_AGENTIC_PYTHON` and puts its directory first on `PATH`
 when running validation. Explicit issues are already prepared before the
 agent starts; only automatic selection calls preparation again.
-Validation output is retained in the `nvx-validation` artifact even for
-incomplete runs. For subprocess errors that hide their captured output,
+Validation logs use a separately prepared directory,
+`NVX_AGENTIC_VALIDATION_DIR` (`/tmp/gh-aw/nvx-validation`), outside the runtime's
+`/tmp/gh-aw/agent` directory. At startup, the agent writes a small log there
+to check access before issue work. Validation output is retained in the
+`nvx-validation` artifact even for incomplete runs.
+The final patch-scope check uses the runner's `/usr/bin/python3 -S`, without
+third-party packages: artifact sanitization removes virtual-environment
+symlinks before that check runs.
+For subprocess errors that hide their captured output,
 the agent reruns only the affected unittest methods through
 `scripts/unittest_diagnostics.py`. This
 prints captured stdout/stderr without changing the original gate result,
