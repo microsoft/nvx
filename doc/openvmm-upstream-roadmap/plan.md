@@ -35,16 +35,17 @@ microsoft/openvmm#4267, which no pack carries; see [Open upstream pull requests 
 chain](#open-upstream-pull-requests-that-overlap-the-chain). Position 246, which releases the handle
 of a FUSE open whose reply cannot be sent, builds on PR31's session tests, so S23 carries it, and
 position 247, which keeps OpenVMM's log layer from aborting the process once stderr cannot be
-written, applies to upstream main alone; no pack carries it yet. Position 013, the v10.1 rebase's
-fixup of OpenHCL's VPCI relay, which offers a relayed bus's channel only once the bus's unit has
-started, extends 012's handling of a failed start, so it can follow S01 upstream; no pack carries
-it yet. Position 010, which has the KVM backend set the hypervisor bit of a partition with the
-Hyper-V guest interface itself, changes only upstream's code, but conflicts on upstream main beside
-PR30's code, so it goes upstream only rebased onto upstream main; no pack carries it yet. On
-2026-12-18, the plan withdrew S04, position 005's bounded flush of file-backed mappings, since a
-capture and its restore work without it, and the next reorganization, v12.0, drops 005 with what
-PR17's 058 and 062 add for it; see [Withdrawn from the upstream
-plan](#withdrawn-from-the-upstream-plan).
+written, applies to upstream main alone; no pack carries it yet. Position 248, NVX's pin, which
+drops the time contract's saved TSC and LAPIC rates, fixes PR28's 119, which stays with the microVM
+profile, and the next reorganization folds it into 119. Position 013, the v10.1 rebase's fixup of
+OpenHCL's VPCI relay, which offers a relayed bus's channel only once the bus's unit has started,
+extends 012's handling of a failed start, so it can follow S01 upstream; no pack carries it yet.
+Position 010, which has the KVM backend set the hypervisor bit of a partition with the Hyper-V guest
+interface itself, changes only upstream's code, but conflicts on upstream main beside PR30's code,
+so it goes upstream only rebased onto upstream main; no pack carries it yet. On 2026-12-18, the plan
+withdrew S04, position 005's bounded flush of file-backed mappings, since a capture and its restore
+work without it, and the next reorganization, v12.0, drops 005 with what PR17's 058 and 062 add for
+it; see [Withdrawn from the upstream plan](#withdrawn-from-the-upstream-plan).
 
 ## Criticality
 

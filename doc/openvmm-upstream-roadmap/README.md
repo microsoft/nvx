@@ -29,12 +29,17 @@ say when it changes.
   The v11.0 reorganization moved the chain from `00acc9bee98c42b8fe1a8ade26c0dcdd15f548e0`, the fork base of v10.1.
 - Mapped fork tip: `f478c4113acf88e45df916c3b8c9f5336fc9145c`, position 247, the head of
   `feature/microvm/release/v11.0`. The graph, PR summary, and exact mapping cover positions
-  001-247: the v11.0 mapping kept each commit in the PR of the v10.1 commit that it starts from,
-  placed v10.1 positions 268 and 264, which followed the v10.1 mapped tip, in PR05 and PR09 as
-  positions 010 and 013, and folded the other commits past that tip into the commits that they
-  change; see [The v11.0 reorganization](releases/v11.0.md).
-- NVX's pinned OpenVMM revision: `f478c4113acf88e45df916c3b8c9f5336fc9145c`, position 247, the mapped tip.
-  Positions 001-247 reorganize the v10.1 line through its last NVX pin,
+  001-247, and the PR summary and exact mapping PR28's fixup at position 248: the v11.0 mapping kept
+  each commit in the PR of the v10.1 commit that it starts from, placed v10.1 positions 268 and
+  264, which followed the v10.1 mapped tip, in PR05 and PR09 as positions 010 and 013, and folded
+  the other commits past that tip into the commits that they change; see [The v11.0
+  reorganization](releases/v11.0.md).
+- NVX's pinned OpenVMM revision: `b1664dd57b3bed80e7c42b65e4e1f6203e51096f`, position 248, one
+  commit past the mapped tip, on `f478c4113`, the head of `feature/microvm/dev`. Position 248 drops
+  the TSC and LAPIC rates that the snapshot's time contract saved, and folds into PR28's position
+  119, which introduced them; see [Commits after the mapped
+  tip](chain.md#commits-after-the-mapped-tip). Positions 001-247 reorganize the v10.1 line through
+  its last NVX pin,
   `6e007e59ee93d8e43beb0cfc4baca3b641b83a27`, whose commits past the v10.1 mapped tip, which moved
   the time ABI to the Hyper-V reference TSC page, they fold into the commits that those change,
   and carry the changes of five open upstream pull requests. Seven more open upstream pull
@@ -250,7 +255,7 @@ upstream main landed none of the chain's changes after the v10.1 fork base.
 | [PR25](prs/pr25.md) | P | Management plane | 109-110, 146-147 | `8dd1704aa..b426b09ab`, `a6964ec14..4db5cacc3` | 4 | PR24 | The microVM profile |
 | [PR26](prs/pr26.md) | F | Profiling benchmark | 111 | `41e702417` | 1 | PR25 in the current stack; do not submit upstream | F |
 | [PR27](prs/pr27.md) | U/P | Safe symlinks for writable microVM shares | 115-116 | `7e633318e..112721265` | 2 | PR22; position 115 can land independently | The microVM profile |
-| [PR28](prs/pr28.md) | P | NVX time ABI and CPU profiles | 118-119, 238 | `20856f3d3..c395d357b`, `a73323dbb` | 3 | PR25; fork-only PR26 sits between them in the current stack | The microVM profile |
+| [PR28](prs/pr28.md) | P | NVX time ABI and CPU profiles | 118-119, 238, 248 | `20856f3d3..c395d357b`, `a73323dbb`, `b1664dd57` | 3 + 1 fixup | PR25; fork-only PR26 sits between them in the current stack | The microVM profile; 248 folds into 119 |
 | [PR29](prs/pr29.md) | P | Pinned CPU profiles | 120 | `2ea17d6a9` | 1 | PR28 | The microVM profile |
 | [PR30](prs/pr30.md) | U | VP state save and restore | 117, 121, 149-150, 157-167, 169-189, 219-220, 222-225, 227-228, 233, 239 | `01dce6977`, `3831e4252`, `9f5467aee..43238b8f1`, `0d3e29976..31d6bf872`, `cfde65a12..a20fdd50f`, `dfc6f10e5..16764ff28`, `5c3696dad..032737be1`, `f245603f7..83314e977`, `4b1b464ce`, `738b80ca1` | 46 | PR29; positions 149, 157, 161, and 163 can land independently | T1: S10 (149, 157, 161, 163); the other 42 with the microVM profile |
 | [PR31](prs/pr31.md) | U | FUSE, virtio-fs, and lxutil fixes | 194-204, 206-212, 216-217, 229-232, 246 | `05a50c0ee..8b8074ad5`, `0c996589e..de3c7ee74`, `c04b36662..4b0649bc8`, `9a3bd6d4c..c476fd2f2`, `3cac490ae` | 25 | PR13 in the current stack; positions 194-196, 207, 209, 211, 229, 231, and 232 can land independently. Keep the generic fixes and tests here; move 204/206's persistence tests into PR18's 074, 208/212's policy tests into PR22's 125, and 230's confinement tests into PR27's 115. Adapt 206's inode test to the infallible constructor, moving its fallible call into PR22's 205. Move 216's microVM test cases and alias preflight changes into PR18's 072, and its `validate_confined_object` call into PR27's 116 | T1: S11 (195); T2: S21 (194, 196, 207, 209, 211, 229, 231-232), S22 (197), S23 (198-203, 217, 246); the other 7 with the microVM profile |
