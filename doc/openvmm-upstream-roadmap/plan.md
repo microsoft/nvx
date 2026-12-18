@@ -40,7 +40,11 @@ fixup of OpenHCL's VPCI relay, which offers a relayed bus's channel only once th
 started, extends 012's handling of a failed start, so it can follow S01 upstream; no pack carries
 it yet. Position 010, which has the KVM backend set the hypervisor bit of a partition with the
 Hyper-V guest interface itself, changes only upstream's code, but conflicts on upstream main beside
-PR30's code, so it goes upstream only rebased onto upstream main; no pack carries it yet.
+PR30's code, so it goes upstream only rebased onto upstream main; no pack carries it yet. On
+2026-12-18, the plan withdrew S04, position 005's bounded flush of file-backed mappings, since a
+capture and its restore work without it, and the next reorganization, v12.0, drops 005 with what
+PR17's 058 and 062 add for it; see [Withdrawn from the upstream
+plan](#withdrawn-from-the-upstream-plan).
 
 ## Criticality
 
@@ -162,7 +166,6 @@ from upstream; S10 keeps 161's checks of the area's lengths and layout.
 | Pack | Tier | Positions | Topic | Base | Replay on v9.1: fork base, main | Type-check on v9.1 | Before it goes up |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | S03 | T1 | 014 (PR09) | Exact state-unit inventory in saved state | main | applies, applies | Windows and Linux passed | Nothing |
-| S04 | T1 | 005 (PR02) | Bounded flush of file-backed mappings, which a capture needs before it publishes guest RAM | main | applies, applies | Windows and Linux passed | Leave its ignored timing test, `profile_fragmented_file_flush`, in the fork; microsoft/openvmm#5484, opened on 2026-12-10, proposes 005 without it, adapted to the review of the closed microsoft/openvmm#4558, with a recovery of `trycopy` from in-page I/O errors |
 | S05 | T1 | 026, 027 (PR11) | Durable staged publication, with the long paths and the refusal to publish over an empty directory that S29 carried | main | applies, applies | Windows and Linux passed, and so did the unit tests of `openvmm_helpers` | 026 is microsoft/openvmm#5417, whose change at `ca0dc03d5` carries v9.1 030's publication, v9.1 204's long paths, and a `memory_length_must_match_the_manifest` test that shortens `memory.bin` after publication; on 2026-12-09 the pull request was rebased onto microsoft/openvmm#5435, and gained a commit that moves the snapshot's file-system operations into `pal`, as review asked, and it now conflicts with microsoft/openvmm#5438; leave 027's profiling spans in the fork |
 | S06 | T1 | 034 (PR13) | Device-private virtio state, restored while the device is stopped, and the queue progress that a failed start keeps | main | applies, applies | Windows and Linux passed | Nothing |
 | S07 | T1 | 039-040 (PR13) | TAP queue quiesce on microsoft/openvmm#5436's contract, and the static IPv4 identity | main | applies, applies | Failed in `vmm_tests` | Nothing: the v10.0 reorganization moved v9.1 407's `virtio_bounce` lines into 040, and microsoft/openvmm#5436 landed the contract and Consomme's quiesce; microsoft/openvmm#5439, opened on 2026-12-07, proposes 039's retention of the transmits that TAP cannot take yet, and microsoft/openvmm#5440, stacked on it, 039's queue quiesce, with its own copy of microsoft/openvmm#5436, so that it conflicts with upstream main |
@@ -236,6 +239,7 @@ only for 243, which passes the faults that it reports to the previous handler.
 | 001 | PR01 | Upstream declined it in microsoft/openvmm#4451; it avoids a delay-load fault on some Windows builds | Keep it in the fork while NVX's Windows builds need it |
 | 002 | PR01 | Local VMM-test temporary directories; microsoft/openvmm#4618 was closed without a maintainer's review | Keep it in the fork |
 | 003 | PR01 | UEFI boot from PCIe NVMe on WHP, which a Windows servicing release fixes (microsoft/openvmm#4615); a microVM boots without UEFI and without Hyper-V enlightenments, whose leaf 003 masks. The v10.0 reorganization folded v9.1 423 into it, and microsoft/openvmm#5443 proposes both for upstream main | Drop it; PR17's 063, the next commit to change `virt_whp`'s `cpu_contract.rs`, creates it, and the later CPUID tests stop masking the GPA pinning enlightenment |
+| 005 | PR02 | S04, the bounded flush of file-backed mappings that a capture runs before it publishes guest RAM. A capture and its restore work without it: on Linux, the `fsync` of the RAM handle that PR17's 062 runs writes the pages that the guest dirtied through the mapping, as 005's `msync` did, and on Windows a restore maps, and a snapshot copy reads, the same cached pages, and publication flushes a copied `memory.bin` after the copy. Most of 005 makes the Windows flush write fewer, larger runs. Without the flush, Windows may write the guest's dirty pages back only lazily, so a host crash shortly after a capture that publishes OpenVMM-owned RAM as the exact file, through PR11's 028, can leave that `memory.bin` stale. microsoft/openvmm#5484, which proposed 005, was closed without merging on 2026-12-18 | Drop it, as if the chain never had it, and fold the removal of what depends on it into the commits that add it. PR17's 058 no longer adds `VaMapper::flush_shared_file_mappings` and `GuestMemoryManager::flush_shared_file_backing`, nor calls the latter in `QuiesceForSnapshot` with its `mapped_memory_flush` profiling span, and its message drops the flush from its description of `QuiesceForSnapshot` and from its supporting changes. 062 no longer adds the snapshot guide's paragraphs on the Windows flush and on `profile_fragmented_file_flush`, and its message drops "the Windows flush policy" and the line of v2.4 328 that it folds, "sparse_mmap: flush writable file views whole, in one ascending pass". A capture then flushes only the RAM handle, in 062's `memory_handle_flush`. The NVX pull request that pins the release retires `capture.mapped_memory_flush` from NVX's storage telemetry, benchmark log, performance tables, and their tests, updates [the snapshot lifecycle profile](../benchmarks.md#snapshot-lifecycle-profile), and expects Windows capture times to change |
 | 007 | PR05 | PIC ExtINT on MSHV; the microVM's MP table routes every interrupt through the IOAPIC. 007 carries the change of microsoft/openvmm#5446, which proposes it for upstream main | Keep it in the fork or drop it, with 008's conversion of its LINT0 kick |
 | 043 | PR14 | MADT overrides for level-triggered IRQs; a microVM builds no ACPI tables and has no level-triggered IRQ. 043 carries the change of microsoft/openvmm#5444, which proposes it for upstream main | Drop it, moving the tests that PR15's 142 extends; 242 does not need it |
 | 237 | PR33 | microsoft/openvmm#5385 fixed the panic that v9.1 398 fixed, in the same way, so 237 carries only the tests of microsoft/openvmm#5445 | Keep it in the fork while microsoft/openvmm#5445 is open, and drop it once that merges |
@@ -246,17 +250,16 @@ only for 243, which passes the faults that it reports to the previous handler.
 These commits, and parts of commits, only measure OpenVMM for NVX: the opt-in profiler that writes
 `OPENVMM_SNAPSHOT_PROFILE_V1` records to stderr when `OPENVMM_STARTUP_PROFILE` is set, which NVX's
 [benchmarks](../benchmarks.md#snapshot-lifecycle-profile) and its `snapshot-rollback` microVM
-scenario read, the fault counters that feed it, the benchmark that the `phase2` suite of NVX's
-[`benchmark`](../usage.md#benchmark) command runs, and a manual timing test. A working, reliable
-microVM needs none of them, so no pack carries them, and the commits that go up drop what they add
-for them.
+scenario read, the fault counters that feed it, and the benchmark that the `phase2` suite of NVX's
+[`benchmark`](../usage.md#benchmark) command runs. A working, reliable microVM needs none of them,
+so no pack carries them, and the commits that go up drop what they add for them. Position 005's
+manual timing test, `profile_fragmented_file_flush`, goes with 005, which the plan withdrew.
 
 | Positions | Roadmap PR | What stays in the fork | For the commits that go up |
 | --- | --- | --- | --- |
 | 025 | PR11 | The profiler | 027, 028, 031, and 032 go up without their spans, and so do the commits of the microVM profile |
 | 029 | PR12 | Counters of guest-memory faults and of the bytes that resolving them populates, which only the restore profile reads; microsoft/openvmm#5328 landed the copy-on-write mapping that the commit carried | 032 goes up without them; upstream counts the guest faults of each mapping for `inspect` |
 | 111 | PR26 | `phase2_snapshot_bench`, a benchmark of publication and private restore | At the next reorganization, PR28's 119 leaves its removal of two of the benchmark's lines to 111 |
-| Part of 005 | PR02 | `profile_fragmented_file_flush`, an ignored manual timing test of the Windows flush | 005 goes up in S04 without it |
 
 ### The microVM profile
 
