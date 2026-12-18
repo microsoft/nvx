@@ -165,7 +165,6 @@ from upstream; S10 keeps 161's checks of the area's lengths and layout.
 
 | Pack | Tier | Positions | Topic | Base | Replay on v9.1: fork base, main | Type-check on v9.1 | Before it goes up |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| S03 | T1 | 014 (PR09) | Exact state-unit inventory in saved state | main | applies, applies | Windows and Linux passed | Nothing |
 | S05 | T1 | 026, 027 (PR11) | Durable staged publication, with the long paths and the refusal to publish over an empty directory that S29 carried | main | applies, applies | Windows and Linux passed, and so did the unit tests of `openvmm_helpers` | 026 is microsoft/openvmm#5417, whose change at `ca0dc03d5` carries v9.1 030's publication, v9.1 204's long paths, and a `memory_length_must_match_the_manifest` test that shortens `memory.bin` after publication; on 2026-12-09 the pull request was rebased onto microsoft/openvmm#5435, and gained a commit that moves the snapshot's file-system operations into `pal`, as review asked, and it now conflicts with microsoft/openvmm#5438; leave 027's profiling spans in the fork |
 | S06 | T1 | 034 (PR13) | Device-private virtio state, restored while the device is stopped, and the queue progress that a failed start keeps | main | applies, applies | Windows and Linux passed | Nothing |
 | S07 | T1 | 039-040 (PR13) | TAP queue quiesce on microsoft/openvmm#5436's contract, and the static IPv4 identity | main | applies, applies | Failed in `vmm_tests` | Nothing: the v10.0 reorganization moved v9.1 407's `virtio_bounce` lines into 040, and microsoft/openvmm#5436 landed the contract and Consomme's quiesce; microsoft/openvmm#5439, opened on 2026-12-07, proposes 039's retention of the transmits that TAP cannot take yet, and microsoft/openvmm#5440, stacked on it, 039's queue quiesce, with its own copy of microsoft/openvmm#5436, so that it conflicts with upstream main |
@@ -184,6 +183,7 @@ from upstream; S10 keeps 161's checks of the area's lengths and layout.
 
 | Pack | Tier | Positions | Topic | Base | Replay on v9.1: fork base, main | Type-check on v9.1 | Before it goes up |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| S03 | T2 | 014 (PR09) | Reject a saved-state unit inventory that differs from the current machine; upstream restore otherwise silently leaves added units uninitialized | main | applies, applies | Windows and Linux passed | Nothing; upstream has the same mismatch behavior, described in [Upstream state-unit inventory mismatch](upstream.md#upstream-state-unit-inventory-mismatch) |
 | S09 | T2 | 122 (PR33) | VM times past the host clock | main | applies, applies | Windows and Linux passed | Restate microsoft/openvmm#5483's motivation without NVX's advance of guest time across a downtime, which its description still names, but which the v11.0 reorganization removed; 237 is withdrawn. microsoft/openvmm#5483, opened on 2026-12-10, proposes 122's mapping of VM times beyond the host clock, with its tests in a module of their own and, since 2026-12-16, a maintainer's commit that makes the conversion's limits explicit; it omits the reset of the resumed instant and the part in the time advance across downtime that the v11.0 reorganization removed from 122 |
 | S20 | T2 | 008 (PR05) | Race-free MSHV `RUN_VP` cancellation | main | applies, applies | Linux passed | Leave out its conversion of the LINT0 kick in `extint.rs` while microsoft/openvmm#5446 is not upstream |
 | S21 | T2 | 194, 196, 207, 209, 211, 229, 231-232 (PR31) | Request checks in FUSE and virtio-fs, `FUSE_FSYNCDIR` on an aggregate's synthetic root, and Windows `lxutil` fixes | main | failed at v9.1 342, now 209, in a line of PR22 | Windows and Linux passed, with 209 adapted | 209's check goes into upstream's `fsync_dir`, whose `get_file` takes no node until PR22's 205 passes it the request's, as [PR31](prs/pr31.md) says |
@@ -208,6 +208,15 @@ restores refuse a saved state that would arm one later; and the time ABI's Hyper
 raises #GP on the synthetic timers' MSRs. The periodic timers of S09 that upstream landed, which
 S17 needed, keep their tier, T1, in [Landed upstream past the fork
 base](#landed-upstream-past-the-fork-base).
+
+S03 was in wave 1, as T1, until 2026-12-18, when the plan moved it here, as T2. 014 closes a gap of
+upstream's restore, which [Upstream state-unit inventory
+mismatch](upstream.md#upstream-state-unit-inventory-mismatch) describes: `state_unit::restore`
+rejects a saved unit that the machine lacks, but leaves a unit that the snapshot lacks in its initial
+state, without an error. A microVM captures and restores without 014, since NVX checks the device
+list of the snapshot's contract and the runtime's identity, the SHA-256 of the OpenVMM executable,
+before it restores, so a microVM restores only into the machine that it was captured from. S15 still
+builds on 014's inventory, so S03 goes up before it, as the graph shows.
 
 S29 has no commits of its own any more: the v10.0 reorganization folded v9.1 204's long paths in
 `pal` and most of v9.1 229's refusal to publish a snapshot over an empty directory into S05's 026,
