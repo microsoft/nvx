@@ -138,8 +138,8 @@ A restore fails as soon as its guest prints `NVX-RESTORE-PROCESSORS-FAIL` or
 `NVX-WARP-PROBE-FAIL`, rather than waiting for the phase timeout; a failed
 probe also powers the guest off with status 97. Restore-processor logs record
 OpenVMM's time ABI events: `time ABI reference-time rates`, which reports the
-CPU profile, the partition's TSC rate, the TSC rate of the guest's cold boot,
-and the LAPIC rate, and `time ABI reference-time restore clock`, which reports
+CPU profile, the partition's TSC rate, and the LAPIC rate, and
+`time ABI reference-time restore clock`, which reports
 the downtime, its source, and how long the restart of reference time took.
 The `restore-downtime` scenario covers the time ABI's long-downtime case. It
 captures four snapshots, at 1 and 8 vCPUs, each with and without

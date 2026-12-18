@@ -874,13 +874,13 @@ class TimeRestoreTests(unittest.TestCase):
     TSC_RATE_RATES = (
         "   0.002805806s  INFO openvmm_core::worker::dispatch::time_abi:  time ABI "
         'reference-time rates hypervisor="kvm" cpu_profile="intel.alderlake.v2" '
-        "tsc_hz=0xadf34000 lineage_tsc_hz=0xadf34000 apic_hz=0x3b9aca00"
+        "tsc_hz=0xadf34000 apic_hz=0x3b9aca00"
     )
     TSC_RATE_CLOCK = (
         "   0.004341973s  INFO openvmm_core::worker::dispatch::time_abi:  time ABI "
         "reference-time restore clock reference_time=0x80d4d1 capture_tsc=0x92a52681 "
         "downtime_ns=62930487 source=HostMonotonic pairing_ns=0x139 "
-        "resumed_tsc=0x92a5599f tsc_hz=0xae4c4ce0 lineage_tsc_hz=0xadf34000 "
+        "resumed_tsc=0x92a5599f tsc_hz=0xae4c4ce0 "
         "restart_us=0x5e total_us=0xb8"
     )
     TSC_RATE_REPORT = (
@@ -954,7 +954,7 @@ class TimeRestoreTests(unittest.TestCase):
         # number of kHz, as WHP's.
         microvm_tests.check_restore_tsc_rate(
             self._tsc_rate_output(
-                ("tsc_hz=0xadf34000 lineage", "tsc_hz=0xadf3421d lineage"),
+                ("tsc_hz=0xadf34000 apic_hz", "tsc_hz=0xadf3421d apic_hz"),
                 ("tsc_hz=0xae4c4ce0", "tsc_hz=0xadf3421d"),
                 ("msr_tsc_hz=2924236000", "msr_tsc_hz=2918400541"),
                 ("measured_tsc_hz=2924235007", "measured_tsc_hz=2918400657"),

@@ -20,7 +20,8 @@ another TSC rate, against the raw-TSC mode's performance, and in 24-hour
 soaks ([phase 9](#phase-9-validation-and-the-switch)); and phase 10 removed
 the raw-TSC mode from OpenVMM and its flag from NVX, in #2747, and then the
 machinery that advanced the VM's clocks across a downtime
-([phase 10](#phase-10-deletion)). Last updated: 2026-12-16.
+([phase 10](#phase-10-deletion)), and later the snapshot's saved TSC and
+LAPIC rates. Last updated: 2026-12-18.
 
 This plan moves the [time ABI](design/3.2-clock-and-time.md) from a raw
 invariant TSC, behind a hypervisor identity that OpenVMM serves itself, to
@@ -623,17 +624,17 @@ No ABI or format version changes (D13). Each format changes in place:
 - **Manifest.** The time contract keeps its manifest version:
   - It adds `R_c`, which every capture records and the decoder requires.
   - It keeps `T_c`, the capture TSC, which the KVM restore targets.
-  - It keeps the lineage's TSC rate, which now means the rate that the guest
-    calibrated at its cold boot. The rate serves diagnosis only and is no
-    longer checked at restore (D12).
   - It drops the TSC rate tolerance and the VM-time cut `Q`.
   - It keeps the capture UTC and monotonic times, the host and boot
     identities, the host clock kind, and the lineage, from which restore
     selects `D`.
-  - It keeps the LAPIC rate, which restore still requires to match
-    (`E_LAPIC_RATE_MISMATCH`).
+  - It retires the lineage's TSC rate and the LAPIC rate (D12). The
+    hypervisor computes the page for the restoring host's rate, so the
+    guest's boot rate decided nothing, and the LAPIC rate is the backend's
+    constant, which every boot, cold or restored, checks
+    (`E_LAPIC_RATE_MISMATCH`), on the capture's backend.
 - **Snapshot key.** `nvx` keeps the time ABI's version in the key and
-  removes the TSC rate from the key's compatibility identity.
+  removes the TSC and LAPIC rates from it.
 - **Restore packet.** Selector `0xa5` keeps its version. Its rate-deviation
   field becomes reserved and zero. Its `downtime_ns` stays an unsigned
   64-bit field and carries `max(D, 0)`, without the 365-day limit that the
@@ -706,7 +707,7 @@ The prototype ran without CPU profiles, and it showed why they must stay:
 | D9 | Name | Keep the name "time ABI" | Rename it, for example to the reference-time profile | None |
 | D10 | Boot time and the wall clock across downtime | Counted, as after a Linux suspend, through P4 | Hidden too, as after a pause | None |
 | D11 | Downtime checks | No policy bound: restore accepts any `D` and sends `max(D, 0)`; the guest adds it, and its repair fails only if boot time or the wall clock can't represent the sum | Keep refusing a negative `D` and one over 365 days | `D` no longer moves a clock that OpenVMM keeps |
-| D12 | The TSC rate after a restore at another rate | The destination's rate; restore reports its ratio to the boot rate | Refuse a restore beyond a bound; or scale the TSC to the boot rate where the hardware allows | The page keeps kernel clocks exact at any rate; only `udelay` and raw RDTSC see the ratio |
+| D12 | The TSC rate after a restore at another rate | The destination's rate, which OpenVMM logs at every boot and restore; the snapshot records no rate | Refuse a restore beyond a bound; or scale the TSC to the boot rate where the hardware allows | The page keeps kernel clocks exact at any rate; only `udelay` and raw RDTSC see the ratio |
 | D13 | Versions and compatibility | No ABI or format version changes, and no backward compatibility: formats change in place, and old snapshots fail with `E_MANIFEST_TIME` | Bump the time ABI, manifest, packet, sample, and microVM ABI versions; or keep restoring old snapshots for a window | None |
 | D14 | `nvx` public API | Breaks within the 0.2.0 alpha series | Deprecated shims for one release | None |
 
@@ -1662,6 +1663,30 @@ for later:
   backward step on either, and on WHP, `doctor`'s H2 and H3 passed. MSHV's
   scenarios are left to CI.
 
+**Follow-up: the saved rates.** Since the hypervisor computes the page for
+the rate at which it runs the restored guest, the time contract's two rates
+decide nothing. A restore read the guest's boot TSC rate only to check that
+it lay in a plausible range, 500 MHz to 10 GHz, which no boot checks, to log
+it, and to carry it into the next capture; the LAPIC rate is the backend's
+constant, which every boot, cold or restored, checks, and a restore requires
+the capture's backend. Commit 27,
+`b1664dd57`, retires fields 2 and 3 of `SnapshotTimeContract`, `rate`'s
+plausible TSC rates, and the worker's `lineage_tsc_hz`, and
+`rate::check_lapic_hz` checks only the backend's constant. `nvx`'s manifest
+decoder refuses the retired fields as unknown, so a snapshot that an earlier
+pin captured must be captured again (D13). `TimeContract` drops
+`tsc_frequency_hz` and `apic_frequency_hz`, and version 1 of the snapshot key
+changes in place again: it holds no rate. Commit 27 changes only what chain
+commit 119, `c395d357b`, introduced, so the next release's reorganization of
+the microVM chain folds it into that commit, as the
+[roadmap](openvmm-upstream-roadmap/README.md) records for its fixup. On
+Windows with WHP, on an Intel Core i9-12900H, the clippy, documentation, and
+tests of `virt`, `openvmm_defs`, `openvmm_helpers`, `openvmm_core`, and
+`openvmm_entry` passed, 886 tests with 1 skipped, as did `nvx`'s gates and the
+`time-abi-conformance`, `snapshot-core`, `platform-restore-processors`, and
+`restore-downtime` scenarios, whose warp probe measured no offset. KVM's and
+MSHV's scenarios are left to CI.
+
 ### 2.4 OpenVMM Commit Plan
 
 The commits go on `feature/microvm/dev`, in this order. U marks commits that
@@ -1695,6 +1720,7 @@ can also go upstream.
 | 24 | 3 | `virt`: remove the time ABI's raw-TSC mode (phase 10, `231703cea`) | |
 | 25 | 3 | `vmcore`, `state_unit`: remove the advance of stopped guest time (phase 10, `b7030127d`) | |
 | 26 | 3 | `virt`: remove the LAPIC restore clock's downtime and dated timers (phase 10, `6e007e59e`) | |
+| 27 | 3 | `virt`, `openvmm`: drop the time contract's saved TSC and LAPIC rates (phase 10, `b1664dd57`); the next reorganization of the chain folds it into commit 119, `c395d357b`, which introduced them | |
 
 Each pin promotion maps its commits in the
 [OpenVMM upstream roadmap](openvmm-upstream-roadmap/README.md), in a
@@ -1766,7 +1792,7 @@ a read cost up to about 5 ns more; see
 | KVM loses its master clock, such as after a host clocksource change | KVM marks the page invalid, and the guest panics | The preflight check of `KVM_CLOCK_TSC_STABLE` and host qualification; the panic is the designed outcome |
 | A nested KVM host's TSC changes through Hyper-V reenlightenment | `kvm_hyperv_tsc_notifier()` updates KVM's master clock but not an already-set page, through Linux 7.3, so the page stays valid but stale. Today's raw-TSC time ABI has the same exposure | Qualify only hosts without reenlightenment (phase 0); send KVM a fix that requests a page update in the notifier, with a regression test |
 | Skew between processors' TSCs | Reference time differs across processors | `doctor` H5's skew bound, the exact common TSC at restore, and the soak's warp probe |
-| `udelay` after a restore at another TSC rate | Linux calibrates delays from the boot-time rate, so a delay scales with the rate ratio | The manifest keeps the guest's boot TSC rate, and restore reports the ratio (D12) |
+| `udelay` after a restore at another TSC rate | Linux calibrates delays from the boot-time rate, so a delay scales with the rate ratio | OpenVMM logs the partition's TSC rate at the cold boot and at every restore, so the logs give the ratio (D12) |
 | Monotonic time hides downtime (D5) | Workload state that expires on `CLOCK_MONOTONIC`, such as a cache entry or a token lifetime, outlives a long downtime | Workloads that need elapsed time across a restore read `CLOCK_BOOTTIME` or the wall clock, which count it; the state file reports `D` |
 | P4 injects a wrong, a repeated, or an unrepresentable interval | Boot time and the wall clock jump or overflow | The repair injects the packet's downtime, which OpenVMM clamps at zero, once per restore generation; P4 refuses a second injection for one generation and an interval that either clock can't represent; the wall-clock step to host UTC then corrects the wall clock |
 | No version tells formats or peers apart (D13) | A mismatched snapshot, guest, or OpenVMM can't be refused by version | The manifest decoder requires `R_c`, so an old snapshot fails with `E_MANIFEST_TIME`; a mismatched guest fails its conformance checks and powers off with status 193 |
