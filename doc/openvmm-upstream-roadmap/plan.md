@@ -167,7 +167,6 @@ from upstream; S10 keeps 161's checks of the area's lengths and layout.
 | S06 | T1 | 034 (PR13) | Device-private virtio state, restored while the device is stopped, and the queue progress that a failed start keeps | main | applies, applies | Windows and Linux passed | Nothing |
 | S07 | T1 | 039-040 (PR13) | TAP queue quiesce on microsoft/openvmm#5436's contract, and the static IPv4 identity | main | applies, applies | Failed in `vmm_tests` | Nothing: the v10.0 reorganization moved v9.1 407's `virtio_bounce` lines into 040, and microsoft/openvmm#5436 landed the contract and Consomme's quiesce; microsoft/openvmm#5439, opened on 2026-12-07, proposes 039's retention of the transmits that TAP cannot take yet, and microsoft/openvmm#5440, stacked on it, 039's queue quiesce, with its own copy of microsoft/openvmm#5436, so that it conflicts with upstream main |
 | S08 | T1 | 042 (PR13) | Virtio-fs inode aliases | main | applies, applies | Windows and Linux passed | Nothing: microsoft/openvmm#5441 landed the FUSE session state; microsoft/openvmm#5442, opened on 2026-12-07, proposes another implementation of 042, with tests |
-| S09 | T1 | 122 (PR33) | VM times past the host clock | main | applies, applies | Windows and Linux passed | Nothing; 237 is withdrawn. microsoft/openvmm#5483, opened on 2026-12-10, proposes 122's mapping of VM times beyond the host clock, with its tests in a module of their own and, since 2026-12-16, a maintainer's commit that makes the conversion's limits explicit; it omits the reset of the resumed instant and the part in the time advance across downtime that the v11.0 reorganization removed from 122 |
 | S10 | T1 | 149, 157, 161, 163 (PR30) | KVM interrupts held outside `KVM_RUN`, XSAVE bounds, and a backend's refusal to save what it cannot hold | main | applies, applies | Linux failed at v9.1 262, now 161 | Nothing: the v10.0 reorganization folded into 161 the `XsaveFeatures` masks of the fixup at v9.1 413. The draft microsoft/openvmm#5478, opened on 2026-12-10, proposes 157, and microsoft/openvmm#5479, merged that day as the v10.1 fork base, landed 161's refusal of a restored XSAVE area whose components lie outside the partition's capabilities, without 161's checks of the area's lengths and layout, which go up on it |
 | S11 | T1 | 011 (PR06), 195 (PR31) | Bounded virtio-fs guest payloads and rate-limited diagnostics, and FUSE request data checked against what the request carries before it is allocated | main | applies, applies | Windows and Linux passed | Nothing |
 | S12 | T1 | 035 (PR13) | Input gate through the virtio transports | S06 | applies, applies | Fork base passed on Windows; failed on S02 | Nothing: the v10.0 reorganization made 035 follow S02's `InputGateWait` |
@@ -182,6 +181,7 @@ from upstream; S10 keeps 161's checks of the area's lengths and layout.
 
 | Pack | Tier | Positions | Topic | Base | Replay on v9.1: fork base, main | Type-check on v9.1 | Before it goes up |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| S09 | T2 | 122 (PR33) | VM times past the host clock | main | applies, applies | Windows and Linux passed | Restate microsoft/openvmm#5483's motivation without NVX's advance of guest time across a downtime, which its description still names, but which the v11.0 reorganization removed; 237 is withdrawn. microsoft/openvmm#5483, opened on 2026-12-10, proposes 122's mapping of VM times beyond the host clock, with its tests in a module of their own and, since 2026-12-16, a maintainer's commit that makes the conversion's limits explicit; it omits the reset of the resumed instant and the part in the time advance across downtime that the v11.0 reorganization removed from 122 |
 | S20 | T2 | 008 (PR05) | Race-free MSHV `RUN_VP` cancellation | main | applies, applies | Linux passed | Leave out its conversion of the LINT0 kick in `extint.rs` while microsoft/openvmm#5446 is not upstream |
 | S21 | T2 | 194, 196, 207, 209, 211, 229, 231-232 (PR31) | Request checks in FUSE and virtio-fs, `FUSE_FSYNCDIR` on an aggregate's synthetic root, and Windows `lxutil` fixes | main | failed at v9.1 342, now 209, in a line of PR22 | Windows and Linux passed, with 209 adapted | 209's check goes into upstream's `fsync_dir`, whose `get_file` takes no node until PR22's 205 passes it the request's, as [PR31](prs/pr31.md) says |
 | S22 | T2 | 197 (PR31) | SETATTR times with out-of-range nanoseconds | main | failed at 197 | Not checked | Rebase it without the confinement check that PR27's 116 adds beside its line |
@@ -192,6 +192,19 @@ from upstream; S10 keeps 161's checks of the area's lengths and layout.
 | S27 | T2 | 138 (PR33) | The ranges of guest memory that a device may access | main | applies, failed at 138 | Not checked | Nothing: the v10.0 reorganization rebased 138 onto microsoft/openvmm#5365's and microsoft/openvmm#5381's `guestmem` |
 | S28 | T2 | 242 (PR33) | A removed VPCI bus kept open while its channel is revoked | S25 | applies, applies | Windows passed | Nothing |
 | S30 | T2 | 191 (PR16), its PCI change | The PCI transport's INTx line held from a restore until the device starts | main | its PCI change applies, applies | Windows and Linux passed | Split the PCI change from 191's virtio-mmio change, which follows PR16's 055 with the microVM profile, and test it outside 190's module, as [PR16](prs/pr16.md) says |
+
+S09 was in wave 1, as T1, until 2026-12-18, when the plan moved it here, as T2. 122 fixes a panic
+and a spin of the VM time keeper, which microsoft/nvx#1038 and microsoft/nvx#1069 reported, on a
+timeout past the latest time that the host clock can represent, or nearly half of VM time's range
+ahead. A restored deadline can set such a timeout, and so can a guest, through the synthetic timers
+that OpenVMM emulates in other configurations, but no timeout of the microVM lies that far, so it
+captures and restores without 122: since the v11.0 reorganization removed the advance of guest time
+across a downtime, a restore resumes VM time where its capture stopped it; the RTC and the PIT, the
+microVM's only devices that arm timeouts in VM time, arm them at most a day ahead, and their
+restores refuse a saved state that would arm one later; and the time ABI's Hyper-V profile
+raises #GP on the synthetic timers' MSRs. The periodic timers of S09 that upstream landed, which
+S17 needed, keep their tier, T1, in [Landed upstream past the fork
+base](#landed-upstream-past-the-fork-base).
 
 S29 has no commits of its own any more: the v10.0 reorganization folded v9.1 204's long paths in
 `pal` and most of v9.1 229's refusal to publish a snapshot over an empty directory into S05's 026,
