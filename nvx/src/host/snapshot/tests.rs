@@ -369,15 +369,11 @@ impl BlockSpec {
     }
 }
 
-/// `openvmm.snapshot.SnapshotTimeContract`.
+/// `openvmm.snapshot.SnapshotTimeContract`, whose fields 2 and 3 are retired.
 #[derive(Debug, Clone)]
 pub(in crate::host) struct TimeSpec {
     /// Field 1.
     pub(in crate::host) abi_version: u32,
-    /// Field 2.
-    pub(in crate::host) tsc_hz: u64,
-    /// Field 3.
-    pub(in crate::host) apic_hz: u64,
     /// Field 4.
     pub(in crate::host) capture_tsc: u64,
     /// Field 5.
@@ -401,8 +397,6 @@ impl TimeSpec {
     fn encode(&self) -> Proto {
         Proto::default()
             .varint(1, self.abi_version.into())
-            .varint(2, self.tsc_hz)
-            .varint(3, self.apic_hz)
             .varint(4, self.capture_tsc)
             .varint(5, self.capture_utc_ns)
             .varint(6, self.capture_monotonic_ns)
@@ -784,8 +778,6 @@ impl ManifestSpec {
             expansion_ranges: vec![(512 * MIB, 1536 * MIB)],
             time: Some(TimeSpec {
                 abi_version: super::manifest::TIME_ABI_VERSION,
-                tsc_hz: 2_100_000_000,
-                apic_hz: 200_000_000,
                 capture_tsc: 12_345_678,
                 capture_utc_ns: 1_700_000_000_000_000_000,
                 capture_monotonic_ns: 123_000_000_000,
@@ -1198,11 +1190,10 @@ fn snapshot_open_uses_the_strict_manifest_and_bounded_key_decoders() {
 fn snapshot_open_refuses_a_key_from_another_manifest_machine() {
     use crate::host::platform::write_private;
 
-    let mutations: [fn(&mut ManifestSpec); 4] = [
+    let mutations: [fn(&mut ManifestSpec); 3] = [
         |spec| spec.cpu().digest[0] ^= 1,
         |spec| spec.contract().command_line.push_str(" extra"),
         |spec| spec.contract().devices[0].state_unit.push_str("-other"),
-        |spec| spec.time().tsc_hz += 1,
     ];
     for mutate in mutations {
         let fixture = SnapshotFixture::new();
@@ -1238,8 +1229,6 @@ fn snapshot_open_refuses_a_compatible_key_with_another_capture_time() {
         |spec| spec.time().host_id[0] ^= 1,
         |spec| spec.time().boot_id[0] ^= 1,
         |spec| spec.time().lineage += 1,
-        // The reference TSC page hides the guest's TSC rate from its clocks.
-        |spec| spec.time().tsc_hz += 1,
         |spec| spec.time().reference_time += 1,
     ];
     for mutate in mutations {

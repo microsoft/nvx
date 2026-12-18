@@ -7,15 +7,12 @@ use super::{
 };
 use crate::host::process::BootId;
 
-/// The time contract, as its fields encode it.
+/// The time contract, as its fields encode it. Fields 2 and 3, which held the guest's TSC rate
+/// and the LAPIC timer rate, are retired.
 #[derive(Default)]
 pub(super) struct RawTime {
     /// Field 1.
     abi_version: u32,
-    /// Field 2.
-    tsc_hz: u64,
-    /// Field 3.
-    apic_hz: u64,
     /// Field 4.
     capture_tsc: u64,
     /// Field 5.
@@ -39,29 +36,21 @@ pub(super) fn decode_time(data: &[u8]) -> Result<RawTime, String> {
     let what = "its time contract";
     let wire = field_error(what);
     let mut raw = RawTime::default();
-    decode(
-        data,
-        what,
-        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
-        &[],
-        |field| {
-            match field.number {
-                1 => raw.abi_version = field.uint32().map_err(&wire)?,
-                2 => raw.tsc_hz = field.uint64().map_err(&wire)?,
-                3 => raw.apic_hz = field.uint64().map_err(&wire)?,
-                4 => raw.capture_tsc = field.uint64().map_err(&wire)?,
-                5 => raw.capture_utc_ns = field.uint64().map_err(&wire)?,
-                6 => raw.capture_monotonic_ns = field.uint64().map_err(&wire)?,
-                7 => raw.host_clock = field.text().map_err(&wire)?.to_owned(),
-                8 => raw.host_id = field.bytes().map_err(&wire)?.to_vec(),
-                9 => raw.boot_id = field.bytes().map_err(&wire)?.to_vec(),
-                10 => raw.lineage = field.uint32().map_err(&wire)?,
-                11 => raw.reference_time = field.uint64().map_err(&wire)?,
-                _ => unreachable!("the message refuses unknown fields"),
-            }
-            Ok(())
-        },
-    )?;
+    decode(data, what, &[1, 4, 5, 6, 7, 8, 9, 10, 11], &[], |field| {
+        match field.number {
+            1 => raw.abi_version = field.uint32().map_err(&wire)?,
+            4 => raw.capture_tsc = field.uint64().map_err(&wire)?,
+            5 => raw.capture_utc_ns = field.uint64().map_err(&wire)?,
+            6 => raw.capture_monotonic_ns = field.uint64().map_err(&wire)?,
+            7 => raw.host_clock = field.text().map_err(&wire)?.to_owned(),
+            8 => raw.host_id = field.bytes().map_err(&wire)?.to_vec(),
+            9 => raw.boot_id = field.bytes().map_err(&wire)?.to_vec(),
+            10 => raw.lineage = field.uint32().map_err(&wire)?,
+            11 => raw.reference_time = field.uint64().map_err(&wire)?,
+            _ => unreachable!("the message refuses unknown fields"),
+        }
+        Ok(())
+    })?;
     Ok(raw)
 }
 
@@ -75,11 +64,6 @@ pub(super) fn check_time(raw: Option<RawTime>) -> Result<TimeContract, Problem> 
             "has a time contract of time ABI version {}",
             raw.abi_version
         )));
-    }
-    if raw.tsc_hz == 0 || raw.apic_hz == 0 {
-        return Err(invalid(
-            "has a time contract that declares no TSC or LAPIC timer rate",
-        ));
     }
     let host_clock = HostClock::parse(&raw.host_clock).ok_or_else(|| {
         invalid(format!(
@@ -96,8 +80,6 @@ pub(super) fn check_time(raw: Option<RawTime>) -> Result<TimeContract, Problem> 
         })
     };
     Ok(TimeContract {
-        tsc_frequency_hz: raw.tsc_hz,
-        apic_frequency_hz: raw.apic_hz,
         capture_tsc: raw.capture_tsc,
         capture_reference_time: raw.reference_time,
         capture_utc_ns: raw.capture_utc_ns,

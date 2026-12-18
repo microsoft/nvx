@@ -37,7 +37,7 @@ def _declared(cpu_profile: bytes) -> bytes:
     return (
         b"   0.023456s  INFO openvmm_core::worker::dispatch::time_abi: time ABI "
         b'reference-time rates hypervisor="kvm" cpu_profile="' + cpu_profile + b'" '
-        b"tsc_hz=0xa680b7c8 lineage_tsc_hz=0xa680b7c8 apic_hz=0x3b9aca00\n"
+        b"tsc_hz=0xa680b7c8 apic_hz=0x3b9aca00\n"
     )
 
 

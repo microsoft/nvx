@@ -28,7 +28,8 @@ The physical branch is one first-parent chain:
   -> PR33 [234-237] -> PR28 [238] -> PR30 [239] -> PR33 [240-244] -> PR32 [245] -> PR31 [246]
   -> PR33 [247]
   -> f478c4113 (mapped tip)
-     the same commit: f478c4113 (NVX pin)
+  -> PR28 fixup [248]
+  -> b1664dd57 (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -73,15 +74,17 @@ the fixup for microsoft/openvmm#5455 and the commits that followed the v10.1 map
 time ABI's reference-time mode and CPU profile work, but the KVM hypervisor CPUID bit, into the
 commits that they change, chiefly PR28's, which it split into the `cpu_profile` crate, 118, and the
 rest, 119, and replayed the chain onto upstream main, folding its fixes for upstream's changes into
-the commits that they fix; see [The v11.0 reorganization](releases/v11.0.md).
+the commits that they fix; see [The v11.0 reorganization](releases/v11.0.md). Fold the drop of the
+time contract's saved rates at position 248 into PR28's position 119.
 
 ## Commits after the mapped tip
 
-The NVX pin is the mapped tip, position 247: the v11.0 mapping assigned every position to a PR. The
-v11.0 reorganization folded v10.1 positions 263, 265-267, and 269-291, which followed the v10.1
-mapped tip, into the commits that they change, and placed v10.1 264 in PR09 as position 013 and
-v10.1 268 in PR05 as position 010, whose entries keep their remarks. The remarks of this table's
-other v10.1 rows moved into [Where the v10.1 commits
+The NVX pin extends the chain past the mapped tip, position 247, without merges, by 1 commit:
+position 248 fixes PR28's position 119. The v11.0 mapping assigned every position up to the mapped
+tip to a PR. The v11.0 reorganization folded v10.1 positions 263, 265-267, and 269-291, which
+followed the v10.1 mapped tip, into the commits that they change, and placed v10.1 264 in PR09 as
+position 013 and v10.1 268 in PR05 as position 010, whose entries keep their remarks. The remarks of
+this table's other v10.1 rows moved into [Where the v10.1 commits
 went](releases/v11.0.md#where-the-v101-commits-went). A later pin's commits go in the table below,
 unassigned to PRs unless they fix a commit that a PR maps, and this paragraph counts them. [The
 v10.0 reorganization](releases/v10.0.md) says where each v9.1 position went, among them positions
@@ -89,3 +92,21 @@ v10.0 reorganization](releases/v10.0.md) says where each v9.1 position went, amo
 
 | Position | Commit | Topic |
 | ---: | --- | --- |
+| 248 | `b1664dd57` | virt, openvmm: drop the time contract's saved TSC and LAPIC rates (microsoft/openvmm#5603); fold into 119 |
+
+Position 248 drops the TSC and LAPIC rates that PR28's position 119 added to the snapshot's time
+contract, and the checks of them. Since the hypervisor computes the reference TSC page for the rate
+at which it runs the restored guest, a restore read the guest's boot TSC rate only to check its
+plausible range, log it, and carry it into the next capture, and the LAPIC rate is each backend's
+constant, which every boot and restore checks, while a restore requires the capture's backend. It
+retires fields 2 and 3 of `SnapshotTimeContract` in `openvmm_defs`, removes the plausible TSC rates
+of `virt`'s `rate` module and the saved rate from its LAPIC rate check, removes the rate checks from
+the time contract's validation in `openvmm_helpers`, removes `lineage_tsc_hz` from the VM worker's
+time ABI state, inspect report, and logs, adapts the microVM restore and verification tests of
+`openvmm_entry`, and rewrites the Guide's snapshot page's sentences on the rates. Of the earlier
+chain commits, only 119 changes six of its eight files, and many change the other two, the snapshot
+page and `restore.rs`, but every line that 248 rewrites or removes is one that 119 added. It changes
+nothing that another mapped commit adds, so the next reorganization folds it into 119.
+
+Position 248 conflicts on upstream main at `79aaf2c14`, which has no time ABI, in all eight of its
+files, so it follows PR28 upstream.

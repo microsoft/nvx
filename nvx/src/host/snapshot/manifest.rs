@@ -192,21 +192,16 @@ impl HostClock {
 }
 
 /// The complete time contract of a capture in the time ABI's reference-time mode, retained by its
-/// manifest and snapshot key. Its LAPIC timer rate contributes to the key's compatibility
-/// identity; its guest TSC rate, capture anchor, host, boot and lineage do not, so captures with
-/// different anchors, and on hosts of different TSC rates, can share that identity.
+/// manifest and snapshot key. None of it contributes to the key's compatibility identity, so
+/// captures with different anchors, hosts, boots, and lineages can share that identity. It holds
+/// no rate: the hypervisor computes the reference TSC page for the TSC rate that it runs the guest
+/// at, and the backend, which a restore requires to be the capture's, fixes the LAPIC timer rate.
 ///
 /// A restore resumes the guest's reference time and TSCs from their values at the anchor, and
 /// measures how long the capture has been down, which the guest adds to its boot time and wall
 /// clock: on the same host boot, by the host's monotonic clock, and otherwise by UTC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimeContract {
-    /// The rate at which the guest's TSC ran at its cold boot, in Hz, as the guest calibrated it.
-    /// It serves diagnosis only: a restore runs the TSCs at the restoring host's rate, which the
-    /// reference TSC page hides from the guest's clocks.
-    pub tsc_frequency_hz: u64,
-    /// The rate of the LAPIC timer, in Hz.
-    pub apic_frequency_hz: u64,
     /// The TSC of the first virtual processor at the capture anchor.
     pub capture_tsc: u64,
     /// The partition's reference time at the capture anchor, in 100 ns units.
@@ -546,8 +541,6 @@ pub(super) struct Machine {
     pub(super) cpu: CpuProfile,
     /// The processor topology.
     pub(super) topology: Topology,
-    /// The rate of the LAPIC timer that the time contract declares, in Hz.
-    pub(super) apic_hz: u64,
     /// The processor capacity.
     pub(super) processors: u32,
     /// The processors online at boot, or 0 when a restore activates none.
@@ -606,9 +599,6 @@ impl Machine {
                 self.topology.apic_ids.len(),
                 self.boot_processors
             ));
-        }
-        if self.apic_hz == 0 {
-            return Some("declares no LAPIC timer rate".to_owned());
         }
         if let Some(problem) = self.memory.problem() {
             return Some(problem);
@@ -1260,7 +1250,6 @@ fn check_contract(
         hypervisor,
         cpu,
         topology: raw.topology,
-        apic_hz: time.apic_frequency_hz,
         processors: vp_count,
         boot_processors: raw.boot_online_vp_count,
         memory: Memory {

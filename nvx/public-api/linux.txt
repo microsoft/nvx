@@ -1006,7 +1006,6 @@ method nvx::host::snapshot::SnapshotManifest::read
 method nvx::host::snapshot::SnapshotManifest::state_len
 method nvx::host::snapshot::SnapshotManifest::time
 struct nvx::host::snapshot::TimeContract
-field nvx::host::snapshot::TimeContract::apic_frequency_hz
 field nvx::host::snapshot::TimeContract::boot_id
 field nvx::host::snapshot::TimeContract::capture_monotonic_ns
 field nvx::host::snapshot::TimeContract::capture_reference_time
@@ -1015,7 +1014,6 @@ field nvx::host::snapshot::TimeContract::capture_utc_ns
 field nvx::host::snapshot::TimeContract::host_clock
 field nvx::host::snapshot::TimeContract::host_id
 field nvx::host::snapshot::TimeContract::lineage
-field nvx::host::snapshot::TimeContract::tsc_frequency_hz
 fn nvx::host::snapshot::finish_capture
 mod nvx::host::vm
 struct nvx::host::vm::Attached

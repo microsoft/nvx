@@ -211,11 +211,11 @@ fn guest_network_of(nic: &Nic) -> String {
 ///   initramfs, and the compatibility identity that the caller names in its
 ///   [`RuntimeIdentity`]; and the versions of the key's encoding, of OpenVMM's snapshot format,
 ///   saved device state, and time ABI, and of the guest-restore record.
-/// - **CPU and time:** the backend; the CPU profile's vendor, generation, revision, and the digest
-///   of its canonical document, and the effective CPUID; the processor topology; and the LAPIC
-///   timer rate that the time contract declares. The time ABI version is the time contract's. The
-///   guest's TSC rate is not part of it: the reference TSC page hides the restoring host's TSC rate
-///   from the guest's clocks.
+/// - **CPU and time:** the backend, whose constant LAPIC timer rate the guest's timers run at; the
+///   CPU profile's vendor, generation, revision, and the digest of its canonical document, and the
+///   effective CPUID; and the processor topology. The time ABI version is the time contract's. No
+///   rate is part of it: the hypervisor computes the reference TSC page for the restoring host's
+///   TSC rate, which the page hides from the guest's clocks.
 /// - **Resources:** the processor capacity and the processors online at boot; the RAM at boot,
 ///   its capacity, the size of the blocks in which a restore expands it, and the ranges of both.
 /// - **Boot:** the exact effective kernel command line, and its digest.
@@ -229,9 +229,9 @@ fn guest_network_of(nic: &Nic) -> String {
 ///   the template replaces with its clone's own; and the template's [`Invariants`], its other
 ///   invariant isolation and resource settings.
 ///
-/// The complete capture [`TimeContract`] is retained and encoded with the key, including the
-/// guest's TSC rate, its anchor, host, boot and lineage counter, but those per-capture fields are
-/// not part of the compatibility identity. The capture's creation time and artifact lengths remain in
+/// The complete capture [`TimeContract`] is retained and encoded with the key, including its
+/// anchor, host, boot and lineage counter, but those per-capture fields are not part of the
+/// compatibility identity. The capture's creation time and artifact lengths remain in
 /// [`SnapshotManifest`]. Nothing of a clone is part of the key: its image, upper, export, network
 /// policy and settings, identity, or activation targets. So a template with a NIC serves the
 /// clones of every network policy at its guest's address.
@@ -289,11 +289,10 @@ struct CaptureInputs<'a> {
 impl SnapshotKey {
     /// Version of the canonical encoding of a key, its first two bytes.
     ///
-    /// Version 1 omits the guest build, appends the complete capture-time contract, of the time
-    /// ABI's reference-time mode, whose guest TSC rate it holds there rather than in its
-    /// compatibility identity, and holds the snapshot's NIC, if it has one, with the identity of
-    /// the complete deny-all policy under which the capture attached it, but no network policy of
-    /// its clones.
+    /// Version 1 omits the guest build, appends the complete capture-time contract of the time
+    /// ABI's reference-time mode, which holds no TSC or LAPIC timer rate, and holds the snapshot's
+    /// NIC, if it has one, with the identity of the complete deny-all policy under which the
+    /// capture attached it, but no network policy of its clones.
     /// Its runtime holds the caller's compatibility identity, and no version of a contract that
     /// the caller drives its guest through. It has not been released, so no key that an earlier
     /// build encoded is supported. There is no migration.
@@ -422,9 +421,8 @@ impl SnapshotKey {
 
     /// Returns the compatibility identity, excluding this capture's time anchors and identities.
     ///
-    /// The LAPIC timer rate and time ABI remain compatibility inputs. Different capture times, and
-    /// hosts of different TSC rates, may have different [`to_bytes`](Self::to_bytes) with the same
-    /// identity.
+    /// The backend and time ABI remain compatibility inputs. Different capture times, and hosts of
+    /// different TSC rates, may have different [`to_bytes`](Self::to_bytes) with the same identity.
     pub fn identity(&self) -> KeyIdentity {
         let mut writer = Writer::default();
         self.write_compatibility(&mut writer);
@@ -459,8 +457,8 @@ impl SnapshotKey {
 
     /// Returns this snapshot's complete capture-time contract, as recorded by its manifest.
     ///
-    /// Its guest TSC rate, capture anchors, host, boot and lineage are persisted, but do not
-    /// change the compatibility [`identity`](Self::identity).
+    /// Its capture anchors, host, boot and lineage are persisted, but do not change the
+    /// compatibility [`identity`](Self::identity).
     pub fn time(&self) -> &TimeContract {
         &self.time
     }
@@ -549,7 +547,7 @@ impl SnapshotKey {
     ///    generation, texts, its revision, a `u32`, and its digest, 32 bytes; the effective
     ///    CPUID, a byte string, as OpenVMM encodes it; the sockets, the dies of each socket, the
     ///    cores of each die, and the threads of each core, `u32`s, and the APIC IDs, a list of
-    ///    `u32`s; and the LAPIC timer rate in Hz, a `u64`.
+    ///    `u32`s.
     /// 4. Resources: the processor capacity and the processors online at boot, `u32`s; the RAM at
     ///    boot, its capacity, and its block size, `u64`s; and the ranges of the RAM at boot, then
     ///    those that a restore may add, each a list of ranges of a `u64` start and a `u64` length.
@@ -569,10 +567,9 @@ impl SnapshotKey {
     ///    the network policy's mode, a text, digest, 32 bytes, whether it is required, a boolean,
     ///    and encoding version, a `u32`.
     /// 8. The invariant settings, a list of names and values, each a text, in name order.
-    /// 9. The capture-specific time contract: the guest's TSC rate in Hz, the capture TSC, the
-    ///    capture reference time in 100 ns units, and the UTC and monotonic anchors, `u64`s; the
-    ///    host clock, a text; the host and boot identities, 16 bytes each; and the lineage, a
-    ///    `u32`. The complete contract's LAPIC timer rate is already encoded in item 3.
+    /// 9. The capture-specific time contract: the capture TSC, the capture reference time in
+    ///    100 ns units, and the UTC and monotonic anchors, `u64`s; the host clock, a text; the
+    ///    host and boot identities, 16 bytes each; and the lineage, a `u32`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut writer = Writer::default();
         self.write_compatibility(&mut writer);
@@ -623,7 +620,7 @@ impl SnapshotKey {
             let contracts = Contracts::read(reader)?;
             let (machine, filesystem_tag) = read_machine(reader)?;
             let invariants = Invariants::read(reader)?;
-            let time = read_time(reader, machine.apic_hz)?;
+            let time = read_time(reader)?;
             Ok(Self {
                 runtime,
                 contracts,
