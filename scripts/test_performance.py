@@ -2393,6 +2393,61 @@ class PerformanceTests(unittest.TestCase):
                 1,
             )
 
+    def test_gate_allows_regression_exactly_at_the_thresholds(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            baseline = root / "baseline"
+            target = root / "target"
+            for base, pr, threshold, tolerance in (
+                # (70.2 - 46.8) / 46.8 * 100 is 50.000000000000014.
+                (46.8, 70.2, 50.0, 10.0),
+                # 16.1 - 6.1 is 10.000000000000002.
+                (6.1, 16.1, 50.0, 10.0),
+            ):
+                performance.write_results(
+                    baseline / "linux-kvm.csv",
+                    [
+                        performance.Result(
+                            "base", "restore_latency", "ms", "lower", base
+                        )
+                    ],
+                )
+                performance.write_results(
+                    target / "linux-kvm.csv",
+                    [performance.Result("pr", "restore_latency", "ms", "lower", pr)],
+                )
+                self.assertEqual(
+                    performance.gate_results(
+                        baseline,
+                        target,
+                        10,
+                        threshold,
+                        absolute_tolerance_ms=tolerance,
+                        minimum_history=1,
+                    ),
+                    0,
+                )
+
+                performance.write_results(
+                    target / "linux-kvm.csv",
+                    [
+                        performance.Result(
+                            "pr", "restore_latency", "ms", "lower", pr + 0.01
+                        )
+                    ],
+                )
+                self.assertEqual(
+                    performance.gate_results(
+                        baseline,
+                        target,
+                        10,
+                        threshold,
+                        absolute_tolerance_ms=tolerance,
+                        minimum_history=1,
+                    ),
+                    1,
+                )
+
     def test_gate_does_not_apply_latency_tolerance_to_throughput(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

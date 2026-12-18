@@ -2668,6 +2668,15 @@ def _dimension_label(result: Result, fallback_platform: str) -> str:
     return f"{platform}/microvm-v{result.microvm_abi_version}/{result.processors}vcpu"
 
 
+def _exceeds(value: float, limit: float) -> bool:
+    """Whether value is beyond limit, not just a floating-point error above it.
+
+    (70.2 - 46.8) / 46.8 * 100 is 50.000000000000014, so a value exactly at the
+    documented limit would otherwise fail the gate.
+    """
+    return value > limit and not math.isclose(value, limit, rel_tol=1e-9, abs_tol=1e-9)
+
+
 def gate_results(
     baseline_dir: Path,
     target_dir: Path,
@@ -2827,8 +2836,9 @@ def gate_results(
                 if target.direction == "lower" and target.unit == "ms"
                 else None
             )
-            regressed = delta > threshold and (
-                absolute_delta_ms is None or absolute_delta_ms > absolute_tolerance_ms
+            regressed = _exceeds(delta, threshold) and (
+                absolute_delta_ms is None
+                or _exceeds(absolute_delta_ms, absolute_tolerance_ms)
             )
             regressions += int(regressed)
             status = "REGRESSION" if regressed else "OK"
