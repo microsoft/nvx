@@ -373,6 +373,239 @@ fn the_kernel_watcher_limits_details_without_limiting_problem_detection() {
     );
 }
 
+/// A private replacement for process settings, never the host's out-of-memory adjustment.
+fn daemon_process_settings() -> sys::tests::TmpfsMount<'static> {
+    let proc = sys::tests::TmpfsMount::mount(c"nvx-test", c"/proc", c"mode=0755").unwrap();
+    std::fs::create_dir("/proc/self").unwrap();
+    std::fs::write("/proc/self/oom_score_adj", b"0").unwrap();
+    proc
+}
+
+#[test]
+fn daemon_setup_preserves_its_clock_sample_and_arms_the_initial_poll() {
+    isolated_time_test(
+        "guest::time::daemon::tests::daemon_setup_preserves_its_clock_sample_and_arms_the_initial_poll",
+        || {
+            let _settings = daemon_process_settings();
+            for accepted in [None, Some(123)] {
+                let log = kernel_log_records(&[b"6,1,100,-;new message\n"]);
+                let before = std::time::Instant::now();
+                let daemon = setup_daemon(log, accepted).unwrap();
+                assert_eq!(daemon.last_accepted_ns, accepted);
+                assert_eq!(daemon.polls, 0);
+                assert!(daemon.restore.is_none());
+                assert!(daemon.worker.is_none());
+                assert_eq!(std::fs::read("/proc/self/oom_score_adj").unwrap(), b"-1000");
+                let Some(nix::sys::timer::Expiration::OneShot(remaining)) =
+                    daemon.timer.expiration().unwrap()
+                else {
+                    panic!("the initial poll timer must be armed once");
+                };
+                let elapsed = before.elapsed();
+                let remaining = Duration::from(remaining);
+                assert!(remaining <= Duration::from_secs(16), "{remaining:?}");
+                assert!(
+                    remaining + elapsed >= Duration::from_secs(16),
+                    "{remaining:?}, setup elapsed {elapsed:?}"
+                );
+                let blocked = nix::sys::signal::SigSet::thread_get_mask().unwrap();
+                for signal in [Signal::SIGUSR1, Signal::SIGTERM, Signal::SIGCHLD] {
+                    assert!(blocked.contains(signal), "{signal:?}");
+                }
+                let mut messages = Vec::new();
+                kmsg_drain(&daemon.kmsg, |message| messages.push(message.to_vec())).unwrap();
+                assert_eq!(messages, [b"new message".to_vec()]);
+            }
+        },
+    );
+}
+
+#[test]
+fn daemon_setup_returns_an_error_when_process_settings_cannot_be_written() {
+    isolated_time_test(
+        "guest::time::daemon::tests::daemon_setup_returns_an_error_when_process_settings_cannot_be_written",
+        || {
+            let _settings = daemon_process_settings();
+            std::fs::remove_file("/proc/self/oom_score_adj").unwrap();
+            let result = setup_daemon(kernel_log_records(&[]), Some(123));
+            assert_eq!(result.err(), Some(Errno::ENOENT));
+            assert!(!std::path::Path::new("/run/nvx/time/daemon.pid").exists());
+        },
+    );
+}
+
+#[test]
+fn becoming_the_daemon_sets_its_name_and_replaces_the_published_pid() {
+    isolated_time_test(
+        "guest::time::daemon::tests::becoming_the_daemon_sets_its_name_and_replaces_the_published_pid",
+        || {
+            let _settings = daemon_process_settings();
+            std::fs::write("/run/nvx/time/daemon.pid", b"old process\n").unwrap();
+            let daemon = become_daemon(kernel_log_records(&[]), Some(123)).unwrap();
+            assert_eq!(nix::sys::prctl::get_name().unwrap().as_c_str(), DAEMON_NAME);
+            assert_eq!(
+                std::fs::read("/run/nvx/time/daemon.pid").unwrap(),
+                sys::current_process().line()
+            );
+            assert!(!std::path::Path::new("/run/nvx/time/daemon.pid.tmp").exists());
+            assert_eq!(daemon.last_accepted_ns, Some(123));
+            assert!(daemon.worker.is_none());
+        },
+    );
+}
+
+#[test]
+fn a_failed_daemon_pid_publication_removes_its_temporary_record() {
+    isolated_time_test(
+        "guest::time::daemon::tests::a_failed_daemon_pid_publication_removes_its_temporary_record",
+        || {
+            let _settings = daemon_process_settings();
+            std::fs::create_dir("/run/nvx/time/daemon.pid").unwrap();
+            std::fs::write("/run/nvx/time/daemon.pid/keep", b"existing data").unwrap();
+            let result = become_daemon(kernel_log_records(&[]), None);
+            assert_eq!(result.err(), Some(Errno::EISDIR));
+            assert_eq!(
+                std::fs::read("/run/nvx/time/daemon.pid/keep").unwrap(),
+                b"existing data"
+            );
+            assert!(!std::path::Path::new("/run/nvx/time/daemon.pid.tmp").exists());
+        },
+    );
+}
+
+/// Isolates boot inputs and makes host-only log and CPU-affinity operations fail predictably.
+fn deferred_boot_files() -> [sys::tests::TmpfsMount<'static>; 3] {
+    let proc = sys::tests::TmpfsMount::mount(c"nvx-test", c"/proc", c"mode=0755").unwrap();
+    let devices =
+        sys::tests::TmpfsMount::mount(c"nvx-test", c"/sys/devices", c"mode=0755").unwrap();
+    let dev = sys::tests::TmpfsMount::mount(c"nvx-test", c"/dev", c"mode=0755").unwrap();
+    std::fs::create_dir_all("/sys/devices/system/cpu").unwrap();
+    std::fs::write("/sys/devices/system/cpu/possible", b"0\n").unwrap();
+    std::fs::write("/sys/devices/system/cpu/online", b"0\n").unwrap();
+    std::fs::write("/dev/kmsg", b"6,1,100,-;old message\n").unwrap();
+    sys::tests::deny_system_call(nix::libc::SYS_syslog);
+    sys::tests::deny_system_call(nix::libc::SYS_sched_setaffinity);
+    [proc, devices, dev]
+}
+
+/// Valid nonprivileged boot evidence; the isolated host operations account for C1 and C4.
+fn deferred_boot_ops() -> FakeOps {
+    let mut ops = restore_runtime_ops();
+    ops.files.insert(
+        kernel::COMMAND_LINE.to_owned(),
+        Ok(b"quiet clocksource=hyperv_clocksource_tsc_page tsc=reliable\n".to_vec()),
+    );
+    ops.files.insert(
+        kernel::CPU_INFORMATION.to_owned(),
+        Ok(b"processor: 0\ncpu MHz: 2000.000\n\
+             flags: tsc constant_tsc nonstop_tsc tsc_known_freq rdtscp hypervisor arat\n"
+            .to_vec()),
+    );
+    ops.paths.extend([
+        (kernel::VMBUS.to_owned(), false),
+        (kernel::CPU_FREQUENCY_POLICY.to_owned(), false),
+    ]);
+    ops.numbers.extend([
+        (kernel::RCU_STALL_SUPPRESS.to_owned(), Ok(0)),
+        (kernel::RCU_STALL_TIMEOUT.to_owned(), Ok(21)),
+    ]);
+    ops
+}
+
+#[test]
+fn deferred_boot_checks_wait_and_return_their_results_and_log_reader() {
+    isolated_time_test(
+        "guest::time::daemon::tests::deferred_boot_checks_wait_and_return_their_results_and_log_reader",
+        || {
+            use std::io::Write;
+
+            let _files = deferred_boot_files();
+            let ops = deferred_boot_ops();
+            let runtime = Runtime::new(&ops, true);
+            let start = clock_ns(sys::Clock::Monotonic) + 20 * NSEC_PER_MSEC;
+            let (checks, log) = deferred_boot_checks(&runtime, start, 0);
+            assert!(clock_ns(sys::Clock::Monotonic) >= start);
+            assert_eq!(checks.phase, Phase::Boot);
+            assert_eq!(checks.possible, 1);
+            assert_eq!(checks.online, CpuMask::EMPTY.with(0));
+            assert_eq!(checks.cpuinfo.khz[0], Some(2_000_000));
+            assert_eq!(checks.failures, 2);
+            let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+            assert_eq!(console.lines().count(), 2, "{console}");
+            assert!(console.contains("G_CONFORMANCE_C4"), "{console}");
+            assert!(
+                console.contains("no buffer for the -1-byte kernel log"),
+                "{console}"
+            );
+            assert!(console.contains("G_CONFORMANCE_C1"), "{console}");
+            assert!(console.contains("cannot run on cpu 0"), "{console}");
+            let log = log.expect("the watcher must retain its log reader");
+            kmsg_drain(&log, |_| panic!("old boot records must be skipped")).unwrap();
+            let mut writer = std::fs::OpenOptions::new()
+                .append(true)
+                .open("/dev/kmsg")
+                .unwrap();
+            writer.write_all(b"6,2,200,-;later message\n").unwrap();
+            let mut messages = Vec::new();
+            kmsg_drain(&log, |message| messages.push(message.to_vec())).unwrap();
+            assert_eq!(messages, [b"later message".to_vec()]);
+            assert_eq!(ops.power.load(std::sync::atomic::Ordering::Relaxed), 0);
+        },
+    );
+}
+
+#[test]
+fn deferred_boot_checks_keep_failures_from_initial_startup() {
+    isolated_time_test(
+        "guest::time::daemon::tests::deferred_boot_checks_keep_failures_from_initial_startup",
+        || {
+            let _files = deferred_boot_files();
+            for prior_failures in [0, 3] {
+                let ops = deferred_boot_ops();
+                let runtime = Runtime::new(&ops, true);
+                let (checks, log) =
+                    deferred_boot_checks(&runtime, clock_ns(sys::Clock::Monotonic), prior_failures);
+                assert!(log.is_some());
+                assert_eq!(checks.failures, prior_failures + 2);
+                let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+                assert_eq!(console.lines().count(), 2, "{console}");
+                assert!(
+                    console.lines().all(|line| line.contains("phase=boot ")),
+                    "{console}"
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn deferred_boot_checks_continue_when_the_kernel_log_is_unavailable() {
+    isolated_time_test(
+        "guest::time::daemon::tests::deferred_boot_checks_continue_when_the_kernel_log_is_unavailable",
+        || {
+            let _files = deferred_boot_files();
+            std::fs::remove_file("/dev/kmsg").unwrap();
+            let mut ops = deferred_boot_ops();
+            ops.files
+                .insert(kernel::TIMER_LIST.to_owned(), Err(Errno::EIO));
+            let runtime = Runtime::new(&ops, true);
+            let (checks, log) = deferred_boot_checks(&runtime, clock_ns(sys::Clock::Monotonic), 0);
+            assert!(log.is_none());
+            assert_eq!(checks.failures, 3);
+            assert_eq!(checks.cpuinfo.khz[0], Some(2_000_000));
+            let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+            assert_eq!(console.lines().count(), 3, "{console}");
+            assert!(console.contains("G_CONFORMANCE_C4"), "{console}");
+            assert!(console.contains("open /dev/kmsg:"), "{console}");
+            assert!(console.contains("G_CONFORMANCE_C7"), "{console}");
+            assert!(console.contains("/proc/timer_list"), "{console}");
+            assert!(console.contains("G_CONFORMANCE_C1"), "{console}");
+            assert!(!console.contains("no buffer"), "{console}");
+            assert_eq!(ops.power.load(std::sync::atomic::Ordering::Relaxed), 0);
+        },
+    );
+}
+
 /// A daemon with valid, unused descriptors; polling does not start its event loop.
 fn polling_daemon(polls: i32) -> Daemon {
     Daemon {

@@ -3,6 +3,13 @@
 use super::*;
 use crate::guest::sys::{Pollable, poll};
 
+impl Timer {
+    /// Reads the programmed expiration without waiting for a daemon's long poll interval.
+    pub(crate) fn expiration(&self) -> Result<Option<Expiration>, Errno> {
+        self.0.get()
+    }
+}
+
 #[test]
 fn an_armed_timer_expires_once() {
     let timer = Timer::new().unwrap();
