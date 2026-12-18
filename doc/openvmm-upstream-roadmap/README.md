@@ -86,7 +86,6 @@ flowchart TB
         S06["S06 034<br/>virtio device state"]
         S07["S07 039-040<br/>TAP queue quiesce,<br/>039 microsoft/openvmm#5439<br/>and microsoft/openvmm#5440"]
         S08["S08 042<br/>virtio-fs inode aliases,<br/>042 microsoft/openvmm#5442"]
-        S09["S09 122<br/>VM time,<br/>122 microsoft/openvmm#5483"]
         S10["S10 149, 157, 161, 163<br/>VP state fixes,<br/>157 microsoft/openvmm#5478,<br/>161 partly landed as<br/>microsoft/openvmm#5479"]
         S11["S11 011, 195<br/>virtio-fs and FUSE bounds"]
     end
@@ -104,6 +103,7 @@ flowchart TB
 
     subgraph Fixes["Wave 2: fixes"]
         direction LR
+        S09["S09 122<br/>VM time,<br/>122 microsoft/openvmm#5483"]
         S20["S20 008<br/>MSHV RUN_VP"]
         S21["S21 PR31: 8 commits<br/>request checks"]
         S22["S22 197<br/>SETATTR times"]
@@ -196,8 +196,8 @@ flowchart TB
 
     class LB,M,F optional;
     class S01 open;
-    class S03,S04,S05,S06,S07,S08,S09,S10,S11,S12,S13,S14,S15,S17,S18,S19 critical;
-    class S20,S21,S22,S23,S24,S25,S26,S27,S28,S30 fix;
+    class S03,S04,S05,S06,S07,S08,S10,S11,S12,S13,S14,S15,S17,S18,S19 critical;
+    class S09,S20,S21,S22,S23,S24,S25,S26,S27,S28,S30 fix;
     class S31,S32,S33,S34,S35 optional;
     class P15,P16,P17,P18,P19,P20,P21,P22,P23,P24,P25,P27,P28,P29,P30 profile;
     class WD,FO,TAIL fork;
@@ -258,5 +258,5 @@ upstream main landed none of the chain's changes after the v10.1 fork base.
 | [PR30](prs/pr30.md) | U | VP state save and restore | 117, 121, 149-150, 157-167, 169-189, 219-220, 222-225, 227-228, 233, 239 | `01dce6977`, `3831e4252`, `9f5467aee..43238b8f1`, `0d3e29976..31d6bf872`, `cfde65a12..a20fdd50f`, `dfc6f10e5..16764ff28`, `5c3696dad..032737be1`, `f245603f7..83314e977`, `4b1b464ce`, `738b80ca1` | 46 | PR29; positions 149, 157, 161, and 163 can land independently | T1: S10 (149, 157, 161, 163); the other 42 with the microVM profile |
 | [PR31](prs/pr31.md) | U | FUSE, virtio-fs, and lxutil fixes | 194-204, 206-212, 216-217, 229-232, 246 | `05a50c0ee..8b8074ad5`, `0c996589e..de3c7ee74`, `c04b36662..4b0649bc8`, `9a3bd6d4c..c476fd2f2`, `3cac490ae` | 25 | PR13 in the current stack; positions 194-196, 207, 209, 211, 229, 231, and 232 can land independently. Keep the generic fixes and tests here; move 204/206's persistence tests into PR18's 074, 208/212's policy tests into PR22's 125, and 230's confinement tests into PR27's 115. Adapt 206's inode test to the infallible constructor, moving its fallible call into PR22's 205. Move 216's microVM test cases and alias preflight changes into PR18's 072, and its `validate_confined_object` call into PR27's 116 | T1: S11 (195); T2: S21 (194, 196, 207, 209, 211, 229, 231-232), S22 (197), S23 (198-203, 217, 246); the other 7 with the microVM profile |
 | [PR32](prs/pr32.md) | U | Chipset and device-model fixes | 151-156, 192-193, 213-215, 218, 245 | `bd572b9d4..f07f0df18`, `9a4325ef2..66546e89e`, `1c665ce7c..0e0b5f221`, `60c2ebe7c`, `4897fe957` | 13 | Current upstream; the first test of 156, which needs PR15's 142, moves into PR15, and the tests of 152 and 153 meet a test of PR28's 119 only in their file | T2: S24 (all but 156, which goes with PR15, and 245, which backports microsoft/openvmm#4267) |
-| [PR33](prs/pr33.md) | U | Host and backend fixes | 122, 133, 135, 138, 168, 221, 226, 234-237, 240-244, 247 | `46f3d17b6`, `57d0d7c4f`, `31c7b2f41`, `3f474b7ea`, `39e263d03`, `4ba3d0961`, `06d88e061`, `28331c65b..59e7c81d7`, `2ec07f817..65f71ec26`, `f478c4113` | 17 | Current upstream; 235's change to a test of PR32's 193 moves into that commit. Adapt 236's lifecycle test to upstream's infallible start and stop APIs, moving their result handling into PR09's 012 and 015; 235-237, 240, and 242 otherwise meet chain commits only beside the lines that they change | T1: S09 (122), S15 (240); T2: S25 (133, 135, 168, 221, 226, 234, 241, 243), S26 (235-236), S27 (138), S28 (242); T3: S35 (244); W: 237; not placed yet: 247 |
+| [PR33](prs/pr33.md) | U | Host and backend fixes | 122, 133, 135, 138, 168, 221, 226, 234-237, 240-244, 247 | `46f3d17b6`, `57d0d7c4f`, `31c7b2f41`, `3f474b7ea`, `39e263d03`, `4ba3d0961`, `06d88e061`, `28331c65b..59e7c81d7`, `2ec07f817..65f71ec26`, `f478c4113` | 17 | Current upstream; 235's change to a test of PR32's 193 moves into that commit. Adapt 236's lifecycle test to upstream's infallible start and stop APIs, moving their result handling into PR09's 012 and 015; 235-237, 240, and 242 otherwise meet chain commits only beside the lines that they change | T1: S15 (240); T2: S09 (122), S25 (133, 135, 168, 221, 226, 234, 241, 243), S26 (235-236), S27 (138), S28 (242); T3: S35 (244); W: 237; not placed yet: 247 |
 | [Fork tail](prs/fork-tail.md) | F | CI guards, NVX wire compatibility, and the KVP test | 111-113, 153-154 | `24f27e87e..7cd051a99`, `2b3dc2fbc..ea2afbf1c` | 5 | PR30; do not submit upstream | F |
