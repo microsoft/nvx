@@ -43,6 +43,9 @@ from nvx_tools_testing import workflow_job as _workflow_job
 from nvx_tools_testing import yaml_field as _yaml_field
 from powershell_testing import run_powershell  # noqa: E402
 
+DEFAULT_AGENT_MAX_AI_CREDITS = 5
+TRIAL_REF = "refs/heads/agentic-test/dec17"
+
 
 def _yaml_uses(node: yaml.Node | None) -> list[yaml.Node]:
     """Return the value node of every `uses` key in a composed workflow or
@@ -85,6 +88,28 @@ class AgenticIssueTests(unittest.TestCase):
             "title": "Small task",
             "body": "Untrusted issue content",
         }
+
+    def test_guard_runs_without_site_packages_and_still_rejects_other_workflows(self):
+        for ref, expected in (("refs/heads/dev", 0), ("refs/heads/other", 1)):
+            with self.subTest(ref=ref):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-S",
+                        str(BuildConstants.REPO_ROOT / "scripts" / "agentic_issue.py"),
+                        "guard",
+                    ],
+                    env={**os.environ, **self.environment, "GITHUB_REF": ref},
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected:
+                    self.assertIn(
+                        "requires the declared manual issue-fix workflow", result.stderr
+                    )
 
     def test_only_declared_manual_workflow_can_select_unattended_mode(self):
         self.assertEqual(agentic_issue.require_workflow(self.environment), 2595)
@@ -142,6 +167,190 @@ class AgenticIssueTests(unittest.TestCase):
             with self.subTest(override=override):
                 with self.assertRaises(agentic_issue.ScriptError):
                     agentic_issue.eligible_issue({**self.issue, **override}, 2595)
+
+    def test_trial_guard_requires_exact_identity_and_explicit_issue(self):
+        environment = {
+            **self.environment,
+            "GITHUB_REF": TRIAL_REF,
+            "GITHUB_WORKFLOW_REF": (
+                f"microsoft/nvx/{agentic_issue.WORKFLOW}@{TRIAL_REF}"
+            ),
+        }
+        self.assertEqual(agentic_issue.require_workflow(environment), 2595)
+        for ref in (
+            "refs/heads/agentic-test/another-trial",
+            "refs/heads/agentic-test/nested/trial",
+        ):
+            with self.subTest(ref=ref):
+                self.assertEqual(
+                    agentic_issue.require_workflow(
+                        {
+                            **environment,
+                            "GITHUB_REF": ref,
+                            "GITHUB_WORKFLOW_REF": (
+                                f"microsoft/nvx/{agentic_issue.WORKFLOW}@{ref}"
+                            ),
+                        }
+                    ),
+                    2595,
+                )
+        with self.assertRaisesRegex(agentic_issue.ScriptError, "explicit issue"):
+            agentic_issue.require_workflow({**environment, "NVX_AGENTIC_ISSUE": ""})
+        for override in (
+            {"GITHUB_REF": "refs/heads/af/other"},
+            {"GITHUB_REF": "refs/heads/agentic-test"},
+            {"GITHUB_REF": "refs/heads/agentic-test/"},
+            {"GITHUB_REF": "refs/heads/agentic-testing/dec17"},
+            {"GITHUB_REF": "refs/tags/agentic-test/dec17"},
+            {"GITHUB_WORKFLOW_REF": self.environment["GITHUB_WORKFLOW_REF"]},
+            {"GITHUB_REPOSITORY": "other/nvx"},
+            {"GITHUB_EVENT_NAME": "push"},
+        ):
+            with self.subTest(override=override):
+                self.assertFalse(
+                    agentic_issue.workflow_mode({**environment, **override})
+                )
+
+    def test_trial_stages_branch_tooling_but_prepares_patch_from_dev(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repo"
+            root.mkdir()
+            tools = Path(directory) / "tools"
+            context = Path(directory) / "context.json"
+            for args in (
+                ("git", "init", "--quiet"),
+                ("git", "config", "user.name", "Test"),
+                ("git", "config", "user.email", "test@example.invalid"),
+                ("git", "remote", "add", "origin", "https://github.com/microsoft/nvx"),
+            ):
+                agentic_issue.command(root, *args)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            (root / "openvmm").mkdir()
+            helper = scripts / "agentic_issue.py"
+            helper.write_text("dev helper\n", encoding="utf-8")
+            package = scripts / "nvx_tools"
+            shutil.copytree(
+                BuildConstants.REPO_ROOT / "scripts" / "nvx_tools",
+                package,
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
+            agentic_issue.command(root, "git", "add", "scripts/agentic_issue.py")
+            agentic_issue.command(root, "git", "add", "scripts/nvx_tools")
+            agentic_issue.command(
+                root,
+                "git",
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                "160000",
+                "a" * 40,
+                "openvmm",
+            )
+            agentic_issue.command(
+                root, "git", "-c", "commit.gpgsign=false", "commit", "-qm", "base"
+            )
+            base = agentic_issue.command(root, "git", "rev-parse", "HEAD")
+            agentic_issue.command(
+                root, "git", "update-ref", "refs/remotes/origin/dev", base
+            )
+            trial_helper = (
+                BuildConstants.REPO_ROOT / "scripts" / "agentic_issue.py"
+            ).read_text(encoding="utf-8")
+            helper.write_text(trial_helper, encoding="utf-8")
+            agentic_issue.command(root, "git", "add", "scripts/agentic_issue.py")
+            agentic_issue.command(
+                root,
+                "git",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "trial tooling",
+            )
+            revision = agentic_issue.command(root, "git", "rev-parse", "HEAD")
+            environment = {
+                **self.environment,
+                "GITHUB_REF": TRIAL_REF,
+                "GITHUB_WORKFLOW_REF": (
+                    f"microsoft/nvx/{agentic_issue.WORKFLOW}@{TRIAL_REF}"
+                ),
+                "GITHUB_SHA": revision,
+            }
+            with (
+                mock.patch.object(agentic_issue, "TRIAL_TOOLS", tools),
+                mock.patch.object(agentic_issue, "CONTEXT", context),
+                mock.patch.object(agentic_issue, "api", return_value=self.issue),
+                mock.patch.object(agentic_issue, "pages", return_value=[]),
+            ):
+                agentic_issue.prepare_trial(root, environment)
+            self.assertEqual(
+                (tools / "scripts" / "agentic_issue.py").read_text(encoding="utf-8"),
+                trial_helper,
+            )
+            self.assertEqual(helper.read_text(encoding="utf-8"), "dev helper\n")
+            self.assertEqual(
+                agentic_issue.command(root, "git", "rev-parse", "HEAD"), base
+            )
+            (root / "doc").mkdir()
+            (root / "doc" / "trial.md").write_text("Issue fix\n", encoding="utf-8")
+            for operation in ("guard", "check"):
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-S",
+                        str(tools / "scripts" / "agentic_issue.py"),
+                        operation,
+                    ],
+                    cwd=root,
+                    env={**os.environ, **environment, "GITHUB_WORKSPACE": str(root)},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+            agentic_issue.check_patch(root)
+            changed_path = (Path("doc") / "trial.md").as_posix()
+            agentic_issue.command(root, "git", "add", changed_path)
+            agentic_issue.command(
+                root, "git", "-c", "commit.gpgsign=false", "commit", "-qm", "issue fix"
+            )
+            self.assertEqual(
+                agentic_issue.command(root, "git", "diff", "--name-only", "origin/dev"),
+                changed_path,
+            )
+
+    def test_trial_rejects_dirty_wrong_revision_or_changed_pin_before_switching(self):
+        environment = {
+            **self.environment,
+            "GITHUB_REF": TRIAL_REF,
+            "GITHUB_WORKFLOW_REF": (
+                f"microsoft/nvx/{agentic_issue.WORKFLOW}@{TRIAL_REF}"
+            ),
+            "GITHUB_SHA": "a" * 40,
+        }
+        for responses, message in (
+            (["https://github.com/microsoft/nvx", " M file"], "clean checkout"),
+            (["https://github.com/microsoft/nvx", "", "b" * 40], "dispatched revision"),
+            (
+                ["https://github.com/microsoft/nvx", "", "a" * 40, "b" * 40, "c" * 40],
+                "same OpenVMM pin",
+            ),
+        ):
+            with self.subTest(message=message):
+                with (
+                    mock.patch.object(
+                        agentic_issue, "command", side_effect=responses
+                    ) as commands,
+                    mock.patch.object(agentic_issue.shutil, "copytree") as copy,
+                ):
+                    with self.assertRaisesRegex(agentic_issue.ScriptError, message):
+                        agentic_issue.prepare_trial(Path("."), environment)
+                    copy.assert_not_called()
+                    self.assertFalse(
+                        any("switch" in call.args for call in commands.call_args_list)
+                    )
 
     def test_candidates_prioritize_preserved_work_and_keep_oldest_first(self):
         issues = [
@@ -570,7 +779,9 @@ class AgenticIssueTests(unittest.TestCase):
         )
         self.assertEqual(
             definition["if"],
-            "github.repository == 'microsoft/nvx' && github.ref == 'refs/heads/dev'",
+            "github.repository == 'microsoft/nvx' && "
+            "(github.ref == 'refs/heads/dev' || "
+            "startsWith(github.ref, 'refs/heads/agentic-test/'))",
         )
         self.assertNotIn("secrets.", source)
         self.assertNotIn("vars.", source)
@@ -578,6 +789,18 @@ class AgenticIssueTests(unittest.TestCase):
             (workflows / "agentic-fix-issue.lock.yml").read_text(encoding="utf-8")
         )
         self.assertEqual(compiled["permissions"], {})
+        for name in ("agent", "detection"):
+            execution = next(
+                step
+                for step in compiled["jobs"][name]["steps"]
+                if step.get("name")
+                in {"Execute GitHub Copilot CLI", "Execute threat detection with AWF"}
+            )
+            self.assertIn('GH_AW_MAX_AI_CREDITS="-1"', execution["run"])
+            self.assertEqual(
+                execution["env"]["GH_AW_MAX_TURNS"],
+                "${{ vars.GH_AW_DEFAULT_MAX_TURNS || '' }}",
+            )
         self.assertIn(
             "needs.agent.result == 'success'",
             compiled["jobs"]["safe_outputs"]["if"],
@@ -2260,11 +2483,24 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
                 for field, limit in (
                     ("timeout-minutes", 30),
                     ("max-turns", 50),
-                    ("max-ai-credits", 5),
+                    ("max-ai-credits", DEFAULT_AGENT_MAX_AI_CREDITS),
                 ):
+                    if path.stem == "agentic-fix-issue" and field != "timeout-minutes":
+                        if field == "max-turns":
+                            self.assertNotIn(field, definition)
+                        else:
+                            self.assertEqual(definition[field], -1)
+                        continue
                     self.assertIsInstance(definition[field], int)
                     self.assertGreater(definition[field], 0)
                     self.assertLessEqual(definition[field], limit)
+                if path.stem == "agentic-fix-issue":
+                    self.assertEqual(
+                        definition["safe-outputs"]["threat-detection"][
+                            "max-ai-credits"
+                        ],
+                        -1,
+                    )
                 concurrency = definition["concurrency"]
                 self.assertFalse(concurrency["cancel-in-progress"])
                 self.assertEqual(concurrency["group"], path.stem)

@@ -2867,14 +2867,20 @@ permissions. This fixture exists only in the gate's temporary checkout; it
 is never committed as an executable workflow or dispatched.
 
 The pinned compiler does not import top-level `timeout-minutes`, `max-turns`,
-`max-ai-credits`, or `concurrency`. Every executable source must declare them
-explicitly. Policy tests cap an agent at thirty minutes, fifty turns, and
-five AI credits; the smoke workflow keeps its smaller limits. Use a unique
+`max-ai-credits`, or `concurrency`. Declare these in each executable source
+when needed. Policy tests cap agent execution at thirty minutes. The issue-fix
+workflow omits `max-turns` and sets agent and threat-detection `max-ai-credits`
+to `-1`, the compiler's unlimited-credit setting. Omitting the credit settings
+would select the compiler's default caps instead. A repository-level
+`GH_AW_DEFAULT_MAX_TURNS` can still impose a turn cap; leave it unset for
+timeout-only resource limits. Service quotas and normal failure checks still
+apply. The smoke workflow keeps its smaller turn and credit limits.
+Use a unique
 concurrency group equal to the workflow source's stem, with
 `cancel-in-progress: false`, so a new run does not interrupt earlier work.
 Keep the compiler's `job-discriminator: ${{ github.run_id }}` when needed
 for manual dispatch; do not put the run ID in the workflow concurrency group.
-Threat detection has its own budget and should remain enabled.
+Threat detection remains enabled with its own job timeout.
 
 The PR import caps a patch at 128 KB and twenty files, leaving headroom below
 the historical 512-KB signed-push limit for encoding and metadata. These are
@@ -2947,9 +2953,9 @@ checked-out OpenVMM pin, and opens `/dev/kvm` read/write and checks that
 Shared setup runs on the host outside gh-aw's firewall. The agent's
 direct network allowlist is empty; inference uses gh-aw's managed proxy.
 The only authored shell tool reads the preflight result. The agent has five
-turns, one AI credit, and ten minutes of execution; its job has sixty minutes
-to include environment preparation. Threat detection has a separate one-credit
-budget and a ten-minute job timeout.
+turns and ten minutes of execution; its job has sixty minutes to include
+environment preparation. Agent and threat-detection credit budgets are
+declared in the workflow source. Threat detection has a ten-minute job timeout.
 
 Acceptance requires both the `NVX-SMOKE-PREFLIGHT-OK` summary and a staged
 issue preview titled `NVX agentic smoke preview` containing that preflight
@@ -3016,6 +3022,23 @@ Or select one explicitly:
 gh workflow run agentic-fix-issue.lock.yml --ref dev -f issue=NUMBER
 ```
 
+For a pre-merge trial, the same workflow also accepts dispatches from branches
+under `agentic-test/`, with an explicit issue number:
+
+```bash
+gh workflow run agentic-fix-issue.lock.yml --ref agentic-test/dec17 -f issue=NUMBER
+```
+
+Push the branch first. The workflow and imported procedure come from that
+dispatched revision. Preparation saves its Python tooling outside the checkout,
+then prepares the issue patch from the fetched `dev`, so the resulting PR
+does not include the trial branch's implementation commits. The trial refuses
+a different OpenVMM pin, a dirty checkout, or a checkout that does not match
+the dispatched revision. Agent helper commands use `NVX_AGENTIC_HELPER`;
+validation of the issue change uses the `dev` checkout's tools. Publication
+still targets `dev` with the same permissions, validation, and path restrictions.
+This is a live run, not a dry run.
+
 The shared environment first verifies setup and KVM.
 [`agentic_issue.py`](../scripts/agentic_issue.py) then checks the exact
 workflow identity, event, repository, branch, issue number, open state,
@@ -3028,9 +3051,8 @@ it prepares that issue from the collected metadata. GitHub API access uses
 the read-only Actions token only in the preparation step, not the agent.
 An explicit input cannot be replaced with another issue.
 It refuses an issue with an existing PR reference, including closed PRs,
-instead of reopening rejected work. It also refuses a run whose checkout is
-already behind the fetched `dev`, so the dispatched source and patch base
-do not silently diverge.
+instead of reopening rejected work. Normal `dev` dispatches also refuse a checkout already behind the fetched
+`dev`, so the dispatched source and patch base do not silently diverge.
 
 Preparation looks for an orphan branch under
 `agents/agentic-fix-issue/issue-N-`. Only a signed `github-actions[bot]` commit
