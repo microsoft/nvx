@@ -12,7 +12,10 @@ Before proposing work, search both open and closed issues and pull requests
 for the same underlying problem, not just an identical title. Inspect the
 workflow's existing branches and linked pull requests. Check all result
 pages needed for the search; an unavailable or incomplete search is not
-evidence that no duplicate exists. Resume eligible outstanding work before
+evidence that no duplicate exists. In declared issue-to-PR mode, use the
+prepared duplicate-review snapshot and the review scope defined by its
+procedure instead of repeating this search through agent tools.
+Resume eligible outstanding work before
 starting something new. Do not reopen rejected work or repeat a completed
 fix without evidence that the problem remains on `origin/dev`.
 

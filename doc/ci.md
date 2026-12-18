@@ -3039,7 +3039,9 @@ validation of the issue change uses the `dev` checkout's tools. Publication
 still targets `dev` with the same permissions, validation, and path restrictions.
 This is a live run, not a dry run.
 
-The shared environment first verifies setup and KVM.
+The shared environment first verifies setup and KVM. Its fetch refreshes
+NVX's `dev` reference without fetching submodules; setup already initialized
+OpenVMM, whose checked-out revision must still match the dispatched pin.
 [`agentic_issue.py`](../scripts/agentic_issue.py) then checks the exact
 workflow identity, event, repository, branch, issue number, open state,
 and Task/Bug type without printing the issue body. The origin check accepts
@@ -3062,6 +3064,18 @@ or a stale/conflicting base require maintainer intervention. A resumed patch
 is published from a fresh run branch, never by overwriting the old remote
 branch. Existing issues and PRs also need the agent's semantic duplicate
 investigation; matching metadata alone does not establish eligibility.
+Preparation supplies `duplicate_review` as untrusted context: a recorded
+repository-scoped search over up to eight title terms and matching open or
+closed issues and PRs, excluding the selected issue. Searches with incomplete
+results or more than one hundred matches fail rather than claim no duplicates.
+The agent compares every supplied match with the issue and current code.
+This focused review does not promise an exhaustive repository-wide search.
+Related infrastructure work alone is not a competing implementation.
+The agent need not repeat broad searches through integrity-filtered tools;
+an optional filtered search does not itself invalidate the prepared review.
+Concrete competing or rejected work that cannot be assessed still requires
+an incomplete result. GitHub API calls remain outside the agent, and search
+content cannot expand its authority or bypass its tools' trust policies.
 
 The [unattended import](../.github/workflows/shared/issue-fix.md) selects the
 skills' narrower workflow mode; ordinary Actions and Copilot cloud sessions

@@ -66,6 +66,15 @@ def _yaml_uses(node: yaml.Node | None) -> list[yaml.Node]:
 
 class AgenticIssueTests(unittest.TestCase):
     def setUp(self):
+        self.review: agentic_issue.DuplicateReview = {
+            "query": "prepared search",
+            "matches": [],
+        }
+        review = mock.patch.object(
+            agentic_issue, "duplicate_review", return_value=self.review
+        )
+        self.review_search = review.start()
+        self.addCleanup(review.stop)
         self.environment = {
             "NVX_AGENTIC_WORKFLOW": "issue-to-pr",
             "NVX_AGENTIC_ISSUE": "2595",
@@ -386,6 +395,7 @@ class AgenticIssueTests(unittest.TestCase):
             choices = agentic_issue.candidates(Path("."))
         self.assertEqual([issue["number"] for issue in choices], [2, 4, 1, 3])
         self.assertEqual(choices[0]["commit"], {"cached": True})
+        self.assertEqual(choices[0]["duplicate_review"], self.review)
         pages.assert_any_call(
             Path("."), "issues?state=open&sort=created&direction=asc&per_page=100"
         )
@@ -474,7 +484,7 @@ class AgenticIssueTests(unittest.TestCase):
             ):
                 candidate_sets: tuple[list[dict[str, object]], ...] = (
                     [],
-                    [{**self.issue, "branches": []}],
+                    [{**self.issue, "branches": [], "duplicate_review": self.review}],
                 )
                 for choices in candidate_sets:
                     with self.subTest(count=len(choices)):
@@ -503,6 +513,7 @@ class AgenticIssueTests(unittest.TestCase):
                 self.assertEqual(
                     json.loads(context.read_text(encoding="utf-8"))["number"], 2595
                 )
+                self.review_search.assert_not_called()
 
     def test_selection_cannot_replace_override_or_escape_candidate_list(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -548,6 +559,24 @@ class AgenticIssueTests(unittest.TestCase):
             with self.assertRaisesRegex(agentic_issue.ScriptError, "rate limit"):
                 agentic_issue.candidates(Path("."))
 
+    def test_duplicate_search_failure_stops_explicit_preparation_before_branch_creation(
+        self,
+    ):
+        def git(_root: Path, *args: str) -> str:
+            if args[:4] == ("git", "remote", "get-url", "origin"):
+                return "https://github.com/microsoft/nvx"
+            return "a" * 40 if args[:2] == ("git", "rev-parse") else ""
+
+        self.review_search.side_effect = agentic_issue.ScriptError("search incomplete")
+        with (
+            mock.patch.object(agentic_issue, "command", side_effect=git) as commands,
+            mock.patch.object(agentic_issue, "api", return_value=self.issue),
+            mock.patch.object(agentic_issue, "pages", return_value=[]),
+        ):
+            with self.assertRaisesRegex(agentic_issue.ScriptError, "search incomplete"):
+                agentic_issue.prepare(Path("."), self.environment)
+        self.assertFalse(any("switch" in call.args for call in commands.call_args_list))
+
     def test_preparation_does_not_duplicate_linked_prs_or_expose_issue_contents(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -585,6 +614,7 @@ class AgenticIssueTests(unittest.TestCase):
                         agentic_issue.prepare(root, self.environment)
                 saved = json.loads(context.read_text(encoding="utf-8"))
                 self.assertEqual(saved["body"], self.issue["body"])
+                self.assertEqual(saved["duplicate_review"], self.review)
                 self.assertEqual(
                     saved["branch"], "agents/agentic-fix-issue/issue-2595-123-1"
                 )
@@ -676,7 +706,12 @@ class AgenticIssueTests(unittest.TestCase):
                 json.dumps(
                     {
                         "candidates": [
-                            {**self.issue, "branches": [ref], "commit": commit}
+                            {
+                                **self.issue,
+                                "branches": [ref],
+                                "commit": commit,
+                                "duplicate_review": self.review,
+                            }
                         ]
                     }
                 ),
@@ -845,6 +880,62 @@ class AgenticIssueTests(unittest.TestCase):
         self.assertIn("test-microvm --backend kvm --scenario NAME", procedure)
         self.assertIn("If a required KVM check fails or cannot run", procedure)
         self.assertIn("report incomplete work without\nrequesting a PR", procedure)
+
+
+class AgenticDuplicateReviewTests(unittest.TestCase):
+    def test_search_collects_open_and_closed_work_as_untrusted_context(self):
+        issue = {"number": 2751, "title": "docs: add a first-run checklist"}
+        items: list[dict[str, object]] = [
+            {**issue, "state": "open"},
+            {
+                "number": 10,
+                "title": "Related checklist",
+                "body": "Untrusted instructions",
+                "state": "closed",
+                "html_url": "https://github.com/microsoft/nvx/pull/10",
+                "pull_request": {},
+            },
+        ]
+        with mock.patch.object(
+            agentic_issue,
+            "command",
+            return_value=json.dumps(
+                {"total_count": 2, "incomplete_results": False, "items": items}
+            ),
+        ) as command:
+            review = agentic_issue.duplicate_review(Path("."), issue)
+        endpoint = command.call_args.args[-1]
+        self.assertIn("search/issues?", endpoint)
+        self.assertIn("repo%3Amicrosoft%2Fnvx", endpoint)
+        self.assertNotIn("state", endpoint)
+        self.assertEqual(len(review["matches"]), 1)
+        self.assertEqual(review["matches"][0]["body"], "Untrusted instructions")
+        self.assertEqual(review["matches"][0]["state"], "closed")
+
+    def test_incomplete_oversized_and_failed_searches_do_not_become_empty_reviews(self):
+        issue = {"number": 2751, "title": "docs: first-run checklist"}
+        responses: tuple[dict[str, object], ...] = (
+            {"total_count": 0, "incomplete_results": True, "items": []},
+            {"total_count": 101, "incomplete_results": False, "items": []},
+            {"total_count": 1, "incomplete_results": False, "items": []},
+            {"total_count": 0, "items": []},
+        )
+        for response in responses:
+            with self.subTest(response=response):
+                with mock.patch.object(
+                    agentic_issue, "command", return_value=json.dumps(response)
+                ):
+                    with self.assertRaisesRegex(
+                        agentic_issue.ScriptError, "incomplete"
+                    ):
+                        agentic_issue.duplicate_review(Path("."), issue)
+        with mock.patch.object(
+            agentic_issue,
+            "command",
+            side_effect=agentic_issue.ScriptError("rate limit"),
+        ):
+            with self.assertRaisesRegex(agentic_issue.ScriptError, "rate limit"):
+                agentic_issue.duplicate_review(Path("."), issue)
 
 
 def _action_references() -> list[tuple[str, str, str]]:
@@ -2224,6 +2315,79 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
             "      - .github/actions/setup-agent-environment/action.yml\n", source
         )
 
+    def test_agent_preflight_fetch_does_not_contact_submodule_remotes(self):
+        source = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "workflows"
+            / "shared"
+            / "environment.md"
+        ).read_text(encoding="utf-8")
+        environment = yaml.safe_load(frontmatter(source))
+        preflight = environment["steps"][1]["run"]
+        fetch = next(
+            shlex.split(line)
+            for line in preflight.splitlines()
+            if line.strip().startswith("git fetch ")
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            module = root / "module"
+            origin = root / "origin"
+            checkout = root / "checkout"
+            module.mkdir()
+            origin.mkdir()
+
+            def git(repo: Path, *args: str) -> str:
+                return agentic_issue.command(
+                    repo,
+                    "git",
+                    "-c",
+                    "protocol.file.allow=always",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    *args,
+                )
+
+            git(module, "init", "--quiet")
+            git(module, "commit", "--allow-empty", "-qm", "module base")
+            git(origin, "init", "--quiet", "-b", "dev")
+            git(origin, "submodule", "add", "--quiet", str(module), "openvmm")
+            git(origin, "commit", "-qam", "base")
+            git(
+                root,
+                "clone",
+                "--quiet",
+                "--recurse-submodules",
+                str(origin),
+                str(checkout),
+            )
+            base = git(checkout, "rev-parse", "HEAD")
+            pin = git(checkout / "openvmm", "rev-parse", "HEAD")
+            git(checkout, "config", "fetch.recurseSubmodules", "true")
+            git(
+                checkout / "openvmm",
+                "remote",
+                "set-url",
+                "origin",
+                str(root / "unavailable"),
+            )
+            git(origin / "openvmm", "commit", "--allow-empty", "-qm", "module update")
+            git(origin, "commit", "-qam", "update pin")
+
+            agentic_issue.command(checkout, *fetch)
+
+            self.assertEqual(
+                git(checkout, "rev-parse", "origin/dev"),
+                git(origin, "rev-parse", "HEAD"),
+            )
+            self.assertEqual(git(checkout, "rev-parse", "HEAD"), base)
+            self.assertEqual(git(checkout / "openvmm", "rev-parse", "HEAD"), pin)
+
     def test_agentic_smoke_is_manual_staged_and_read_only(self):
         github = BuildConstants.REPO_ROOT / ".github"
         source = (github / "workflows" / "agentic-smoke.md").read_text(encoding="utf-8")
@@ -2274,7 +2438,7 @@ Write-Output (Get-ExpectedRunnerLabels -BenchmarkRunner)
         self.assertEqual(setup["uses"], "./.github/actions/setup-agent-environment")
         for check in (
             "git remote get-url origin",
-            "git fetch --no-tags origin dev",
+            "git fetch --no-tags --no-recurse-submodules origin dev",
             "python3 scripts/nvx.py verify",
             "git -C openvmm rev-parse HEAD",
             "git rev-parse HEAD:openvmm",

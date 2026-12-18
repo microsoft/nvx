@@ -11,9 +11,16 @@ import shutil
 import sys
 from collections.abc import Mapping
 from pathlib import Path
-from typing import cast
+from typing import TypedDict, cast
+from urllib.parse import urlencode
 
-from nvx_tools.common import ScriptError, require_object, require_success, run_capture
+from nvx_tools.common import (
+    ScriptError,
+    require_array,
+    require_object,
+    require_success,
+    run_capture,
+)
 
 ROOT = Path(os.environ.get("GITHUB_WORKSPACE", Path(__file__).resolve().parents[1]))
 REPOSITORY = "microsoft/nvx"
@@ -23,6 +30,58 @@ ALLOWED_FILES = ("scripts/nvx_tools/", "nvx/src/", "nvx/tests/", "doc/")
 CONTEXT = Path("/tmp/gh-aw/agent/nvx-issue.json")
 TRIAL_REF_PREFIX = "refs/heads/agentic-test/"
 TRIAL_TOOLS = Path("/tmp/gh-aw/agent/nvx-issue-tools")
+DUPLICATE_SEARCH_LIMIT = 100
+
+
+class DuplicateReview(TypedDict):
+    query: str
+    matches: list[dict[str, object]]
+
+
+def duplicate_review(root: Path, issue: Mapping[str, object]) -> DuplicateReview:
+    title = issue.get("title")
+    if not isinstance(title, str) or not title.strip():
+        raise ScriptError("duplicate review requires an issue title")
+    terms = list(dict.fromkeys(re.findall(r"[A-Za-z0-9_-]{4,}", title)))[:8]
+    if not terms:
+        raise ScriptError("issue title has no usable duplicate-search terms")
+    query = f"repo:{REPOSITORY} in:title " + " OR ".join(f'"{term}"' for term in terms)
+    endpoint = "search/issues?" + urlencode(
+        {"q": query, "per_page": DUPLICATE_SEARCH_LIMIT}
+    )
+    response = require_object(
+        json.loads(command(root, "gh", "api", endpoint)), "duplicate search"
+    )
+    total = response.get("total_count")
+    items = require_array(response.get("items"), "duplicate search items")
+    if (
+        response.get("incomplete_results") is not False
+        or not isinstance(total, int)
+        or isinstance(total, bool)
+        or total < 0
+        or total > DUPLICATE_SEARCH_LIMIT
+        or len(items) != total
+    ):
+        raise ScriptError("duplicate search is incomplete or exceeds the review limit")
+    matches: list[dict[str, object]] = []
+    for item in items:
+        match = require_object(item, "duplicate search item")
+        if match.get("number") == issue.get("number"):
+            continue
+        matches.append(
+            {
+                key: match.get(key)
+                for key in (
+                    "number",
+                    "title",
+                    "body",
+                    "state",
+                    "html_url",
+                    "pull_request",
+                )
+            }
+        )
+    return {"query": query, "matches": matches}
 
 
 def workflow_mode(environment: Mapping[str, str]) -> bool:
@@ -212,6 +271,7 @@ def candidates(root: Path) -> list[dict[str, object]]:
                 **eligible_issue(issue, number),
                 "branches": refs,
                 "commit": commit,
+                "duplicate_review": duplicate_review(root, issue),
             }
         )
     return sorted(result, key=lambda issue: not issue["branches"])
@@ -294,6 +354,11 @@ def prepare(
         raise ScriptError(
             "a pull request already references this issue; hand off without duplicating it"
         )
+    review = (
+        require_object(candidate.get("duplicate_review"), "prepared duplicate review")
+        if candidate is not None
+        else duplicate_review(root, issue)
+    )
     prefix = f"{BRANCH_PREFIX}issue-{number}-"
     branch_data = (
         candidate.get("branches")
@@ -361,6 +426,7 @@ def prepare(
             "base": base,
             "branch": branch,
             "resumed": resumed,
+            "duplicate_review": review,
             "run_url": f"https://github.com/{REPOSITORY}/actions/runs/{run}",
         }
     )

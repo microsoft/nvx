@@ -15,7 +15,7 @@ steps:
         exit 1
       fi
       test "$(git remote get-url origin)" = "https://github.com/microsoft/nvx"
-      git fetch --no-tags origin dev
+      git fetch --no-tags --no-recurse-submodules origin dev
       python3 scripts/nvx.py verify
       test "$(git -C openvmm rev-parse HEAD)" = "$(git rev-parse HEAD:openvmm)"
       python3 - <<'PY'
