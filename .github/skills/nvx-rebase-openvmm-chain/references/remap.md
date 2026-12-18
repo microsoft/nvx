@@ -18,6 +18,10 @@ current wording and table headers, and update these parts of the pages of
 - **Landed upstream**, in `upstream.md`: a row for each drop, with the
   release's version, and the branch that the release started from in the
   sentence after the table.
+- **Withdrawn from the upstream plan**, in `plan.md`: remove the row of each
+  commit that the release dropped as the row asked, with the commit's entry in
+  its PR's page and its other mentions in the plan and the dependency graph,
+  and name the drop in the release's page rather than in **Landed upstream**.
 - **Open upstream pull requests**, in `upstream.md`: each pull request's state,
   queried again, as of the date.
 - **The release's page**, `releases/VERSION.md`: for a rebase,

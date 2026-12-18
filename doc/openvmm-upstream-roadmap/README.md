@@ -81,7 +81,6 @@ flowchart TB
     subgraph Main["Wave 1 on upstream main: critical"]
         direction LR
         S03["S03 014<br/>unit inventory"]
-        S04["S04 005<br/>mapped-file flush,<br/>005 microsoft/openvmm#5484"]
         S05["S05 026, 027<br/>snapshot publication,<br/>026 microsoft/openvmm#5417"]
         S06["S06 034<br/>virtio device state"]
         S07["S07 039-040<br/>TAP queue quiesce,<br/>039 microsoft/openvmm#5439<br/>and microsoft/openvmm#5440"]
@@ -135,14 +134,13 @@ flowchart TB
         P22 --> P27["PR27"]
     end
 
-    WD["Withdrawn: 001-003,<br/>007, 043, 237,<br/>and S16"]
+    WD["Withdrawn: 001-003,<br/>005 (S04), 007, 043,<br/>237, and S16"]
     FO["Fork-only: 025 profiler,<br/>029 fault counters, PR26's 111,<br/>and other commits' profiling"]
     TAIL["Fork-only tail<br/>112-114, 140-141"]
 
     LB --> M
     M --> S01
     M --> S03
-    M --> S04
     M --> S05
     M --> S06
     M --> S07
@@ -176,7 +174,6 @@ flowchart TB
     S05 --> S33
     S01 --> S34
     S25 --> S35
-    S04 --> F
     S08 --> F
     S10 --> F
     S11 --> F
@@ -196,7 +193,7 @@ flowchart TB
 
     class LB,M,F optional;
     class S01 open;
-    class S03,S04,S05,S06,S07,S08,S10,S11,S12,S13,S14,S15,S17,S18,S19 critical;
+    class S03,S05,S06,S07,S08,S10,S11,S12,S13,S14,S15,S17,S18,S19 critical;
     class S09,S20,S21,S22,S23,S24,S25,S26,S27,S28,S30 fix;
     class S31,S32,S33,S34,S35 optional;
     class P15,P16,P17,P18,P19,P20,P21,P22,P23,P24,P25,P27,P28,P29,P30 profile;
@@ -227,7 +224,7 @@ upstream main landed none of the chain's changes after the v10.1 fork base.
 | PR | Class | Topic | Actual positions | Actual commit range(s) | Count | Recommended direct dependency | Packs of the submission plan |
 | --- | --- | --- | ---: | --- | ---: | --- | --- |
 | [PR01](prs/pr01.md) | U | Build and test infrastructure | 001-003 | `68604732e..7d8f8e946` | 3 | Current upstream | W: 001-003 |
-| [PR02](prs/pr02.md) | U | Host primitives: mesh and sparse_mmap | 004-005 | `89e69aea2..d2e63d925` | 2 | Current upstream | T1: S04 (005), S13 (004); F: 005's ignored timing test |
+| [PR02](prs/pr02.md) | U | Host primitives: mesh and sparse_mmap | 004-005 | `89e69aea2..d2e63d925` | 2 | Current upstream | T1: S13 (004); W: 005, which the next reorganization drops |
 | [PR03](prs/pr03.md) | U | Host primitives: PAL on Unix | 006 | `db4a16fe5` | 1 | Current upstream | T3: S31 |
 | [PR04](prs/pr04.md) | U | Host primitives: PAL and PAL async on Windows | - | all landed upstream | 0 | Current upstream | - |
 | [PR05](prs/pr05.md) | U | Hypervisor backend fixes | 007-010 | `564c0b22b..b03b8df46` | 4 | Current upstream | T2: S20 (008); T3: S32 (009); W: 007 |

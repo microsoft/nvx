@@ -308,11 +308,14 @@ conversion's limits explicit, and which omits the reset of the resumed instant a
 time advance across downtime that the v11.0 reorganization removed from 122; and
 microsoft/openvmm#5484, position 005's bounded flush of file-backed ranges, adapted to the review of
 the closed microsoft/openvmm#4558, with a recovery of `trycopy` from in-page I/O errors, and without
-005's ignored timing test. None of the three of them that are open, nor microsoft/openvmm#5439,
-microsoft/openvmm#5440, and microsoft/openvmm#5442, has the patch ID of a chain commit, so the chain
-keeps its own versions. The [submission plan](plan.md#wave-0-open-upstream-pull-requests) stacks the
-chain's other lifecycle commits on microsoft/openvmm#4872, and lists the open upstream pull requests
-of other authors that overlap the chain.
+005's ignored timing test. microsoft/openvmm#5484 was closed without merging on 2026-12-18. Neither
+of the two of them that are still open, microsoft/openvmm#5478 and microsoft/openvmm#5483, has the
+patch ID of a chain commit, and nor do microsoft/openvmm#5439, microsoft/openvmm#5440, and
+microsoft/openvmm#5442, so the chain keeps its own versions. The [submission
+plan](plan.md#wave-0-open-upstream-pull-requests) stacks the chain's other lifecycle commits on
+microsoft/openvmm#4872, and lists the open upstream pull requests of other authors that overlap the
+chain. On 2026-12-18, it withdrew position 005, which the next reorganization drops; see [Withdrawn
+from the upstream plan](plan.md#withdrawn-from-the-upstream-plan).
 
 On 2026-12-08, upstream merged microsoft/openvmm#5436 and microsoft/openvmm#5441, which the chain's
 author opened on 2026-12-07, and which land v9.1 positions 042, 044, and 047 in revised forms; see

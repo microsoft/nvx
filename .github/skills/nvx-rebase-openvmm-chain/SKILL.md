@@ -64,6 +64,15 @@ upstream change supersedes only once you have shown that upstream covers what
 it does. Record each drop's former position, fork commit, roadmap PR, upstream
 pull request, and upstream commit for the roadmap.
 
+A reorganization also takes up the commits that the submission plan withdrew.
+For each row of
+[Withdrawn from the upstream plan](../../../doc/openvmm-upstream-roadmap/plan.md#withdrawn-from-the-upstream-plan),
+ask the user whether to do now what its **At the next reorganization** column
+says, and record the answer. Drop each commit that the user agrees to drop as
+if the chain never had it: fold the removal of what later commits add for it
+into those commits, and out of their messages, as the row says, and record the
+drop with its row instead of an upstream pull request.
+
 ## 3. Replay The Chain
 
 1. Add the worktree with an absolute directory outside both checkouts, and
@@ -206,9 +215,9 @@ a maintainer approves it.
 ## Report
 
 Report the kind and version of the release; the old and new bases and heads;
-the drops with their upstream pull requests; the conflicts and their
-resolutions; the fixups or folds; the merge and signature checks; the
-equivalence evidence; the per-commit and head validation; the OpenVMM CI runs;
-the previous release branch's fast-forward and the move of
-`feature/microvm/dev`; the NVX commits, pull request, and exact-head workflow
-run; and every blocked or pending gate.
+the drops with their upstream pull requests or withdrawal rows, and the
+withdrawals that the user kept; the conflicts and their resolutions; the
+fixups or folds; the merge and signature checks; the equivalence evidence; the
+per-commit and head validation; the OpenVMM CI runs; the previous release
+branch's fast-forward and the move of `feature/microvm/dev`; the NVX commits,
+pull request, and exact-head workflow run; and every blocked or pending gate.
