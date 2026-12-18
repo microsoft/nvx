@@ -376,53 +376,41 @@ pub(in crate::host) struct TimeSpec {
     pub(in crate::host) abi_version: u32,
     /// Field 2.
     pub(in crate::host) tsc_hz: u64,
-    /// Field 3, which only the raw-TSC mode sets.
-    pub(in crate::host) tolerance_ppm: u32,
-    /// Field 4.
+    /// Field 3.
     pub(in crate::host) apic_hz: u64,
-    /// Field 5.
+    /// Field 4.
     pub(in crate::host) capture_tsc: u64,
-    /// Field 6.
+    /// Field 5.
     pub(in crate::host) capture_utc_ns: u64,
-    /// Field 7.
+    /// Field 6.
     pub(in crate::host) capture_monotonic_ns: u64,
-    /// Field 8.
+    /// Field 7.
     pub(in crate::host) host_clock: String,
-    /// Field 9.
+    /// Field 8.
     pub(in crate::host) host_id: Vec<u8>,
-    /// Field 10.
+    /// Field 9.
     pub(in crate::host) boot_id: Vec<u8>,
-    /// Field 11.
+    /// Field 10.
     pub(in crate::host) lineage: u32,
-    /// Field 12, which only the raw-TSC mode sets.
-    pub(in crate::host) cut_to_anchor_ns: Option<u64>,
-    /// Field 13, which only the reference-time mode sets.
-    pub(in crate::host) reference_time: Option<u64>,
+    /// Field 11.
+    pub(in crate::host) reference_time: u64,
 }
 
 impl TimeSpec {
     /// Encodes the time contract.
     fn encode(&self) -> Proto {
-        let message = Proto::default()
+        Proto::default()
             .varint(1, self.abi_version.into())
             .varint(2, self.tsc_hz)
-            .varint(3, self.tolerance_ppm.into())
-            .varint(4, self.apic_hz)
-            .varint(5, self.capture_tsc)
-            .varint(6, self.capture_utc_ns)
-            .varint(7, self.capture_monotonic_ns)
-            .text(8, &self.host_clock)
-            .bytes(9, &self.host_id)
-            .bytes(10, &self.boot_id)
-            .varint(11, self.lineage.into());
-        let message = match self.cut_to_anchor_ns {
-            Some(cut) => message.some(12, cut),
-            None => message,
-        };
-        match self.reference_time {
-            Some(reference_time) => message.some(13, reference_time),
-            None => message,
-        }
+            .varint(3, self.apic_hz)
+            .varint(4, self.capture_tsc)
+            .varint(5, self.capture_utc_ns)
+            .varint(6, self.capture_monotonic_ns)
+            .text(7, &self.host_clock)
+            .bytes(8, &self.host_id)
+            .bytes(9, &self.boot_id)
+            .varint(10, self.lineage.into())
+            .varint(11, self.reference_time)
     }
 }
 
@@ -437,7 +425,7 @@ pub(in crate::host) struct CpuSpec {
     pub(in crate::host) document: Vec<u8>,
     /// Field 4.
     pub(in crate::host) effective_cpuid: Vec<u8>,
-    /// Field 6.
+    /// Field 5.
     pub(in crate::host) signature: u32,
 }
 
@@ -449,7 +437,7 @@ impl CpuSpec {
             .bytes(2, &self.digest)
             .bytes(3, &self.document)
             .bytes(4, &self.effective_cpuid)
-            .varint(6, self.signature.into())
+            .varint(5, self.signature.into())
     }
 }
 
@@ -797,7 +785,6 @@ impl ManifestSpec {
             time: Some(TimeSpec {
                 abi_version: super::manifest::TIME_ABI_VERSION,
                 tsc_hz: 2_100_000_000,
-                tolerance_ppm: 0,
                 apic_hz: 200_000_000,
                 capture_tsc: 12_345_678,
                 capture_utc_ns: 1_700_000_000_000_000_000,
@@ -806,8 +793,7 @@ impl ManifestSpec {
                 host_id: vec![1; 16],
                 boot_id: vec![2; 16],
                 lineage: 3,
-                cut_to_anchor_ns: None,
-                reference_time: Some(987_654_321),
+                reference_time: 987_654_321,
             }),
             cpu: Some(CpuSpec {
                 id: "intel.icelake-sp.v1".to_owned(),
@@ -1254,7 +1240,7 @@ fn snapshot_open_refuses_a_compatible_key_with_another_capture_time() {
         |spec| spec.time().lineage += 1,
         // The reference TSC page hides the guest's TSC rate from its clocks.
         |spec| spec.time().tsc_hz += 1,
-        |spec| *spec.time().reference_time.as_mut().unwrap() += 1,
+        |spec| spec.time().reference_time += 1,
     ];
     for mutate in mutations {
         let fixture = SnapshotFixture::new();

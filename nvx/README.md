@@ -707,10 +707,7 @@ compatibility prefix, is its identity, a `KeyIdentity`; the
 [conformance vectors](tests/vectors/README.md) of version 1,
 `tests/vectors/snapshot-key-v1.txt`, pin its encoding and identity.
 `TimeContract` is a capture's time contract, of the
-[time ABI's reference-time mode](../doc/design/3.2-clock-and-time.md): the
-manifest of a capture in the raw-TSC mode, whose contract records no reference
-time, is refused as `FormatUnsupported`, so that the snapshot is captured
-again.
+[time ABI's reference-time mode](../doc/design/3.2-clock-and-time.md).
 
 `finish_capture(&VmDir, &CaptureContext, &Exited)` finishes a capture once its
 VM provably exited: it requires a successful outcome, checks OpenVMM's snapshot

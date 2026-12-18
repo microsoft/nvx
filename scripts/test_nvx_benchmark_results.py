@@ -339,6 +339,44 @@ class BenchmarkTests(unittest.TestCase):
             retained = [record for record in records if not record["warmup"]]
             self.assertEqual([record["sample_index"] for record in retained], [0, 0, 0])
 
+    def test_device_io_attempts_allow_for_their_unmeasured_work(self):
+        # CI's 40 s marker timeout and one-second windows: the flush after a
+        # timed write can outlast 40 s, so file attempts get 92 s.
+        args = argparse.Namespace(
+            processors=1,
+            warmups=0,
+            runs=1,
+            device_io_duration_seconds=1.0,
+            device_io_size_mib=64,
+            device_io_port=5201,
+            net="192.0.2.2/24",
+            timeout=40.0,
+            teardown_mode="guest-exit",
+        )
+
+        with (
+            patch.object(benchmark, "host_ipv4_address", return_value="192.0.2.1"),
+            patch.object(benchmark, "UdpEchoServer") as echo_server,
+            patch.object(
+                benchmark, "run_guest_script", side_effect=RuntimeError("hung")
+            ) as run_guest,
+            patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            echo_server.return_value.__enter__.return_value = None
+            benchmark.benchmark_device_io_workload(
+                args,
+                Path("openvmm"),
+                Path("vmlinux"),
+                Path("initramfs"),
+                "whp",
+                output_path=None,
+            )
+
+        self.assertEqual(
+            [call.kwargs["timeout"] for call in run_guest.call_args_list],
+            [92.0, 92.0, 91.0],
+        )
+
     def test_device_io_missing_guest_result_becomes_failure(self):
         result: benchmark.GuestCommandResult = {
             "text": (

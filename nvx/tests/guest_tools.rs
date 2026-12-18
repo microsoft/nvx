@@ -1029,14 +1029,12 @@ fn time_packet(
     online: u8,
     ranges: &[(u64, u64)],
     generation: u32,
-    reserved: i32,
     downtime_ns: u64,
 ) -> Vec<u8> {
-    let mut packet = Vec::with_capacity(24 + ranges.len() * 16 + 64 + 16);
+    let mut packet = Vec::with_capacity(20 + ranges.len() * 16 + 64 + 16);
     packet.extend_from_slice(b"OVR");
     packet.extend_from_slice(&[1, flags, online, ranges.len() as u8, 0]);
     packet.extend_from_slice(&generation.to_le_bytes());
-    packet.extend_from_slice(&reserved.to_le_bytes());
     packet.extend_from_slice(&downtime_ns.to_le_bytes());
     for &(start, length) in ranges {
         packet.extend_from_slice(&start.to_le_bytes());
@@ -1096,7 +1094,7 @@ fn time_test_mode_decodes_packets_samples_and_arithmetic() {
     let packet = time_fixture(
         directory.path(),
         "packet",
-        time_packet(0x0d, 4, &[], 3, 0, 30_000_000_000),
+        time_packet(0x0d, 4, &[], 3, 30_000_000_000),
     );
     assert_eq!(
         time_hook(
@@ -1125,7 +1123,6 @@ fn time_test_mode_decodes_packets_samples_and_arithmetic() {
             &[(0x8000_0000, 0x0800_0000), (0x1_0000_0000, 0x1000_0000)],
             1,
             0,
-            0,
         ),
     );
     let output = time_hook(
@@ -1142,7 +1139,7 @@ fn time_test_mode_decodes_packets_samples_and_arithmetic() {
     let no_ranges = time_fixture(
         directory.path(),
         "no-ranges",
-        time_packet(0x02, 0, &[], 1, 0, 0),
+        time_packet(0x02, 0, &[], 1, 0),
     );
     let no_ranges = time_hook(
         "packet",
@@ -1541,7 +1538,7 @@ fn run_time_packet(
 fn time_test_mode_checks_packet_and_sample_boundaries() {
     let directory = tempfile::tempdir().unwrap();
     let previous = "ffffffffffffffffffffffffffffffff";
-    let base = time_packet(0, 0, &[], 1, 0, 0);
+    let base = time_packet(0, 0, &[], 1, 0);
     let mut rejected = Vec::new();
     let mutate = |offset: usize, bytes: &[u8]| {
         let mut packet = base.clone();
@@ -1555,13 +1552,10 @@ fn time_test_mode_checks_packet_and_sample_boundaries() {
     rejected.push(mutate(6, &[1]));
     rejected.push(mutate(7, &[1]));
     rejected.push(mutate(8, &0_u32.to_le_bytes()));
-    // The rate deviation of earlier OpenVMMs is now reserved, and zero.
-    rejected.push(mutate(12, &1_i32.to_le_bytes()));
-    rejected.push(mutate(12, &(-1_i32).to_le_bytes()));
     // A packet of an earlier OpenVMM's version 5 is refused.
     rejected.push(mutate(3, &[5]));
-    rejected.push(time_packet(0x02, 0, &[(0, 0)], 1, 0, 0));
-    rejected.push(time_packet(0x02, 0, &[(u64::MAX - 4095, 8192)], 1, 0, 0));
+    rejected.push(time_packet(0x02, 0, &[(0, 0)], 1, 0));
+    rejected.push(time_packet(0x02, 0, &[(u64::MAX - 4095, 8192)], 1, 0));
     for (index, packet) in rejected.iter().enumerate() {
         let output = run_time_packet(
             directory.path(),
@@ -1580,8 +1574,8 @@ fn time_test_mode_checks_packet_and_sample_boundaries() {
 
     // No downtime is too long.
     for (index, packet) in [
-        time_packet(0, 8, &[], 1, 0, 31_536_000 * 1_000_000_000 + 1),
-        time_packet(0, 0, &[], 1, 0, u64::MAX),
+        time_packet(0, 8, &[], 1, 31_536_000 * 1_000_000_000 + 1),
+        time_packet(0, 0, &[], 1, u64::MAX),
     ]
     .iter()
     .enumerate()
@@ -1607,7 +1601,7 @@ fn time_test_mode_checks_packet_and_sample_boundaries() {
             .1
             .starts_with(b"error G_REPAIR_GENERATION ")
     );
-    let forward_gap = time_packet(0, 0, &[], 7, 0, 0);
+    let forward_gap = time_packet(0, 0, &[], 7, 0);
     assert!(
         run_time_packet(directory.path(), "forward-gap", &forward_gap, "5", previous)
             .1
@@ -1667,7 +1661,7 @@ fn time_network_packet(mut packet: Vec<u8>, network: u8, dns_server: [u8; 16]) -
 fn time_test_mode_decodes_the_network_settings() {
     let directory = tempfile::tempdir().unwrap();
     let previous = "ffffffffffffffffffffffffffffffff";
-    let base = time_packet(0x04, 0, &[], 1, 0, 0);
+    let base = time_packet(0x04, 0, &[], 1, 0);
     let ipv4 = [10, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let ipv6 = "fd00::a00:1"
         .parse::<std::net::Ipv6Addr>()
@@ -1770,7 +1764,7 @@ fn time_activation_packet(mut packet: Vec<u8>, length: u32, record: &[u8]) -> Ve
 fn time_test_mode_decodes_the_activation_record() {
     let directory = tempfile::tempdir().unwrap();
     let previous = "ffffffffffffffffffffffffffffffff";
-    let base = time_packet(0x04, 0, &[], 1, 0, 0);
+    let base = time_packet(0x04, 0, &[], 1, 0);
     for (index, record) in [vec![0xa1, 0xa2, 0xa3], vec![0x5a; 1024]]
         .into_iter()
         .enumerate()

@@ -37,7 +37,7 @@ fn packets_decode_their_header_then_their_body() {
         PacketError::IncompleteBody
     );
     assert_eq!(
-        PacketHeader::parse(&valid_header()[..23]),
+        PacketHeader::parse(&valid_header()[..19]),
         Err(PacketError::IncompleteHeader)
     );
     // A packet of another version is refused.
@@ -64,25 +64,13 @@ fn packet_errors_name_the_invalid_field() {
 }
 
 #[test]
-fn packets_take_any_downtime_and_a_zero_reserved_field() {
-    let with = |offset: usize, field: &[u8]| {
-        let mut bytes = valid_header();
-        bytes[offset..offset + field.len()].copy_from_slice(field);
-        PacketHeader::parse(&bytes)
-    };
+fn packets_take_any_downtime() {
     // The downtime is the guest's to add, so no bound applies to it.
     for downtime_ns in [0, 31_536_000_000_000_001, u64::MAX] {
-        let header = with(16, &downtime_ns.to_le_bytes()).unwrap();
+        let mut bytes = valid_header();
+        bytes[12..20].copy_from_slice(&downtime_ns.to_le_bytes());
+        let header = PacketHeader::parse(&bytes).unwrap();
         assert_eq!(header.downtime_ns, downtime_ns);
-    }
-    // The field that held the rate deviation is reserved.
-    for reserved in [1_i32, -16_384_000, i32::MIN] {
-        let error = with(12, &reserved.to_le_bytes()).unwrap_err();
-        assert_eq!(error, PacketError::Reserved(reserved));
-        assert_eq!(
-            error.to_string(),
-            format!("restore packet reserved field is {reserved}")
-        );
     }
 }
 

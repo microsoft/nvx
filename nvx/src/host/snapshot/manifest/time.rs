@@ -14,28 +14,24 @@ pub(super) struct RawTime {
     abi_version: u32,
     /// Field 2.
     tsc_hz: u64,
-    /// Field 3, which only the raw-TSC mode sets.
-    tolerance_ppm: u32,
-    /// Field 4.
+    /// Field 3.
     apic_hz: u64,
-    /// Field 5.
+    /// Field 4.
     capture_tsc: u64,
-    /// Field 6.
+    /// Field 5.
     capture_utc_ns: u64,
-    /// Field 7.
+    /// Field 6.
     capture_monotonic_ns: u64,
-    /// Field 8.
+    /// Field 7.
     host_clock: String,
-    /// Field 9.
+    /// Field 8.
     host_id: Vec<u8>,
-    /// Field 10.
+    /// Field 9.
     boot_id: Vec<u8>,
-    /// Field 11.
+    /// Field 10.
     lineage: u32,
-    /// Field 12, which only the raw-TSC mode sets.
-    cut_to_anchor_ns: u64,
-    /// Field 13, which only the reference-time mode sets.
-    reference_time: Option<u64>,
+    /// Field 11.
+    reference_time: u64,
 }
 
 /// Decodes `openvmm.snapshot.SnapshotTimeContract`.
@@ -46,23 +42,21 @@ pub(super) fn decode_time(data: &[u8]) -> Result<RawTime, String> {
     decode(
         data,
         what,
-        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
         &[],
         |field| {
             match field.number {
                 1 => raw.abi_version = field.uint32().map_err(&wire)?,
                 2 => raw.tsc_hz = field.uint64().map_err(&wire)?,
-                3 => raw.tolerance_ppm = field.uint32().map_err(&wire)?,
-                4 => raw.apic_hz = field.uint64().map_err(&wire)?,
-                5 => raw.capture_tsc = field.uint64().map_err(&wire)?,
-                6 => raw.capture_utc_ns = field.uint64().map_err(&wire)?,
-                7 => raw.capture_monotonic_ns = field.uint64().map_err(&wire)?,
-                8 => raw.host_clock = field.text().map_err(&wire)?.to_owned(),
-                9 => raw.host_id = field.bytes().map_err(&wire)?.to_vec(),
-                10 => raw.boot_id = field.bytes().map_err(&wire)?.to_vec(),
-                11 => raw.lineage = field.uint32().map_err(&wire)?,
-                12 => raw.cut_to_anchor_ns = field.uint64().map_err(&wire)?,
-                13 => raw.reference_time = Some(field.uint64().map_err(&wire)?),
+                3 => raw.apic_hz = field.uint64().map_err(&wire)?,
+                4 => raw.capture_tsc = field.uint64().map_err(&wire)?,
+                5 => raw.capture_utc_ns = field.uint64().map_err(&wire)?,
+                6 => raw.capture_monotonic_ns = field.uint64().map_err(&wire)?,
+                7 => raw.host_clock = field.text().map_err(&wire)?.to_owned(),
+                8 => raw.host_id = field.bytes().map_err(&wire)?.to_vec(),
+                9 => raw.boot_id = field.bytes().map_err(&wire)?.to_vec(),
+                10 => raw.lineage = field.uint32().map_err(&wire)?,
+                11 => raw.reference_time = field.uint64().map_err(&wire)?,
                 _ => unreachable!("the message refuses unknown fields"),
             }
             Ok(())
@@ -71,8 +65,7 @@ pub(super) fn decode_time(data: &[u8]) -> Result<RawTime, String> {
     Ok(raw)
 }
 
-/// Checks the decoded time contract `raw`, which must be a capture's in the time ABI's
-/// reference-time mode, and returns it.
+/// Checks the decoded time contract `raw`, and returns it.
 pub(super) fn check_time(raw: Option<RawTime>) -> Result<TimeContract, Problem> {
     let Some(raw) = raw else {
         return Err(invalid("has no time contract"));
@@ -82,18 +75,6 @@ pub(super) fn check_time(raw: Option<RawTime>) -> Result<TimeContract, Problem> 
             "has a time contract of time ABI version {}",
             raw.abi_version
         )));
-    }
-    // A capture in the raw-TSC mode records no reference time.
-    let Some(capture_reference_time) = raw.reference_time else {
-        return Err(Problem::Format(
-            "has a time contract of the time ABI's raw-TSC mode".to_owned(),
-        ));
-    };
-    if raw.tolerance_ppm != 0 || raw.cut_to_anchor_ns != 0 {
-        return Err(invalid(
-            "has a time contract of the reference-time mode with a TSC rate tolerance or a \
-             VM-time cut",
-        ));
     }
     if raw.tsc_hz == 0 || raw.apic_hz == 0 {
         return Err(invalid(
@@ -118,7 +99,7 @@ pub(super) fn check_time(raw: Option<RawTime>) -> Result<TimeContract, Problem> 
         tsc_frequency_hz: raw.tsc_hz,
         apic_frequency_hz: raw.apic_hz,
         capture_tsc: raw.capture_tsc,
-        capture_reference_time,
+        capture_reference_time: raw.reference_time,
         capture_utc_ns: raw.capture_utc_ns,
         capture_monotonic_ns: raw.capture_monotonic_ns,
         host_clock,

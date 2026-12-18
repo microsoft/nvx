@@ -324,7 +324,7 @@ fn a_generations_own_metadata_leaves_the_key_as_it_is() {
         ("TSC rate", |_, spec| spec.time().tsc_hz += 1),
         ("TSC anchor", |_, spec| spec.time().capture_tsc += 1),
         ("reference time anchor", |_, spec| {
-            *spec.time().reference_time.as_mut().unwrap() += 1
+            spec.time().reference_time += 1
         }),
         ("UTC anchor", |_, spec| spec.time().capture_utc_ns += 1),
         ("monotonic anchor", |_, spec| {
@@ -367,7 +367,7 @@ fn complete_capture_time_round_trips_without_changing_compatibility_identity() {
         let time = spec.time();
         time.tsc_hz = u64::MAX - 3;
         time.capture_tsc = u64::MAX;
-        time.reference_time = Some(reference_time);
+        time.reference_time = reference_time;
         time.capture_utc_ns = u64::MAX - 1;
         time.capture_monotonic_ns = u64::MAX - 2;
         time.host_clock = "windows-interrupt-time".to_owned();

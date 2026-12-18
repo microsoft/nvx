@@ -8,6 +8,32 @@ the next major version, also folds fixups into the commits that they fix; [Chain
 rebases](../../contribute.md#chain-rebases) describes the procedure. Each section below summarizes a
 release, newest first, and links to the page that lists its conflicts or says where each fix went.
 
+## v11.0 reorganization
+
+The `feature/microvm/release/v11.0` reorganization moved the 291-commit chain of
+`feature/microvm/dev`, through NVX's previous pin `6e007e59e`, from `00acc9bee` onto `2add7be60`, 45
+upstream commits later, as 247 commits. Upstream had landed none of its changes, so it dropped none.
+Four cleanups finished the restart of the microVM's formats at their first versions, with no
+compatibility with the fork's earlier formats: the time contract lost its raw-TSC fields and numbers
+its fields 1-11, the restore packet's header lost its reserved word and has 20 bytes, and the CPU
+profile record and `MicrovmSnapshotConfig` number their fields contiguously. It folded 45 commits
+into others: 27 of the 29 that followed the v10.1 mapped tip, the commits that moved the time ABI to
+the Hyper-V reference TSC page and removed its raw-TSC mode and the advance of guest time across a
+downtime, mostly into PR28's time ABI commits, with the cleanups, so that PR28 brings up the time
+ABI on reference time, and the v10.1 rebase's fixup for microsoft/openvmm#5455 into the commit that
+it fixes; PR28's other 16 commits and v10.1 163, whose LAPIC timer change they rewrite, into PR28's
+first commit, which it then split into the `cpu_profile` crate, 118, and the time ABI, 119; and
+v10.1 014, whose advance of stopped guest time the folds remove. It kept the other two, the
+hypervisor CPUID bit and the VPCI relay's fixup, as commits of their own in PR05 and PR09. Replaying
+the chain had conflicts at 31 positions, most of them with microsoft/openvmm#5401,
+microsoft/openvmm#5357, microsoft/openvmm#5457, and microsoft/openvmm#4717, and 11 commits took the
+fixes of upstream changes that broke them without a conflict; [The v11.0 reorganization](v11.0.md)
+says where each v10.1 commit went and lists them. It changes behavior, so it claims neither tree nor
+patch equivalence with `6e007e59e`. Each of its commits builds and passes the format and lint checks
+on x86_64 Linux and Windows, and at its head Clippy, the unit tests of the packages that it changes,
+and the microVM VMM tests on WHP pass, as do NVX's microVM scenarios on WHP and on KVM, under WSL 2,
+and OpenVMM CI's run of the release passes the six jobs that NVX requires.
+
 ## v10.1 rebase
 
 The `feature/microvm/release/v10.1` rebase moved the 266-commit chain of `feature/microvm/dev`,
