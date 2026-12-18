@@ -1,7 +1,7 @@
 use super::*;
 use crate::guest::sys::{ClockAdjustment, FrequencyHold};
 use crate::guest::time::system::tests::{
-    FakeOps, isolated_time_test, sample_input, sample_reference,
+    FakeOps, FakePowerOff, isolated_time_test, sample_input, sample_reference,
 };
 
 #[test]
@@ -617,6 +617,554 @@ fn polling_daemon(polls: i32) -> Daemon {
         restore: None,
         worker: None,
     }
+}
+
+/// Ends this test's loop group and collects its leader, including on assertion failure.
+struct LoopChild(Option<ProcessId>);
+
+impl LoopChild {
+    fn wait(mut self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
+
+            let child = self.0.unwrap();
+            let status = waitid(
+                Id::Pid(nix::unistd::Pid::from_raw(child.raw())),
+                WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT,
+            )
+            .unwrap();
+            if status != WaitStatus::StillAlive {
+                // Keep the leader unreaped until its group is killed, so its ID cannot be reused.
+                let killed = sys::kill_process_group(child);
+                let status = sys::wait(child);
+                self.0 = None;
+                assert!(matches!(killed, Ok(()) | Err(Errno::ESRCH)), "{killed:?}");
+                assert_eq!(status, Some(ChildStatus::Exited(0)));
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "daemon loop did not finish"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+impl Drop for LoopChild {
+    fn drop(&mut self) {
+        if let Some(child) = self.0 {
+            let killed = sys::kill_process_group(child);
+            let status = sys::wait(child);
+            assert!(matches!(killed, Ok(()) | Err(Errno::ESRCH)), "{killed:?}");
+            assert!(status.is_some(), "loop child was not collected");
+        }
+    }
+}
+
+/// Runs the real loop alone; its fake power-off unwinds so assertions and coverage can finish.
+fn exercise_daemon_loop<T>(
+    mut daemon: Daemon,
+    mut ops: FakeOps,
+    prepare: impl FnOnce(&mut Daemon) -> T,
+    drive: impl FnOnce(&Daemon, &std::os::unix::net::UnixDatagram),
+    check: impl FnOnce(&FakeOps, T, FakePowerOff),
+) {
+    let (reader, writer) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    reader.set_nonblocking(true).unwrap();
+    writer
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    daemon.kmsg = FileDescriptor::from_owned(reader.into());
+    let (ready, announce) = sys::create_pipe().unwrap();
+    match sys::tests::fork_isolated_test().unwrap() {
+        ForkResult::Child => {
+            nix::unistd::setpgid(nix::unistd::Pid::from_raw(0), nix::unistd::Pid::from_raw(0))
+                .unwrap();
+            drop(ready);
+            drop(writer);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                sys::reset_child_signal();
+                daemon.signals = SignalDescriptor::new(&DAEMON_SIGNALS).unwrap();
+                ops.power_off_panics = true;
+                let context = prepare(&mut daemon);
+                announce.write_all(b"ready").unwrap();
+                drop(announce);
+                let runtime = Runtime::new(&ops, false);
+                let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    daemon_loop(&runtime, daemon);
+                }))
+                .expect_err("the loop cannot return");
+                let stopped = match stopped.downcast::<FakePowerOff>() {
+                    Ok(stopped) => *stopped,
+                    Err(unexpected) => std::panic::resume_unwind(unexpected),
+                };
+                check(&ops, context, stopped);
+            }));
+            // Unlike _exit, normal exit writes this loop process's coverage profile.
+            std::process::exit(i32::from(outcome.is_err()));
+        }
+        ForkResult::Parent(child) => {
+            let child = LoopChild(Some(child));
+            let process = nix::unistd::Pid::from_raw(child.0.unwrap().raw());
+            nix::unistd::setpgid(process, process).unwrap();
+            drop(announce);
+            assert!(ready.wait_readable(5000).unwrap(), "loop setup timed out");
+            let mut message = [0; 5];
+            ready.read_exact(&mut message).unwrap();
+            assert_eq!(&message, b"ready");
+            drive(&daemon, &writer);
+            child.wait();
+        }
+    }
+}
+
+#[test]
+fn daemon_loop_cleanup_ends_workers_even_when_the_loop_has_exited() {
+    isolated_time_test(
+        "guest::time::daemon::tests::daemon_loop_cleanup_ends_workers_even_when_the_loop_has_exited",
+        || {
+            nix::sys::prctl::set_child_subreaper(true).unwrap();
+            sys::reset_child_signal();
+            for exit in [None, Some(0), Some(1)] {
+                let (reader, writer) = sys::create_pipe().unwrap();
+                let leader = match sys::tests::fork_isolated_test().unwrap() {
+                    ForkResult::Child => {
+                        drop(reader);
+                        nix::unistd::setpgid(
+                            nix::unistd::Pid::from_raw(0),
+                            nix::unistd::Pid::from_raw(0),
+                        )
+                        .unwrap();
+                        match sys::tests::fork_isolated_test().unwrap() {
+                            ForkResult::Child => {
+                                writer
+                                    .write_all(&sys::current_process().raw().to_ne_bytes())
+                                    .unwrap();
+                                loop {
+                                    nix::unistd::pause();
+                                }
+                            }
+                            ForkResult::Parent(_) => {
+                                drop(writer);
+                                if let Some(status) = exit {
+                                    sys::exit_immediately(status);
+                                }
+                                loop {
+                                    nix::unistd::pause();
+                                }
+                            }
+                        }
+                    }
+                    ForkResult::Parent(child) => LoopChild(Some(child)),
+                };
+                let process = nix::unistd::Pid::from_raw(leader.0.unwrap().raw());
+                nix::unistd::setpgid(process, process).unwrap();
+                drop(writer);
+                assert!(reader.wait_readable(5000).unwrap());
+                let mut bytes = [0; size_of::<i32>()];
+                reader.read_exact(&mut bytes).unwrap();
+                let worker =
+                    ProcessId::from_positive(i64::from(i32::from_ne_bytes(bytes))).unwrap();
+                let result = std::panic::catch_unwind(|| {
+                    if exit.is_some() {
+                        leader.wait();
+                    } else {
+                        // This is the same cleanup used when a parent assertion or timeout unwinds.
+                        drop(leader);
+                    }
+                });
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                let status = loop {
+                    if let Some(status) = sys::try_wait(worker).unwrap() {
+                        break Some(status);
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        sys::kill_process(worker).unwrap();
+                        sys::wait(worker);
+                        break None;
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                };
+                assert_eq!(
+                    status,
+                    Some(ChildStatus::Signaled(9)),
+                    "worker survived cleanup"
+                );
+                assert_eq!(
+                    reader.read(&mut [0]).unwrap(),
+                    0,
+                    "worker retained the output pipe"
+                );
+                assert_eq!(result.is_err(), exit == Some(1));
+                assert!(!sys::tests::has_child());
+            }
+        },
+    );
+}
+
+fn wait_for_loop(mut ready: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "daemon loop made no expected progress"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn stop_loop(writer: &std::os::unix::net::UnixDatagram) {
+    let record = b"6,2,200,-;Marking TSC unstable due to loop test\n";
+    assert_eq!(writer.send(record).unwrap(), record.len());
+}
+
+fn assert_loop_violation(ops: &FakeOps, code: &str, status: PowerOffStatus) {
+    let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+    assert_eq!(console.lines().count(), 1, "{console}");
+    assert!(console.contains(&format!("code={code} ")), "{console}");
+    assert_eq!(
+        ops.power.load(std::sync::atomic::Ordering::Relaxed),
+        usize::from(status.code())
+    );
+    assert_eq!(state_load().unwrap().violations, 1);
+}
+
+#[test]
+fn daemon_loop_dispatches_timer_events_and_rearms_the_polling_cadence() {
+    isolated_time_test(
+        "guest::time::daemon::tests::daemon_loop_dispatches_timer_events_and_rearms_the_polling_cadence",
+        || {
+            let _kernel =
+                sys::tests::TmpfsMount::mount(c"nvx-test", c"/sys/kernel", c"mode=0755").unwrap();
+            std::fs::write("/sys/kernel/rcu_stall_count", b"0\n").unwrap();
+            for (polls, period) in [(2, FAST_PERIOD), (3, SLOW_PERIOD)] {
+                system::state_store(&TimeState::default()).unwrap();
+                exercise_daemon_loop(
+                    polling_daemon(polls),
+                    polling_ops(5),
+                    |daemon| daemon.timer.arm_after(Duration::from_nanos(1)).unwrap(),
+                    |daemon, writer| {
+                        wait_for_loop(|| {
+                            let Some(nix::sys::timer::Expiration::OneShot(remaining)) =
+                                daemon.timer.expiration().unwrap()
+                            else {
+                                return false;
+                            };
+                            let remaining = Duration::from(remaining);
+                            state_load().unwrap().samples == 1
+                                && remaining <= period
+                                && remaining > period - Duration::from_secs(1)
+                        });
+                        stop_loop(writer);
+                    },
+                    |ops, (), _| {
+                        let state = state_load().unwrap();
+                        assert_eq!((state.samples, state.rejected_samples), (1, 0));
+                        assert_eq!((state.host_disruption, state.offset_ns), (5, 1_200));
+                        assert!(state.synchronized);
+                        let adjustments = ops.adjustments.lock().unwrap();
+                        let corrections = adjustments
+                            .iter()
+                            .filter(|&&adjustment| adjustment != ClockAdjustment::Query)
+                            .collect::<Vec<_>>();
+                        assert!(matches!(
+                            corrections.as_slice(),
+                            [ClockAdjustment::Slew { .. }]
+                        ));
+                        assert!(ops.input.lock().unwrap().is_empty());
+                        assert_loop_violation(ops, "G_TSC_UNSTABLE", PowerOffStatus::Violation);
+                    },
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn daemon_loop_dispatches_kernel_messages_to_the_watcher() {
+    isolated_time_test(
+        "guest::time::daemon::tests::daemon_loop_dispatches_kernel_messages_to_the_watcher",
+        || {
+            system::state_store(&TimeState::default()).unwrap();
+            exercise_daemon_loop(
+                polling_daemon(0),
+                FakeOps::new([]),
+                |_| {},
+                |_, writer| {
+                    writer.send(b"6,1,100,-;ordinary boot message\n").unwrap();
+                    stop_loop(writer);
+                },
+                |ops, (), _| {
+                    assert_loop_violation(ops, "G_TSC_UNSTABLE", PowerOffStatus::Violation);
+                    let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+                    assert!(
+                        console.contains("source=watcher phase=runtime generation=0 "),
+                        "{console}"
+                    );
+                    assert!(
+                        console.contains("Marking TSC unstable due to loop test"),
+                        "{console}"
+                    );
+                    assert_eq!(state_load().unwrap().samples, 0);
+                    assert!(ops.adjustments.lock().unwrap().is_empty());
+                },
+            );
+        },
+    );
+}
+
+#[test]
+fn daemon_loop_wakes_for_pending_restore_work_without_starting_it_early() {
+    isolated_time_test(
+        "guest::time::daemon::tests::daemon_loop_wakes_for_pending_restore_work_without_starting_it_early",
+        || {
+            system::state_store(&TimeState::default()).unwrap();
+            std::fs::write("/run/nvx/time-restore", b"generation=bad\n").unwrap();
+            exercise_daemon_loop(
+                polling_daemon(0),
+                FakeOps::new([]),
+                |daemon| {
+                    let due_ns = clock_ns(sys::Clock::Monotonic) + 50 * NSEC_PER_MSEC;
+                    daemon.restore = Some(PendingRestore {
+                        due_ns,
+                        readiness_us: 37,
+                    });
+                    due_ns
+                },
+                |_, _| {},
+                |ops, due_ns, stopped| {
+                    assert!(
+                        stopped.monotonic_ns >= due_ns,
+                        "restore started before its deadline"
+                    );
+                    assert_loop_violation(ops, "G_REPAIR_CHECKS", PowerOffStatus::Repair);
+                    let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+                    assert!(
+                        console.contains("the restore record is malformed"),
+                        "{console}"
+                    );
+                    assert!(!sys::tests::has_child());
+                },
+            );
+        },
+    );
+}
+
+#[test]
+fn daemon_loop_keeps_pending_restore_work_behind_an_active_worker() {
+    isolated_time_test(
+        "guest::time::daemon::tests::daemon_loop_keeps_pending_restore_work_behind_an_active_worker",
+        || {
+            let _kernel =
+                sys::tests::TmpfsMount::mount(c"nvx-test", c"/sys/kernel", c"mode=0755").unwrap();
+            std::fs::write("/sys/kernel/rcu_stall_count", b"0\n").unwrap();
+            system::state_store(&TimeState::default()).unwrap();
+            std::fs::write("/run/nvx/time-restore", b"generation=bad\n").unwrap();
+            let supervisor = sys::current_process();
+            exercise_daemon_loop(
+                polling_daemon(0),
+                polling_ops(5),
+                |daemon| {
+                    // This live test process stands in for a tracked worker; it is never signaled.
+                    daemon.worker = Some(RestoreWorker {
+                        process: supervisor,
+                        promote_ns: None,
+                    });
+                    daemon.restore = Some(PendingRestore {
+                        due_ns: 0,
+                        readiness_us: 37,
+                    });
+                    daemon.timer.arm_after(Duration::from_nanos(1)).unwrap();
+                },
+                |daemon, writer| {
+                    wait_for_loop(|| {
+                        state_load().unwrap().samples == 1
+                            && daemon.timer.expiration().unwrap().is_some_and(|expiration| {
+                                matches!(expiration, nix::sys::timer::Expiration::OneShot(remaining)
+                                    if Duration::from(remaining) > Duration::from_secs(15))
+                            })
+                    });
+                    stop_loop(writer);
+                },
+                |ops, (), _| {
+                    assert_eq!(state_load().unwrap().samples, 1);
+                    assert_loop_violation(ops, "G_TSC_UNSTABLE", PowerOffStatus::Violation);
+                    assert!(!sys::tests::has_child());
+                },
+            );
+        },
+    );
+}
+
+#[test]
+fn daemon_loop_reaps_a_completed_worker_and_restarts_fast_polling() {
+    isolated_time_test(
+        "guest::time::daemon::tests::daemon_loop_reaps_a_completed_worker_and_restarts_fast_polling",
+        || {
+            system::state_store(&TimeState::default()).unwrap();
+            exercise_daemon_loop(
+                polling_daemon(9),
+                FakeOps::new([]),
+                |daemon| {
+                    let worker = finished_restore_child(Some(0));
+                    daemon.worker = Some(RestoreWorker {
+                        process: worker,
+                        promote_ns: None,
+                    });
+                    worker
+                },
+                |daemon, writer| {
+                    wait_for_loop(|| {
+                        daemon
+                            .timer
+                            .expiration()
+                            .unwrap()
+                            .is_some_and(|expiration| {
+                                matches!(expiration, nix::sys::timer::Expiration::OneShot(remaining)
+                                if Duration::from(remaining) > Duration::from_secs(15)
+                                    && Duration::from(remaining) <= FAST_PERIOD)
+                            })
+                    });
+                    stop_loop(writer);
+                },
+                |ops, worker, _| {
+                    assert_eq!(sys::try_wait(worker), Err(Errno::ECHILD));
+                    assert!(!sys::tests::has_child());
+                    assert_eq!(state_load().unwrap().samples, 0);
+                    assert!(ops.adjustments.lock().unwrap().is_empty());
+                    assert_loop_violation(ops, "G_TSC_UNSTABLE", PowerOffStatus::Violation);
+                },
+            );
+        },
+    );
+}
+
+/// Waits for the worker's published result and for the loop to collect every child.
+fn wait_for_loop_restore(daemon: &Daemon) {
+    let process = checks::daemon_pid().expect("the test loop must be published");
+    let children = format!("/proc/{0}/task/{0}/children", process.raw());
+    wait_for_loop(|| {
+        state_load()
+            .unwrap()
+            .check(Phase::Restore)
+            .unwrap()
+            .status
+            .is_some()
+            && std::fs::read_to_string(&children)
+                .unwrap()
+                .trim()
+                .is_empty()
+            && daemon
+                .timer
+                .expiration()
+                .unwrap()
+                .is_some_and(|expiration| {
+                    matches!(expiration, nix::sys::timer::Expiration::OneShot(remaining)
+                        if Duration::from(remaining) > Duration::from_secs(15)
+                            && Duration::from(remaining) <= FAST_PERIOD)
+                })
+    });
+}
+
+fn assert_loop_restore(ops: &FakeOps) {
+    let state = state_load().unwrap();
+    let check = state.check(Phase::Restore).unwrap();
+    assert_eq!(check.status, Some(super::super::state::CheckStatus::Ok));
+    assert_eq!((check.cpus, check.generation, check.failures), (1, 7, None));
+    assert!(check.cpu_us >= 0);
+    assert_eq!(state.samples, 0);
+    assert!(!sys::tests::has_child());
+    assert_loop_violation(ops, "G_TSC_UNSTABLE", PowerOffStatus::Violation);
+}
+
+#[test]
+fn daemon_loop_runs_a_signaled_restore_and_collects_its_worker() {
+    isolated_time_test(
+        "guest::time::daemon::tests::daemon_loop_runs_a_signaled_restore_and_collects_its_worker",
+        || {
+            let _files = restore_files();
+            exercise_daemon_loop(
+                polling_daemon(9),
+                restore_runtime_ops(),
+                |_| {
+                    sys::set_command_name(DAEMON_NAME).unwrap();
+                    std::fs::write("/run/nvx/time/daemon.pid", sys::current_process().line())
+                        .unwrap();
+                },
+                |daemon, writer| {
+                    let process = checks::daemon_pid().unwrap();
+                    let sent_ns = clock_ns(sys::Clock::Monotonic);
+                    sys::queue_user_signal(process, 37).unwrap();
+                    wait_for_loop_restore(daemon);
+                    assert!(
+                        clock_ns(sys::Clock::Monotonic) >= sent_ns + DEFERRED_START_NS,
+                        "restore completed before its deferred start"
+                    );
+                    stop_loop(writer);
+                },
+                |ops, (), _| {
+                    assert_loop_restore(ops);
+                    assert!(
+                        state_load()
+                            .unwrap()
+                            .check(Phase::Restore)
+                            .unwrap()
+                            .elapsed_us
+                            >= 37
+                    );
+                    let console = String::from_utf8(ops.console.lock().unwrap().clone()).unwrap();
+                    assert!(console.contains("phase=runtime generation=7 "), "{console}");
+                },
+            );
+        },
+    );
+}
+
+#[test]
+fn daemon_loop_starts_pending_restore_after_collecting_the_previous_worker() {
+    isolated_time_test(
+        "guest::time::daemon::tests::daemon_loop_starts_pending_restore_after_collecting_the_previous_worker",
+        || {
+            let _files = restore_files();
+            exercise_daemon_loop(
+                polling_daemon(9),
+                restore_runtime_ops(),
+                |daemon| {
+                    sys::set_command_name(DAEMON_NAME).unwrap();
+                    std::fs::write("/run/nvx/time/daemon.pid", sys::current_process().line())
+                        .unwrap();
+                    let worker = finished_restore_child(Some(0));
+                    daemon.worker = Some(RestoreWorker {
+                        process: worker,
+                        promote_ns: None,
+                    });
+                    daemon.restore = Some(PendingRestore {
+                        due_ns: clock_ns(sys::Clock::Monotonic),
+                        readiness_us: 53,
+                    });
+                    worker
+                },
+                |daemon, writer| {
+                    wait_for_loop_restore(daemon);
+                    stop_loop(writer);
+                },
+                |ops, previous_worker, _| {
+                    assert_eq!(sys::try_wait(previous_worker), Err(Errno::ECHILD));
+                    assert_loop_restore(ops);
+                    assert!(
+                        state_load()
+                            .unwrap()
+                            .check(Phase::Restore)
+                            .unwrap()
+                            .elapsed_us
+                            >= 53
+                    );
+                },
+            );
+        },
+    );
 }
 
 #[test]

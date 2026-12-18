@@ -82,6 +82,12 @@ impl Runtime<'_> {
 /// One scripted register write: its register, value, and result.
 type MsrWriteResult = (u32, u64, Result<(), Errno>);
 
+/// A fake power-off's intentional unwind, distinct from a failed assertion.
+#[derive(Debug)]
+pub(crate) struct FakePowerOff {
+    pub(crate) monotonic_ns: i64,
+}
+
 /// Privileged operations that record their requests and replay canned port input.
 pub(crate) struct FakeOps {
     /// Processor-information results by leaf and subleaf; unconfigured reads fail the test.
@@ -130,6 +136,8 @@ pub(crate) struct FakeOps {
     pub(crate) adjust_error: Option<Errno>,
     /// The last power-off status, or zero.
     pub(crate) power: AtomicUsize,
+    /// Whether a power-off ends a nonreturning caller through an intentional unwind.
+    pub(crate) power_off_panics: bool,
     /// Kernel log records, in order.
     pub(crate) kernel_log: Mutex<Vec<u8>>,
     /// Console output, in order.
@@ -185,6 +193,7 @@ impl FakeOps {
             discipline: Mutex::new(ClockDiscipline::default()),
             adjust_error: None,
             power: AtomicUsize::new(0),
+            power_off_panics: false,
             kernel_log: Mutex::new(Vec::new()),
             console: Mutex::new(Vec::new()),
             console_device: None,
@@ -384,6 +393,11 @@ impl PrivilegedOps for FakeOps {
     fn power_off(&self, status: PowerOffStatus) {
         self.power
             .store(usize::from(status.code()), Ordering::Relaxed);
+        if self.power_off_panics {
+            std::panic::panic_any(FakePowerOff {
+                monotonic_ns: clock_ns(sys::Clock::Monotonic),
+            });
+        }
     }
 
     fn write_kernel_log(&self, record: &[u8], deadline: Option<Instant>) {
