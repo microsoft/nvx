@@ -634,12 +634,11 @@ are excluded from raw samples and summaries.
 Capture records isolate guest quiesce, state save, the memory-handle flush, each publication
 step, publication observation, and source teardown. Since OpenVMM's v12.0 reorganization, a
 capture no longer flushes the shared file mappings of guest RAM, which
-`capture.mapped_memory_flush` recorded, so Windows capture times are expected to change; see
-[CI collection](#ci-collection). Restore records isolate artifact
-open and preparation, COW section and mapping/view creation, prototype and final partition work,
-GPA registration, VP-thread binding, saved-state restore, device start, generation-ID creation,
-the cumulative gated guest-repair interval, and guest resume to readiness. State and memory SHA
-stages are intentionally absent from the final capture and restore path.
+`capture.mapped_memory_flush` recorded; see [CI collection](#ci-collection). Restore records
+isolate artifact open and preparation, COW section and mapping/view creation, prototype and final
+partition work, GPA registration, VP-thread binding, saved-state restore, device start,
+generation-ID creation, the cumulative gated guest-repair interval, and guest resume to readiness.
+State and memory SHA stages are intentionally absent from the final capture and restore path.
 
 `startup.vp_thread_bind` is the exclusive wall interval for all VP threads to bind. Nested
 `startup.vp_bind_bsp` and `startup.vp_bind_ap_<INDEX>` records are non-exclusive per-VP intervals;
@@ -865,12 +864,14 @@ RAM, `capture.mapped_memory_flush`. Because NTFS zero-fills a dense file below a
 write past its valid data length, OpenVMM first marked every guest RAM page modified
 and then flushed the range with one ascending write sequence, so a 128 MiB guest
 wrote at most 128 MiB per capture, and the flush lasted about that size divided by
-the scratch volume's write throughput, which bounded snapshot generation. Windows
-capture times, which `openvmm_snapshot_generation` measures, are therefore expected
-to change from those that earlier OpenVMM releases recorded. The Windows CI
-runners' 128 GiB Premium SSD system disk also holds the runner work tree, caches,
-and builds. Under load it alternates between its burst limit of about 173 MB/s and
-its baseline of about 102 MB/s in blocks of tens of seconds, which split one
+the scratch volume's write throughput, which bounded snapshot generation. That
+throughput still bounds it: in Windows CI's first run at the v12.0 pin, each
+capture of a 128 MiB guest wrote about 128 MiB to the scratch volume within
+snapshot generation, and `openvmm_snapshot_generation` stayed within 3% of the
+medians that earlier OpenVMM releases recorded. The Windows CI runners' 128 GiB
+Premium SSD system disk also holds the runner work tree, caches, and builds.
+Under load it alternates between its burst limit of about 173 MB/s and its
+baseline of about 102 MB/s in blocks of tens of seconds, which split one
 lifecycle series of those releases into flush clusters near 0.95 and 1.6 seconds.
 Windows CI therefore keeps the backing file off that disk: it passes `--scratch-dir`
 with a per-job directory under the `NVX_BENCHMARK_SCRATCH` root that runner
