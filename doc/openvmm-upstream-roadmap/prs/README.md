@@ -26,8 +26,8 @@ counts in `feature/microvm/dev` at `6e007e59e`, whose first 264 commits are thos
 `feature/microvm/release/v10.1`. The notes that the v11.0 reorganization wrote count in v11.0 and
 name a v10.1 position as such. [Where the v10.1 commits
 went](../releases/v11.0.md#where-the-v101-commits-went) and the entries translate the copied notes,
-which count as the rest of this section says. Position 248, past the mapped tip, is a PR28 fixup for
-119, into which the next reorganization folds it.
+which count as the rest of this section says. Positions 248 and 249, past the mapped tip, are PR28
+fixups for 119, into which the next reorganization folds them.
 
 Each copied v10.1 note names its v10.0 position, where the v10.1 rebase moved it, the v9.1 positions
 of the commits that it starts from, the notes of the v9.1 mapping's entry for the first of them,

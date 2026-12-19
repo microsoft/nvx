@@ -29,7 +29,8 @@ The physical branch is one first-parent chain:
   -> PR33 [247]
   -> f478c4113 (mapped tip)
   -> PR28 fixup [248]
-  -> b1664dd57 (NVX pin)
+  -> PR28 fixup [249]
+  -> b9b0416df (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -75,12 +76,13 @@ time ABI's reference-time mode and CPU profile work, but the KVM hypervisor CPUI
 commits that they change, chiefly PR28's, which it split into the `cpu_profile` crate, 118, and the
 rest, 119, and replayed the chain onto upstream main, folding its fixes for upstream's changes into
 the commits that they fix; see [The v11.0 reorganization](releases/v11.0.md). Fold the drop of the
-time contract's saved rates at position 248 into PR28's position 119.
+time contract's saved rates at position 248 and the CLI reference correction at position 249 into
+PR28's position 119.
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past the mapped tip, position 247, without merges, by 1 commit:
-position 248 fixes PR28's position 119. The v11.0 mapping assigned every position up to the mapped
+The NVX pin extends the chain past the mapped tip, position 247, by two commits without merges.
+Both 248 and 249 fix PR28's position 119. The v11.0 mapping assigned every position up to the mapped
 tip to a PR. The v11.0 reorganization folded v10.1 positions 263, 265-267, and 269-291, which
 followed the v10.1 mapped tip, into the commits that they change, and placed v10.1 264 in PR09 as
 position 013 and v10.1 268 in PR05 as position 010, whose entries keep their remarks. The remarks of
@@ -93,6 +95,7 @@ v10.0 reorganization](releases/v10.0.md) says where each v9.1 position went, amo
 | Position | Commit | Topic |
 | ---: | --- | --- |
 | 248 | `b1664dd57` | virt, openvmm: drop the time contract's saved TSC and LAPIC rates (microsoft/openvmm#5603); fold into 119 |
+| 249 | `b9b0416df` | Guide: correct the microVM restore packet fields in the CLI reference (microsoft/openvmm#5612); fold into 119 |
 
 Position 248 drops the TSC and LAPIC rates that PR28's position 119 added to the snapshot's time
 contract, and the checks of them. Since the hypervisor computes the reference TSC page for the rate
@@ -110,3 +113,12 @@ nothing that another mapped commit adds, so the next reorganization folds it int
 
 Position 248 conflicts on upstream main at `79aaf2c14`, which has no time ABI, in all eight of its
 files, so it follows PR28 upstream.
+
+Position 249 names the generation counter instead of a TSC rate deviation in the Guide's CLI
+reference. The restore packet's 20-byte header carries the counter and the downtime, as the
+Snapshots page says. Positions 051, 054, 062, 065, 067-070, 073, 075-081, 083, 085, 092, 094, 101,
+103-108, 110, 114, 116, 119, 123-130, 132, 134, 136-137, 142-143, and 145-146 also change the CLI
+reference, but PR28's 119 added every line that 249 changes.
+
+Position 249 conflicts on upstream main at `79aaf2c14`, whose CLI reference lacks the microVM
+restore packet description, so it follows PR28 upstream.
