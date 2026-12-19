@@ -16,6 +16,9 @@ import-schema:
   preserve-branch-name:
     type: boolean
     default: false
+  body-footer:
+    type: string
+    default: ""
 safe-outputs:
   require-agent-success: true
   create-pull-request:
@@ -37,6 +40,7 @@ safe-outputs:
     recreate-ref: false
     stacked: false
     auto-close-issue: false
+    body-footer: ${{ github.aw.import-inputs.body-footer }}
 ---
 
 Open at most one Ready pull request for the validated change, referencing its

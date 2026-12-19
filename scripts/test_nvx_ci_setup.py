@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # pyright: reportPrivateUsage=false
 
+import hashlib
 import http.server
 import json
 import os
@@ -16,6 +17,7 @@ import time
 import unittest
 import venv
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 from unittest import mock
 
@@ -23,6 +25,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).parent))
 import agentic_issue  # noqa: E402
+import agentic_validation  # noqa: E402
 import nvx  # noqa: E402
 from check_agentic_workflows import frontmatter  # noqa: E402
 from nvx_tools import (  # noqa: E402
@@ -848,6 +851,7 @@ class AgenticIssueTests(unittest.TestCase):
             "safe_outputs": {"contents", "issues", "pull-requests"},
             "conclusion": {"contents", "id-token", "pull-requests"},
             "pre_activation": set(),
+            "validation": set(),
         }
         for name, job in compiled["jobs"].items():
             with self.subTest(job=name):
@@ -970,7 +974,449 @@ class AgenticIssueTests(unittest.TestCase):
                         self.assertIn("outside the issue-fix allowlist", result.stderr)
 
 
+class AgenticValidationTests(unittest.TestCase):
+    def candidate(
+        self,
+        directory: Path,
+        *,
+        object_pack: bool = False,
+        forbidden: bool = False,
+        delete: bool = False,
+    ):
+        source = directory / "source"
+        checkout = directory / "checkout"
+        artifacts = directory / "artifacts"
+        source.mkdir()
+        artifacts.mkdir()
+        git = agentic_issue.command
+        git(source, "git", "init", "--quiet", "--initial-branch=dev")
+        git(source, "git", "config", "user.name", "Test")
+        git(source, "git", "config", "user.email", "test@example.invalid")
+        git(source, "git", "config", "commit.gpgsign", "false")
+        (source / "doc").mkdir()
+        page = source / "doc" / "example.md"
+        page.write_text("base\n", encoding="utf-8")
+        git(source, "git", "add", str(page.relative_to(source)))
+        git(source, "git", "commit", "--quiet", "-m", "docs: base")
+        base = git(source, "git", "rev-parse", "HEAD")
+        git(
+            directory,
+            "git",
+            "clone",
+            "--quiet",
+            "--no-local",
+            str(source),
+            str(checkout),
+        )
+        branch = "agents/agentic-fix-issue/issue-2595-123-1"
+        git(source, "git", "checkout", "--quiet", "-b", branch)
+        changed = source / "protected.txt" if forbidden else page
+        if delete:
+            changed.unlink()
+        else:
+            changed.write_text("candidate\n", encoding="utf-8")
+        git(source, "git", "add", "--", str(changed))
+        git(source, "git", "commit", "--quiet", "-m", "docs: candidate")
+        tip = git(source, "git", "rev-parse", "HEAD")
+        bundle = artifacts / "aw-agents-agentic-fix-issue-issue-2595-123-1.bundle"
+        if object_pack:
+            pack = subprocess.run(
+                [
+                    "git",
+                    "pack-objects",
+                    "--stdout",
+                    "--revs",
+                    "--window=0",
+                    "--no-reuse-delta",
+                    "--no-reuse-object",
+                ],
+                cwd=source,
+                input=f"{tip}\n^{base}\n".encode(),
+                capture_output=True,
+                check=True,
+            ).stdout
+            preview = b"native recovery preview\n"
+            bundle.with_suffix(".patch").write_bytes(preview)
+            metadata = {
+                "tip": tip,
+                "objectFormat": "sha1",
+                "packHash": hashlib.sha256(pack).hexdigest(),
+                "previewHash": hashlib.sha256(preview).hexdigest(),
+            }
+            bundle.write_bytes(
+                agentic_validation.OBJECT_PACK_MAGIC
+                + json.dumps(metadata).encode()
+                + b"\n"
+                + pack
+            )
+        else:
+            git(
+                source,
+                "git",
+                "bundle",
+                "create",
+                str(bundle),
+                f"{base}..refs/heads/{branch}",
+            )
+        return checkout, artifacts, base, tip
+
+    def test_native_transports_restore_the_saved_commit_not_a_moving_branch(self):
+        for object_pack in (False, True):
+            with (
+                self.subTest(object_pack=object_pack),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                checkout, artifacts, base, tip = self.candidate(
+                    root, object_pack=object_pack
+                )
+                source = root / "source"
+                (source / "doc" / "example.md").write_text(
+                    "later change\n", encoding="utf-8"
+                )
+                agentic_issue.command(
+                    source, "git", "commit", "--quiet", "-am", "docs: later"
+                )
+                self.assertEqual(
+                    agentic_validation.restore_candidate(checkout, artifacts),
+                    (base, tip),
+                )
+                self.assertEqual(
+                    agentic_issue.command(checkout, "git", "rev-parse", "HEAD"), tip
+                )
+                self.assertEqual(
+                    (checkout / "doc" / "example.md").read_text(encoding="utf-8"),
+                    "candidate\n",
+                )
+
+    def test_corrupt_missing_and_ambiguous_transport_is_rejected(self):
+        for invalid in ("pack", "preview", "missing", "ambiguous", "oversize"):
+            with (
+                self.subTest(invalid=invalid),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                checkout, artifacts, base, _ = self.candidate(
+                    Path(directory), object_pack=True
+                )
+                bundle = next(artifacts.glob("*.bundle"))
+                if invalid == "pack":
+                    bundle.write_bytes(bundle.read_bytes() + b"corrupt")
+                elif invalid == "preview":
+                    bundle.with_suffix(".patch").write_text("changed", encoding="utf-8")
+                elif invalid == "missing":
+                    bundle.unlink()
+                elif invalid == "ambiguous":
+                    shutil.copyfile(bundle, artifacts / "aw-other.bundle")
+                else:
+                    with bundle.open("ab") as stream:
+                        stream.truncate(agentic_validation.MAX_BUNDLE_BYTES + 1)
+                with self.assertRaises(agentic_issue.ScriptError):
+                    agentic_validation.restore_candidate(checkout, artifacts)
+                self.assertEqual(
+                    agentic_issue.command(checkout, "git", "rev-parse", "HEAD"), base
+                )
+
+    def test_scope_and_deletions_are_checked_before_checkout(self):
+        for forbidden, delete, message in (
+            (True, False, "allowlist"),
+            (False, True, "deletions"),
+        ):
+            with (
+                self.subTest(forbidden=forbidden, delete=delete),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                checkout, artifacts, base, _ = self.candidate(
+                    Path(directory), forbidden=forbidden, delete=delete
+                )
+                with self.assertRaisesRegex(agentic_issue.ScriptError, message):
+                    agentic_validation.restore_candidate(checkout, artifacts)
+                self.assertEqual(
+                    agentic_issue.command(checkout, "git", "rev-parse", "HEAD"), base
+                )
+
+    def test_dirty_checkout_and_different_prepared_pin_are_rejected(self):
+        for invalid, message in (("dirty", "clean checkout"), ("pin", "OpenVMM pins")):
+            with (
+                self.subTest(invalid=invalid),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                checkout, artifacts, _, _ = self.candidate(Path(directory))
+                changed = checkout / (
+                    "unrelated.txt" if invalid == "dirty" else "openvmm"
+                )
+                changed.write_text("preserve prepared state\n", encoding="utf-8")
+                if invalid == "pin":
+                    agentic_issue.command(checkout, "git", "add", "openvmm")
+                    agentic_issue.command(
+                        checkout,
+                        "git",
+                        "-c",
+                        "user.name=Test",
+                        "-c",
+                        "user.email=test@example.invalid",
+                        "-c",
+                        "commit.gpgsign=false",
+                        "commit",
+                        "--quiet",
+                        "-m",
+                        "test: different prepared pin",
+                    )
+                head = agentic_issue.command(checkout, "git", "rev-parse", "HEAD")
+                with self.assertRaisesRegex(agentic_issue.ScriptError, message):
+                    agentic_validation.restore_candidate(checkout, artifacts)
+                self.assertEqual(
+                    agentic_issue.command(checkout, "git", "rev-parse", "HEAD"), head
+                )
+
+    def test_compiled_publication_requires_validation_only_for_pr_requests(self):
+        compiled = yaml.safe_load(
+            (
+                BuildConstants.REPO_ROOT
+                / ".github"
+                / "workflows"
+                / "agentic-fix-issue.lock.yml"
+            ).read_text(encoding="utf-8")
+        )
+        jobs = compiled["jobs"]
+        validator = jobs["validation"]
+        self.assertEqual(validator["permissions"], {"contents": "read"})
+        self.assertEqual(set(validator["needs"]), {"agent", "detection"})
+        self.assertIn(
+            "needs.detection.outputs.detection_success == 'true'", validator["if"]
+        )
+        self.assertIn("validation", jobs["safe_outputs"]["needs"])
+        self.assertIn("validation", jobs["conclusion"]["needs"])
+        condition = (
+            jobs["safe_outputs"]["if"].replace("&&", " and ").replace("||", " or ")
+        )
+        condition = re.sub(r"!(?!=)", " not ", condition)
+        for requested in (False, True):
+            for result in ("success", "failure", "skipped", "cancelled"):
+                for detection in ("success", "failure"):
+                    with self.subTest(
+                        requested=requested, validation=result, detection=detection
+                    ):
+                        needs = SimpleNamespace(
+                            agent=SimpleNamespace(
+                                result="success",
+                                outputs=SimpleNamespace(
+                                    output_types=json.dumps(
+                                        ["create_pull_request"]
+                                        if requested
+                                        else ["noop"]
+                                    )
+                                ),
+                            ),
+                            detection=SimpleNamespace(result=detection),
+                            validation=SimpleNamespace(result=result),
+                        )
+                        allowed = eval(
+                            condition.strip(),
+                            {
+                                "__builtins__": {},
+                                "needs": needs,
+                                "cancelled": lambda: False,
+                                "contains": str.__contains__,
+                            },
+                        )
+                        self.assertEqual(
+                            allowed,
+                            detection == "success"
+                            and (not requested or result == "success"),
+                        )
+        handler = next(
+            step
+            for step in jobs["safe_outputs"]["steps"]
+            if "GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG" in step.get("env", {})
+        )
+        config = json.loads(handler["env"]["GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG"])[
+            "create_pull_request"
+        ]
+        self.assertTrue(config["signed_commits"])
+        self.assertEqual(config["base_branch"], "dev")
+        self.assertEqual(config["max_patch_size"], 128)
+        self.assertEqual(config["max_patch_files"], 20)
+        self.assertEqual(config["protected_files_policy"], "blocked")
+        self.assertEqual(
+            config["allowed_files"],
+            [
+                "scripts/nvx_tools/**",
+                "scripts/test_*.py",
+                "nvx/src/**",
+                "nvx/tests/**",
+                "doc/**",
+            ],
+        )
+        self.assertIn("Required local gates passed", config["body_footer"])
+        checkout = next(
+            step
+            for step in validator["steps"]
+            if step.get("name") == "Checkout validation tooling"
+        )
+        self.assertFalse(checkout["with"]["persist-credentials"])
+        self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+        self.assertEqual(
+            next(
+                step
+                for step in validator["steps"]
+                if step.get("name") == "Upload candidate validation logs"
+            )["if"],
+            "always()",
+        )
+
+    @unittest.skipUnless(sys.platform == "linux", "uses Linux runner gate shell")
+    def test_gate_failures_propagate_through_logging_and_stop_later_commands(self):
+        source = (
+            BuildConstants.REPO_ROOT / ".github" / "workflows" / "agentic-fix-issue.md"
+        ).read_text(encoding="utf-8")
+        gate = next(
+            step
+            for step in yaml.safe_load(frontmatter(source))["jobs"]["validation"][
+                "steps"
+            ]
+            if step.get("id") == "gates"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            (root / "nvx-candidate-validation").mkdir()
+            for script, variable in (
+                ("nvx.py", "VERIFY_EXIT"),
+                ("local_gates.py", "GATE_EXIT"),
+            ):
+                (root / "scripts" / script).write_text(
+                    f"import os\nprint('{variable} marker')\nraise SystemExit(int(os.environ['{variable}']))\n",
+                    encoding="utf-8",
+                )
+            tools = root / "bin"
+            tools.mkdir()
+            cargo = tools / "cargo"
+            cargo.write_text(
+                '#!/bin/sh\nprintf "BUILD_EXIT marker\\n"\nexit "$BUILD_EXIT"\n',
+                encoding="utf-8",
+            )
+            cargo.chmod(0o755)
+            for verify, build, gates in ((0, 0, 0), (11, 0, 0), (0, 12, 0), (0, 0, 13)):
+                with self.subTest(verify=verify, build=build, gates=gates):
+                    result = subprocess.run(
+                        ["bash", "-c", gate["run"]],
+                        cwd=root,
+                        env={
+                            **os.environ,
+                            "PYTHON": sys.executable,
+                            "BASE": "captured-base",
+                            "RUNNER_TEMP": str(root),
+                            "GITHUB_WORKSPACE": str(root),
+                            "GITHUB_ENV": str(root / "environment"),
+                            "PATH": f"{tools}:{os.environ['PATH']}",
+                            "VERIFY_EXIT": str(verify),
+                            "BUILD_EXIT": str(build),
+                            "GATE_EXIT": str(gates),
+                        },
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(
+                        result.returncode, verify or build or gates, result.stderr
+                    )
+                    if verify or build:
+                        self.assertNotIn("GATE_EXIT marker", result.stdout)
+                    elif gates:
+                        self.assertIn(
+                            "GATE_EXIT marker",
+                            (
+                                root / "nvx-candidate-validation" / "local-gates.log"
+                            ).read_text(encoding="utf-8"),
+                        )
+
+    @unittest.skipUnless(sys.platform == "linux", "uses Linux shell tracing")
+    def test_failed_snapshot_keeps_trace_and_subprocess_diagnostics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "scripts" / "nvx_tools"
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text("", encoding="utf-8")
+            (package / "microvm_tests.py").write_text(
+                "def snapshot_probe_script(label):\n    return 'set -eu\\nprintf trace-marker\\\\n\\nexit 7\\n'\n",
+                encoding="utf-8",
+            )
+            (root / "scripts" / "test_microvm_public_snapshot.py").write_text(
+                "import subprocess, unittest\nclass PublicSnapshotTests(unittest.TestCase):\n"
+                "    def test_snapshot_probe_reports_each_field_once_in_a_linux_shell(self):\n"
+                "        raise subprocess.CalledProcessError(7, 'probe', output='captured-probe-marker')\n",
+                encoding="utf-8",
+            )
+            logs = root / "logs"
+            logs.mkdir()
+            (logs / "local-gates.log").write_text(
+                f"ERROR: snapshot ({agentic_validation.SNAPSHOT_TEST})\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(
+                agentic_issue.ScriptError, "diagnostics failed"
+            ):
+                agentic_validation.diagnose(root, logs)
+            self.assertIn(
+                "+ exit 7",
+                (logs / "snapshot-probe-trace.log").read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                "Captured stdout:\ncaptured-probe-marker",
+                (logs / "subprocess-errors.log").read_text(encoding="utf-8"),
+            )
+
+
 class UnittestDiagnosticsTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "uses Linux shell tracing")
+    def test_snapshot_shell_diagnostics_retain_trace_and_failure(self):
+        source = (
+            BuildConstants.REPO_ROOT
+            / ".github"
+            / "workflows"
+            / "shared"
+            / "issue-fix.md"
+        ).read_text(encoding="utf-8")
+        section = source.split("### Linux snapshot shell diagnostics", 1)[1]
+        command = section.split("```bash\n", 1)[1].split("```", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "scripts" / "nvx_tools"
+            package.mkdir(parents=True)
+            (package / "__init__.py").write_text("", encoding="utf-8")
+            (package / "microvm_tests.py").write_text(
+                "import os\n"
+                "def snapshot_probe_script(label):\n"
+                "    assert label == 'host'\n"
+                "    return \"set -eu\\nprintf 'snapshot-trace-marker\\\\n'\\nexit \" "
+                "+ os.environ['PROBE_EXIT'] + '\\n'\n",
+                encoding="utf-8",
+            )
+            for status in (0, 7):
+                with self.subTest(status=status):
+                    result = subprocess.run(
+                        ["bash", "-c", command],
+                        cwd=root,
+                        env={
+                            **os.environ,
+                            "NVX_AGENTIC_PYTHON": sys.executable,
+                            "NVX_AGENTIC_VALIDATION_DIR": str(root),
+                            "PROBE_EXIT": str(status),
+                        },
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    trace = (root / "snapshot-probe-trace.log").read_text(
+                        encoding="utf-8"
+                    )
+                    self.assertIn("snapshot-trace-marker\n", trace)
+                    self.assertIn(f"+ exit {status}", trace)
+                    if status:
+                        self.assertNotEqual(result.returncode, 0)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+
     @unittest.skipUnless(sys.platform == "linux", "uses Linux filesystem permissions")
     def test_validation_logs_work_outside_read_only_agent_directory(self):
         if sys.platform == "linux" and os.geteuid() == 0:

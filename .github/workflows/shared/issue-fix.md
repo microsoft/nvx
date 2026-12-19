@@ -162,15 +162,24 @@ reason and validation evidence, and these trailers:
     Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 
 Before publication, commit the completed change locally and run
-`"$NVX_AGENTIC_PYTHON" "$NVX_AGENTIC_HELPER" check`, then run all selected
-gates and retain their output:
+`"$NVX_AGENTIC_PYTHON" "$NVX_AGENTIC_HELPER" check`. Run focused checks for
+the change and retain their output. List the required gates without running
+the full suite inside the agent runtime:
 
 ```bash
 set -euo pipefail
 export PATH="$(dirname "$NVX_AGENTIC_PYTHON"):$PATH"
-"$NVX_AGENTIC_PYTHON" scripts/local_gates.py --base origin/dev --run 2>&1 |
-  tee "$NVX_AGENTIC_VALIDATION_DIR/local-gates.log"
+"$NVX_AGENTIC_PYTHON" scripts/local_gates.py --base origin/dev 2>&1 |
+  tee "$NVX_AGENTIC_VALIDATION_DIR/local-gates-plan.log"
 ```
+
+The workflow runs all selected gates on a separate, freshly prepared Linux
+runner after the candidate request and threat detection. It restores the
+native saved candidate, not the latest source branch, builds the CLI so its
+tests do not skip, and blocks PR publication unless those gates pass.
+The agent runtime's Git policy and filesystem differ from normal CI; do not
+relax its safeguards or change tests to accommodate that environment.
+Do not claim the separate validation has already passed.
 
 If unittest reports a subprocess error without its captured output, rerun
 only the affected test methods with the diagnostic runner next to the saved
@@ -192,6 +201,37 @@ the `nvx-validation` artifact, including when the task is incomplete.
 Use the prepared `NVX_AGENTIC_VALIDATION_DIR`, outside the runtime's
 `/tmp/gh-aw/agent` directory, for all validation output.
 
+### Linux snapshot shell diagnostics
+
+If
+`scripts.test_microvm_public_snapshot.PublicSnapshotTests.test_snapshot_probe_reports_each_field_once_in_a_linux_shell`
+fails, also run the checked-out probe with shell tracing to identify the
+last command before it exits:
+
+```bash
+set -euo pipefail
+export PATH="$(dirname "$NVX_AGENTIC_PYTHON"):$PATH"
+"$NVX_AGENTIC_PYTHON" - <<'PY' 2>&1 |
+import subprocess
+import sys
+
+sys.path.insert(0, "scripts")
+from nvx_tools.microvm_tests import snapshot_probe_script
+
+subprocess.run(
+    ["sh", "-x", "-c", snapshot_probe_script("host")],
+    timeout=30,
+    check=True,
+)
+PY
+  tee "$NVX_AGENTIC_VALIDATION_DIR/snapshot-probe-trace.log"
+```
+
+Keep the trace even when the probe fails. This is diagnostic evidence only:
+do not modify the test, probe, system files, or Git safety settings to make
+the diagnostic succeed. A passing diagnostic does not override the original
+test or gate failure.
+
 Run affected KVM scenarios when relevant, using this runner and
 `python3 scripts/nvx.py test-microvm --backend kvm --scenario NAME`.
 If a required KVM check fails or cannot run, report incomplete work without
@@ -201,8 +241,9 @@ Do not benchmark, select external hosts, rebuild unrelated artifacts, or
 claim Windows/WHP or Linux/MSHV checks ran locally. Identify the runner as a
 GitHub-hosted Linux virtual machine; name the guest for any runtime test.
 Leave unavailable platform checks to normal PR CI and name them explicitly.
-If an applicable local gate fails or the budget cannot cover the required
-validation, do not request a PR; report incomplete work without reducing tests.
+If a focused check or bug confirmation fails, or the budget cannot cover
+those checks, do not request a PR; report incomplete work without reducing
+tests. The full selected gate run belongs to the separate validation job.
 After any further edit, repeat the affected validation and bug confirmation.
 Publication requires the agent job to succeed, including the final patch-scope
 check; a recorded PR request must not be applied after that check fails.
@@ -213,6 +254,9 @@ Read `.github/pull_request_template.md` and fill all applicable sections,
 including exact commands and results, this run's URL, limitations, and
 **Changes to existing tests** from
 `python3 scripts/check_test_changes.py --base origin/dev`.
+Describe the full selected gates as delegated to the separate candidate
+validation job, with a link to this run, not as already passed. The workflow
+adds its successful validation outcome only after that job passes.
 Use `Fixes #N` only for completed work; otherwise use `Part of #N`.
 Request exactly one `create_pull_request` output for the prepared branch and
 base `dev`. Its title and final commit must follow the repository convention.

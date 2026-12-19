@@ -163,8 +163,11 @@ def eligible_issue(value: object, number: int) -> dict[str, object]:
     return issue
 
 
-def check_patch(root: Path) -> None:
-    paths = command(root, "git", "diff", "--name-only", "--no-renames", "origin/dev")
+def check_patch(
+    root: Path, base: str = "origin/dev", revision: str | None = None
+) -> None:
+    comparison = (base,) if revision is None else (base, revision)
+    paths = command(root, "git", "diff", "--name-only", "--no-renames", *comparison)
     untracked = command(root, "git", "ls-files", "--others", "--exclude-standard")
     for name in (*paths.splitlines(), *untracked.splitlines()):
         if not (
@@ -172,7 +175,7 @@ def check_patch(root: Path) -> None:
             or re.fullmatch(r"scripts/test_[^/]+\.py", name)
         ):
             raise ScriptError(f"change outside the issue-fix allowlist: {name}")
-    if command(root, "git", "diff", "--name-only", "--diff-filter=D", "origin/dev"):
+    if command(root, "git", "diff", "--name-only", "--diff-filter=D", *comparison):
         raise ScriptError("file deletions require a maintainer handoff")
 
 

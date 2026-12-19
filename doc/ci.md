@@ -3035,7 +3035,7 @@ then prepares the issue patch from the fetched `dev`, so the resulting PR
 does not include the trial branch's implementation commits. The trial refuses
 a different OpenVMM pin, a dirty checkout, or a checkout that does not match
 the dispatched revision. Agent helper commands use `NVX_AGENTIC_HELPER`;
-validation of the issue change uses the `dev` checkout's tools. Publication
+validation of the issue change uses the saved candidate's tools. Publication
 still targets `dev` with the same permissions, validation, and path restrictions.
 This is a live run, not a dry run.
 
@@ -3060,6 +3060,31 @@ the agent reruns only the affected unittest methods through
 `scripts/unittest_diagnostics.py`. This
 prints captured stdout/stderr without changing the original gate result,
 test selection, or publication requirements.
+The agent runs focused development checks and lists the required local gates.
+After a candidate PR request and successful threat detection, a separate
+**Validate issue candidate** job restores the framework's native saved
+candidate on a fresh GitHub-hosted Ubuntu runner. It checks the candidate's
+scope and OpenVMM pin, then builds the CLI and runs every selected local gate
+against the candidate's actual base. It does not inherit the agent's Git
+policy or container filesystem, relax Git safeguards, or change the tests.
+The validation job has only read permission for repository contents, no
+publishing credentials, and no persisted checkout credential.
+Publication explicitly requires its success; a skipped or failed validator
+cannot publish a requested PR. No-work and incomplete reports still use the
+normal handlers. The PR footer links to the successful validation run;
+normal PR CI and maintainer review remain required.
+
+The separate job retains its candidate identity, build output, full gate
+output, and failure diagnostics as `nvx-candidate-validation`, for seven days.
+It accepts a single native Git bundle or the pinned framework's hashed
+object-pack recovery format, preserves the candidate commit rather than
+reconstructing a different patch, and rejects corrupt or out-of-scope input.
+If the Linux snapshot shell test fails, the validator also runs its unchanged
+probe with shell tracing and retains `snapshot-probe-trace.log`; the agent
+does the same if a focused check encounters that failure. The trace shows
+each shell command as it executes; it neither changes the test nor overrides
+its failure. Inspect that trace before changing the workflow for a suspected
+Linux filesystem mismatch.
 
 The shared environment first verifies setup and KVM. Its fetch refreshes
 NVX's `dev` reference without fetching submodules; setup already initialized
