@@ -134,6 +134,7 @@ class InventoryTests(unittest.TestCase):
             "CGROUP_SCHED",
             "FAIR_GROUP_SCHED",
             "CFS_BANDWIDTH",
+            "CPUSETS",
         ):
             with self.subTest(symbol=symbol):
                 self.assertIn(f"CONFIG_{symbol}=y", sandbox)
@@ -240,6 +241,7 @@ class CheckedInConfigurationTests(unittest.TestCase):
             "CGROUP_SCHED",
             "FAIR_GROUP_SCHED",
             "CFS_BANDWIDTH",
+            "CPUSETS",
         ):
             with self.subTest(symbol=symbol):
                 setting = f"CONFIG_{symbol}=y\n"

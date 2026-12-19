@@ -477,14 +477,17 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
     ),
     KernelFeature(
         name="container-isolation",
-        summary="IPC namespaces, POSIX message queues, and cgroup CPU quotas",
+        summary="IPC namespaces, POSIX message queues, CPU quotas, and CPU sets",
         rationale=(
             "Container runtimes in a guest need private IPC namespaces and "
             "POSIX message queues mounted at /dev/mqueue. Hierarchical fair "
             "CPU scheduling and CFS bandwidth control implement cpu.weight "
-            "and cpu.max in the unified cgroup hierarchy. This feature adds "
-            "kernel support; it does not apply resource limits to NVX-managed "
-            "workloads or grant workloads namespace capabilities."
+            "and cpu.max in the unified cgroup hierarchy. The cpuset "
+            "controller implements CPU and memory-node placement; stock "
+            "Kata 4.3.1 also requires this controller whenever an OCI CPU "
+            "resource is present, even for shares or quota alone. This "
+            "feature adds kernel support; it does not apply resource limits "
+            "to NVX-managed workloads or grant workloads namespace capabilities."
         ),
         consumers=(
             "container runtimes in a guest",
@@ -494,6 +497,7 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
             "build-kernel's sandbox group",
             "IPC namespace and POSIX message queue isolation checks",
             "cgroup v2 CPU quota throttling checks",
+            "stock Kata OCI CPU-resource and cpuset checks",
         ),
         settings=(
             "CONFIG_IPC_NS=y",
@@ -501,6 +505,7 @@ KERNEL_FEATURES: tuple[KernelFeature, ...] = (
             "CONFIG_CGROUP_SCHED=y",
             "CONFIG_FAIR_GROUP_SCHED=y",
             "CONFIG_CFS_BANDWIDTH=y",
+            "CONFIG_CPUSETS=y",
         ),
         expects=(
             "CONFIG_SYSVIPC=y",
