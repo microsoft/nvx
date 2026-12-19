@@ -547,6 +547,7 @@ CONFIG_TRACING_SUPPORT=y  # no prompt
 CONFIG_TREE_RCU=y  # no prompt
 CONFIG_TREE_SRCU=y  # no prompt
 CONFIG_UNINLINE_SPIN_UNLOCK=y  # no prompt
+CONFIG_UNION_FIND=y  # no prompt
 CONFIG_UNUSED_KSYMS_WHITELIST=""  # default
 CONFIG_UNWINDER_ORC=y  # choice default
 CONFIG_UNWIND_USER=y  # no prompt
