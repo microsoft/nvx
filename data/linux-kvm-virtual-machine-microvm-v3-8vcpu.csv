@@ -681,3 +681,9 @@ linux-kvm-virtual-machine,3,8,742d29efb85c6f771f3e24c8ddbff333d9b040d9,shell_sna
 linux-kvm-virtual-machine,3,8,c54cb3a810d64f0c8a657160c6edc9ef7d79a901,shell_snapshot_restore_512_mib,ms,lower,75.9
 linux-kvm-virtual-machine,3,8,19b412127432cb9f54e1304b9162782161dbc9b2,shell_snapshot_restore_512_mib,ms,lower,77.5
 linux-kvm-virtual-machine,3,8,87033e612c9d5d2ad3a9f059b2069d65015bde9c,shell_snapshot_restore_512_mib,ms,lower,80.6
+linux-kvm-virtual-machine,3,8,f434654e404fd1640d6a6b84a14c65a74650c44f,shell_snapshot_restore_512_mib,ms,lower,88.6
+linux-kvm-virtual-machine,3,8,d5e24577d8e7d6cfc5184752b10770361e1b7973,shell_snapshot_restore_512_mib,ms,lower,94.2
+linux-kvm-virtual-machine,3,8,9c168ab36bd49fc6ce2a8d0ac94e0a6987f96be3,shell_snapshot_restore_512_mib,ms,lower,90.3
+linux-kvm-virtual-machine,3,8,1ce8b5ed05e73a53a805a2a5e8ed10046affd004,shell_snapshot_restore_512_mib,ms,lower,83.7
+linux-kvm-virtual-machine,3,8,3fcbafaa9e6b300adf02dc2a082aa750f876d3c7,shell_snapshot_restore_512_mib,ms,lower,91.2
+linux-kvm-virtual-machine,3,8,c38db3c7c9dcd3b7b87bd441f089f57fc89dc189,shell_snapshot_restore_512_mib,ms,lower,80
