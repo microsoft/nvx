@@ -812,9 +812,10 @@ class BenchmarkTests(unittest.TestCase):
             command[command.index("--restore") + 1], "path=snapshot,kind=clone"
         )
         self.assertNotIn("--restore-snapshot", command)
-        # OpenVMM splits the value at its commas, with brackets nesting, and
-        # quotes nothing.
-        for name in ("snap,shot", "snap[shot", "snap]shot"):
+        # OpenVMM reads the value as Unicode text, which a byte that is not
+        # UTF-8, as os.fsdecode decodes it on Linux, is not, and splits it at
+        # its commas, with brackets nesting, and quotes nothing.
+        for name in ("snap\udcffshot", "snap,shot", "snap[shot", "snap]shot"):
             with (
                 self.subTest(name=name),
                 self.assertRaisesRegex(ValueError, "--restore"),

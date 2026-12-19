@@ -5794,11 +5794,18 @@ def snapshot_restore_value(snapshot_path: Path) -> str:
     ``snapshot_path`` as a clone of its capture, as every restore of NVX is.
 
     OpenVMM requires both keys, and restores a microVM clone as it restores
-    the VM that was saved. It splits the value at its commas, with brackets
-    nesting, and quotes nothing, so a path that holds ``,``, ``[``, or ``]``
-    raises ValueError.
+    the VM that was saved. It reads the value as Unicode text and splits it
+    at its commas, with brackets nesting, and quotes nothing, so a path that
+    is not valid Unicode, or holds ``,``, ``[``, or ``]``, raises ValueError.
     """
     path = str(snapshot_path)
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(
+            f"OpenVMM's --restore cannot take the snapshot path {path!r}, which "
+            "is not valid Unicode"
+        ) from None
     if any(delimiter in path for delimiter in ",[]"):
         raise ValueError(
             f"OpenVMM's --restore cannot take the snapshot path {path!r}, which "
