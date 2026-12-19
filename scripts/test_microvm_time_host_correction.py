@@ -971,7 +971,7 @@ class TimeHostCorrectionTests(unittest.TestCase):
                 microvm_tests.time_host_correction_script()
             )
         )
-        self.assertIn("--restore-snapshot", commands[2])
+        self.assertIn("--restore", commands[2])
         self.assertEqual((warp.call_count, status.call_count), (2, 2))
         self.assertIn(
             f"the host's own correction is {host_ppm:+.3f} ppm", stdout.getvalue()

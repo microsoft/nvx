@@ -613,9 +613,9 @@ counters only on demand, and the volume IOCTL returns none until a consumer asks
 sampler keeps the disk performance WMI data block, which every account may query, open while it
 samples; it changes no system setting. A failed read is recorded
 in `errors` and never fails the benchmark. The raw `samples` are retained, and `phases`
-summarizes `capture.snapshot_generation` and `capture.mapped_memory_flush`. Each counter group,
-a volume, CPU times, cache counters, or Defender's processes, spans the samples nearest to each
-phase's start and end that carry it, so a failed read does not hide what neighboring samples
+summarizes `capture.snapshot_generation`. Each counter group, a volume, CPU times, cache
+counters, or Defender's processes, spans the samples nearest to each phase's start and end that
+carry it, so a failed read does not hide what neighboring samples
 recorded. The observer clock is aligned with OpenVMM's by the smallest observed-minus-reported
 time of the capture's records. Each summary reports the sampled interval it spans; per-volume
 throughput, IOPS, average latency, average queue length, busy time, and peak queue depth; CPU busy
@@ -631,8 +631,11 @@ nearest-rank p95, minimum, and maximum. The top-level JSON path is
 `restore.warm` and/or `restore.cold`, including its cache control and full restore result. Warmups
 are excluded from raw samples and summaries.
 
-Capture records isolate guest quiesce, state save, mapped-memory and memory-handle flushes, each
-publication step, publication observation, and source teardown. Restore records isolate artifact
+Capture records isolate guest quiesce, state save, the memory-handle flush, each publication
+step, publication observation, and source teardown. Since OpenVMM's v12.0 reorganization, a
+capture no longer flushes the shared file mappings of guest RAM, which
+`capture.mapped_memory_flush` recorded, so Windows capture times are expected to change; see
+[CI collection](#ci-collection). Restore records isolate artifact
 open and preparation, COW section and mapping/view creation, prototype and final partition work,
 GPA registration, VP-thread binding, saved-state restore, device start, generation-ID creation,
 the cumulative gated guest-repair interval, and guest resume to readiness. State and memory SHA
@@ -823,8 +826,8 @@ runner that measured a result.
 
 When investigating instability, compare each attempt's
 `snapshot_capture.<backend>.profile.raw_samples` with its `samples_ms`. For example, a
-slow `capture.mapped_memory_flush` with otherwise stable capture phases localizes
-the delay to host-side mapped RAM flushing, not guest boot or snapshot restore.
+slow `capture.memory_handle_flush` with otherwise stable capture phases localizes
+the delay to the host's flush of the guest RAM file, not guest boot or snapshot restore.
 Extra time in `capture.quiesce`, `capture.save_state`, or between profiled phases
 while the flush and publication phases stay flat instead points to a host CPU stall,
 or to a process that reads OpenVMM's memory map during the capture, as the profile's
@@ -834,40 +837,44 @@ Reproduce with the exact executable and guest artifact hashes on the same host
 before attributing the delay to a source change. Keep the stability thresholds and
 bounded remeasurement unchanged when collecting diagnostic evidence.
 
-On Windows, the job log prints each measured capture's `capture.mapped_memory_flush`
+On Windows, the job log prints each measured capture's `capture.snapshot_generation`
 time with the host activity during it, and the step summary tabulates the same
 telemetry for every attempt: the scratch volume's write throughput, average write
 latency, average queue length, and busy time; writes to the other monitored
 volumes; CPU busy time; the peak dirty cache; lazy-writer throughput; and Defender
-CPU time. Compare slow flushes with fast ones in the same series:
+CPU time. Compare slow captures with fast ones in the same series:
 
-- Disk throttling: the slow flushes write scratch at a lower, flat rate with longer
+- Disk throttling: the slow captures write scratch at a lower, flat rate with longer
   latency and queue while it stays busy, and the other columns stay quiet. Compare
   that rate with the published limits of the disk SKU and size in the host table.
-- Scanning: Defender CPU time or I/O rises during the slow flushes.
+- Scanning: Defender CPU time or I/O rises during the slow captures.
 - Writeback: lazy writes, the dirty cache, or writes to the other volumes rise
-  during the slow flushes.
+  during the slow captures.
 - Unrelated host load: CPU busy time rises while scratch stays idle for part of
-  the flush.
+  the capture.
 
-In the JSON, the flush's own page writes appear in `memory.cache_flush_mib_per_second`,
-and the raw samples show how the rates change within a flush.
+In the JSON, `memory.cache_flush_mib_per_second` holds the pages that flushes of the
+system cache wrote, and the raw samples show how the rates change within a capture.
 
-Snapshot generation is bounded by the write throughput of the benchmark's
-temporary directory, because capture flushes guest RAM through a backing file
-created there. The Windows backing file stays dense so restore keeps the
-captured pages cached. Because NTFS zero-fills a dense file below any write
-past its valid data length, OpenVMM first marks every guest RAM page modified
-and then flushes the range with one ascending write sequence, so a 128 MiB
-guest writes at most 128 MiB per capture and the flush lasts about that size
-divided by the scratch volume's write throughput.
-The Windows CI runners' 128 GiB Premium SSD system disk also holds the runner
-work tree, caches, and builds. Under load it alternates between its burst limit
-of about 173 MB/s and its baseline of about 102 MB/s in blocks of tens of
-seconds, which splits one lifecycle series into flush clusters near 0.95 and
-1.6 seconds. Windows CI therefore passes `--scratch-dir` with a per-job
-directory under the `NVX_BENCHMARK_SCRATCH` root that runner provisioning
-creates on the data volume. Acceptance JSON records the directory as
+A capture backs guest RAM with a file that it creates in the benchmark's temporary
+directory and publishes as the snapshot's `memory.bin`. The Windows backing file
+stays dense so restore keeps the captured pages cached. A capture flushes only the
+RAM file's handle, `capture.memory_handle_flush`. Until OpenVMM's v12.0
+reorganization, a Windows capture also flushed the shared file mappings of guest
+RAM, `capture.mapped_memory_flush`. Because NTFS zero-fills a dense file below any
+write past its valid data length, OpenVMM first marked every guest RAM page modified
+and then flushed the range with one ascending write sequence, so a 128 MiB guest
+wrote at most 128 MiB per capture, and the flush lasted about that size divided by
+the scratch volume's write throughput, which bounded snapshot generation. Windows
+capture times, which `openvmm_snapshot_generation` measures, are therefore expected
+to change from those that earlier OpenVMM releases recorded. The Windows CI
+runners' 128 GiB Premium SSD system disk also holds the runner work tree, caches,
+and builds. Under load it alternates between its burst limit of about 173 MB/s and
+its baseline of about 102 MB/s in blocks of tens of seconds, which split one
+lifecycle series of those releases into flush clusters near 0.95 and 1.6 seconds.
+Windows CI therefore keeps the backing file off that disk: it passes `--scratch-dir`
+with a per-job directory under the `NVX_BENCHMARK_SCRATCH` root that runner
+provisioning creates on the data volume. Acceptance JSON records the directory as
 `controls.scratch_directory`, and workload metadata records it as
 `scratch_directory`. When the root is not provisioned, CI warns and uses the
 system temporary directory. Windows-coordinated KVM workers receive the WSL
@@ -878,9 +885,9 @@ with other I/O-heavy work.
 Treat a change to the storage behind benchmark scratch or the runner workspace as a
 performance-platform change. This includes a different VM size, disk SKU, size,
 performance tier, caching policy, or bursting setting, and moving scratch between
-the OS, data, and temporary disks. Because snapshot generation is bounded by the
-scratch volume's write throughput, such a change shifts
-`openvmm_snapshot_generation` and can shift the other lifecycle metrics. Apply it to
+the OS, data, and temporary disks. Because a capture flushes its guest RAM file on the
+scratch volume, such a change can shift `openvmm_snapshot_generation` and the other
+lifecycle metrics. Apply it to
 every runner of the pool at once, so that the benchmark runner and any runner that
 later takes over its label share one storage regime. The expected host records the
 VM size and the SKU, size, and caching of the disks behind these volumes, so the

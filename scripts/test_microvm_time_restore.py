@@ -159,7 +159,7 @@ class TimeRestoreTests(unittest.TestCase):
                 call.kwargs["environment"],
                 {"OPENVMM_LOG": "off,openvmm_core::worker::dispatch::time_abi=info"},
             )
-            self.assertIn("--restore-snapshot", call.args[0])
+            self.assertIn("--restore", call.args[0])
         self.assertEqual(
             active.wait_for_time_abi.call_args_list[0].args, ("restore", 30.0)
         )
@@ -1164,7 +1164,7 @@ class TimeRestoreTests(unittest.TestCase):
             ],
         )
         for call in measure.call_args_list:
-            self.assertIn("--restore-snapshot", call.args[0])
+            self.assertIn("--restore", call.args[0])
             self.assertEqual(
                 call.kwargs["environment"]["OPENVMM_LOG"],
                 microvm_tests.TIME_ABI_RESTORE_LOG_FILTER,

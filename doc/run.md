@@ -398,7 +398,13 @@ additions:
 `nvx run --restore-snapshot NAME --store-dir PATH --state-dir PATH` restores
 only a named snapshot that `nvx snapshot capture` published, once, as
 `nvx snapshot restore` does, and refuses a raw OpenVMM snapshot directory;
-see [`run`](usage.md#run). OpenVMM itself restores a raw snapshot, as below.
+see [`run`](usage.md#run). OpenVMM itself restores a raw snapshot, as below,
+with `--restore path=DIR,kind=KIND`, whose two keys it requires: the
+snapshot's directory, and the restore's kind, `same-vm` for the VM that was
+saved or `clone` for a new copy of it. A microVM restores either kind alike,
+and each restore of `nvx` passes `clone`. OpenVMM splits the value at its
+commas, with `[` and `]` nesting, and quotes nothing, so `DIR` cannot hold
+`,`, `[`, or `]`.
 
 Always include `--single-process`. Include `--virtio-console console` to type
 into the guest's shell on a fresh boot: without a boot console, the guest's
@@ -418,7 +424,7 @@ snapshot of a boot with `--virtio-console console`:
   --machine microvm \
   --processors 8 \
   --hypervisor kvm \
-  --restore-snapshot /var/lib/nvx/snapshot \
+  --restore path=/var/lib/nvx/snapshot,kind=clone \
   --restore-processors 4 \
   --restore-memory 1024M \
   --restore-ready-path /run/nvx/restore-ready.sock \
@@ -629,7 +635,7 @@ checks against that digest before the guest runs:
   --machine microvm \
   --processors 1 \
   --hypervisor kvm \
-  --restore-snapshot /var/lib/nvx/snapshot \
+  --restore path=/var/lib/nvx/snapshot,kind=clone \
   --network-profile portable \
   --network-egress deny \
   --network-egress-allow 10.0.0.1/32:tcp:443
@@ -660,7 +666,7 @@ explicit `--host-loopback allow`, and forwards, for example:
   --machine microvm \
   --processors 1 \
   --hypervisor kvm \
-  --restore-snapshot /var/lib/nvx/template \
+  --restore path=/var/lib/nvx/template,kind=clone \
   --restore-network-policy \
   --network-profile portable \
   --network-egress deny \
@@ -707,7 +713,7 @@ policy of its own with `--restore-network-policy`, for example:
   --single-process \
   --machine microvm \
   --hypervisor kvm \
-  --restore-snapshot /var/lib/nvx/template \
+  --restore path=/var/lib/nvx/template,kind=clone \
   --microvm-sandbox-block distro:file:/var/lib/nvx/image.erofs,ro \
   --restore-absent-scratch \
   --network-profile portable \
@@ -743,7 +749,7 @@ and its `--mount-child` options, for example:
   --single-process \
   --machine microvm \
   --hypervisor kvm \
-  --restore-snapshot /var/lib/nvx/template \
+  --restore path=/var/lib/nvx/template,kind=clone \
   --microvm-sandbox-block distro:file:/var/lib/nvx/image.erofs,ro \
   --restore-absent-scratch \
   --mount-aggregate /run/nvx/shares \
@@ -805,7 +811,7 @@ host-readiness endpoint:
   --machine microvm \
   --processors 8 \
   --hypervisor kvm \
-  --restore-snapshot /var/lib/nvx/snapshot \
+  --restore path=/var/lib/nvx/snapshot,kind=clone \
   --restore-processors 4 \
   --restore-memory 1024M \
   --restore-ready-path /run/nvx/restore-ready.sock

@@ -116,7 +116,7 @@ class FilesystemSharesScenarioTests(unittest.TestCase):
                     return openvmm_process.OpenvmmProcessResult(
                         0, b"NVX-FILESYSTEM-SHARES-BEFORE\n"
                     )
-                if "--restore-snapshot" in command:
+                if "--restore" in command:
                     names = [child.split(",", 1)[0] for child in requested]
                     if "--mount" in command:
                         error = (
@@ -350,7 +350,7 @@ class FilesystemPolicyScenarioTests(unittest.TestCase):
                     return openvmm_process.OpenvmmProcessResult(
                         0, b"NVX-FILESYSTEM-POLICY-BEFORE\n"
                     )
-                if "--restore-snapshot" in command:
+                if "--restore" in command:
                     if tuple(command[-len(policy) :]) != policy:
                         return openvmm_process.OpenvmmProcessResult(
                             1,

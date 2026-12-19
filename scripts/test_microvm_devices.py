@@ -531,7 +531,7 @@ class DeviceTests(unittest.TestCase):
                 staged.append(data.decode())
 
             def wait(self, _timeout: float) -> openvmm_process.OpenvmmProcessResult:
-                output = restored if "--restore-snapshot" in self.command else captured
+                output = restored if "--restore" in self.command else captured
                 return openvmm_process.OpenvmmProcessResult(0, output.encode())
 
         with (

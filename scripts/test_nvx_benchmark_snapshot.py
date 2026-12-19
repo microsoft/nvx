@@ -245,14 +245,14 @@ class BenchmarkTests(unittest.TestCase):
 
     # OpenVMM's capture profile records from a Linux/MSHV acceptance run, in
     # which the records reached the shared terminal in the middle of the
-    # guest's dispatch marker line.
+    # guest's dispatch marker line, less the record of the flush of guest
+    # RAM's file mappings, which OpenVMM no longer runs.
     INCIDENT_PID = 621736
     INCIDENT_CAPTURE_PROFILE = (
         ("input_gate", 1, 263787, 1422094434, ""),
         ("vp_stop_at_io_boundary", 1, 120994, 1422235827, ""),
         ("quiesce", 1, 393680, 1422716902, ""),
         ("save_state", 1, 647567, 1423376968, ""),
-        ("mapped_memory_flush", 1, 2700, 1423391067, ""),
         ("memory_handle_flush", 1, 1400, 1423507161, " logical_bytes=134217728"),
         (
             "publication_state",
@@ -496,9 +496,9 @@ class BenchmarkTests(unittest.TestCase):
                 )
                 self.assertEqual(interaction.writes[1:], [b"nvx-snapshot\n"])
                 flush_start, flush_end = telemetry.windows[
-                    "capture.mapped_memory_flush"
+                    "capture.memory_handle_flush"
                 ]
-                self.assertEqual(flush_end - flush_start, 2700)
+                self.assertEqual(flush_end - flush_start, 1400)
                 generation_start, generation_end = telemetry.windows[
                     "capture.snapshot_generation"
                 ]
@@ -517,7 +517,7 @@ class BenchmarkTests(unittest.TestCase):
             },
             {
                 "operation": "capture",
-                "phase": "mapped_memory_flush",
+                "phase": "memory_handle_flush",
                 "duration_ns": 900_000,
                 "process_elapsed_ns": 905_000,
                 "observer_elapsed_ns": 920_000,
@@ -545,26 +545,19 @@ class BenchmarkTests(unittest.TestCase):
             benchmark.snapshot_profile_phase_windows(records),
             {
                 "capture.save_state": (19_000, 20_000),
-                "capture.mapped_memory_flush": (20_000, 920_000),
+                "capture.memory_handle_flush": (20_000, 920_000),
                 "capture.snapshot_generation": (20_000, 970_000),
                 "capture.source_teardown": (981_000, 990_000),
             },
         )
 
-    def test_capture_telemetry_line_describes_the_ram_flush_window(self):
-        records = [
-            {
-                "operation": "capture",
-                "phase": "mapped_memory_flush",
-                "duration_ns": 1_165_314_800,
-            }
-        ]
+    def test_capture_telemetry_line_describes_the_snapshot_generation_window(self):
         sample: dict[str, object] = {
-            "records": records,
+            "generation_duration_ns": 1_165_314_800,
             "storage_telemetry": {
                 "volumes": {"F:": ["scratch"]},
                 "phases": {
-                    "capture.mapped_memory_flush": {
+                    "capture.snapshot_generation": {
                         "volumes": {
                             "F:": {
                                 "write_mib_per_second": 128.44,
@@ -581,10 +574,14 @@ class BenchmarkTests(unittest.TestCase):
 
         self.assertEqual(
             benchmark.describe_capture_telemetry(sample),
-            "mapped_memory_flush 1165.315 ms: scratch F: write 128.4 MiB/s at "
+            "snapshot_generation 1165.315 ms: scratch F: write 128.4 MiB/s at "
             "31.2 ms, queue 3.9, 99% busy; CPU 6% busy",
         )
-        self.assertIsNone(benchmark.describe_capture_telemetry({"records": records}))
+        self.assertIsNone(
+            benchmark.describe_capture_telemetry(
+                {"generation_duration_ns": 1_165_314_800}
+            )
+        )
 
     def test_measure_once_observes_restore_marker_split_by_profile_record(self):
         record = (
@@ -805,6 +802,24 @@ class BenchmarkTests(unittest.TestCase):
 
         self.assertNotIn("--memory", command)
         self.assertEqual(command[command.index("--restore-memory") + 1], "2048M")
+
+    def test_snapshot_restore_command_restores_a_clone_of_the_snapshot(self):
+        command = benchmark.snapshot_restore_command(
+            Path("openvmm"), "kvm", Path("snapshot")
+        )
+
+        self.assertEqual(
+            command[command.index("--restore") + 1], "path=snapshot,kind=clone"
+        )
+        self.assertNotIn("--restore-snapshot", command)
+        # OpenVMM splits the value at its commas, with brackets nesting, and
+        # quotes nothing.
+        for name in ("snap,shot", "snap[shot", "snap]shot"):
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(ValueError, "--restore"),
+            ):
+                benchmark.snapshot_restore_command(Path("openvmm"), "kvm", Path(name))
 
     def test_memory_online_latency_parser_validates_added_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1411,7 +1426,7 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(capture.call_args.kwargs["teardown_mode"], "guest-exit")
         run.assert_called_once()
         restore_command = run.call_args.args[0]
-        self.assertIn("--restore-snapshot", restore_command)
+        self.assertIn("--restore", restore_command)
         self.assertEqual(
             restore_command[restore_command.index("--processors") + 1], "8"
         )
@@ -1737,7 +1752,7 @@ class BenchmarkTests(unittest.TestCase):
 
             self.assertIs(result, expected)
             capture.assert_not_called()
-            self.assertIn(str(snapshot), run.call_args.args[0])
+            self.assertIn(f"path={snapshot},kind=clone", run.call_args.args[0])
             self.assertEqual(run.call_args.kwargs["marker"], benchmark.RESTORE_MARKER)
             self.assertTrue(run.call_args.kwargs["marker_must_be_line"])
             self.assertEqual(run.call_args.kwargs["teardown_mode"], "guest-exit")

@@ -559,7 +559,7 @@ class SnapshotStorageTests(unittest.TestCase):
         self.assertEqual(blocks(no_scratch), [restore_distro])
         self.assertNotIn("--restore-absent-scratch", no_scratch)
         for entry in expect_failure.call_args_list:
-            self.assertIn("--restore-snapshot", entry.args[0])
+            self.assertIn("--restore", entry.args[0])
             self.assertEqual(
                 entry.kwargs["forbidden_markers"], (benchmark.RESTORE_MARKER,)
             )
@@ -567,8 +567,8 @@ class SnapshotStorageTests(unittest.TestCase):
         cold_boot = expect_boot_failure.call_args.args[0]
         self.assertEqual(cold_boot[:2], ["openvmm", "boot"])
         self.assertIn("--restore-absent-scratch", cold_boot)
-        self.assertNotIn("--restore-snapshot", cold_boot)
-        self.assertEqual(expect_boot_failure.call_args.args[3], b"--restore-snapshot")
+        self.assertNotIn("--restore", cold_boot)
+        self.assertEqual(expect_boot_failure.call_args.args[3], b"--restore <")
 
     def test_platform_zero_fill_requires_both_checks_and_the_platform_repair(self):
         complete = (
@@ -792,7 +792,7 @@ class SnapshotStorageTests(unittest.TestCase):
         # share, which holds the host's seed, to the dormant slot.
         measure_once.assert_called_once()
         restore = measure_once.call_args.args[0]
-        self.assertIn("--restore-snapshot", restore)
+        self.assertIn("--restore", restore)
         restore_blocks = blocks(restore)
         self.assertEqual(restore_blocks[0], capture_blocks[0])
         self.assertRegex(restore_blocks[1], r"^scratch:file:.+(?<!,ro)$")
@@ -1108,7 +1108,7 @@ class SnapshotStorageTests(unittest.TestCase):
         # aggregate of the filesystem-shares scenario to the dormant slot.
         measure_once.assert_called_once()
         restore = measure_once.call_args.args[0]
-        self.assertIn("--restore-snapshot", restore)
+        self.assertIn("--restore", restore)
         restore_blocks = blocks(restore)
         self.assertEqual(restore_blocks[0], capture_blocks[0])
         self.assertRegex(restore_blocks[1], r"^scratch:file:.+(?<!,ro)$")
@@ -1200,7 +1200,7 @@ class SnapshotStorageTests(unittest.TestCase):
             ],
         )
         for entry in expect_failure.call_args_list:
-            self.assertIn("--restore-snapshot", entry.args[0])
+            self.assertIn("--restore", entry.args[0])
             self.assertEqual(blocks(entry.args[0]), restore_blocks)
             self.assertNotIn("--mount-owner", entry.args[0])
             self.assertEqual(

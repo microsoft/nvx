@@ -367,7 +367,7 @@ class RestoreNetworkTests(unittest.TestCase):
             restores, ("deny-all", "egress-rules", "forward", "proxy"), strict=True
         ):
             with self.subTest(clone=name):
-                self.assertIn("--restore-snapshot", command)
+                self.assertIn("--restore", command)
                 self.assertEqual(
                     command[command.index("--network-profile") + 1], "portable"
                 )
@@ -439,10 +439,12 @@ class RestoreNetworkTests(unittest.TestCase):
         self.assertEqual(calls["busy"], [True])
         for command in (readdressed, foreign_proxy, busy_forward, plain_restore):
             self.assertIn("--restore-network-policy", command)
-        self.assertEqual(
-            Path(plain_restore[plain_restore.index("--restore-snapshot") + 1]).name,
-            "plain-deny-all",
+        snapshot, kind = (
+            plain_restore[plain_restore.index("--restore") + 1]
+            .removeprefix("path=")
+            .split(",kind=")
         )
+        self.assertEqual((Path(snapshot).name, kind), ("plain-deny-all", "clone"))
         for entry in failures:
             self.assertEqual(
                 entry.kwargs["forbidden_markers"],
@@ -462,10 +464,8 @@ class RestoreNetworkTests(unittest.TestCase):
         cold_boot = calls["expect_boot_failure"].call_args.args[0]
         self.assertEqual(cold_boot[:2], ["openvmm", "boot"])
         self.assertIn("--restore-network-policy", cold_boot)
-        self.assertNotIn("--restore-snapshot", cold_boot)
-        self.assertEqual(
-            calls["expect_boot_failure"].call_args.args[3], b"--restore-snapshot"
-        )
+        self.assertNotIn("--restore", cold_boot)
+        self.assertEqual(calls["expect_boot_failure"].call_args.args[3], b"--restore <")
 
     def test_platform_network_policy_requires_what_each_policy_admits(self):
         def guest_reporting(

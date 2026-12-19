@@ -424,7 +424,7 @@ class ConsoleTests(unittest.TestCase):
             )
         for call in process.call_args_list:
             self.assertEqual(call.kwargs["output_read_delay"], 2.0)
-            self.assertIn("--restore-snapshot", call.args[0])
+            self.assertIn("--restore", call.args[0])
             self.assertEqual(call.args[0][call.args[0].index("--processors") + 1], "2")
         for call in (*capture.call_args_list, *process.call_args_list):
             command = call.args[0]

@@ -507,6 +507,10 @@ PLATFORM_ZERO_FILL_REJECTED = (
 PAIRED_ABSENT_SCRATCH_REJECTION = (
     b"--restore-absent-scratch requires the fresh scratch of a platform snapshot"
 )
+# OpenVMM's command-line parser refuses a cold boot with an option that only a
+# restore takes: it lists `--restore`, with its value, among the arguments that
+# the command line lacks.
+RESTORE_REQUIRED = b"--restore <"
 # The storage generation to which the paired scratch snapshot binds its
 # blocks, which each of its restores states again, and another one. OpenVMM
 # reads no block to verify its content, which the generation alone vouches
@@ -9663,7 +9667,7 @@ def run_platform_zero_fill(
             ],
             output_dir / "platform-zero-fill-rejected-cold-boot.log",
             timeout,
-            b"--restore-snapshot",
+            RESTORE_REQUIRED,
         )
         check_unchanged("a refused platform zero-fill restore")
 
@@ -10093,7 +10097,7 @@ def run_platform_network_policy(
             ],
             output_dir / "platform-network-policy-rejected-cold-boot.log",
             timeout,
-            b"--restore-snapshot",
+            RESTORE_REQUIRED,
         )
         check_template("a refused restore")
         if any(service.take_requests() for service in services):
