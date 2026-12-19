@@ -451,11 +451,16 @@ report, the control endpoint, and the optional boot console. A cold boot needs
 the configuration's `Boot`. A restore, `from` a `Snapshot`, refuses it, checks
 `Snapshot::accepts` at the host's current time, hard-links the snapshot's
 OpenVMM files into a new `openvmm/` in the directory, on the same filesystem,
-and binds the restore-ready listener before any spawn. A capture's `Boot`
-holds a `CaptureConfig`: its root must be blockless and export nothing, and
-creation makes the sparse placeholder image and the dormant scratch that its
-VM attaches. Existing output entries are refused rather than replaced, and a
-failed creation removes only the files that it created.
+and binds the restore-ready listener before any spawn. OpenVMM restores that
+view as a clone of its capture, as every restore of NVX is, with
+`--restore path=VIEW,kind=clone`. OpenVMM splits that value at its commas,
+with brackets nesting, and quotes nothing, so a restore refuses a directory
+whose `openvmm/` path holds `,`, `[`, or `]`, or is not valid Unicode, before
+it creates anything. A capture's `Boot` holds a `CaptureConfig`: its root must
+be blockless and export nothing, and creation makes the sparse placeholder
+image and the dormant scratch that its VM attaches. Existing output entries
+are refused rather than replaced, and a failed creation removes only the files
+that it created.
 
 `Prepared` gives what a caller inspects or records before a spawn: its
 arguments, capability, and outputs; its effective NIC; a capture's checked
@@ -2156,9 +2161,11 @@ standard input, the control console, and an outcome report at stop, and its
 one-shot runs, which run `/bin/echo`, `/bin/sleep`, `/bin/true`, or
 `/bin/false`, write an outcome report if asked, and exit with the workload's
 status. It also runs microVMs without a guest, a cold boot of `nvx run` or
-the restore of a snapshot directory: it prints that it booted or restored
-the microVM, writes an outcome report if asked, and exits with status 0, and a
-restore whose snapshot directory is missing fails with status 1. Like OpenVMM,
+the restore of a snapshot directory, which it takes, as OpenVMM does, from
+`--restore path=DIR,kind=KIND`, with both keys, and it refuses the retired
+`--restore-snapshot`: it prints that it booted or restored the microVM,
+writes an outcome report if asked, and exits with status 0, and a restore
+whose snapshot directory is missing fails with status 1. Like OpenVMM,
 a restore checks its `--virtio-console` against the attachment of the boot
 console that its snapshot's manifest records, which the fake decodes on its
 own, and fails with status 1 where OpenVMM would: without

@@ -45,7 +45,7 @@ RUNTIME_LINE = (
 )
 STATUS_OK = "NVX-TIME-STATUS-EXIT status=0\n"
 KVM_BOOT = ["openvmm", "--hypervisor", "kvm", "--kernel", "vmlinux"]
-MSHV_RESTORE = ["openvmm", "--hypervisor", "mshv", "--restore-snapshot", "snap"]
+MSHV_RESTORE = ["openvmm", "--hypervisor", "mshv", "--restore", "path=snap,kind=clone"]
 # OpenVMM's openvmm_entry fatal_error_message, after a guest prompt.
 FATAL_DETAIL = "[E_REFTIME_UNSUPPORTED] failed to launch vm worker"
 FATAL = f"~ # fatal error: {FATAL_DETAIL}\r\n\r\nCaused by:\r\n".encode()

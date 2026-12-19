@@ -93,9 +93,10 @@ fn runs_boot_or_restore_a_microvm_on_the_terminal() {
     let output = run_microvm(root, &arguments);
     assert_eq!(output.status.code(), Some(5), "{}", text(&output.stderr));
     let snapshot = path("snapshot");
+    let restore_snapshot = format!("path={snapshot},kind=clone");
     let restore = [
-        "--restore-snapshot",
-        &snapshot,
+        "--restore",
+        &restore_snapshot,
         "--restore-processors",
         "1",
         "--cmdline",
@@ -114,27 +115,34 @@ fn runs_boot_or_restore_a_microvm_on_the_terminal() {
     assert_eq!(recorded[recorded.len() - restore.len()..], restore);
 
     // A restore without its snapshot fails as OpenVMM fails it, and OpenVMM refuses a command
-    // line that it does not take with status 2.
+    // line that it does not take with status 2, such as one with the option that `--restore`
+    // replaced.
     let missing = path("missing");
-    let output = run_microvm(root, &["--restore-snapshot", &missing]);
+    let output = run_microvm(root, &["--restore", &format!("path={missing},kind=clone")]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stdout), "");
     assert_eq!(
         text(&output.stderr),
         format!("nvx-fake-openvmm: cannot restore {missing}: no such snapshot directory\n")
     );
-    let output = run_microvm(root, &["--restore-snapshot", &snapshot, "--memory", "128M"]);
+    let output = run_microvm(root, &["--restore", &restore_snapshot, "--memory", "128M"]);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         text(&output.stderr),
         "nvx-fake-openvmm: a restore takes no --memory\n"
     );
+    let output = run_microvm(root, &["--restore-snapshot", &snapshot]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        text(&output.stderr),
+        "nvx-fake-openvmm: unsupported argument --restore-snapshot\n"
+    );
 
     // As OpenVMM does, a restore takes the network profile and policy of a snapshot that has a NIC
     // without `--net`, whose addressing the snapshot saved, and refuses `--net`.
     let networked = [
-        "--restore-snapshot",
-        &snapshot,
+        "--restore",
+        &restore_snapshot,
         "--network-profile",
         "portable",
         "--network-egress",
@@ -238,7 +246,12 @@ fn restores_with_the_cli_tokens_resume_their_saved_guest() {
     let snapshot = root.join("snapshot").to_str().unwrap().to_owned();
     let output = run_microvm(
         root,
-        &["--restore-snapshot", &snapshot, "--cmdline", tokens],
+        &[
+            "--restore",
+            &format!("path={snapshot},kind=clone"),
+            "--cmdline",
+            tokens,
+        ],
     );
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
@@ -246,7 +259,15 @@ fn restores_with_the_cli_tokens_resume_their_saved_guest() {
         "nvx-fake-openvmm: restored the microVM\n"
     );
     let missing = root.join("missing").to_str().unwrap().to_owned();
-    let output = run_microvm(root, &["--restore-snapshot", &missing, "--cmdline", tokens]);
+    let output = run_microvm(
+        root,
+        &[
+            "--restore",
+            &format!("path={missing},kind=clone"),
+            "--cmdline",
+            tokens,
+        ],
+    );
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stdout), "");
     assert_eq!(

@@ -15,7 +15,7 @@ use crate::host::session;
 use crate::host::snapshot::SnapshotManifest;
 use crate::host::spawn::{Launched, VmmCommand, spawn_vm_with_mode};
 use crate::host::transport::HostConnection;
-use crate::host::vm::{Console, VmOutputs};
+use crate::host::vm::{Console, VmOutputs, restore_value};
 use crate::protocol::root::OverlayMode;
 use crate::protocol::v2::{self, Frame, Outcome};
 use crate::protocol::view::{MachineIdMode, View};
@@ -309,8 +309,8 @@ fn run() -> Result<(), AnyError> {
         "auto".into(),
         "--processors".into(),
         "1".into(),
-        "--restore-snapshot".into(),
-        snapshot.as_os_str().to_owned(),
+        "--restore".into(),
+        restore_value(&snapshot)?,
         "--restore-memory".into(),
         "128M".into(),
         "--restore-ready-path".into(),

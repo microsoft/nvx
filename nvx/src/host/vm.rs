@@ -533,7 +533,8 @@ impl Prepared {
 /// A cold launch needs [`VmConfig::boot`]; a restore refuses it and calls [`Snapshot::accepts`].
 /// A restore hard-links only the snapshot's OpenVMM files into the
 /// new, fixed `openvmm/` view, requiring the same filesystem, and binds its ready listener before
-/// any spawn. Both launch paths retain that same listener. Nothing is copied or restored from a
+/// any spawn, and OpenVMM restores the view, with `--restore path=VIEW,kind=clone`, as a clone of
+/// its capture. Both launch paths retain that same listener. Nothing is copied or restored from a
 /// snapshot-parent fallback. The successful view and all output paths remain caller-owned.
 /// The caller keeps the directory and runtime inputs stable during creation and a later spawn.
 /// Caller-relative runtime and block-image paths become absolute during creation, without
@@ -561,7 +562,9 @@ impl Prepared {
 /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for Boot on a restore, a missing
 /// boot, a refused configuration, a block path that OpenVMM would not attach as a raw image,
 /// including, on a restore, an image whose extension is a lowercase `iso`, unrepresentable Linux
-/// socket names, or a complete Windows command line beyond the portable limit.
+/// socket names, a restore view whose path the value of `--restore` cannot hold, one that is not
+/// valid Unicode or holds `,`, `[`, or `]`, or a complete Windows command line beyond the portable
+/// limit.
 /// The final check includes the actual runtime and output paths, with no reserve, on every host.
 /// Filesystem failures have kind [`ErrorKind::Io`](crate::ErrorKind::Io), retaining their source;
 /// a rollback failure is reported along with the original error.
@@ -586,6 +589,10 @@ pub fn create(
         config.kernel_command_line()?;
     }
     VmDir::open(dir.path())?;
+    if from.is_some() {
+        // A view that `--restore` cannot name is refused before anything is created.
+        restore_value(&dir.path().join(OPENVMM))?;
+    }
     let working_dir = vmm_working_dir(dir.path())?;
     let outputs = dir.outputs(config.console == ConsoleAttachment::Listener)?;
     let ready_endpoint = if from.is_some() && !cfg!(windows) {
@@ -807,8 +814,8 @@ fn restore_arguments(
         "--single-process".into(),
         "--hypervisor".into(),
         key.hypervisor().as_str().into(),
-        "--restore-snapshot".into(),
-        dir.path().join(OPENVMM).into_os_string(),
+        "--restore".into(),
+        restore_value(&dir.path().join(OPENVMM))?,
     ]);
     if key.boot_processors() != 0 {
         arguments.extend([
@@ -834,6 +841,26 @@ fn restore_arguments(
     check_argument_nuls(&arguments)?;
     fit_process_command_line(runtime.openvmm.as_os_str(), &arguments, 0)?;
     Ok(arguments)
+}
+
+/// Returns the value of OpenVMM's `--restore` that restores the snapshot in the directory `path`
+/// as a clone of its capture, as every restore of NVX is: `path=PATH,kind=clone`, both of whose
+/// keys OpenVMM requires. A microVM restores a clone as it restores the VM that was saved.
+///
+/// OpenVMM reads the value as Unicode text and splits it at its commas, with `[` and `]` nesting,
+/// and quotes nothing, so a `path` that is empty, not valid Unicode, or holds `,`, `[`, or `]`
+/// fails with [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported).
+pub(super) fn restore_value(path: &Path) -> Result<OsString> {
+    match path.to_str() {
+        Some(text) if !text.is_empty() && !text.contains([',', '[', ']']) => {
+            Ok(format!("path={text},kind=clone").into())
+        }
+        _ => Err(Error::unsupported(format!(
+            "OpenVMM's --restore cannot take the snapshot path {}: it must be nonempty, valid \
+             Unicode, and hold no ',', '[', or ']'",
+            path.display()
+        ))),
+    }
 }
 
 /// A detached VM owned by its caller.

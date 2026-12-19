@@ -1356,12 +1356,61 @@ fn a_restore_attaches_a_listener_to_a_boot_console_captured_disconnected() {
             .map(|pair| pair[1].clone())
     };
     assert_eq!(
-        argument("--restore-snapshot"),
-        Some(vm.path().join(OPENVMM).into_os_string())
+        argument("--restore"),
+        Some(OsString::from(format!(
+            "path={},kind=clone",
+            vm.path().join(OPENVMM).to_str().unwrap()
+        )))
     );
     assert_eq!(
         argument("--virtio-console"),
         Some(OsString::from(format!("listen={endpoint}")))
+    );
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn a_restore_refuses_a_view_that_openvmm_s_restore_cannot_name_before_creating_outputs() {
+    use crate::host::snapshot::tests::RestoreFixture;
+
+    // OpenVMM splits the value of `--restore` at its commas, with brackets nesting, and quotes
+    // nothing.
+    for delimiter in [',', '[', ']'] {
+        let fixture = RestoreFixture::new(false);
+        let snapshot = fixture.opened();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(format!("vm{delimiter}restore"));
+        create_private_dir(&path).unwrap();
+        let vm = VmDir::open(&path).unwrap();
+        let input = path.join("caller-input");
+        fs::write(&input, b"preserved").unwrap();
+        let error = create(&fixture.runtime, &fixture.config, Some(&snapshot), &vm).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{delimiter}: {error}");
+        assert!(error.to_string().contains("--restore"), "{error}");
+        assert_eq!(fs::read(&input).unwrap(), b"preserved");
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1, "{delimiter}");
+    }
+    // Nor can it hold an empty path, or one that is not valid Unicode, as OpenVMM reads the value
+    // as text, but it holds a path's `=`, since OpenVMM splits each option at its first.
+    let mut refused = vec![PathBuf::new()];
+    #[cfg(unix)]
+    refused.push(
+        Path::new(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(
+            b"/vm\xff/openvmm",
+        ))
+        .to_owned(),
+    );
+    // An unpaired surrogate.
+    #[cfg(windows)]
+    refused
+        .push(<OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0x76, 0xd800]).into());
+    for path in refused {
+        let error = restore_value(&path).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{path:?}: {error}");
+    }
+    assert_eq!(
+        restore_value(Path::new("vm=a/openvmm")).unwrap(),
+        "path=vm=a/openvmm,kind=clone"
     );
 }
 
@@ -1456,8 +1505,14 @@ fn restore_arguments_use_snapshot_capacity_current_policy_and_no_cold_inputs() {
             assert_eq!(value("--restore-processors"), Some("4".into()));
             assert_eq!(value("--restore-memory"), Some("768M".into()));
             assert_eq!(
-                value("--restore-snapshot"),
-                Some(vm.path().join(OPENVMM).into_os_string())
+                value("--restore"),
+                Some(
+                    format!(
+                        "path={},kind=clone",
+                        vm.path().join(OPENVMM).to_str().unwrap()
+                    )
+                    .into()
+                )
             );
             assert_eq!(value("--restore-ready-path"), Some(ready.into()));
             assert_eq!(value("--virtio-console"), Some("none".into()));
@@ -1492,6 +1547,7 @@ fn restore_arguments_use_snapshot_capacity_current_policy_and_no_cold_inputs() {
                 "--cmdline",
                 "--memory",
                 "--snapshot-destination",
+                "--restore-snapshot",
             ] {
                 assert!(!arguments.iter().any(|arg| arg == forbidden), "{forbidden}");
             }
