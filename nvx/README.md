@@ -453,14 +453,14 @@ the configuration's `Boot`. A restore, `from` a `Snapshot`, refuses it, checks
 OpenVMM files into a new `openvmm/` in the directory, on the same filesystem,
 and binds the restore-ready listener before any spawn. OpenVMM restores that
 view as a clone of its capture, as every restore of NVX is, with
-`--restore path=VIEW,kind=clone`. OpenVMM splits that value at its commas,
-with brackets nesting, and quotes nothing, so a restore refuses a directory
-whose `openvmm/` path holds `,`, `[`, or `]`, or is not valid Unicode, before
-it creates anything. A capture's `Boot` holds a `CaptureConfig`: its root must
-be blockless and export nothing, and creation makes the sparse placeholder
-image and the dormant scratch that its VM attaches. Existing output entries
-are refused rather than replaced, and a failed creation removes only the files
-that it created.
+`--restore path=VIEW,kind=clone`. OpenVMM splits that value at the commas
+outside matched brackets, keeps the brackets, and quotes nothing. Rather than
+rely on that nesting, a restore refuses a directory whose `openvmm/` path holds
+`,`, `[`, or `]`, or is not valid Unicode, before it creates anything. A
+capture's `Boot` holds a `CaptureConfig`: its root must be blockless and export
+nothing, and creation makes the sparse placeholder image and the dormant
+scratch that its VM attaches. Existing output entries are refused rather than
+replaced, and a failed creation removes only the files that it created.
 
 `Prepared` gives what a caller inspects or records before a spawn: its
 arguments, capability, and outputs; its effective NIC; a capture's checked

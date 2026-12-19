@@ -402,9 +402,11 @@ see [`run`](usage.md#run). OpenVMM itself restores a raw snapshot, as below,
 with `--restore path=DIR,kind=KIND`, whose two keys it requires: the
 snapshot's directory, and the restore's kind, `same-vm` for the VM that was
 saved or `clone` for a new copy of it. A microVM restores either kind alike,
-and each restore of `nvx` passes `clone`. OpenVMM splits the value at its
-commas, with `[` and `]` nesting, and quotes nothing, so `DIR` cannot hold
-`,`, `[`, or `]`.
+and each restore of `nvx` passes `clone`. OpenVMM splits the value at the
+commas outside matched `[` and `]`, keeps the brackets, quotes nothing, and
+refuses an unmatched bracket, so `DIR` can hold a comma only between matched
+brackets. `nvx` does not rely on that nesting: it refuses to restore into a
+directory whose path holds `,`, `[`, or `]`.
 
 Always include `--single-process`. Include `--virtio-console console` to type
 into the guest's shell on a fresh boot: without a boot console, the guest's
