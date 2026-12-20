@@ -179,8 +179,8 @@ fn runs_boot_or_restore_without_a_lifecycle() {
         temporary.path().join("fake-openvmm-.json")
     );
     let restore = run_with(&[
-        "--restore-snapshot",
-        "{dir}/snapshot",
+        "--restore",
+        "path={dir}/snapshot,kind=clone",
         "--restore-processors",
         "2",
         "--restore-memory",
@@ -205,8 +205,8 @@ fn runs_boot_or_restore_without_a_lifecycle() {
     // A restored NIC keeps the addressing that its snapshot saved, so a restore takes the
     // network profile and policy without `--net`.
     let networked = run_with(&[
-        "--restore-snapshot",
-        "{dir}/snapshot",
+        "--restore",
+        "path={dir}/snapshot,kind=clone",
         "--network-profile",
         "portable",
         "--network-egress",
@@ -226,8 +226,8 @@ fn runs_boot_or_restore_without_a_lifecycle() {
     // A restore that replaces the policy of a NIC template may publish the guest's listeners
     // and forward host ports.
     let replaced = run_with(&[
-        "--restore-snapshot",
-        "{dir}/snapshot",
+        "--restore",
+        "path={dir}/snapshot,kind=clone",
         "--restore-network-policy",
         "--network-profile",
         "portable",
@@ -263,7 +263,7 @@ fn runs_refuse_what_their_boot_or_restore_does_not_take() {
         run_with(&arguments)
     }
     fn restore(extra: &[&'static str]) -> Vec<&'static str> {
-        let mut arguments = vec!["--restore-snapshot", "{dir}/snapshot"];
+        let mut arguments = vec!["--restore", "path={dir}/snapshot,kind=clone"];
         arguments.extend(extra);
         run_with(&arguments)
     }
@@ -292,11 +292,11 @@ fn runs_refuse_what_their_boot_or_restore_does_not_take() {
         ),
         (
             boot(&["--network-profile", "portable"]),
-            "--network-profile portable requires --net or --restore-snapshot",
+            "--network-profile portable requires --net or --restore",
         ),
         (
             boot(&["--restore-network-policy"]),
-            "--restore-network-policy requires --restore-snapshot",
+            "--restore-network-policy requires --restore",
         ),
         (
             restore(&[
@@ -324,7 +324,7 @@ fn runs_refuse_what_their_boot_or_restore_does_not_take() {
         ),
         (
             boot(&["--restore-processors", "2"]),
-            "--restore-processors requires --restore-snapshot",
+            "--restore-processors requires --restore",
         ),
         (
             boot(&["--memory-capacity", "2"]),
@@ -528,7 +528,7 @@ fn restores_take_the_boot_console_that_their_snapshots_had() {
 
 #[test]
 fn launches_with_a_lifecycle_take_no_options_of_a_run() {
-    for option in ["--processors", "--cpu-profile", "--restore-snapshot"] {
+    for option in ["--processors", "--cpu-profile", "--restore"] {
         let arguments = [
             "--single-process",
             "--microvm-lifecycle",
@@ -672,9 +672,12 @@ fn restores_of_runs_resume_their_saved_guest_whatever_the_cli_tokens() {
     // The guest that a snapshot saved read its tokens when it booted, so the CLI's tokens on a
     // restore's command line run no workload: the restore resumes that guest, and one whose
     // snapshot directory does not exist fails, as a restore without the tokens does.
-    for snapshot in ["{dir}/snapshot", "{dir}/missing"] {
+    for snapshot in [
+        "path={dir}/snapshot,kind=clone",
+        "path={dir}/missing,kind=clone",
+    ] {
         let arguments = run_with(&[
-            "--restore-snapshot",
+            "--restore",
             snapshot,
             "--cmdline",
             "nvx_identity=1000:1000 nvx_entrypoint=/bin/true",
@@ -683,10 +686,66 @@ fn restores_of_runs_resume_their_saved_guest_whatever_the_cli_tokens() {
         let options = options.unwrap();
         assert_eq!(options.lifecycle, Lifecycle::Run, "{snapshot}");
         assert!(options.workload.is_empty(), "{snapshot}");
-        if snapshot.ends_with("missing") {
+        if snapshot.contains("missing") {
             assert_eq!(run_microvm(&options, &mut io::sink()), 1);
         }
     }
+}
+
+#[test]
+fn restores_take_their_snapshot_and_kind_as_openvmm_s_restore_option_gives_them() {
+    // Like OpenVMM, the fake takes both keys of `--restore` in either order, and either kind,
+    // which a microVM restores alike, and splits the value only at the commas outside brackets.
+    for (value, snapshot) in [
+        ("path={dir}/snapshot,kind=clone", "snapshot"),
+        ("kind=same-vm,path={dir}/snapshot", "snapshot"),
+        ("path={dir}/snap=[1,2],kind=clone", "snap=[1,2]"),
+    ] {
+        let (temporary, options) = parse_run(&run_with(&["--restore", value]));
+        assert_eq!(
+            options.unwrap().restore,
+            Some(temporary.path().join(snapshot)),
+            "{value}"
+        );
+    }
+    for (value, reason) in [
+        ("path={dir}/snapshot", "missing required option 'kind'"),
+        ("kind=clone", "missing required option 'path'"),
+        ("path=,kind=clone", "option 'path' requires a value"),
+        ("path={dir}/snapshot,kind", "option 'kind' requires a value"),
+        (
+            "path={dir}/snapshot,kind=resume",
+            "invalid value for option 'kind': resume",
+        ),
+        (
+            "path={dir}/snapshot,kind=clone,kind=clone",
+            "duplicate option 'kind'",
+        ),
+        (
+            "path={dir}/snapshot,kind=clone,tier=platform",
+            "unknown option 'tier'; expected one of: 'path', 'kind'",
+        ),
+        (
+            "=x,path={dir}/snapshot,kind=clone",
+            "option key cannot be empty",
+        ),
+        ("path={dir}/snapshot,,kind=clone", "empty option"),
+        ("path={dir}/snap]shot,kind=clone", "unmatched ']'"),
+        ("path={dir}/snap[shot,kind=clone", "unmatched '['"),
+    ] {
+        let (temporary, options) = parse_run(&run_with(&["--restore", value]));
+        let value = value.replace("{dir}", temporary.path().to_str().unwrap());
+        assert_eq!(
+            options.err(),
+            Some(format!("invalid --restore {value}: {reason}"))
+        );
+    }
+    // OpenVMM no longer takes the option that `--restore` replaced.
+    let (_temporary, options) = parse_run(&run_with(&["--restore-snapshot", "{dir}/snapshot"]));
+    assert_eq!(
+        options.err().as_deref(),
+        Some("unsupported argument --restore-snapshot")
+    );
 }
 
 #[test]

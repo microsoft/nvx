@@ -13,7 +13,7 @@
 //! On Unix, as OpenVMM does, the fake refuses a control console unless its socket's directory is a
 //! directory, not a link, that belongs to the current user, with exactly the mode 0700, and, if
 //! the command line names a snapshot, the canonical directory that holds it: the one that
-//! `--restore-snapshot` restores, or else the destination of `--snapshot-destination`.
+//! `--restore` restores, or else the destination of `--snapshot-destination`.
 //!
 //! Workloads are `/bin/sh -c SCRIPT`, `/bin/echo ARGS...`, `/bin/pwd`, or a program named `env`
 //! or `printenv` in any directory, which prints its environment. A script is a `;`-separated
@@ -111,17 +111,20 @@
 //! children of an aggregate at `/run/nvx/shares`, whose relative policy paths name paths in the
 //! only share, as OpenVMM resolves them, and either boots a guest, with `--memory`, an existing
 //! `--kernel` and `--initrd`, and `--virtio-console console`, but no `--memory-capacity`, which
-//! OpenVMM takes only for a capture, or restores a snapshot, with `--restore-snapshot`, optional
-//! `--restore-processors`, `--restore-memory`, and `--restore-ready-path`, and at most one
-//! `--virtio-console`, `console` or `none`. It runs no guest: after `fake_boot_delay_ms=MS`,
-//! it prints that it booted or restored the microVM on standard output, writes an outcome report of
-//! operation `run` if `--microvm-report` asks for one, and exits with 0, or with `STATUS` if the
-//! kernel command line, which such a command line may omit, has `fake_exit_status=STATUS`. A
-//! restore whose snapshot directory does not exist fails with status 1 and writes no report. A
-//! restore records its command line next to its snapshot, since it has no kernel. The outcome
-//! reports of sandboxes and of these runs take the form of OpenVMM's. As OpenVMM does, a managed
-//! VM's report names the operation `managed` only if `--microvm-lifecycle` selects its lifecycle,
-//! and `run` if the CLI's tokens do.
+//! OpenVMM takes only for a capture, or restores a snapshot, with `--restore path=DIR,kind=KIND`,
+//! optional `--restore-processors`, `--restore-memory`, and `--restore-ready-path`, and at most one
+//! `--virtio-console`, `console` or `none`. Like OpenVMM, it splits the value of `--restore` at its
+//! commas, with brackets nesting, requires each of its keys once, `path`, the snapshot directory,
+//! and `kind`, `same-vm` or `clone`, which a microVM restores alike, and refuses the retired
+//! `--restore-snapshot` as an unsupported argument. It runs no guest: after
+//! `fake_boot_delay_ms=MS`, it prints that it booted or restored the microVM on standard output,
+//! writes an outcome report of operation `run` if `--microvm-report` asks for one, and exits with
+//! 0, or with `STATUS` if the kernel command line, which such a command line may omit, has
+//! `fake_exit_status=STATUS`. A restore whose snapshot directory does not exist fails with status
+//! 1 and writes no report. A restore records its command line next to its snapshot, since it has
+//! no kernel. The outcome reports of sandboxes and of these runs take the form of OpenVMM's. As
+//! OpenVMM does, a managed VM's report names the operation `managed` only if `--microvm-lifecycle`
+//! selects its lifecycle, and `run` if the CLI's tokens do.
 //!
 //! As OpenVMM does, a restore checks its `--virtio-console` against the attachment of the boot
 //! console, `console:microvm-virtio0`, that the machine contract of the snapshot's manifest holds,
@@ -1443,7 +1446,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         "--processors",
         "--cpu-profile",
         "--memory-capacity",
-        "--restore-snapshot",
+        "--restore",
         "--restore-processors",
         "--restore-memory",
         "--restore-ready-path",
@@ -1511,7 +1514,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
     // A run takes its mode and its workload's UID from the CLI's tokens, if its kernel command
     // line, which it may omit, has any. A restore resumes the guest that its snapshot saved,
     // whatever tokens its command line has.
-    let run_mode = if run && values.contains_key("--restore-snapshot") {
+    let run_mode = if run && values.contains_key("--restore") {
         Some((Lifecycle::Run, DEFAULT_WORKLOAD_UID))
     } else if run || cold_sandbox {
         let command_line = values.get("--cmdline").and_then(|given| given.first());
@@ -1548,7 +1551,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         expect("--guest-shutdown-action", "exit")?;
     }
     let boot_console = if run && values.contains_key("--guest-shutdown-action") {
-        if values.contains_key("--restore-snapshot") {
+        if values.contains_key("--restore") {
             return Err("--guest-shutdown-action is only for a cold boot".to_owned());
         }
         expect("--guest-shutdown-action", "exit")?;
@@ -1586,7 +1589,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
             };
             // A cold boot gives the guest's boot console the terminal, which a restore attaches
             // again only if its snapshot's boot console was there, as `run_microvm` checks.
-            if values.contains_key("--restore-snapshot") {
+            if values.contains_key("--restore") {
                 match at_most_once(&values, "--virtio-console")? {
                     None | Some("console" | "none") => {}
                     Some(other) => {
@@ -1651,10 +1654,11 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
     // that the VM restores, or else captures, if any.
     #[cfg(unix)]
     if matches!(lifecycle, Lifecycle::Managed | Lifecycle::Capture) {
-        let snapshot = ["--restore-snapshot", "--snapshot-destination"]
-            .into_iter()
-            .find_map(|option| values.get(option).and_then(|given| given.first()));
-        check_control_console(&endpoint, snapshot.map(|snapshot| Path::new(*snapshot)))?;
+        let destination = values
+            .get("--snapshot-destination")
+            .and_then(|given| given.first())
+            .map(Path::new);
+        check_control_console(&endpoint, restore.as_deref().or(destination))?;
     }
     if let Some(report) = &report
         && report.exists()
@@ -1869,7 +1873,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
         return Err("restore takes microVM network addressing from saved state".to_owned());
     }
     if !net && restore.is_none() && values.contains_key("--network-profile") {
-        return Err("--network-profile portable requires --net or --restore-snapshot".to_owned());
+        return Err("--network-profile portable requires --net or --restore".to_owned());
     }
     // A restore installs a policy of its own, which may publish the guest's listeners and forward
     // host ports, only with `--restore-network-policy`, which OpenVMM admits for a NIC template;
@@ -1877,7 +1881,7 @@ fn parse(program: &str, arguments: &[String]) -> Result<Options, String> {
     // explicit host loopback, which such a restore refuses first, as OpenVMM does.
     let replaces_policy = flags.contains("--restore-network-policy");
     if replaces_policy && restore.is_none() {
-        return Err("--restore-network-policy requires --restore-snapshot".to_owned());
+        return Err("--restore-network-policy requires --restore".to_owned());
     }
     if restore.is_some() && !replaces_policy {
         let allow = |name: &str| values.get(name).map(Vec::as_slice) == Some(&["allow"][..]);
@@ -2073,8 +2077,8 @@ fn run_lifecycle(command_line: &str) -> Result<(Lifecycle, u32), String> {
 /// A run takes `--processors`, a positive count, and at most one `--cpu-profile`. A cold boot
 /// takes `--memory` in MiB, a `--memory-capacity` in MiB only with `--snapshot-destination`, as
 /// OpenVMM takes it, and an existing `--kernel` and `--initrd`, and records its command line next
-/// to the kernel. A restore takes
-/// `--restore-snapshot`, next to which it records its command line, at most one each of
+/// to the kernel. A restore takes one `--restore`, whose snapshot directory [`restore_path`]
+/// reads, and next to which it records its command line, at most one each of
 /// `--restore-processors`, which cannot exceed `--processors`, `--restore-memory` in MiB, and
 /// `--restore-ready-path`, and none of the options of a cold boot.
 fn check_run_boot(
@@ -2093,7 +2097,8 @@ fn check_run_boot(
     };
     let processors = count("--processors", exactly_once(values, "--processors")?)?;
     at_most_once(values, "--cpu-profile")?;
-    if let Some(snapshot) = at_most_once(values, "--restore-snapshot")? {
+    if let Some(restore) = at_most_once(values, "--restore")? {
+        let snapshot = restore_path(restore)?;
         for option in ["--memory", "--memory-capacity", "--kernel", "--initrd"] {
             if values.contains_key(option) {
                 return Err(format!("a restore takes no {option}"));
@@ -2106,7 +2111,6 @@ fn check_run_boot(
         }
         mib("--restore-memory")?;
         at_most_once(values, "--restore-ready-path")?;
-        let snapshot = PathBuf::from(snapshot);
         return Ok((snapshot.clone(), Some(snapshot)));
     }
     for option in [
@@ -2115,7 +2119,7 @@ fn check_run_boot(
         "--restore-ready-path",
     ] {
         if values.contains_key(option) {
-            return Err(format!("{option} requires --restore-snapshot"));
+            return Err(format!("{option} requires --restore"));
         }
     }
     exactly_once(values, "--memory")?;
@@ -2131,6 +2135,71 @@ fn check_run_boot(
         }
     }
     Ok((kernel, None))
+}
+
+/// Returns the snapshot directory of `value`, the value of `--restore`, which OpenVMM reads as its
+/// other key-value options: it splits the value at the commas outside brackets, which nest and
+/// must match, and each option at its first `=`, quotes nothing, refuses an empty option, a key
+/// that it does not take, and one given twice, and requires both of its keys, `path`, a nonempty
+/// directory, and `kind`, `same-vm` or `clone`, which a microVM restores alike.
+fn restore_path(value: &str) -> Result<PathBuf, String> {
+    let invalid = |reason: &str| format!("invalid --restore {value}: {reason}");
+    let mut options = Vec::new();
+    if !value.is_empty() {
+        let (mut depth, mut start) = (0_usize, 0);
+        for (index, character) in value.char_indices() {
+            match character {
+                '[' => depth += 1,
+                ']' => {
+                    depth = depth
+                        .checked_sub(1)
+                        .ok_or_else(|| invalid("unmatched ']'"))?;
+                }
+                ',' if depth == 0 => {
+                    options.push(&value[start..index]);
+                    start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        if depth != 0 {
+            return Err(invalid("unmatched '['"));
+        }
+        options.push(&value[start..]);
+    }
+    let (mut path, mut kind) = (None, None);
+    for option in options {
+        if option.is_empty() {
+            return Err(invalid("empty option"));
+        }
+        let (key, given) = option.split_once('=').unwrap_or((option, ""));
+        let slot = match key {
+            "" => return Err(invalid("option key cannot be empty")),
+            "path" => &mut path,
+            "kind" => &mut kind,
+            _ => {
+                return Err(invalid(&format!(
+                    "unknown option '{key}'; expected one of: 'path', 'kind'"
+                )));
+            }
+        };
+        if given.is_empty() {
+            return Err(invalid(&format!("option '{key}' requires a value")));
+        }
+        if key == "kind" && !matches!(given, "same-vm" | "clone") {
+            return Err(invalid(&format!(
+                "invalid value for option 'kind': {given}"
+            )));
+        }
+        if slot.replace(given).is_some() {
+            return Err(invalid(&format!("duplicate option '{key}'")));
+        }
+    }
+    match (path, kind) {
+        (Some(path), Some(_)) => Ok(PathBuf::from(path)),
+        (None, _) => Err(invalid("missing required option 'path'")),
+        (_, None) => Err(invalid("missing required option 'kind'")),
+    }
 }
 
 /// Checks the options of a template's capture, besides those of its boot, and returns them: RAM

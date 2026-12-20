@@ -587,7 +587,7 @@ def _command_option(command: Sequence[str], option: str) -> str | None:
 
 def is_cold_boot_command(command: Sequence[str]) -> bool:
     """Whether an OpenVMM command boots a kernel rather than restoring."""
-    return "--kernel" in command and "--restore-snapshot" not in command
+    return "--kernel" in command and "--restore" not in command
 
 
 def _validate_marker(
@@ -676,7 +676,7 @@ class TimeAbiMonitor:
     def __init__(self, command: Sequence[str] = ()) -> None:
         self.backend = _command_option(command, "--hypervisor")
         self.cold_boot = is_cold_boot_command(command)
-        self.restored = "--restore-snapshot" in command
+        self.restored = "--restore" in command
         self.boot: dict[str, str] | None = None
         self.restores: list[dict[str, str]] = []
         self.runtime: dict[str, str] | None = None

@@ -1367,14 +1367,14 @@ class StorageTelemetrySamplerTests(unittest.TestCase):
 
         result = telemetry.result(
             {
-                "capture.mapped_memory_flush": (0, 100_000_000),
+                "capture.snapshot_generation": (0, 100_000_000),
                 "capture.save_state": (0, 10_000_000),
             }
         )
 
         self.assertEqual(
             list(cast(dict[str, object], result["phases"])),
-            ["capture.mapped_memory_flush"],
+            ["capture.snapshot_generation"],
         )
 
     def test_background_sampling_runs_until_stopped(self):

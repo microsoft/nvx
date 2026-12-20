@@ -8,6 +8,29 @@ the next major version, also folds fixups into the commits that they fix; [Chain
 rebases](../../contribute.md#chain-rebases) describes the procedure. Each section below summarizes a
 release, newest first, and links to the page that lists its conflicts or says where each fix went.
 
+## v12.0 reorganization
+
+The `feature/microvm/release/v12.0` reorganization moved the 249-commit chain of
+`feature/microvm/dev`, through NVX's previous pin `b9b0416df`, from `2add7be60` onto `1f64ee1b6`, 47
+upstream commits later, as 244 commits. Upstream had landed none of its changes, so it dropped none
+for that. It dropped, as if the chain never had them, the three commits whose rows of the
+submission plan's withdrawals asked for it: v11.0 003, the WHP boot from PCIe NVMe; v11.0 005, the
+bounded flush of file-backed mappings, so that a capture flushes only the RAM handle; and v11.0
+043, the MADT overrides for level-triggered IRQs, whose test moved into 139, which leaves PR14
+without a commit. It kept the other withdrawn commits, 001, 002, 005, and 234, and folded PR28's two
+fixups past the v11.0 mapped tip, which drop the time contract's saved TSC and LAPIC rates and
+correct the CLI reference's restore packet fields, into 116. Replaying the chain had conflicts at
+19 positions, most of them with microsoft/openvmm#5244, which has a restore name its kind, the same
+VM or a clone, and with upstream's audits of `unsafe` code, and 38 commits took adaptations to
+microsoft/openvmm#5244 and microsoft/openvmm#5526, which broke them without a conflict: the microVM
+restores through `--restore path=<DIR>,kind=<same-vm|clone>`, the same way for either kind; [The
+v12.0 reorganization](v12.0.md) says where each v11.0 commit that does not start one of its own
+went and lists them. It changes behavior, so it claims neither tree nor patch equivalence with
+`b9b0416df`. Each of its commits builds and passes the format and lint checks on x86_64 Linux and
+Windows, and at its head Clippy, the unit tests of the packages that it changes, and the microVM
+VMM tests on WHP pass, as do NVX's microVM scenarios on WHP and on KVM, under WSL 2, and OpenVMM
+CI's run of the release passes the six jobs that NVX requires.
+
 ## v11.0 reorganization
 
 The `feature/microvm/release/v11.0` reorganization moved the 291-commit chain of

@@ -1706,7 +1706,7 @@ def _storage_telemetry_lines(
         (
             "Each row describes one measured capture. Rates and averages span "
             "the telemetry samples nearest to the start and end of its "
-            "`capture.mapped_memory_flush` phase. Other volumes are the "
+            "`capture.snapshot_generation` phase. Other volumes are the "
             "monitored workspace and system volumes that do not hold scratch."
         ),
         "",
@@ -1730,7 +1730,7 @@ def _storage_telemetry_table(document: dict[str, object], backend: str) -> list[
         if not telemetry:
             continue
         window = _optional_object(
-            _optional_object(telemetry.get("phases")).get("capture.mapped_memory_flush")
+            _optional_object(telemetry.get("phases")).get("capture.snapshot_generation")
         )
         roles = _optional_object(telemetry.get("volumes"))
         volumes = _optional_object(window.get("volumes"))
@@ -1755,28 +1755,12 @@ def _storage_telemetry_table(document: dict[str, object], backend: str) -> list[
         memory = _optional_object(window.get("memory"))
         defender = _optional_object(window.get("defender"))
         generation = sample.get("generation_duration_ns")
-        records = sample.get("records")
-        flush = next(
-            (
-                record.get("duration_ns")
-                for record in map(
-                    _optional_object,
-                    cast(list[object], records) if isinstance(records, list) else [],
-                )
-                if record.get("operation") == "capture"
-                and record.get("phase") == "mapped_memory_flush"
-            ),
-            None,
-        )
         cells = [
             str(number),
             _summary_number(
                 generation / 1_000_000 if isinstance(generation, int) else None,
                 " ms",
                 2,
-            ),
-            _summary_number(
-                flush / 1_000_000 if isinstance(flush, int) else None, " ms", 2
             ),
             _summary_number(scratch.get("write_mib_per_second"), " MiB/s", 1),
             _summary_number(scratch.get("average_write_latency_ms"), " ms", 2),
@@ -1798,12 +1782,12 @@ def _storage_telemetry_table(document: dict[str, object], backend: str) -> list[
         f"Scratch volume: {scratch_names or 'not monitored'}.",
         "",
         (
-            "| Sample | Generation | Flush | Scratch write | Write latency | "
+            "| Sample | Generation | Scratch write | Write latency | "
             "Queue | Busy | Other write | CPU busy | Dirty cache | Lazy writes | "
             "Defender CPU |"
         ),
         (
-            "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: "
+            "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: "
             "| ---: | ---: |"
         ),
         *rows,

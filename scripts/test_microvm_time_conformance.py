@@ -703,7 +703,7 @@ class TimeConformanceTests(unittest.TestCase):
         )
         # The hooked restore exits on the guest's triple fault.
         hooked = process.call_args.args[0]
-        self.assertIn("--restore-snapshot", hooked)
+        self.assertIn("--restore", hooked)
         self.assertEqual(
             hooked[-4:],
             [

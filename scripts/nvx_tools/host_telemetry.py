@@ -53,10 +53,7 @@ STORAGE_TELEMETRY_SCHEMA_VERSION = 1
 STORAGE_TELEMETRY_INTERVAL_SECONDS = 0.05
 STORAGE_TELEMETRY_PROCESS_INTERVAL_SECONDS = 0.5
 STORAGE_TELEMETRY_MAX_SAMPLES = 600
-STORAGE_TELEMETRY_PHASES = (
-    "capture.snapshot_generation",
-    "capture.mapped_memory_flush",
-)
+STORAGE_TELEMETRY_PHASES = ("capture.snapshot_generation",)
 AZURE_IMDS_URL = (
     "http://169.254.169.254/metadata/instance/compute?api-version=2021-05-01"
 )

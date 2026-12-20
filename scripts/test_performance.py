@@ -424,7 +424,7 @@ def profiled_lifecycle_document(
     samples_ms: list[float] | None = None,
 ) -> dict[str, object]:
     """Return a Windows lifecycle result with host provenance and storage
-    telemetry whose scratch volume writes 160 MiB/s during fast flushes and
+    telemetry whose scratch volume writes 160 MiB/s during fast captures and
     96 MiB/s during slow ones."""
     document = lifecycle_document("whp")
     capture = cast(
@@ -445,18 +445,18 @@ def profiled_lifecycle_document(
                 "records": [
                     {
                         "operation": "capture",
-                        "phase": "mapped_memory_flush",
-                        "exclusive": True,
-                        "duration_ns": round((generation_ms - 20) * 1_000_000),
+                        "phase": "snapshot_generation",
+                        "exclusive": False,
+                        "duration_ns": round(generation_ms * 1_000_000),
                         "process_elapsed_ns": 2_000_000_000,
                         "pid": 4242,
-                        "source": "openvmm",
+                        "source": "openvmm_clock",
                     }
                 ],
                 "storage_telemetry": {
                     "volumes": {"F:": ["scratch"], "C:": ["workspace", "system"]},
                     "phases": {
-                        "capture.mapped_memory_flush": {
+                        "capture.snapshot_generation": {
                             "volumes": {
                                 "F:": {
                                     "write_mib_per_second": (
@@ -1640,15 +1640,15 @@ class PerformanceTests(unittest.TestCase):
         )
         self.assertIn("Scratch volume: `F:`.", markdown)
         self.assertIn(
-            "| 1 | 763.35 ms | 743.35 ms | 160.0 MiB/s | 31.25 ms | 3.9 | 99% | "
+            "| 1 | 763.35 ms | 160.0 MiB/s | 31.25 ms | 3.9 | 99% | "
             "0.2 MiB/s | 6% | 12.3 MiB | 0.0 MiB/s | 0.0% |",
             markdown,
         )
         self.assertIn(
-            "| 2 | 1219.94 ms | 1199.94 ms | 96.0 MiB/s | 31.25 ms | 3.9 | 99% | ",
+            "| 2 | 1219.94 ms | 96.0 MiB/s | 31.25 ms | 3.9 | 99% | ",
             markdown,
         )
-        self.assertEqual(markdown.count("| Sample | Generation | Flush |"), 2)
+        self.assertEqual(markdown.count("| Sample | Generation | Scratch write |"), 2)
 
     def test_collect_rejects_a_lifecycle_input_that_no_valid_attempt_supplied(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -17,17 +17,27 @@ dependency.
 
 ## Exact commit-to-PR mapping
 
-Each entry names its position, its commit, and its subject, and then the v10.1 position of the
-commit that it starts from, the notes of the v10.1 mapping's entry for that commit, and the v10.1
-positions of the other commits that it folds; "(part)" marks a commit that split across commits.
-The entries name the reorganization's own changes, which it folded too, as v11.0 cleanups A-D; [The
-v11.0 reorganization](../releases/v11.0.md#the-v110-reorganization) describes them. A v10.1 position
-counts in `feature/microvm/dev` at `6e007e59e`, whose first 264 commits are those of
+Each entry names its position, its commit, and its subject, and then its v11.0 position, where the
+v12.0 reorganization moved it, and the notes of the v11.0 mapping's entry for it; "(part)" marks a
+commit that split across commits. A v11.0 position counts in `feature/microvm/dev` at `b9b0416df`,
+whose first 247 commits are those of `feature/microvm/release/v11.0`. The v12.0 reorganization
+dropped v11.0 positions 003, 005, and 043, which the [submission plan](../plan.md) had withdrawn,
+and folded v11.0 248 and 249, PR28's fixups, into 116, so v11.0 positions 001 and 002 keep their
+numbers, and 004 is 003, 006-042 are 004-040, and 044-247 are 041-244; [Where the v11.0 commits
+went](../releases/v12.0.md#where-the-v110-commits-went) says where the others went, and the pages of
+PR01, PR02, and PR14 list the dropped commits as retired. The notes that the v12.0 reorganization
+wrote count in v12.0 and name a v11.0 position as such. The copied v11.0 notes count as the rest of
+this section says.
+
+Each copied v11.0 note names the v10.1 position of the commit that it starts from, the notes of
+the v10.1 mapping's entry for that commit, and the v10.1 positions of the other commits that it
+folds. They name the v11.0 reorganization's own changes, which it folded too, as v11.0 cleanups
+A-D; [The v11.0 reorganization](../releases/v11.0.md#the-v110-reorganization) describes them. A
+v10.1 position counts in `feature/microvm/dev` at `6e007e59e`, whose first 264 commits are those of
 `feature/microvm/release/v10.1`. The notes that the v11.0 reorganization wrote count in v11.0 and
 name a v10.1 position as such. [Where the v10.1 commits
-went](../releases/v11.0.md#where-the-v101-commits-went) and the entries translate the copied notes,
-which count as the rest of this section says. Positions 248 and 249, past the mapped tip, are PR28
-fixups for 119, into which the next reorganization folds them.
+went](../releases/v11.0.md#where-the-v101-commits-went) and the entries translate the copied v10.1
+notes, which count as the rest of this section says.
 
 Each copied v10.1 note names its v10.0 position, where the v10.1 rebase moved it, the v9.1 positions
 of the commits that it starts from, the notes of the v9.1 mapping's entry for the first of them,

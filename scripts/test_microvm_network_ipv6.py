@@ -336,7 +336,7 @@ class NetworkIpv6Tests(unittest.TestCase):
                 (changed, "192.0.2.1/32:tcp:20000"),
                 (restore, ipv6_rule),
             ):
-                self.assertIn("--restore-snapshot", restored)
+                self.assertIn("--restore", restored)
                 self.assertNotIn("--net", restored)
                 self.assertEqual(
                     restored[restored.index("--network-profile") :],

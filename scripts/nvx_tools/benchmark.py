@@ -1300,35 +1300,24 @@ def snapshot_profile_phase_windows(
 
 
 def describe_capture_telemetry(sample: dict[str, object]) -> str | None:
-    """Describe the host activity during a profiled capture's RAM flush."""
+    """Describe the host activity during a profiled capture's snapshot
+    generation."""
     telemetry = sample.get("storage_telemetry")
-    records = sample.get("records")
-    if not isinstance(telemetry, dict) or not isinstance(records, list):
+    generation = sample.get("generation_duration_ns")
+    if not isinstance(telemetry, dict) or not isinstance(generation, int):
         return None
     telemetry = cast(dict[str, object], telemetry)
     phases = telemetry.get("phases")
     volumes = telemetry.get("volumes")
     if not isinstance(phases, dict) or not isinstance(volumes, dict):
         return None
-    window = cast(dict[str, object], phases).get("capture.mapped_memory_flush")
-    flush = next(
-        (
-            record
-            for record in cast(list[dict[str, object]], records)
-            if record.get("operation") == "capture"
-            and record.get("phase") == "mapped_memory_flush"
-        ),
-        None,
-    )
-    if not isinstance(window, dict) or flush is None:
+    window = cast(dict[str, object], phases).get("capture.snapshot_generation")
+    if not isinstance(window, dict):
         return None
     description = host_telemetry.describe_storage_window(
         cast(dict[str, object], window), cast(dict[str, object], volumes)
     )
-    return (
-        f"mapped_memory_flush {_profile_int(flush, 'duration_ns') / 1_000_000:.3f} "
-        f"ms: {description}"
-    )
+    return f"snapshot_generation {generation / 1_000_000:.3f} ms: {description}"
 
 
 class ProcessExitTimeout(RuntimeError):
@@ -5800,6 +5789,31 @@ def print_snapshot_summary(backend: str, result: SnapshotCaptureResult) -> None:
     )
 
 
+def snapshot_restore_value(snapshot_path: Path) -> str:
+    """Return the value of OpenVMM's ``--restore`` that restores
+    ``snapshot_path`` as a clone of its capture, as every restore of NVX is.
+
+    OpenVMM requires both keys, and restores a microVM clone as it restores
+    the VM that was saved. It reads the value as Unicode text and splits it
+    at its commas, with brackets nesting, and quotes nothing, so a path that
+    is not valid Unicode, or holds ``,``, ``[``, or ``]``, raises ValueError.
+    """
+    path = str(snapshot_path)
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(
+            f"OpenVMM's --restore cannot take the snapshot path {path!r}, which "
+            "is not valid Unicode"
+        ) from None
+    if any(delimiter in path for delimiter in ",[]"):
+        raise ValueError(
+            f"OpenVMM's --restore cannot take the snapshot path {path!r}, which "
+            "holds ',', '[', or ']'"
+        )
+    return f"path={path},kind=clone"
+
+
 def snapshot_restore_command(
     executable: Path,
     hypervisor: str,
@@ -5825,8 +5839,8 @@ def snapshot_restore_command(
         str(processors),
         "--hypervisor",
         hypervisor,
-        "--restore-snapshot",
-        str(snapshot_path),
+        "--restore",
+        snapshot_restore_value(snapshot_path),
     ]
     if restore_processors is not None:
         command.extend(("--restore-processors", str(restore_processors)))
