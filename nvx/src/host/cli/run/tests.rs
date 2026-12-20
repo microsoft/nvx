@@ -182,6 +182,17 @@ fn run_options(arguments: &[&str]) -> Options {
 }
 
 #[test]
+fn arm_cold_boot_requires_a_native_host_and_matching_hypervisor() {
+    assert!(native_arm_backend("aarch64", "linux", "kvm"));
+    assert!(native_arm_backend("aarch64", "windows", "whp"));
+    assert!(!native_arm_backend("aarch64", "linux", "whp"));
+    assert!(!native_arm_backend("aarch64", "linux", "mshv"));
+    assert!(!native_arm_backend("aarch64", "windows", "kvm"));
+    assert!(!native_arm_backend("x86_64", "linux", "kvm"));
+    assert!(!native_arm_backend("x86_64", "windows", "whp"));
+}
+
+#[test]
 fn guest_architecture_is_explicit_in_split_and_attached_options() {
     assert_eq!(Options::default().architecture, GuestArchitecture::X86_64);
     for arguments in [
