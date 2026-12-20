@@ -6,7 +6,14 @@
   The v9.0 reorganization moved the chain from `2df58398b634dc67ec0106cc35776953d69592d3`, the fork base of v8.1.
 - Mapped fork tip: `2fe7c87e1f25f41448dfb6859b1bc609455fc759`, position 126. The graph, PR summary, and exact mapping
   cover positions 001-126.
-- NVX's pinned OpenVMM revision: `1eccc6e332757b372141fac231b3bcee5e532f43`, position 431, an unmerged
+- NVX's pinned OpenVMM revision: `050287b376671912c99e28beea38ee9d116e7b21`, position 437, an unmerged
+  portable TAP and retired aggregate continuation (nanvix/openvmm#194, #195 and #197).
+  Its independently reviewed queue input is `5e43d4bc61d0ec32eb168572586a7694be7ac57f`,
+  its share input is `9451b58bce7fc0ab5680bdab49f6620d7427530b`, and the one published
+  executable has SHA-256 `f24e6a8304d70f90f64ae5ec2c69f2410131acbd4156f2ae2bcab14821a5f756`.
+  SDK consumers reuse that executable; they do not rebuild a competing device binary.
+  Positions 432-437 extend the previous pin `1eccc6e332757b372141fac231b3bcee5e532f43`,
+  position 431, an unmerged
   filesystem and inherited-TAP integration with musl fixes (see the unassigned table).
   This is a content union, not ancestry or patch equivalence with those source heads.
   Its filesystem history descends from the common dev pin,
@@ -16,7 +23,7 @@
   `8a41259cf5222fa61a0b3cf36b925e702b683bf3`, with its nine fixups folded into the commits that
   they fix. The historical `feature/microvm/release/v9.0` head is
   `78536a30a9252d24343fb8419017d20a6d5f8b6a`, position 394.
-  The pin is 305 commits past the mapped tip. Positions 127-431 remain unassigned to upstream
+  The pin is 311 commits past the mapped tip. Positions 127-437 remain unassigned to upstream
   roadmap PRs.
 - Upstream main: `c47844ce83f6b2e0f0270326568afdb2445e180e` (2026-11-30), 21 commits past the
   fork base; see [Upstream main past the fork base](#upstream-main-past-the-fork-base).
@@ -1973,7 +1980,11 @@ de11aa1b6
   -> inherited RAM-upper snapshot, recapture and private-overlay tail [395-425]
   -> opt-in filesystem ownership, capacity and enumeration [426-430]
   -> inherited-TAP and musl content union [431]
-  -> 1eccc6e33 (NVX pin)
+  -> 1eccc6e33 (previous NVX pin)
+  -> bounded TAP stop and idempotent rollback [432-434]
+  -> opt-in dormant aggregate retirement [435-436]
+  -> fresh inherited TAP restore and ungated restart recovery [437]
+  -> 050287b37 (NVX pin)
 ```
 
 For upstream review, PR01-PR03, PR05, PR06, and PR14 can be rebased independently onto current
@@ -2341,6 +2352,12 @@ whose first 220 commits are those of `feature/microvm/release/v6.0`, and a v4.0 
 | 429 | `46dd0fa1a` | - | - | - | - | - | - | - | - | - | virtiofs: add provisional workload capacity and scalable enumeration (nanvix/openvmm#187; unassigned) |
 | 430 | `d60777d23` | - | - | - | - | - | - | - | - | - | virtiofs: plumb filesystem owner and capacity controls (nanvix/openvmm#188; unassigned) |
 | 431 | `1eccc6e33` | - | - | - | - | - | - | - | - | - | microvm: combine filesystem and inherited TAP resources (nanvix/openvmm#181, nanvix/openvmm#185 and nanvix/openvmm#180 content; unassigned) |
+| 432 | `307c7d488` | - | - | - | - | - | - | - | - | - | virtio-net: bound TAP quiesce and retain ownership on rollback (nanvix/openvmm#194; unassigned) |
+| 433 | `433d082d1` | - | - | - | - | - | - | - | - | - | virtio-net: attest validated queue rollback source (nanvix/openvmm#194; unassigned) |
+| 434 | `5e43d4bc6` | - | - | - | - | - | - | - | - | - | virtio-net: make failed-gate RX rollback idempotent (nanvix/openvmm#194; unassigned) |
+| 435 | `c78240df4` | - | - | - | - | - | - | - | - | - | virtio-fs: retire unused opted-in microVM aggregates at capture (nanvix/openvmm#195; unassigned) |
+| 436 | `9451b58bc` | - | - | - | - | - | - | - | - | - | virtio-fs: exercise capture retirement launch and resolver wiring (nanvix/openvmm#195; unassigned) |
+| 437 | `050287b37` | - | - | - | - | - | - | - | - | - | microvm: restore the fixed NIC on a fresh inherited TAP (nanvix/openvmm#197; unassigned) |
 
 Positions 395-425 are inherited from the preceding NVX dev pin and remain unassigned to upstream
 roadmap PRs. The musl content combined at 431 changes earlier-tail code: the worker-local
