@@ -1,0 +1,327 @@
+use super::*;
+use crate::ErrorKind;
+use crate::host::config::{Boot, LayeredRoot, UpperConfig};
+use crate::host::filesystem::{AggregateExport, Limits, NamedChild};
+use crate::host::runtime::{ArtifactIdentity, CompatibilityIdentity, LaunchOptions};
+use crate::host::snapshot::tests::{MIB, ManifestSpec, Proto};
+use crate::net::MacAddress;
+use crate::protocol::root::{OverlayMode, RootImage};
+use crate::protocol::view::View;
+
+fn config() -> VmConfig {
+    VmConfig {
+        processors: 1,
+        memory_mib: 256,
+        root: RootConfig::Blockless,
+        view: View {
+            hostname: b"actor".to_vec(),
+            machine_id: MachineIdMode::Image,
+        },
+        network: None,
+        filesystem: None,
+        console: ConsoleAttachment::Listener,
+        boot: Some(Boot {
+            command_line: "quiet".to_owned(),
+            memory_capacity_mib: None,
+            capture: None,
+        }),
+    }
+}
+
+fn runtime() -> Runtime {
+    Runtime {
+        openvmm: "/missing/openvmm".into(),
+        kernel: "/missing/kernel".into(),
+        initramfs: "/missing/initramfs".into(),
+        identity: RuntimeIdentity::new(
+            ArtifactIdentity::sha256(&"a".repeat(64)).unwrap(),
+            ArtifactIdentity::sha256(&"b".repeat(64)).unwrap(),
+            ArtifactIdentity::sha256(&"c".repeat(64)).unwrap(),
+            CompatibilityIdentity::new("blockless-offline").unwrap(),
+        ),
+        hypervisor: Hypervisor::Kvm,
+        cpu_profile: Some("intel.icelake-sp.v1".to_owned()),
+        windows_breakaway: false,
+        options: LaunchOptions::default(),
+    }
+}
+
+fn manifest() -> ManifestSpec {
+    let mut spec = ManifestSpec::template();
+    spec.tier.clear();
+    spec.restore_policy.clear();
+    spec.consumed_sections = 0;
+    spec.vp_count = 1;
+    spec.memory_size = 256 * MIB;
+    let contract = spec.contract();
+    contract.blocks.clear();
+    contract
+        .devices
+        .retain(|device| device.kind != "virtio-blk");
+    contract.renumber();
+    contract.state_units = contract
+        .devices
+        .iter()
+        .map(|device| device.state_unit.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    contract.memory_ranges = vec![(0, 256 * MIB, 0)];
+    contract.memory_capacity = 0;
+    contract.memory_block_size = 0;
+    contract.expansion_version = 0;
+    contract.expansion_ranges.clear();
+    contract.topology = (1, 1, 1, 1, vec![0]);
+    contract.command_line = format!(
+        "earlycon=xe9 console=hvc1 {} nvx_control_tty=hvc2",
+        config().kernel_command_line().unwrap(),
+    );
+    contract.attachments[0].reconnect_policy = "recreate-listener".to_owned();
+    contract.attachments[0].identity_kind = "unix-socket".to_owned();
+    contract.attachments[0].identity = b"/private/console".to_vec();
+    spec
+}
+
+fn refusal(change: impl FnOnce(&mut ManifestSpec), expected: &str) {
+    let mut spec = manifest();
+    change(&mut spec);
+    let error = BlocklessSnapshotManifest::parse(&spec.encode()).unwrap_err();
+    assert!(error.to_string().contains(expected), "{error}");
+}
+
+#[test]
+fn blockless_launch_and_manifest_are_admitted_without_host_reads_or_placeholder_disks() {
+    let config = config();
+    let runtime = runtime();
+    let context = BlocklessCaptureContext::at_launch(&config, &runtime, None).unwrap();
+    let mut spec = manifest();
+    let command_line = spec.contract().command_line.clone();
+    let decoded = BlocklessSnapshotManifest::parse(&spec.encode()).unwrap();
+    context
+        .check_manifest(&decoded, &runtime.identity, [0x5a; 32], &command_line)
+        .unwrap();
+    assert_eq!(
+        decoded.artifacts(),
+        [
+            SnapshotArtifact {
+                name: MANIFEST_NAME,
+                length: None
+            },
+            SnapshotArtifact {
+                name: "memory.bin",
+                length: Some(256 * MIB)
+            },
+            SnapshotArtifact {
+                name: "state.bin",
+                length: Some(65_536)
+            },
+        ]
+    );
+    assert!(SnapshotManifest::parse(&spec.encode()).is_err());
+    assert_eq!(config.boot.unwrap().capture, None);
+}
+
+#[test]
+fn launch_refuses_layered_roots_off_grid_memory_and_implicit_identity() {
+    let mut layered = config();
+    layered.root = RootConfig::Layered(LayeredRoot {
+        image: "/missing/image".into(),
+        format: RootImage::erofs(None),
+        gpt_first_partition_bound: None,
+        upper: UpperConfig::Ram {
+            max_memory_percent: 50,
+        },
+        overlay: OverlayMode::TrustedLowers,
+    });
+    let mut off_grid = config();
+    off_grid.memory_mib = 255;
+    let mut generated = config();
+    generated.view.machine_id = MachineIdMode::Generated;
+    let mut reserved = config();
+    reserved.boot.as_mut().unwrap().command_line = "nvx_snapshot_tier=platform".to_owned();
+    for config in [layered, off_grid, generated, reserved] {
+        assert_eq!(
+            BlocklessCaptureContext::at_launch(&config, &runtime(), None)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Unsupported
+        );
+    }
+    for cpu_profile in [None, Some("auto".to_owned())] {
+        let mut runtime = runtime();
+        runtime.cpu_profile = cpu_profile;
+        assert!(BlocklessCaptureContext::at_launch(&config(), &runtime, None).is_err());
+    }
+    let mut runtime = runtime();
+    runtime.identity.kernel = ArtifactIdentity::new("caller-staged").unwrap();
+    assert!(BlocklessCaptureContext::at_launch(&config(), &runtime, None).is_err());
+}
+
+#[test]
+fn carrier_inventory_is_explicit_and_capture_stays_refused_at_the_old_pin() {
+    let mut config = config();
+    let export = AggregateExport {
+        guest_target: "/run/nvx/shares".to_owned(),
+        children: vec![NamedChild {
+            name: "rootfs".to_owned(),
+            root: "/missing/carrier".into(),
+            file: false,
+            writable: false,
+        }],
+        owner: Owner::Vmm,
+        limits: Limits::default(),
+    };
+    config.filesystem = Some(FilesystemConfig::GuestAggregate(export.clone()));
+    let runtime = runtime();
+    let context = BlocklessCaptureContext::at_launch(&config, &runtime, None).unwrap();
+    let mut spec = manifest();
+    let decoded = BlocklessSnapshotManifest::parse(&spec.encode()).unwrap();
+    let error = context
+        .check_manifest(
+            &decoded,
+            &runtime.identity,
+            [0x5a; 32],
+            &spec.contract().command_line,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("cannot retire"), "{error}");
+    let mut writable = export.clone();
+    writable.children[0].writable = true;
+    let mut wrong_name = export;
+    wrong_name.children[0].name = "other".to_owned();
+    for export in [writable, wrong_name] {
+        config.filesystem = Some(FilesystemConfig::GuestAggregate(export));
+        assert!(BlocklessCaptureContext::at_launch(&config, &runtime, None).is_err());
+    }
+}
+
+#[test]
+fn tap_is_a_metadata_only_candidate_and_not_claimed_as_capturable() {
+    let tap = TapConfig {
+        mac: MacAddress::parse("02:a8:1e:00:00:02").unwrap(),
+    };
+    let runtime = runtime();
+    let context = BlocklessCaptureContext::at_launch(&config(), &runtime, Some(tap)).unwrap();
+    let mut spec = manifest();
+    let decoded = BlocklessSnapshotManifest::parse(&spec.encode()).unwrap();
+    let error = context
+        .check_manifest(
+            &decoded,
+            &runtime.identity,
+            [0x5a; 32],
+            &spec.contract().command_line,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("captured TAP MAC"), "{error}");
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+}
+
+#[test]
+fn metadata_must_match_runtime_cpu_shape_and_exact_command_line() {
+    let runtime = runtime();
+    let context = BlocklessCaptureContext::at_launch(&config(), &runtime, None).unwrap();
+    let mut spec = manifest();
+    let command_line = spec.contract().command_line.clone();
+    let decoded = BlocklessSnapshotManifest::parse(&spec.encode()).unwrap();
+    let mut other_runtime = runtime.identity.clone();
+    other_runtime.initramfs = ArtifactIdentity::sha256(&"d".repeat(64)).unwrap();
+    for (identity, digest, command_line) in [
+        (&other_runtime, [0x5a; 32], command_line.as_str()),
+        (&runtime.identity, [0x5b; 32], command_line.as_str()),
+        (&runtime.identity, [0x5a; 32], "quiet"),
+    ] {
+        assert!(
+            context
+                .check_manifest(&decoded, identity, digest, command_line)
+                .is_err()
+        );
+    }
+    spec.vp_count = 2;
+    spec.contract().topology = (1, 1, 2, 1, vec![0, 1]);
+    let decoded = BlocklessSnapshotManifest::parse(&spec.encode()).unwrap();
+    assert!(
+        context
+            .check_manifest(&decoded, &runtime.identity, [0x5a; 32], &command_line)
+            .is_err()
+    );
+}
+
+#[test]
+fn decoder_refuses_active_shares_blocks_growth_and_incompatible_inventory() {
+    refusal(
+        |spec| spec.contract().filesystem = Some(Vec::new()),
+        "dormant",
+    );
+    refusal(
+        |spec| spec.contract().blocks = ManifestSpec::template().contract().blocks.clone(),
+        "block devices",
+    );
+    refusal(
+        |spec| {
+            spec.contract()
+                .devices
+                .push(ManifestSpec::with_network().contract().devices[11].clone())
+        },
+        "captured NICs",
+    );
+    refusal(
+        |spec| spec.contract().memory_capacity = 512 * MIB,
+        "activation capacity",
+    );
+    refusal(
+        |spec| spec.contract().devices[0].stable_id = "unknown:device".to_owned(),
+        "unsupported device",
+    );
+    refusal(
+        |spec| spec.contract().state_units.push("unknown".to_owned()),
+        "state-unit inventory",
+    );
+    refusal(
+        |spec| spec.contract().attachments[0].identity_kind = "directory".to_owned(),
+        "host attachment",
+    );
+    refusal(
+        |spec| spec.contract().command_line_digest = Some(vec![1; 32]),
+        "command line",
+    );
+    refusal(
+        |spec| {
+            spec.contract().command_line = spec
+                .contract()
+                .command_line
+                .replace("nvx_machine_id=image", "nvx_machine_id=generated")
+        },
+        "identity",
+    );
+    refusal(
+        |spec| spec.contract().devices[0].kind = "unknown".to_owned(),
+        "unsupported device",
+    );
+    refusal(
+        |spec| {
+            spec.contract().devices.remove(0);
+            spec.contract().renumber();
+        },
+        "fixed device inventory",
+    );
+    refusal(|spec| spec.memory_size = 255 * MIB, "fixed shape");
+    refusal(
+        |spec| spec.contract().memory_ranges[0].2 = 1,
+        "memory file in order",
+    );
+    refusal(|spec| spec.tier = "platform".to_owned(), "tierless");
+}
+
+#[test]
+fn decoder_preserves_strict_wire_framing_and_format_refusals() {
+    let spec = manifest();
+    for bytes in [
+        spec.encode()[..10].to_vec(),
+        Proto::default().raw(&spec.encode()).some(999, 1).finish(),
+        Proto::default().raw(&spec.encode()).some(5, 1).finish(),
+    ] {
+        assert!(BlocklessSnapshotManifest::parse(&bytes).is_err());
+    }
+    refusal(|spec| spec.version = 3, "format version");
+    refusal(|spec| spec.schema_version = 0, "schema version");
+}
