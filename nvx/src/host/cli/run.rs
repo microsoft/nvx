@@ -435,9 +435,13 @@ fn check(options: &Options) -> Result {
     let refused = |message: String| Err(Exit::error(ErrorCode::Unsupported, message));
     let restore = options.restore_snapshot.is_some();
     if options.architecture == GuestArchitecture::Aarch64 {
-        if !cfg!(all(windows, target_arch = "aarch64")) || hypervisor(options.hypervisor) != "whp" {
+        if !native_arm_backend(
+            std::env::consts::ARCH,
+            std::env::consts::OS,
+            hypervisor(options.hypervisor),
+        ) {
             return refused(
-                "AArch64 cold boot initially supports native Windows ARM64/WHP only".to_owned(),
+                "AArch64 cold boot requires native ARM64 with Linux/KVM or Windows/WHP".to_owned(),
             );
         }
         if restore || options.guest == Guest::AzureLinux {
@@ -463,6 +467,10 @@ fn check(options: &Options) -> Result {
         return refused("--net and --network-profile must be specified together".to_owned());
     }
     check_hypervisor(options.hypervisor)
+}
+
+fn native_arm_backend(arch: &str, os: &str, backend: &str) -> bool {
+    arch == "aarch64" && matches!((os, backend), ("linux", "kvm") | ("windows", "whp"))
 }
 
 /// Returns the guest RAM in MiB: `--memory-mib`, or else the guest's default.
