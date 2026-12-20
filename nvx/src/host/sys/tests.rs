@@ -43,6 +43,7 @@ fn nonblocking_sends_preserve_short_writes_backpressure_and_closed_errors() {
     use nix::fcntl::{FcntlArg, fcntl};
     use nix::sys::socket::{setsockopt, sockopt};
 
+    let _capture_spawns = crate::host::tests::blockless_capture_spawn_guard();
     let (stream, mut peer) = UnixStream::pair().unwrap();
     setsockopt(&stream, sockopt::SndBuf, &4096usize).unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();

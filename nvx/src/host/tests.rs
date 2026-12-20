@@ -54,6 +54,15 @@ pub(crate) fn spawn_locked(
     command.spawn()
 }
 
+/// Keeps blockless fixture forks out of socket-close assertions until exec has closed their peers.
+#[cfg(target_os = "linux")]
+pub(crate) fn blockless_capture_spawn_guard() -> std::sync::MutexGuard<'static, ()> {
+    static BLOCKLESS_CAPTURE_SPAWNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    BLOCKLESS_CAPTURE_SPAWNS
+        .lock()
+        .expect("the blockless capture/socket-close test lock is poisoned")
+}
+
 /// Returns a `SpawnLock`, which a test holds while the code that it tests spawns processes with
 /// `std::process`, as the download spawns `tar` and `curl`, so that on Windows none of them
 /// inherits a handle of a VMM that a concurrent test spawns, such as the VMM's log, which it would

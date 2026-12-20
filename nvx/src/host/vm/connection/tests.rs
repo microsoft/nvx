@@ -229,6 +229,7 @@ fn a_socket_connection_drains_incoming_records_while_its_outbound_tail_is_blocke
     use crate::protocol::nvxs::tests::record;
     use crate::protocol::{OUTER_HEADER_LEN, OUTER_MAX_PAYLOAD};
 
+    let _capture_spawns = crate::host::tests::blockless_capture_spawn_guard();
     let (stream, mut peer) = UnixStream::pair().unwrap();
     setsockopt(&stream, sockopt::SndBuf, &4096usize).unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();

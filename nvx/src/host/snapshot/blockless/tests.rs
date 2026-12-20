@@ -8,6 +8,16 @@ use crate::host::snapshot::tests::{AttachmentSpec, ManifestSpec};
 use crate::host::vm::create_private_dir;
 use crate::net::MacAddress;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::OnceLock;
+
+/// All synthetic outputs share one genuine producer exit, not a new fork for every finish/retry.
+fn exited_producer() -> &'static Exited {
+    static EXITED: OnceLock<Exited> = OnceLock::new();
+    EXITED.get_or_init(|| {
+        let _socket_peers = crate::host::tests::blockless_capture_spawn_guard();
+        capture::tests::exited()
+    })
+}
 
 pub(in crate::host) fn tap() -> TapConfig {
     TapConfig {
@@ -129,11 +139,11 @@ impl Fixture {
     }
 
     fn finish(&self) -> std::result::Result<BlocklessCapturedSnapshot, BlocklessCaptureError> {
-        let exited = capture::tests::exited();
+        let exited = exited_producer();
         finish_blockless_capture(
             &self.dir,
             &self.context,
-            &exited,
+            exited,
             [0x5a; 32],
             &self.command_line,
             &self.now,
