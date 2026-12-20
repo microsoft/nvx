@@ -2029,8 +2029,12 @@ python3 scripts/nvx.py performance persist
     [--require-host]
 ```
 
-Appends current p50 values to branch history. Repeat `--exclude-metric` to omit
-more than one metric. When both directories contain a platform's host file,
+Appends current p50 values to branch history. If any file fails validation,
+the command leaves all history files unchanged. Correct the input and retry
+the whole batch.
+
+Repeat `--exclude-metric` to omit more than one metric.
+When both directories contain a platform's host file,
 `<platform>-host.json`, the command refuses to append that platform's results
 if their recorded host differs from the history's in a required property, and
 warns about advisory differences. It also refuses results without a host file

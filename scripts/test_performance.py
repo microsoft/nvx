@@ -2797,6 +2797,38 @@ class PerformanceTests(unittest.TestCase):
                     performance.read_results(history / f"{platform}.csv"), results
                 )
 
+    def test_persist_checks_every_file_before_updating_history(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            history = root / "history"
+            first = "linux-kvm.csv"
+            second = "windows-whp.csv"
+            seed = performance.Result("base", "latency", "ms", "lower", 5.0)
+            initial = performance.Result("next", "latency", "ms", "lower", 10.0)
+            wrong_unit = performance.Result("next", "latency", "us", "lower", 30.0)
+            performance.write_results(history / second, [seed])
+            performance.write_results(source / first, [initial])
+            performance.write_results(source / second, [wrong_unit])
+
+            with self.assertRaisesRegex(
+                performance.PerformanceError, "metric metadata"
+            ):
+                performance.persist_results(source, history)
+
+            self.assertFalse((history / first).exists())
+            self.assertEqual(performance.read_results(history / second), [seed])
+
+            # Retrying the same commit must pick up the corrected measurement.
+            corrected = performance.Result("next", "latency", "ms", "lower", 20.0)
+            performance.write_results(source / first, [corrected])
+            performance.write_results(source / second, [initial])
+            performance.persist_results(source, history)
+            self.assertEqual(performance.read_results(history / first), [corrected])
+            self.assertEqual(
+                performance.read_results(history / second), [seed, initial]
+            )
+
     def test_persist_excludes_selected_metrics(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
