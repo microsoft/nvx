@@ -5,6 +5,8 @@ use crate::guest::time::{Restore, Violation};
 use std::thread;
 use std::time::Duration;
 
+mod blockless;
+
 /// A capture seam that records ordering and requires each operation to be called once.
 struct CaptureSystem {
     /// Calls in execution order.

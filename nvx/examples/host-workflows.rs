@@ -42,6 +42,92 @@ const EXIT_PAUSE: Duration = Duration::from_millis(50);
 
 fn main() {}
 
+/// Explicit blockless preparation, for a caller with a configured TAP and a guest freezer.
+///
+/// The caller journals the path-free context alongside its launch, drains the boot console,
+/// then sends its existing guest Workload/Ram ResumeMachine capture protocol. A rollback reply
+/// resumes/thaws once under that protocol; a lost reply is quarantined, never guessed committed.
+#[cfg(target_os = "linux")]
+pub fn prepare_blockless_capture(
+    runtime: &Runtime,
+    config: &VmConfig,
+    directory: &Path,
+    tap: Option<(nvx::host::network::TapConfig, vm::InheritedHandle)>,
+) -> nvx::Result<(Prepared, snapshot::BlocklessCaptureContext)> {
+    vm::create_private_dir(directory)?;
+    vm::create_blockless_capture(runtime, config, &VmDir::open(directory)?, tap)
+}
+
+/// Observes the original producer's verified exit and finishes only its exact successful output.
+///
+/// A timeout or uncertain finish keeps the VM and its files with the caller, not a cold fallback.
+/// CPU digest and effective command line are the caller-recorded resolved launch values.
+#[cfg(target_os = "linux")]
+pub fn finish_blockless_capture(
+    launched: &Launched,
+    directory: &Path,
+    context: &snapshot::BlocklessCaptureContext,
+    cpu_digest: [u8; 32],
+    command_line: &str,
+    deadline: Instant,
+) -> Result<snapshot::BlocklessCapturedSnapshot, Box<dyn Error>> {
+    let exited = launched
+        .process
+        .wait(deadline)?
+        .ok_or("capture exit is uncertain")?;
+    Ok(snapshot::finish_blockless_capture(
+        &VmDir::open(directory)?,
+        context,
+        &exited,
+        cpu_digest,
+        command_line,
+        &snapshot::HostTime::now()?,
+    )?)
+}
+
+/// Prepares the same flat SDK output for an exclusively claimed continuation, still guest-frozen.
+#[cfg(target_os = "linux")]
+pub fn prepare_blockless_restore_held(
+    runtime: &Runtime,
+    config: &VmConfig,
+    output: &Path,
+    identity: &snapshot::BlocklessRestoreIdentity,
+    directory: &Path,
+    tap: Option<(nvx::host::network::TapConfig, vm::InheritedHandle)>,
+) -> nvx::Result<Prepared> {
+    let snapshot = snapshot::BlocklessSnapshot::open(output, identity)?;
+    vm::create_private_dir(directory)?;
+    vm::create_blockless_restore(runtime, config, &snapshot, &VmDir::open(directory)?, tap)
+}
+
+/// Checks the peer-verified restore event, then authenticates a fresh session without release.
+///
+/// The caller drains the new console concurrently. Guest ResumeMachine repairs time and entropy
+/// and resets stale streams; its own frozen-epoch reply is still required before an eventual THAW.
+#[cfg(target_os = "linux")]
+pub fn reconnect_blockless_held(
+    launched: &mut Launched,
+    deadline: Instant,
+) -> Result<Connection, Box<dyn Error>> {
+    let mut bytes = Vec::new();
+    let ready = launched
+        .ready
+        .as_mut()
+        .ok_or("restore-ready listener is missing")?;
+    while !ready.receive(
+        &launched.process,
+        &mut bytes,
+        READY_LIMIT,
+        deadline.saturating_duration_since(Instant::now()),
+    )? {
+        if Instant::now() >= deadline {
+            return Err("restore-ready deadline expired; continuation remains held".into());
+        }
+    }
+    nvx::protocol::restore_ready::parse_ready_event(&bytes)?;
+    Ok(launched.connect(deadline)?)
+}
+
 /// What the caller saves, durably and privately, to find its VM again after it restarts.
 pub struct Saved {
     /// What [`vm::verify`] and [`vm::attach`] take: the directory, the endpoint, the

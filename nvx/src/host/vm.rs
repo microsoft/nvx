@@ -60,9 +60,13 @@ use crate::host::{
 use crate::protocol::CAPABILITY_LEN;
 use crate::{Error, Result};
 
+#[cfg(target_os = "linux")]
+mod blockless;
 mod connection;
 mod handle;
 
+#[cfg(target_os = "linux")]
+pub use blockless::{create_blockless_capture, create_blockless_restore};
 pub use connection::{Connection, ConnectionError, ConnectionErrorKind, Console};
 pub use handle::InheritedHandle;
 
@@ -463,9 +467,6 @@ impl Prepared {
         config: network::TapConfig,
         descriptor: impl Into<InheritedHandle>,
     ) -> Result<()> {
-        use nix::fcntl::{FcntlArg, FdFlag, fcntl};
-        use std::os::fd::{AsFd, AsRawFd};
-
         let handle = descriptor.into();
         if self.ready.is_some() || self.capture_context.is_some() {
             return Err(Error::unsupported(
@@ -475,6 +476,22 @@ impl Prepared {
         if self.nic.is_some() || self.tap.is_some() {
             return Err(Error::unsupported("the prepared launch already has a NIC"));
         }
+        let descriptor = Self::checked_tap_descriptor(&handle)?;
+        let mut arguments = self.arguments.clone();
+        arguments.extend(network::tap_arguments(descriptor, config).map(OsString::from));
+        check_argument_nuls(&arguments)?;
+        fit_process_command_line(self.program.as_os_str(), &arguments, 0)?;
+        self.arguments = arguments;
+        self.tap = Some(config);
+        self.inherit.push(handle);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    /// Shares exact-number, caller-close-on-exec admission between cold and blockless restore.
+    fn checked_tap_descriptor(handle: &InheritedHandle) -> Result<i32> {
+        use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+        use std::os::fd::{AsFd, AsRawFd};
         let descriptor = handle.as_fd().as_raw_fd();
         if descriptor <= 2 {
             return Err(Error::unsupported(
@@ -489,14 +506,7 @@ impl Prepared {
                 "a TAP descriptor must be close-on-exec in the caller",
             ));
         }
-        let mut arguments = self.arguments.clone();
-        arguments.extend(network::tap_arguments(descriptor, config).map(OsString::from));
-        check_argument_nuls(&arguments)?;
-        fit_process_command_line(self.program.as_os_str(), &arguments, 0)?;
-        self.arguments = arguments;
-        self.tap = Some(config);
-        self.inherit.push(handle);
-        Ok(())
+        Ok(descriptor)
     }
 
     /// Builds a layered root's guest-restore record from this launch's checked, owned settings,

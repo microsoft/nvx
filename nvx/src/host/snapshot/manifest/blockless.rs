@@ -1,7 +1,6 @@
 //! Offline admission and inspection of a fixed-shape, tierless blockless continuation.
 //!
-//! These values grant no launch, capture, publication or restore authority. The pinned VMM
-//! cannot capture TAP or retire an attached carrier; those combinations remain refused.
+//! Admission uses the reviewed fixed TAP and retired filesystem-slot contracts.
 
 use super::*;
 use crate::host::config::{ConsoleAttachment, MEMORY_BLOCK_MIB, RootConfig, VmConfig};
@@ -9,14 +8,15 @@ use crate::host::filesystem::{FilesystemConfig, Owner};
 use crate::host::network::TapConfig;
 use crate::host::runtime::{Runtime, RuntimeIdentity};
 use crate::protocol::view::MachineIdMode;
+use serde::{Deserialize, Serialize};
 
 /// A path- and handle-free admission record for a fixed-shape blockless launch.
 ///
 /// This is an explicit, offline opt-in, separate from platform templates and layered workload
 /// captures. It changes neither [`crate::host::config::Boot`] nor ordinary cold launches.
-/// Caller-staged identities, resource growth, managed NICs and active host shares are not
-/// portable. TAP and carrier execution still require the reviewed device integration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Caller-staged identities, resource growth, managed NICs and active host shares are not portable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlocklessCaptureContext {
     /// Fixed processors online at launch.
     processors: u32,
@@ -56,6 +56,11 @@ impl BlocklessCaptureContext {
         if boot.capture.is_some() {
             return Err(Error::unsupported(
                 "blockless capture cannot reuse a platform or layered capture",
+            ));
+        }
+        if boot.memory_capacity_mib.is_some() {
+            return Err(Error::unsupported(
+                "blockless capture refuses reserved growth capacity",
             ));
         }
         if crate::protocol::cmdline::parameters(boot.command_line.as_bytes())
@@ -146,7 +151,7 @@ impl BlocklessCaptureContext {
     /// `cpu_digest` and `effective_command_line` come from the launcher's resolved profile and
     /// rendering, not a destination's guesses. The manifest does not authenticate runtime files;
     /// the separately recorded runtime identity must equal this launch's. This reads no RAM.
-    /// TAP validation is refused until the reviewed device contract can bind its captured MAC.
+    /// A carrier must have retired; a TAP must retain its exact captured guest MAC.
     pub fn check_manifest(
         &self,
         manifest: &BlocklessSnapshotManifest,
@@ -154,16 +159,9 @@ impl BlocklessCaptureContext {
         cpu_digest: [u8; 32],
         effective_command_line: &str,
     ) -> Result<()> {
-        if self.carrier {
+        if self.tap != manifest.tap {
             return Err(Error::unsupported(
-                "the pinned VMM cannot retire an attached carrier; \
-                 blockless carrier capture requires the reviewed device integration",
-            ));
-        }
-        if self.tap.is_some() {
-            return Err(Error::unsupported(
-                "the pinned snapshot contract cannot bind a captured TAP MAC; \
-                 blockless TAP capture requires the reviewed device integration",
+                "blockless capture TAP presence or MAC differs from its launch",
             ));
         }
         if &self.runtime != runtime
@@ -200,13 +198,23 @@ impl BlocklessCaptureContext {
         }
         Ok(())
     }
+
+    /// Whether this eligible launch must opt into aggregate retirement.
+    pub(in crate::host) fn retires_carrier(&self) -> bool {
+        self.carrier
+    }
+
+    /// The path-free runtime used at launch.
+    pub(in crate::host) fn runtime(&self) -> &RuntimeIdentity {
+        &self.runtime
+    }
 }
 
 /// Strict offline metadata for the existing tierless, disk-free snapshot format.
 ///
 /// No placeholder disk, tier, clone policy or activation capacity is synthesized. An attached
-/// filesystem, NIC or host-dependent attachment is refused at the old device pin. This value
-/// cannot be passed to the existing platform or layered restore APIs.
+/// active filesystem or host-dependent attachment is refused. This value cannot be passed to
+/// the existing platform or layered restore APIs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlocklessSnapshotManifest {
     /// Fixed captured processors.
@@ -223,6 +231,8 @@ pub struct BlocklessSnapshotManifest {
     command_line: String,
     /// The capture's time ABI and anchor.
     time: TimeContract,
+    /// Fixed portable guest NIC identity, never its source descriptor.
+    tap: Option<TapConfig>,
 }
 
 impl BlocklessSnapshotManifest {
@@ -255,6 +265,36 @@ impl BlocklessSnapshotManifest {
     /// Returns the capture's checked time contract for offline eligibility checks.
     pub fn time(&self) -> &TimeContract {
         &self.time
+    }
+
+    /// The captured single-queue TAP identity, if present.
+    pub fn tap(&self) -> Option<TapConfig> {
+        self.tap
+    }
+
+    /// Checks destination settings without admitting any source host mount or cold fallback.
+    pub(in crate::host) fn accepts(&self, config: &VmConfig, runtime: &Runtime) -> Result<()> {
+        config.check()?;
+        if config.boot.is_some()
+            || config.root != RootConfig::Blockless
+            || config.filesystem.is_some()
+            || config.network.is_some()
+            || config.console != ConsoleAttachment::Listener
+            || config.view.machine_id != MachineIdMode::Image
+            || config.processors != self.processors
+            || config.memory_mib.checked_mul(1024 * 1024) != Some(self.memory)
+            || runtime.hypervisor != self.hypervisor
+            || runtime
+                .cpu_profile
+                .as_deref()
+                .is_none_or(|profile| !super::super::key::cpu_profile_matches(&self.cpu, profile))
+        {
+            return Err(Error::unsupported(
+                "blockless restore requires the captured fixed shape and CPU, image identity, \
+                 a fresh console, no Boot, managed NIC or host directory",
+            ));
+        }
+        Ok(())
     }
 
     /// Checks the disk-free fixed-shape contract after strict wire decoding.
@@ -312,16 +352,7 @@ impl BlocklessSnapshotManifest {
                 "blockless continuation requires a retired dormant filesystem slot",
             ));
         }
-        if contract.network.is_some()
-            || contract
-                .devices
-                .iter()
-                .any(|(device, _)| device.kind == "virtio-net")
-        {
-            return Err(invalid(
-                "the pinned blockless decoder does not support captured NICs",
-            ));
-        }
+        let tap = contract.network.as_ref().map(check_tap).transpose()?;
         if contract.expansion_version != 0
             || contract.memory_capacity != 0
             || contract.memory_block_size != 0
@@ -336,6 +367,9 @@ impl BlocklessSnapshotManifest {
             .source_hypervisor
             .parse::<Hypervisor>()
             .map_err(|_| invalid("has an unknown hypervisor"))?;
+        if hypervisor != Hypervisor::Kvm {
+            return Err(invalid("blockless continuation requires KVM"));
+        }
         let cpu = check_cpu_profile(contract.cpu_profile)?;
         if !is_profile_word(&cpu.vendor)
             || !is_profile_word(&cpu.generation)
@@ -412,6 +446,33 @@ impl BlocklessSnapshotManifest {
                 "blockless continuation has incompatible root, identity or resource tokens",
             ));
         }
+        if tap.is_some()
+            && (contract
+                .command_line
+                .split_ascii_whitespace()
+                .filter(|token| *token == "virtio_mmio.device=0x1000@0xd0000000:16")
+                .count()
+                != 1
+                || crate::protocol::cmdline::parameters(contract.command_line.as_bytes()).any(
+                    |parameter| {
+                        [
+                            "virtnet_ip",
+                            "virtnet_mask",
+                            "virtnet_gw",
+                            "virtnet_dns",
+                            "virtnet_ip6",
+                            "virtnet_gw6",
+                            "virtnet_ingress",
+                        ]
+                        .iter()
+                        .any(|name| parameter.is_named(name))
+                    },
+                ))
+        {
+            return Err(invalid(
+                "blockless TAP has incompatible discovery or NAT bootstrap tokens",
+            ));
+        }
         let devices = check_order(contract.devices)?;
         if devices.is_empty() || contract.interrupt_mode.is_empty() {
             return Err(invalid(
@@ -442,6 +503,7 @@ impl BlocklessSnapshotManifest {
                 "fs:microvm0" => Some("virtio-fs"),
                 "console:microvm-virtio0" => Some("virtio-console"),
                 "console:microvm-control0" => Some("virtio-control-console"),
+                "net:microvm0" if tap.is_some() => Some("virtio-net"),
                 _ if device.stable_id.strip_prefix("vp").is_some_and(|number| {
                     number
                         .parse::<u32>()
@@ -456,6 +518,22 @@ impl BlocklessSnapshotManifest {
                 return Err(invalid(
                     "blockless continuation has an unsupported device inventory",
                 ));
+            }
+            if device.stable_id == "net:microvm0"
+                && (device.queue_count != 2
+                    || device.queue_max_sizes != [256, 256]
+                    || device.state_unit != "virtio-net-3489660928"
+                    || device.transport != "virtio-mmio"
+                    || device.feature_banks != [0x20, 1]
+                    || device.irq != Some(16)
+                    || device.ranges
+                        != [DeviceRange {
+                            space: AddressSpace::Mmio,
+                            start: 0xd000_0000,
+                            length: 0x1000,
+                        }])
+            {
+                return Err(invalid("blockless TAP requires one captured queue pair"));
             }
         }
         if [
@@ -481,6 +559,13 @@ impl BlocklessSnapshotManifest {
                 "blockless continuation lacks its fixed device inventory",
             ));
         }
+        if tap.is_some()
+            != devices
+                .iter()
+                .any(|device| device.stable_id == "net:microvm0")
+        {
+            return Err(invalid("blockless TAP device inventory differs"));
+        }
         let units: std::collections::BTreeSet<_> =
             contract.state_units.iter().map(String::as_str).collect();
         if units.is_empty()
@@ -495,7 +580,11 @@ impl BlocklessSnapshotManifest {
                  unique and contain every device unit",
             ));
         }
-        let expected = ["console:microvm-virtio0", "console:microvm-control0"];
+        let mut expected = Vec::new();
+        if tap.is_some() {
+            expected.push("net:microvm0");
+        }
+        expected.extend(["console:microvm-virtio0", "console:microvm-control0"]);
         if contract
             .attachments
             .iter()
@@ -508,6 +597,22 @@ impl BlocklessSnapshotManifest {
             ));
         }
         for attachment in contract.attachments {
+            if attachment.stable_id == "net:microvm0" {
+                if attachment.kind != "virtio-net"
+                    || !attachment.required
+                    || attachment.reconnect_policy != "require-inherited-attachment"
+                    || attachment.identity_kind != "tap-fd"
+                    || attachment.identity != b"linux-tap-vnet-hdr-1q"
+                    || attachment.length != 0
+                    || attachment.reconnect_timeout_ms != 0
+                    || attachment.is_filesystem
+                {
+                    return Err(invalid(
+                        "blockless TAP contains a host-dependent attachment",
+                    ));
+                }
+                continue;
+            }
             let valid = match attachment.stable_id.as_str() {
                 "console:microvm-virtio0" => {
                     attachment.kind == "virtio-console"
@@ -545,9 +650,41 @@ impl BlocklessSnapshotManifest {
             cpu,
             command_line: contract.command_line,
             time,
+            tap,
         })
     }
 }
 
+/// Matches the reviewed device's descriptor-free TAP identity, with no addressing or policy.
+fn check_tap(network: &RawNetwork) -> Result<TapConfig, Problem> {
+    let bytes: [u8; 6] = network
+        .guest_mac
+        .as_slice()
+        .try_into()
+        .map_err(|_| invalid("blockless TAP MAC must contain six bytes"))?;
+    if network.profile != "tap"
+        || bytes == [0; 6]
+        || bytes[0] & 1 != 0
+        || network.ipv4 != 0
+        || network.prefix_length != 0
+        || network.gateway != 0
+        || !network.gateway_mac.is_empty()
+        || !network.policy_mode.is_empty()
+        || !network.policy_digest.is_empty()
+        || network.policy_required
+        || network.policy_encoding_version != 0
+        || !network.ipv6.is_empty()
+        || network.ipv6_prefix_length != 0
+        || !network.ipv6_gateway.is_empty()
+    {
+        return Err(invalid(
+            "blockless TAP contains unsupported addressing or policy",
+        ));
+    }
+    Ok(TapConfig {
+        mac: crate::net::MacAddress::new(bytes).map_err(invalid)?,
+    })
+}
+
 #[cfg(test)]
-mod tests;
+pub(in crate::host) mod tests;

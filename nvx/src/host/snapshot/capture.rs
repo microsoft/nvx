@@ -377,7 +377,7 @@ struct Outcome {
 }
 
 /// Checks that the outcome report records a capture that OpenVMM published successfully.
-fn check_exit(path: &Path) -> Result<()> {
+pub(super) fn check_exit(path: &Path) -> Result<()> {
     let description = format!("the outcome report {}", path.display());
     let file = match open_regular(path) {
         Ok(file) => file,
@@ -496,4 +496,4 @@ pub(super) fn check_snapshot_with_policy(
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::host) mod tests;

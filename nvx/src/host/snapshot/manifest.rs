@@ -115,7 +115,7 @@ pub(super) const MAX_PROCESSORS: usize = 8;
 const MAX_BLOCKS: usize = 4;
 
 /// Longest saved state of a snapshot, in bytes: 256 MiB, the limit of OpenVMM's restore.
-const MAX_STATE_LEN: u64 = 256 * 1024 * 1024;
+pub(super) const MAX_STATE_LEN: u64 = 256 * 1024 * 1024;
 
 /// Most names in a manifest's inventory of state units.
 const MAX_STATE_UNITS: usize = 512;

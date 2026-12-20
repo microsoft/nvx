@@ -40,7 +40,7 @@ impl Drop for OwnedChild {
 }
 
 /// Waits for an owned emulated producer's actual exit, never forging a process reference.
-fn exited() -> Exited {
+pub(in crate::host) fn exited() -> Exited {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", "host::snapshot::capture::tests::exit_helper"])
