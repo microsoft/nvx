@@ -46,6 +46,31 @@ fn runtime() -> Runtime {
     }
 }
 
+/// Retained OpenVMM inventory with the rooted-only block units omitted for this profile.
+fn real_state_units() -> Vec<String> {
+    [
+        "vmtime",
+        "time-abi",
+        "input",
+        "chipset",
+        "lines/irq",
+        "ioapic",
+        "lines/bsp_lint",
+        "pic",
+        "pit",
+        "microvm-portb",
+        "microvm-shutdown",
+        "microvm-snapshot-request",
+        "rtc",
+        "virtiofs-3489665024",
+        "virtio-console-3489669120",
+        "virtio-control-console-3489689600",
+        "partition",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
 fn manifest() -> ManifestSpec {
     let mut spec = ManifestSpec::template();
     spec.tier.clear();
@@ -59,13 +84,7 @@ fn manifest() -> ManifestSpec {
         .devices
         .retain(|device| device.kind != "virtio-blk");
     contract.renumber();
-    contract.state_units = contract
-        .devices
-        .iter()
-        .map(|device| device.state_unit.clone())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    contract.state_units = real_state_units();
     contract.memory_ranges = vec![(0, 256 * MIB, 0)];
     contract.memory_capacity = 0;
     contract.memory_block_size = 0;
@@ -273,8 +292,28 @@ fn decoder_refuses_active_shares_blocks_growth_and_incompatible_inventory() {
         "unsupported device",
     );
     refusal(
-        |spec| spec.contract().state_units.push("unknown".to_owned()),
+        |spec| {
+            spec.contract()
+                .state_units
+                .retain(|unit| unit != "partition")
+        },
         "state-unit inventory",
+    );
+    refusal(
+        |spec| spec.contract().state_units.push("time-abi".to_owned()),
+        "state-unit inventory",
+    );
+    refusal(
+        |spec| spec.contract().state_units.clear(),
+        "state-unit inventory",
+    );
+    refusal(
+        |spec| {
+            spec.contract()
+                .state_units
+                .extend((0..MAX_STATE_UNITS).map(|index| format!("unit-{index}")))
+        },
+        "state units",
     );
     refusal(
         |spec| spec.contract().attachments[0].identity_kind = "directory".to_owned(),
@@ -324,4 +363,55 @@ fn decoder_preserves_strict_wire_framing_and_format_refusals() {
     }
     refusal(|spec| spec.version = 3, "format version");
     refusal(|spec| spec.schema_version = 0, "schema version");
+}
+
+/// Reviewer reproducer for P1M-3-REV #280118; not part of the reviewed head.
+///
+/// OpenVMM records `saved_state.inventory` (`openvmm_core/src/worker/dispatch/microvm.rs:603`):
+/// every registered state unit, including units that no device names. At `1eccc6e3` these are
+/// `time-abi` (`worker/dispatch/time_abi.rs:75`), `input` (`worker/dispatch.rs:2109`), `chipset`
+/// (`vmotherboard/src/chipset/builder/mod.rs:210`) and `lines/*`
+/// (`vmotherboard/src/chipset/line_sets.rs:40`). Real KVM captures on the evaluation host carry
+/// exactly this inventory for these devices; OpenVMM's own validation
+/// (`openvmm_helpers/src/snapshot/microvm.rs:2156-2172`) only requires each device's unit to be
+/// listed once.
+#[test]
+fn reviewer_repro_280118_real_openvmm_inventory_is_accepted() {
+    let mut spec = manifest();
+    let device_units = spec.contract().state_units.clone();
+    let real: Vec<String> = [
+        "vmtime",
+        "time-abi",
+        "input",
+        "chipset",
+        "lines/irq",
+        "ioapic",
+        "lines/bsp_lint",
+        "pic",
+        "pit",
+        "microvm-portb",
+        "microvm-shutdown",
+        "microvm-snapshot-request",
+        "rtc",
+        "virtiofs-3489665024",
+        "virtio-console-3489669120",
+        "virtio-control-console-3489689600",
+        "partition",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for unit in &device_units {
+        assert!(
+            real.contains(unit),
+            "fixture device unit {unit:?} is not in the real inventory"
+        );
+    }
+    assert!(BlocklessSnapshotManifest::parse(&spec.encode()).is_ok());
+    spec.contract().state_units = real;
+    let parsed = BlocklessSnapshotManifest::parse(&spec.encode());
+    assert!(
+        parsed.is_ok(),
+        "the real OpenVMM state-unit inventory is refused: {}",
+        parsed.unwrap_err()
+    );
 }

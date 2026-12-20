@@ -481,20 +481,18 @@ impl BlocklessSnapshotManifest {
                 "blockless continuation lacks its fixed device inventory",
             ));
         }
-        let units: std::collections::BTreeSet<_> = devices
-            .iter()
-            .map(|device| device.state_unit.as_str())
-            .collect();
-        if contract.state_units.len() != units.len()
-            || contract
-                .state_units
+        let units: std::collections::BTreeSet<_> =
+            contract.state_units.iter().map(String::as_str).collect();
+        if units.is_empty()
+            || contract.state_units.len() > MAX_STATE_UNITS
+            || contract.state_units.len() != units.len()
+            || devices
                 .iter()
-                .map(String::as_str)
-                .collect::<std::collections::BTreeSet<_>>()
-                != units
+                .any(|device| !units.contains(device.state_unit.as_str()))
         {
             return Err(invalid(
-                "blockless continuation state-unit inventory differs from its devices",
+                "blockless continuation state-unit inventory must be nonempty, bounded, \
+                 unique and contain every device unit",
             ));
         }
         let expected = ["console:microvm-virtio0", "console:microvm-control0"];
