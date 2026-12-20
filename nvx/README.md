@@ -596,6 +596,17 @@ directory whose path is too long, before it creates a process.
 
 ### `nvx::host::snapshot`
 
+On Linux, `BlocklessCaptureContext::at_launch` checks an explicit offline
+candidate with fixed processors and memory, image machine identity, published
+runtime digests and a read-only carrier inventory. It changes no cold-launch
+default and grants no execution authority. `BlocklessSnapshotManifest::parse`
+inspects the existing tierless, disk-free wire format without fabricating
+platform disks, a clone policy or activation capacity; its artifact inventory
+contains only the manifest, RAM and saved state. Runtime, CPU digest, shape and
+effective command line must match the recorded launch. Captured NICs and active
+shares remain refused: TAP capture and carrier retirement require the reviewed
+device integration, not an offline test double.
+
 `Snapshot::open` checks the one strict snapshot format: a private directory of
 exactly `key.bin`, `snapshot.json`, and `openvmm/`, which holds exactly
 `manifest.bin`, `memory.bin`, and `state.bin`, plus `scratch.img` only for a

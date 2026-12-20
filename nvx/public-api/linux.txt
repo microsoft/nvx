@@ -975,6 +975,13 @@ struct nvx::host::snapshot::BlockGeometry
 field nvx::host::snapshot::BlockGeometry::length
 field nvx::host::snapshot::BlockGeometry::logical_block_size
 field nvx::host::snapshot::BlockGeometry::physical_block_size
+struct nvx::host::snapshot::BlocklessCaptureContext
+method nvx::host::snapshot::BlocklessCaptureContext::at_launch
+method nvx::host::snapshot::BlocklessCaptureContext::check_manifest
+struct nvx::host::snapshot::BlocklessSnapshotManifest
+method nvx::host::snapshot::BlocklessSnapshotManifest::artifacts
+method nvx::host::snapshot::BlocklessSnapshotManifest::parse
+method nvx::host::snapshot::BlocklessSnapshotManifest::time
 struct nvx::host::snapshot::CaptureContext
 enum nvx::host::snapshot::CapturedHostLoopback
 variant nvx::host::snapshot::CapturedHostLoopback::Deny

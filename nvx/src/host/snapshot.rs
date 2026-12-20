@@ -71,6 +71,8 @@ pub use self::capture::{
 pub(in crate::host) use self::capture::{InstanceOutput, finish_instance_capture};
 pub use self::eligibility::{Downtime, DowntimeSource, Eligibility, HostTime, MAX_DOWNTIME_NS};
 pub use self::key::{Invariants, KeyIdentity, SnapshotKey};
+#[cfg(target_os = "linux")]
+pub use self::manifest::blockless::{BlocklessCaptureContext, BlocklessSnapshotManifest};
 pub use self::manifest::{
     BlockGeometry, HostClock, MANIFEST_NAME, MAX_MANIFEST_LEN, SnapshotArtifact, SnapshotManifest,
     TimeContract,

@@ -24,6 +24,8 @@ use crate::host::runtime::Hypervisor;
 pub use crate::host::sandbox::geometry::BlockGeometry;
 use crate::net::GUEST_PREFIX_LENGTHS;
 
+#[cfg(target_os = "linux")]
+pub(super) mod blockless;
 mod resources;
 
 use resources::{
@@ -931,28 +933,8 @@ impl SnapshotManifest {
 
     /// Checks the decoded manifest `raw`, and returns the manifest.
     fn from_raw(raw: RawManifest) -> Result<Self, Problem> {
+        check_header(&raw)?;
         // The version and the magic were checked before the manifest was decoded.
-        if raw.saved_state_schema_version == 0 {
-            return Err(invalid("has no saved-state schema version"));
-        }
-        if raw.saved_state_root_type != SAVED_STATE_ROOT_TYPE {
-            return Err(Problem::Format(format!(
-                "has a saved state of root type {:?}",
-                raw.saved_state_root_type
-            )));
-        }
-        if raw.architecture != ARCHITECTURE || raw.page_size != PAGE_SIZE {
-            return Err(invalid(format!(
-                "describes a VM of architecture {:?} with {}-byte pages, not an x86-64 microVM",
-                raw.architecture, raw.page_size
-            )));
-        }
-        if !(1..=MAX_STATE_LEN).contains(&raw.state_size) {
-            return Err(invalid(format!(
-                "has a saved state of {} bytes, not 1 to {MAX_STATE_LEN}",
-                raw.state_size
-            )));
-        }
         let tier = SnapshotTier::parse(&raw.tier);
         let restore_policy = match (tier, raw.restore_policy.as_str(), raw.consumed_sections) {
             (Some(SnapshotTier::Platform), "clone", CONSUMED_INVARIANTS)
@@ -1016,6 +998,32 @@ impl SnapshotManifest {
             cpu_document,
         })
     }
+}
+
+/// Checks the saved-state framing shared by tiered and blockless inspection.
+fn check_header(raw: &RawManifest) -> Result<(), Problem> {
+    if raw.saved_state_schema_version == 0 {
+        return Err(invalid("has no saved-state schema version"));
+    }
+    if raw.saved_state_root_type != SAVED_STATE_ROOT_TYPE {
+        return Err(Problem::Format(format!(
+            "has a saved state of root type {:?}",
+            raw.saved_state_root_type
+        )));
+    }
+    if raw.architecture != ARCHITECTURE || raw.page_size != PAGE_SIZE {
+        return Err(invalid(format!(
+            "describes a VM of architecture {:?} with {}-byte pages, not an x86-64 microVM",
+            raw.architecture, raw.page_size
+        )));
+    }
+    if !(1..=MAX_STATE_LEN).contains(&raw.state_size) {
+        return Err(invalid(format!(
+            "has a saved state of {} bytes, not 1 to {MAX_STATE_LEN}",
+            raw.state_size
+        )));
+    }
+    Ok(())
 }
 
 /// A host attachment of a snapshot's machine contract, `openvmm.snapshot.SnapshotAttachment`: an
