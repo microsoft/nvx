@@ -8,7 +8,7 @@ use crate::net::MacAddress;
 use crate::protocol::root::{OverlayMode, RootImage};
 use crate::protocol::view::View;
 
-fn config() -> VmConfig {
+pub(in crate::host) fn config() -> VmConfig {
     VmConfig {
         processors: 1,
         memory_mib: 256,
@@ -28,7 +28,7 @@ fn config() -> VmConfig {
     }
 }
 
-fn runtime() -> Runtime {
+pub(in crate::host) fn runtime() -> Runtime {
     Runtime {
         openvmm: "/missing/openvmm".into(),
         kernel: "/missing/kernel".into(),
@@ -71,7 +71,7 @@ fn real_state_units() -> Vec<String> {
     .to_vec()
 }
 
-fn manifest() -> ManifestSpec {
+pub(in crate::host) fn manifest() -> ManifestSpec {
     let mut spec = ManifestSpec::template();
     spec.tier.clear();
     spec.restore_policy.clear();
@@ -177,7 +177,7 @@ fn launch_refuses_layered_roots_off_grid_memory_and_implicit_identity() {
 }
 
 #[test]
-fn carrier_inventory_is_explicit_and_capture_stays_refused_at_the_old_pin() {
+fn carrier_inventory_is_explicit_and_only_a_retired_slot_is_capturable() {
     let mut config = config();
     let export = AggregateExport {
         guest_target: "/run/nvx/shares".to_owned(),
@@ -195,15 +195,16 @@ fn carrier_inventory_is_explicit_and_capture_stays_refused_at_the_old_pin() {
     let context = BlocklessCaptureContext::at_launch(&config, &runtime, None).unwrap();
     let mut spec = manifest();
     let decoded = BlocklessSnapshotManifest::parse(&spec.encode()).unwrap();
-    let error = context
+    context
         .check_manifest(
             &decoded,
             &runtime.identity,
             [0x5a; 32],
             &spec.contract().command_line,
         )
-        .unwrap_err();
-    assert!(error.to_string().contains("cannot retire"), "{error}");
+        .unwrap();
+    spec.contract().filesystem = Some(Vec::new());
+    assert!(BlocklessSnapshotManifest::parse(&spec.encode()).is_err());
     let mut writable = export.clone();
     writable.children[0].writable = true;
     let mut wrong_name = export;
@@ -215,7 +216,7 @@ fn carrier_inventory_is_explicit_and_capture_stays_refused_at_the_old_pin() {
 }
 
 #[test]
-fn tap_is_a_metadata_only_candidate_and_not_claimed_as_capturable() {
+fn tap_capture_refuses_a_manifest_without_its_captured_mac() {
     let tap = TapConfig {
         mac: MacAddress::parse("02:a8:1e:00:00:02").unwrap(),
     };
@@ -231,7 +232,7 @@ fn tap_is_a_metadata_only_candidate_and_not_claimed_as_capturable() {
             &spec.contract().command_line,
         )
         .unwrap_err();
-    assert!(error.to_string().contains("captured TAP MAC"), "{error}");
+    assert!(error.to_string().contains("TAP presence or MAC"), "{error}");
     assert_eq!(error.kind(), ErrorKind::Unsupported);
 }
 
@@ -279,9 +280,10 @@ fn decoder_refuses_active_shares_blocks_growth_and_incompatible_inventory() {
         |spec| {
             spec.contract()
                 .devices
-                .push(ManifestSpec::with_network().contract().devices[11].clone())
+                .push(ManifestSpec::with_network().contract().devices[11].clone());
+            spec.contract().renumber();
         },
-        "captured NICs",
+        "unsupported device",
     );
     refusal(
         |spec| spec.contract().memory_capacity = 512 * MIB,

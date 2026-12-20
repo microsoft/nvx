@@ -603,9 +603,41 @@ default and grants no execution authority. `BlocklessSnapshotManifest::parse`
 inspects the existing tierless, disk-free wire format without fabricating
 platform disks, a clone policy or activation capacity; its artifact inventory
 contains only the manifest, RAM and saved state. Runtime, CPU digest, shape and
-effective command line must match the recorded launch. Captured NICs and active
-shares remain refused: TAP capture and carrier retirement require the reviewed
-device integration, not an offline test double.
+effective command line must match the recorded launch. The reviewed device pin
+admits a fixed single-queue TAP MAC and a retired dormant filesystem slot; active
+shares and source-dependent network identities remain refused.
+
+`vm::create_blockless_capture` is the explicit Linux launch opt-in. It adds the
+distinct `openvmm-capture` destination and derives
+`--microvm-mount-retire-on-capture` only when the approved context attaches its
+read-only aggregate. Plain and ineligible cold launches pass neither new option.
+After the caller freezes its workload and uses the existing guest Workload/Ram
+ResumeMachine capture, `finish_blockless_capture` requires verified producer
+exit and outcome `capture/success/0`. It moves only the exact flat output to
+`capture` and returns its leaf, manifest-derived inventory with capture-time
+sizes, and a path-free `BlocklessRestoreIdentity`. Partial, expired or uncertain
+finishes preserve inputs and never authorize recapture or source resume.
+
+The output is the same flat directory for publish and restore: only
+`manifest.bin`, `memory.bin` and `state.bin`, never layout mapping or nested
+`fs`, `rootfs` or `nvx`. `CaptureInventory` permits at most 63 distinct plain
+root-level files, no leading dots, reserved completion name or
+`nvx-handoff.json`; the transport owns that additional record within 64 entries.
+The strict metadata bound is 1 MiB of manifest plus 256 MiB of saved state,
+matching the reviewed device decoder; RAM has its exact captured size.
+The canonical restore identity is bounded separately at 560 bytes by the SDK's
+four 128-byte runtime identities and SHA-256 manifest digest.
+
+`BlocklessSnapshot::open` checks that identity and exact flat inventory.
+`vm::create_blockless_restore` admits only the same runtime, fixed shape/CPU and
+fresh TAP MAC, no Boot or host filesystem; it passes neither `--mount` nor
+`--mount-aggregate`, and creates a fresh capability, console and control
+connection. It does not thaw or start a workload. Trusted guest time/entropy
+repair and control reconnect run while the caller's guest freezer keeps the
+workload held; the SDK alone cannot freeze arbitrary guest tasks. The
+compile-only public probe in `examples/host-workflows.rs` shows preparation,
+exit-proven finish and reconnect without release. Live device and paired-SDK
+qualification remain separate from these offline mechanisms.
 
 `Snapshot::open` checks the one strict snapshot format: a private directory of
 exactly `key.bin`, `snapshot.json`, and `openvmm/`, which holds exactly

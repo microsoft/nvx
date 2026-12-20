@@ -60,7 +60,8 @@ use crate::error::Result;
 /// transfer. NO_PI remains creator-attested, not independently guaranteed by NVX or OpenVMM.
 /// The descriptor is a runtime resource, not part of a cloneable VM configuration.
 #[cfg(target_os = "linux")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TapConfig {
     /// The guest interface's nonzero unicast MAC address.
     pub mac: crate::net::MacAddress,

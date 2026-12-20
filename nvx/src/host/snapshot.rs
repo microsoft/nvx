@@ -33,6 +33,8 @@
 //! [`SnapshotKey::from_bytes`] refuses any other encoding, and bytes left after it. The vectors
 //! in `tests/vectors/snapshot-key-v1.txt` fix version 1 of a key's encoding.
 
+#[cfg(target_os = "linux")]
+pub(in crate::host) mod blockless;
 mod canonical;
 mod capture;
 pub(super) mod eligibility;
@@ -61,6 +63,13 @@ use crate::host::{filesystem, platform, sandbox, seal};
 use crate::net::Ipv4Cidr;
 use crate::{Error, Result};
 
+#[cfg(target_os = "linux")]
+pub use self::blockless::{
+    BlocklessCaptureError, BlocklessCaptureEvidence, BlocklessCapturedSnapshot,
+    BlocklessRestoreIdentity, BlocklessSnapshot, CaptureFile, CaptureInventory,
+    MAX_BLOCKLESS_METADATA_LEN, MAX_CAPTURE_FILES, P1M_OPENVMM_COMMIT, P1M_OPENVMM_SHA256,
+    finish_blockless_capture,
+};
 #[cfg(feature = "cli")]
 pub(in crate::host) use self::capture::InstanceOutputIdentity;
 pub(super) use self::capture::check_snapshot;
