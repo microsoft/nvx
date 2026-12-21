@@ -3,5 +3,5 @@
 # 3.10, need no coverage.py.
 coverage==7.18.0; python_version >= "3.11"
 pyright[nodejs]==1.1.414
-ruff==0.17.6
+ruff==0.17.7
 -r scripts/setup/azure/requirements.txt
