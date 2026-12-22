@@ -2736,6 +2736,34 @@ class PerformanceTests(unittest.TestCase):
                 len(performance.read_results(history / "linux-kvm.csv")), 4
             )
 
+    def test_persist_appends_nothing_when_a_later_file_fails_validation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            history = repo / "data"
+            source = repo / "source"
+            performance.write_results(
+                history / "linux-kvm.csv",
+                [performance.Result("seed", "latency", "ms", "lower", 10.0)],
+            )
+            performance.write_results(
+                history / "windows-hyperv.csv",
+                [performance.Result("seed", "latency", "ms", "lower", 30.0)],
+            )
+            performance.write_results(
+                source / "linux-kvm.csv",
+                [performance.Result("beef12345678", "throughput", "MB/s", "higher", 20.0)],
+            )
+            performance.write_results(
+                source / "windows-hyperv.csv",
+                [performance.Result("cafe12345678", "latency", "seconds", "lower", 1.0)],
+            )
+            with self.assertRaisesRegex(performance.PerformanceError, "metadata changed"):
+                performance.persist_results(source, history)
+            self.assertEqual(
+                [(row.metric, row.p50) for row in performance.read_results(history / "linux-kvm.csv")],
+                [("latency", 10.0)],
+            )
+
     def test_persist_merges_distinct_metrics_for_same_abi_commit(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
