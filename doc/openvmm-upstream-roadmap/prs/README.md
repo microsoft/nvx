@@ -2,18 +2,57 @@
 
 [OpenVMM upstream roadmap](../README.md)
 
-Each pull request that the roadmap plans for upstream has a page, and so do PR26 and the fork-only
-tail, which stay in the fork:
-[PR01](pr01.md), [PR02](pr02.md), [PR03](pr03.md), [PR04](pr04.md), [PR05](pr05.md),
-[PR06](pr06.md), [PR07](pr07.md), [PR08](pr08.md), [PR09](pr09.md), [PR10](pr10.md),
-[PR11](pr11.md), [PR12](pr12.md), [PR13](pr13.md), [PR14](pr14.md), [PR15](pr15.md),
-[PR16](pr16.md), [PR17](pr17.md), [PR18](pr18.md), [PR19](pr19.md), [PR20](pr20.md),
-[PR21](pr21.md), [PR22](pr22.md), [PR23](pr23.md), [PR24](pr24.md), [PR25](pr25.md),
-[PR26](pr26.md), [PR27](pr27.md), [PR28](pr28.md), [PR29](pr29.md), [PR30](pr30.md),
-[PR31](pr31.md), [PR32](pr32.md), [PR33](pr33.md), and [the fork-only tail](fork-tail.md). A page
-lists the PR's commits, those of its commits that landed upstream or were retired, and the remarks
-on its commits; the [PR summary](../README.md#pr-summary) gives each PR's topic, positions, and
-dependency.
+Each PR links to its commits, including those that landed upstream or were retired, and the
+remarks on them. The [PR summary](../README.md#pr-summary) gives their positions and dependencies.
+
+## MicroVM critical path
+
+The critical path here is what NVX needs to boot, capture, and restore a microVM reliably, not
+the order in which PRs go upstream. A cold boot needs less than a restore. The
+[full NVX profile](../plan.md#the-microvm-profile) also needs features such as managed workloads
+that a smaller machine could omit. The last column describes design alternatives and their costs,
+not necessarily options available today. Deferring an upstream submission alone changes nothing
+while the fork carries the code.
+
+The [submission plan](../plan.md#criticality) assigns tiers to groups of PR commits, not whole PRs.
+Where a PR mixes critical work with other fixes or optimizations, the table separates them.
+
+| Roadmap PR | What it does | Why it matters to the microVM | Alternative or cost of deferral |
+| --- | --- | --- | --- |
+| [PR01](pr01.md) | Loads Winsock eagerly on Windows and preserves local test directories. | Build and test support, not part of capture or restore. | Keep the workarounds in the fork. Some Windows builds can fault on first use of Winsock without the first one. |
+| [PR02](pr02.md) | Exposes the encoded size of saved device state. | Console restore can reject oversized state before decoding it. | Have the snapshot reader enforce the same size limit before passing the state to the device. |
+| [PR03](pr03.md) | Preallocates Linux file descriptor slots within a limit. | Avoids growing the descriptor table during restore. | Let Linux grow it on demand. Restore still works but can take longer. |
+| [PR04](pr04.md) | Adds protected Windows pipes, handle-relative file access, and sparse file operations. | Windows needs to identify peers and open the intended snapshot files. | Already upstream. Reuse those primitives rather than maintaining Windows-specific replacements in NVX. |
+| [PR05](pr05.md) | Fixes MSHV processor cancellation, delays boot CPU creation, and sets KVM's hypervisor bit. | A missed cancellation can leave a processor blocked. PR28 registers CPUID on the MSHV boot CPU. | Ship the cancellation fix separately. To defer the startup optimization, adapt PR28 to register CPUID on the earlier-created CPU. |
+| [PR06](pr06.md) | Limits virtio-fs payload allocations and repeated diagnostics. | Guest requests must not exhaust host memory. | Disable host shares until equivalent limits apply before allocation. Rate-limiting logs alone is insufficient. |
+| [PR07](pr07.md) | Bounds active network flows in Consomme. | A guest using this network backend cannot grow the host's flow tables indefinitely. | Already upstream. A replacement backend would need its own limits; a machine without networking needs none. |
+| [PR08](pr08.md) | Splits snapshot and I/O code into modules and adjusts CLI and test behavior. | Makes later changes easier to isolate; the module split is not a runtime requirement. | Already upstream. On an older base, adapt the later patches to the original modules. |
+| [PR09](pr09.md) | Reports failed starts and stops and rolls back partial starts. | A failed stop must abort capture. A partial start must not look like a successful resume. | Tear down the VM on failure rather than retry. Stall logging can wait; PR12 still uses the saved unit inventory. |
+| [PR10](pr10.md) | Saves the real-time clock and interval timer and adds CPU and clock state support. | Resetting timers at restore can change the guest clock or the next interrupt. | Keep timer persistence. Fold the CPU and clock work into PR28 rather than maintaining two time models. |
+| [PR11](pr11.md) | Stages and publishes snapshot files as one durable generation. | A restore must not see a partial capture or pair RAM with the wrong device state. | Keep staged publication but copy RAM instead of publishing the original file. Capture takes longer; profiling can stay in the fork. |
+| [PR12](pr12.md) | Restores RAM through private copy-on-write mappings and signals readiness. | Each VM can write its own memory without changing the snapshot or another clone. | Copy all RAM into private memory before reporting readiness. This costs startup time and memory per clone. |
+| [PR13](pr13.md) | Saves virtio queues and device state, gates input, and confirms device starts. | A resumed guest must not repeat completed I/O, lose buffered data, or run before its devices start. | Reject snapshots with unsupported devices or require the guest to detach them first. Saving RAM alone cannot recover queue progress. |
+| [PR14](pr14.md) | Loads Linux directly and builds multiprocessor tables without firmware. | The guest needs to discover CPUs and interrupt routing without ACPI. | Use the upstream loader. A firmware boot would change the machine and boot path; the retired IRQ change is not required. |
+| [PR15](pr15.md) | Defines the microVM machine, minimal chipset, topology, and direct boot path. | This is the cold-boot foundation. The guest expects a particular hardware layout and power-off interface. | Boot a standard OpenVMM machine instead, with a different guest hardware contract and incompatible microVM snapshots. |
+| [PR16](pr16.md) | Fixes virtio MMIO slots, limits device memory access, and controls interrupt delivery. | Drivers must find the same devices after restore, with valid RAM ranges and no premature interrupts. | A different layout needs matching guest discovery and snapshot changes. The PCI interrupt fix can ship separately. |
+| [PR17](pr17.md) | Stops CPUs at the guest's snapshot request and restores the machine described by the snapshot. | CPUs, RAM, and devices must agree on which I/O completed and which configuration to resume. | Cold-boot each instance. A different capture protocol must still freeze configuration and establish one consistent stop point. |
+| [PR18](pr18.md) | Reconnects the console, network, and host shares and restores open file state. | The guest retains device and file handles, but the new VM needs fresh, validated host resources. | Limit snapshots to machines without those attachments, or require guest-assisted detach and reconnect. |
+| [PR19](pr19.md) | Assigns sandbox disk roles and distinguishes reusable clones from single-use resumes. | Resuming a live checkpoint twice would duplicate an instance's identity and writable scratch state. | Support only blockless snapshots, or enforce disk pairing and a single resume claim in an external controller. |
+| [PR20](pr20.md) | Activates CPUs and RAM at restore and gates input during guest repair. | Clones need fresh entropy and identity before accepting input. Resource expansion lets one snapshot serve several sizes. | Use fixed-size snapshots to defer expansion. Tiered restores still need the repair gate and fresh entropy. |
+| [PR21](pr21.md) | Enforces network egress rules and publishes selected guest listeners. | A restored sandbox must use the intended network policy before it sends traffic. | Disable networking or enforce equivalent rules outside the VM. Listener publication can wait if inbound access is unnecessary. |
+| [PR22](pr22.md) | Combines host files and directories into shares and enforces subtree access rules. | A sandbox must not gain access to denied objects through another name or a restore. | Export only isolated trees with uniform permissions. Reject configurations that require finer restrictions. |
+| [PR23](pr23.md) | Authenticates control-console peers and restores the control session. | Managed operations need a trusted host-to-guest channel distinct from boot output. | Run without managed control or supply another authenticated channel. A plain console does not establish peer identity. |
+| [PR24](pr24.md) | Runs managed workloads as a non-root user and reports their outcome. | The caller needs the workload result, not just confirmation that the VM stopped. | Use an unmanaged guest and collect results through a separate guest agent, or forgo structured outcomes. |
+| [PR25](pr25.md) | Exposes creation, capture, restore, and exit status through management RPCs. | Service clients need the same machine settings and outcomes as command-line launches. | Drive OpenVMM through the CLI. Clients lose the management RPC interface, not the underlying snapshot operation. |
+| [PR26](pr26.md) | Benchmarks snapshot publication and private restore. | Measures regressions; no guest operation depends on it. | Keep it in the fork. Dropping it loses a focused performance comparison, not snapshot support. |
+| [PR27](pr27.md) | Allows symlink creation on writable shares while confining path access. | Workloads that create links need them without allowing host operations to follow links outside the share. | Refuse symlink creation or use read-only shares. Workloads that create links may fail. |
+| [PR28](pr28.md) | Defines the guest reference clock and CPU profiles across backends. | Guest time resumes at capture, and compatible hosts can expose the same CPU despite different clock rates. | A host-specific design would restrict restores to matching CPUs and clock rates and still need to preserve guest time. |
+| [PR29](pr29.md) | Lets WHP answer common CPUID queries directly when no CPU profile is active. | Avoids host scheduling delays on eligible VMs. Profiled microVMs still need PR28's CPU answers. | Keep routing CPUID through OpenVMM. This adds exits on eligible WHP guests without changing the pinned CPU contract. |
+| [PR30](pr30.md) | Preserves virtual processor registers, halt state, pending events, and extended CPU state. | Dropped interrupts or replayed exceptions can change execution immediately after resume. | Reject unsupported processor states or cold-boot. Keep the independent interrupt and state validation fixes even if broader backend support waits. |
+| [PR31](pr31.md) | Validates FUSE requests and replies and fixes file handle and filesystem behavior. | Request lengths must match the available data before allocation. Other fixes protect file operations and restored shares. | Keep allocation checks with PR06 or disable shares. Protocol fixes can land separately from profile-specific tests. |
+| [PR32](pr32.md) | Fixes chipset timers, interrupt controller state, I/O ranges, and device wiring. | Most fixes cover edge cases. The profile must reject saved interrupt controller IDs the hardware model cannot represent. | Keep that validation with PR15. Defer unrelated fixes at the cost of incorrect reads, timer drift, or failed device setup in affected cases. |
+| [PR33](pr33.md) | Checks memory reads before allocation and fixes host, backend, and device behavior. | An invalid memory read can exhaust the VM worker. The submission plan groups that check with PR12, not the other host fixes. | Keep the bounds check or disable the read operation. Ship other fixes independently; extra fault diagnostics can wait. |
+| [Fork tail](fork-tail.md) | Maintains branch CI, management wire compatibility, and a Windows guest test. | CI is not on the guest path, but existing NVX clients depend on the wire tags. | Keep these changes in the fork. Coordinate a client migration before changing the tags. |
 
 ## Exact commit-to-PR mapping
 

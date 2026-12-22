@@ -3,6 +3,10 @@
 The OpenVMM upstream roadmap is now a directory of pages,
 [openvmm-upstream-roadmap/](openvmm-upstream-roadmap/README.md). The anchors of this former page
 still lead here, to the rows below, which say where each of its sections is now.
+The current roadmap groups changes into PR01-PR33 and identifies submission groups by their
+roadmap PR number and commit position, such as `PR13:037-038`.
+For what each PR does, why the microVM needs it, and what can wait, see the
+[microVM critical path](openvmm-upstream-roadmap/prs/README.md#microvm-critical-path).
 
 | Former section | Now at |
 | --- | --- |

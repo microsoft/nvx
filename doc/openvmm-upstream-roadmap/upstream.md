@@ -358,7 +358,7 @@ notifies a guest when a packed virtqueue completion passes its armed position, u
 rebase after microsoft/openvmm#4267 merges drops it; a maintainer approved microsoft/openvmm#4267 on
 2026-12-14, and position 242 still has its patch ID. microsoft/openvmm#5407, position 243, releases
 the handle of a FUSE open whose reply cannot be sent, which the [submission
-plan](plan.md#wave-2-fixes) puts with PR31's FUSE fixes in S23, and microsoft/openvmm#5424, position
+plan](plan.md#wave-2-fixes) puts with PR31's FUSE fixes in PR31:195-200, 214, and 243, and microsoft/openvmm#5424, position
 244, keeps OpenVMM's log layer from aborting the process once stderr cannot be written.
 
 Until 2026-12-02, every commit of PR01-PR03, PR05, PR06, and PR09 except positions 001, 003, 004,
@@ -470,7 +470,7 @@ The reverse mismatch, restoring a snapshot with the rng after removing it, faile
 `{virtio-rng-4160745472: unknown unit name}`. Upstream's
 [snapshot guide](https://github.com/microsoft/openvmm/blob/6c2bea7cad94556569e65303ed4c8ea07df4f223/Guide/src/user_guide/openvmm/snapshots.md#L109-L148)
 documents the added-device case as allowed, although it warns that the device may not be functional.
-This is the upstream bug addressed by S03 012: record and validate the complete state-unit inventory
+This is the upstream bug addressed by PR09:012: record and validate the complete state-unit inventory
 so that a configuration mismatch is rejected rather than silently restored as a different machine.
 
 Of the 47 commits that upstream main had past the v11.0 base, `2add7be60`, none lands a change of
