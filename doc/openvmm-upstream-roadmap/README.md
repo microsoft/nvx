@@ -28,12 +28,18 @@ say when it changes.
   The v12.0 reorganization moved the chain from `2add7be6075e6346536c0462b650c6045359c8c1`, the fork base of v11.0.
 - Mapped fork tip: `00f9fdac08c810ffd87ef96b73b3e97e57ea91b0`, position 244, the head of
   `feature/microvm/release/v12.0`. The graph, PR summary, and exact mapping cover positions
-  001-244, so no position is unassigned: the v12.0 mapping kept each commit in the PR of the v11.0
-  commit that it starts from, dropped v11.0 positions 003, 005, and 043, as the submission plan's
-  withdrawals asked, which leaves PR14 without a commit, and folded v11.0 positions 248 and 249,
-  PR28's fixups past the v11.0 mapped tip, into 116; see [The v12.0
+  001-244, so no position up to the mapped tip is unassigned: the v12.0 mapping kept each commit in
+  the PR of the v11.0 commit that it starts from, dropped v11.0 positions 003, 005, and 043, as the
+  submission plan's withdrawals asked, which leaves PR14 without a commit, and folded v11.0
+  positions 248 and 249, PR28's fixups past the v11.0 mapped tip, into 116; see [The v12.0
   reorganization](releases/v12.0.md).
-- NVX's pinned OpenVMM revision: `00f9fdac08c810ffd87ef96b73b3e97e57ea91b0`, position 244, the mapped tip.
+- NVX's pinned OpenVMM revision: `0cbac6f7537a10516501fd2743a2a2c6aa46b85f`, position 247, three
+  commits past the mapped tip. microsoft/openvmm#5655 proposes positions 245-247 on `00f9fdac0`,
+  the mapped tip and the head of `feature/microvm/dev`. The plan groups all three as an optional T3
+  submission: 245 tells a task whether it runs on a thread that a VM task driver dedicates to a
+  target VP, 246 has `FileDisk` run the I/O that Windows serializes inline on such a thread, and 247
+  limits that to a virtio-blk queue's thread, which serves one disk; see [Commits after the mapped
+  tip](chain.md#commits-after-the-mapped-tip) and [Optional PR groups](plan.md#optional-pr-groups).
   Positions 001-244 reorganize the v11.0 line through its last NVX pin,
   `b9b0416dff02abbba87501629627a61220ed52b4`, and carry the changes of four open upstream pull
   requests. Five more open upstream pull requests, opened on 2026-12-07 and 2026-12-10, propose

@@ -34,8 +34,10 @@ folded PR28's v11.0 positions 248-249 into current position 116.
 
 Current position 242 backports upstream microsoft/openvmm#4267 and is not in a submission group.
 Position 243 builds on PR31's session tests and is grouped with PR31:195-200, 214, and 243.
-Position 244 applies to upstream main alone and is not placed yet. Position 011, the v10.1 fixup
-of OpenHCL's VPCI relay, extends PR09:010's failed-start handling and can follow it upstream.
+Position 244 applies to upstream main alone and is not placed yet. Positions 245-247, past the
+mapped tip, form an optional T3 group: they apply together to upstream main and type-check there.
+Position 011, the v10.1 fixup of OpenHCL's VPCI relay, extends PR09:010's failed-start handling
+and can follow it upstream.
 Position 008 changes only upstream KVM code but conflicts beside PR30, so it needs rebasing on
 upstream main before submission.
 
@@ -225,13 +227,14 @@ positions 059, 075, and 123, which stay with the microVM profile.
 
 ### Optional PR groups
 
-| Roadmap PR positions | Tier | Positions | Topic | Base | Replay on v9.1: fork base, main | Type-check on v9.1 |
+| Roadmap PR positions | Tier | Positions | Topic | Base | Replay on v9.1: fork base, main | Type-check |
 | --- | --- | --- | --- | --- | --- | --- |
 | PR03:004 | T3 | 004 (PR03) | Linux descriptor-table pre-expansion, which shortens a restore | main | applies, applies | Linux passed |
 | PR05:007 | T3 | 007 (PR05) | MSHV BSP created after guest RAM, about 10 ms less per launch and restore | PR05:006 | applies, applies | Linux passed |
 | PR11:026 | T3 | 026 (PR11) | OpenVMM-owned guest RAM published as the exact file, which spares a capture the copy of guest RAM | PR11:024-025 | applies, applies, without its spans | Windows and Linux passed, and so did the unit tests of `openvmm_helpers` |
 | PR09:140 | T3 | 140 (PR09) | A log of the units that a state change still waits for | PR09:010 | failed at 140 | Not checked |
 | PR33:241 | T3 | 241 (PR33) | Where a fault outside `trycopy`'s recovery regions happened, written to stderr before the process ends | PR33:130, 132, 165, 218, 223, 231, 238, and 240 | applies, applies | Windows and Linux passed |
+| Post-tip (microsoft/openvmm#5655) | T3 | 245-247 | Windows `FileDisk` I/O inline on a virtio-blk queue's thread | main | not replayed on v9.1; applies to upstream main at `1f64ee1b6` | Windows and Linux passed on merged main tree `a104600ee` |
 
 Upstream declined 007 in microsoft/openvmm#4607, but PR28's MSHV time ABI registers its CPUID on the
 BSP that 007 creates, so the fork keeps it until PR28 needs it no more. PR11:026 leaves 026's profiling
@@ -241,6 +244,9 @@ which needs both. PR09:140's changes to the lines of PR17's 059 and PR25's 107 m
 as [PR09](prs/pr09.md) says; the v10.0 reorganization rebased it onto PR09:010 and the v10.0 PR09
 position 012 input gate. PR33:241 needs the PR33 host-fix group
 only for 240, which passes the faults that it reports to the previous handler.
+Positions 245-247 are a standalone performance improvement, not a microVM prerequisite; they apply
+to Windows file-backed virtio-blk users generally and can go upstream on `main` without the
+microVM chain.
 
 ### Withdrawn from the upstream plan
 

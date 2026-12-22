@@ -28,7 +28,8 @@ The physical branch is one first-parent chain:
   -> PR33 [231-234] -> PR28 [235] -> PR30 [236] -> PR33 [237-241] -> PR32 [242] -> PR31 [243]
   -> PR33 [244]
   -> 00f9fdac0 (mapped tip)
-     the same commit: 00f9fdac0 (NVX pin)
+  -> FileDisk I/O on a virtio-blk queue's thread [245-247]
+  -> 0cbac6f75 (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -82,9 +83,12 @@ reorganization](releases/v12.0.md).
 
 ## Commits after the mapped tip
 
-The NVX pin is the mapped tip, position 244: the v12.0 mapping assigned every position to a PR. The
-v12.0 reorganization folded v11.0 positions 248 and 249, PR28's fixups, which followed the v11.0
-mapped tip, into 116, and the remarks of their rows moved into [Where the v11.0 commits
+The NVX pin extends the chain past the mapped tip, position 244, without merges, by 3 commits:
+positions 245-247, which microsoft/openvmm#5655 proposes, form an optional T3 group in the
+[submission plan](plan.md#optional-pr-groups), though they remain unassigned to a numbered roadmap
+PR. The v12.0 mapping assigned every position up to the mapped tip to a PR. The v12.0 reorganization folded v11.0
+positions 248 and 249, PR28's fixups, which followed the v11.0 mapped tip, into 116, and the
+remarks of their rows moved into [Where the v11.0 commits
 went](releases/v12.0.md#where-the-v110-commits-went). A later pin's commits go in the table below,
 unassigned to PRs unless they fix a commit that a PR maps, and this paragraph counts them. [The
 v11.0 reorganization](releases/v11.0.md) says where each v10.1 position past the v10.1 mapped tip
@@ -93,3 +97,33 @@ them positions 127-424, which were here until the v9.1 mapping assigned them to 
 
 | Position | Commit | Topic |
 | ---: | --- | --- |
+| 245 | `606f32f57` | vmcore: report whether the current thread is a target VP's own (microsoft/openvmm#5655) |
+| 246 | `66c87544b` | disk_file: run serialized Windows I/O on a target VP's thread (microsoft/openvmm#5655) |
+| 247 | `0cbac6f75` | virtio_blk: grant inline file I/O only to a queue's own disk (microsoft/openvmm#5655) |
+
+Position 245 adds `vm_task::thread::is_dedicated_thread()`, which reports whether the current thread
+is one that `ThreadDriverBackend` dedicates to a driver with a target VP. Position 223 also changes
+`vm_task.rs`, but only so that its drivers report why they cannot probe or submit to io-uring, not
+the thread-local driver that 245 reads.
+
+Position 246 has `FileDisk` run its I/O inline on such a thread when the kernel serializes the I/O
+of its file, as Windows does for a handle opened without `FILE_FLAG_OVERLAPPED`, instead of handing
+it to the blocking pool (microsoft/nvx#2756). No earlier chain commit changes `disk_file`. Positions
+130 and 132 also change the Guide's storage backend page, but only the decorator row of
+`disk_zerofill` and the catalog row of `disk_blob`; 246 changes `FileDisk`'s row and adds a
+paragraph after the catalog. Its `Cargo.lock` change adds only `disk_file`'s new dependencies.
+
+Position 247 limits 246 to I/O that a virtio-blk queue polls on its own thread. A thread that a
+driver dedicates to a target VP belongs to a device queue, which can serve several disks, as a
+storvsp channel or an NVMe queue does, or a striped disk's several files, whose I/O would then run
+one at a time. It adds `disk_backend::inline_io`, a grant under which each virtio-blk queue polls
+its I/O and which `FileDisk` claims for one file, rewrites the documentation of
+`is_dedicated_thread()` and the Guide paragraph that 246 added, and moves `disk_file`'s `vmcore`
+dependency, which 246 added, to its tests. Position 130 also changes `disk_backend`'s crate
+documentation, but only its table of decorators; 247 adds a sentence before its error model. No
+earlier chain commit changes `virtio_blk`'s device or tests. Its `Cargo.lock` change adds only
+`disk_backend`'s new dependencies.
+
+Positions 245-247 apply to upstream main at `1f64ee1b6` as they are, and `disk_backend`,
+`disk_file`, `virtio_blk`, and `vmcore` type-check on the merged tree for Windows and Linux, so they
+can go upstream on their own.
