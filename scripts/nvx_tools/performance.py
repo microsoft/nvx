@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import datetime as dt
+import functools
 import json
 import math
 import os
@@ -18,7 +20,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
-from . import benchmark_host, host_telemetry
+from . import benchmark_host, host_telemetry, storage_events
 from .build_constants import BuildConstants
 from .common import bytes_to_mib, positive_int, sha256_file
 
@@ -34,6 +36,7 @@ DIRECTIONS = {"lower", "higher"}
 MICROVM_PROCESSOR_COUNTS = {
     1: frozenset({1}),
     2: frozenset({1, 2, 4, 8}),
+    3: frozenset({1, 2, 4, 8}),
 }
 SHARED_METRICS = frozenset(
     {
@@ -76,13 +79,13 @@ LIFECYCLE_MEMORY_MIB = 128
 LIFECYCLE_BOOT_MARKER = "ALPINE-MICROVM-BOOT-OK"
 LIFECYCLE_RESTORE_MARKER = "OPENVMM-SNAPSHOT-RESTORE-OK"
 LIFECYCLE_CAPTURE_TIMING = "openvmm-input-gate-to-publication"
-LIFECYCLE_STABILITY_MINIMUM_SAMPLES = 10
-LIFECYCLE_STABILITY_MINIMUM_CLUSTER_SAMPLES = 2
-LIFECYCLE_SNAPSHOT_MAX_P50_OVER_P25 = 1.25
-LIFECYCLE_SNAPSHOT_MAX_CLUSTER_GAP = 1.25
-UNSTABLE_LIFECYCLE_EXIT_CODE = 75
+STABILITY_MINIMUM_SAMPLES = 10
+STABILITY_MINIMUM_CLUSTER_SAMPLES = 2
+STABILITY_MAX_P50_OVER_P25 = 1.25
+STABILITY_MAX_CLUSTER_GAP = 1.25
+UNSTABLE_EXIT_CODE = 75
 LIFECYCLE_ATTEMPT_LOG_SCHEMA_VERSION = 1
-LIFECYCLE_ATTEMPT_STATUSES = {0: "valid", UNSTABLE_LIFECYCLE_EXIT_CODE: "unstable"}
+LIFECYCLE_ATTEMPT_STATUSES = {0: "valid", UNSTABLE_EXIT_CODE: "unstable"}
 """Validation statuses by exit status; any other status is ``invalid``."""
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 COMMIT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -109,6 +112,21 @@ SHELL_SNAPSHOT_SECTION = re.compile(
     r"(?P<body>.*?)(?=^==\s*[0-9]+\s+MiB\s*==\s*$|\Z)",
     re.IGNORECASE | re.MULTILINE | re.DOTALL,
 )
+SHELL_SNAPSHOT_RESTORE_LOGS = ("shell-snapshot.log", "shell-snapshot-restore.log")
+SHELL_SNAPSHOT_RESTORE_SUMMARY = re.compile(
+    rf"^\s*snapshot restore\s*:\s*median\s+(?P<median>{NUMBER})\s*ms\b"
+    r"[^\n]*\bn=(?P<count>[0-9]+)\)",
+    re.IGNORECASE | re.MULTILINE,
+)
+SHELL_SNAPSHOT_RESTORE_SAMPLES = re.compile(
+    r"^\s*restore samples\s*:[ \t]*(?P<samples>[^\r\n]*?)[ \t]*ms[ \t]*\r?$",
+    re.IGNORECASE | re.MULTILINE,
+)
+SAMPLE_VALUE = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+# The KVM CI runners restore a shell snapshot in two modes about twice apart,
+# so about a third of their restore series exceed the stability limits without
+# a host stall, against fewer than 0.1% on MSHV and WHP (#345).
+RESTORE_STABILITY_BACKENDS = frozenset({"mshv", "whp"})
 
 
 class PerformanceError(RuntimeError):
@@ -370,6 +388,57 @@ def _parse_shell_snapshot_restore(text: str) -> dict[str, MetricValue]:
     return metrics
 
 
+def _shell_snapshot_restore_samples(text: str, source: str) -> dict[int, list[float]]:
+    """Return the restore samples that each memory section of a shell-snapshot
+    log lists, by memory size.
+
+    A section whose summary counts at least ``STABILITY_MINIMUM_SAMPLES``
+    restores must list them, so that a log can't evade the stability guard by
+    omitting them. The listed samples must be positive and match the summary's
+    count and median.
+    """
+    sections = _shell_snapshot_sections(text, source)
+    if not sections:
+        raise PerformanceError(f"missing memory sections in {source}")
+    series: dict[int, list[float]] = {}
+    for memory_mib, body in sorted(sections.items()):
+        location = f"{source} ({memory_mib} MiB)"
+        summary = SHELL_SNAPSHOT_RESTORE_SUMMARY.search(body)
+        if summary is None:
+            raise PerformanceError(f"missing snapshot restore summary in {location}")
+        count = int(summary.group("count"))
+        listed = SHELL_SNAPSHOT_RESTORE_SAMPLES.search(body)
+        if listed is None:
+            if count >= STABILITY_MINIMUM_SAMPLES:
+                raise PerformanceError(f"missing restore samples in {location}")
+            continue
+        values = [value.strip() for value in listed.group("samples").split(",")]
+        if not all(SAMPLE_VALUE.fullmatch(value) for value in values):
+            raise PerformanceError(
+                f"malformed restore samples in {location}: {listed.group('samples')!r}"
+            )
+        samples = [float(value) for value in values]
+        # The stability guard divides by samples.
+        if not all(sample > 0 for sample in samples):
+            raise PerformanceError(f"non-positive restore sample in {location}")
+        if len(samples) != count:
+            raise PerformanceError(
+                f"{location} lists {len(samples)} restore samples, but its "
+                f"summary counts {count}"
+            )
+        median = statistics.median(samples)
+        reported = _number(summary.group("median"))
+        # The summary rounds the median to 0.1 ms, and the list rounds each
+        # sample to 0.001 ms.
+        if abs(median - reported) > 0.051:
+            raise PerformanceError(
+                f"{location} lists restore samples with median {median:.3f} ms, "
+                f"but its summary reports {reported:g} ms"
+            )
+        series[memory_mib] = samples
+    return series
+
+
 def _parse_network(text: str) -> dict[str, MetricValue]:
     patterns = [
         (
@@ -629,23 +698,29 @@ PLATFORM_NAMES = {
     "linux-kvm": "Linux / KVM",
     "linux-kvm-baremetal": "Linux / KVM / Bare metal",
     "linux-kvm-virtual-machine": "Linux / KVM / Virtual machine",
+    "linux-kvm-virtual-machine-amd": "Linux / KVM / Virtual machine / AMD",
     "linux-mshv": "Linux / MSHV",
     "linux-mshv-baremetal": "Linux / MSHV / Bare metal",
     "linux-mshv-virtual-machine": "Linux / MSHV / Virtual machine",
+    "linux-mshv-virtual-machine-amd": "Linux / MSHV / Virtual machine / AMD",
     "windows-whp": "Windows / WHP",
     "windows-whp-baremetal": "Windows / WHP / Bare metal",
     "windows-whp-virtual-machine": "Windows / WHP / Virtual machine",
+    "windows-whp-virtual-machine-amd": "Windows / WHP / Virtual machine / AMD",
 }
 OPENVMM_BACKENDS = {
     "linux-kvm": "kvm",
     "linux-kvm-baremetal": "kvm",
     "linux-kvm-virtual-machine": "kvm",
+    "linux-kvm-virtual-machine-amd": "kvm",
     "linux-mshv": "mshv",
     "linux-mshv-baremetal": "mshv",
     "linux-mshv-virtual-machine": "mshv",
+    "linux-mshv-virtual-machine-amd": "mshv",
     "windows-whp": "whp",
     "windows-whp-baremetal": "whp",
     "windows-whp-virtual-machine": "whp",
+    "windows-whp-virtual-machine-amd": "whp",
 }
 
 
@@ -957,25 +1032,27 @@ def _openvmm_statistics(
     return p50, minimum, maximum, len(samples)
 
 
-def _validate_snapshot_generation_stability(
-    document: dict[str, object], backend: str, source: Path
-) -> None:
-    samples = _openvmm_samples(
-        document, "snapshot_capture", backend, "samples_ms", source
-    )
-    if len(samples) < LIFECYCLE_STABILITY_MINIMUM_SAMPLES:
+def _validate_sample_stability(samples: Sequence[float], series: str) -> None:
+    """Reject a millisecond series that a transient host stall split.
+
+    With at least ``STABILITY_MINIMUM_SAMPLES`` samples, a p50 more than 25%
+    above p25, or a gap of more than 25% between adjacent sorted samples with
+    at least two samples on each side, raises ``UnstablePerformanceError``.
+    A single outlier and a uniformly slower series both pass. Callers must
+    pass positive samples.
+    """
+    if len(samples) < STABILITY_MINIMUM_SAMPLES:
         return
 
     ordered = sorted(samples)
     p25 = ordered[math.ceil(len(ordered) * 0.25) - 1]
     p50 = statistics.median(ordered)
     ratio = p50 / p25
-    if ratio > LIFECYCLE_SNAPSHOT_MAX_P50_OVER_P25:
+    if ratio > STABILITY_MAX_P50_OVER_P25:
         raise UnstablePerformanceError(
-            f"unstable snapshot generation at {source}:snapshot_capture."
-            f"{backend}.samples_ms: p50 {p50:.3f} ms is "
+            f"unstable {series}: p50 {p50:.3f} ms is "
             f"{(ratio - 1) * 100:.1f}% above p25 {p25:.3f} ms "
-            f"(limit {(LIFECYCLE_SNAPSHOT_MAX_P50_OVER_P25 - 1) * 100:.1f}%); "
+            f"(limit {(STABILITY_MAX_P50_OVER_P25 - 1) * 100:.1f}%); "
             "rerun on an idle host"
         )
 
@@ -987,20 +1064,84 @@ def _validate_snapshot_generation_stability(
             ordered[split_index],
         )
         for split_index in range(
-            LIFECYCLE_STABILITY_MINIMUM_CLUSTER_SAMPLES,
-            len(ordered) - LIFECYCLE_STABILITY_MINIMUM_CLUSTER_SAMPLES + 1,
+            STABILITY_MINIMUM_CLUSTER_SAMPLES,
+            len(ordered) - STABILITY_MINIMUM_CLUSTER_SAMPLES + 1,
         )
     )
     gap_ratio, split_index, lower, upper = max(cluster_gaps)
-    if gap_ratio > LIFECYCLE_SNAPSHOT_MAX_CLUSTER_GAP:
+    if gap_ratio > STABILITY_MAX_CLUSTER_GAP:
         raise UnstablePerformanceError(
-            f"unstable snapshot generation at {source}:snapshot_capture."
-            f"{backend}.samples_ms: samples split {split_index}/"
+            f"unstable {series}: samples split {split_index}/"
             f"{len(ordered) - split_index} between {lower:.3f} ms and "
             f"{upper:.3f} ms ({(gap_ratio - 1) * 100:.1f}% gap, "
-            f"limit {(LIFECYCLE_SNAPSHOT_MAX_CLUSTER_GAP - 1) * 100:.1f}%); "
+            f"limit {(STABILITY_MAX_CLUSTER_GAP - 1) * 100:.1f}%); "
             "rerun on an idle host"
         )
+
+
+def _validate_snapshot_generation_stability(
+    document: dict[str, object], backend: str, source: Path
+) -> None:
+    _validate_sample_stability(
+        _openvmm_samples(document, "snapshot_capture", backend, "samples_ms", source),
+        f"snapshot generation at {source}:snapshot_capture.{backend}.samples_ms",
+    )
+
+
+def _shell_snapshot_restore_logs(input_dir: Path) -> list[Path]:
+    return [
+        input_dir / filename
+        for filename in SHELL_SNAPSHOT_RESTORE_LOGS
+        if (input_dir / filename).is_file()
+    ]
+
+
+def _validate_restore_stability(logs: Sequence[Path]) -> int:
+    """Reject the shell-snapshot restore series in ``logs`` that a transient
+    host stall split, reporting every such series, and return how many series
+    had enough samples to check."""
+    checked = 0
+    unstable: list[str] = []
+    for path in logs:
+        series = _shell_snapshot_restore_samples(_read_log(path), str(path))
+        for memory_mib, samples in series.items():
+            if len(samples) < STABILITY_MINIMUM_SAMPLES:
+                continue
+            checked += 1
+            try:
+                _validate_sample_stability(
+                    samples, f"shell-snapshot restore at {path} ({memory_mib} MiB)"
+                )
+            except UnstablePerformanceError as error:
+                unstable.append(str(error))
+    if unstable:
+        raise UnstablePerformanceError("\n".join(unstable))
+    return checked
+
+
+def validate_workload_stability(platform: str, input_dir: Path) -> None:
+    """Check the workload logs in ``input_dir`` for series that a transient
+    host stall split, so that the caller can remeasure them before collection.
+
+    Only the shell-snapshot restore series have a guard, and only on the
+    backends in ``RESTORE_STABILITY_BACKENDS``.
+    """
+    backend = OPENVMM_BACKENDS.get(platform)
+    if backend is None:
+        raise PerformanceError(f"unsupported OpenVMM benchmark platform: {platform!r}")
+    logs = _shell_snapshot_restore_logs(input_dir)
+    if not logs:
+        raise PerformanceError(f"no shell-snapshot restore log found in {input_dir}")
+    if backend not in RESTORE_STABILITY_BACKENDS:
+        print(
+            f"SKIP: shell-snapshot restore series have no stability guard on {backend}"
+        )
+        return
+    checked = _validate_restore_stability(logs)
+    print(
+        f"Shell-snapshot restore series in {input_dir} are stable "
+        f"({checked} with at least {STABILITY_MINIMUM_SAMPLES} samples checked)"
+    )
 
 
 def read_lifecycle_data(platform: str, input_path: Path) -> LifecycleData:
@@ -1565,7 +1706,7 @@ def _storage_telemetry_lines(
         (
             "Each row describes one measured capture. Rates and averages span "
             "the telemetry samples nearest to the start and end of its "
-            "`capture.mapped_memory_flush` phase. Other volumes are the "
+            "`capture.snapshot_generation` phase. Other volumes are the "
             "monitored workspace and system volumes that do not hold scratch."
         ),
         "",
@@ -1589,7 +1730,7 @@ def _storage_telemetry_table(document: dict[str, object], backend: str) -> list[
         if not telemetry:
             continue
         window = _optional_object(
-            _optional_object(telemetry.get("phases")).get("capture.mapped_memory_flush")
+            _optional_object(telemetry.get("phases")).get("capture.snapshot_generation")
         )
         roles = _optional_object(telemetry.get("volumes"))
         volumes = _optional_object(window.get("volumes"))
@@ -1614,28 +1755,12 @@ def _storage_telemetry_table(document: dict[str, object], backend: str) -> list[
         memory = _optional_object(window.get("memory"))
         defender = _optional_object(window.get("defender"))
         generation = sample.get("generation_duration_ns")
-        records = sample.get("records")
-        flush = next(
-            (
-                record.get("duration_ns")
-                for record in map(
-                    _optional_object,
-                    cast(list[object], records) if isinstance(records, list) else [],
-                )
-                if record.get("operation") == "capture"
-                and record.get("phase") == "mapped_memory_flush"
-            ),
-            None,
-        )
         cells = [
             str(number),
             _summary_number(
                 generation / 1_000_000 if isinstance(generation, int) else None,
                 " ms",
                 2,
-            ),
-            _summary_number(
-                flush / 1_000_000 if isinstance(flush, int) else None, " ms", 2
             ),
             _summary_number(scratch.get("write_mib_per_second"), " MiB/s", 1),
             _summary_number(scratch.get("average_write_latency_ms"), " ms", 2),
@@ -1657,12 +1782,12 @@ def _storage_telemetry_table(document: dict[str, object], backend: str) -> list[
         f"Scratch volume: {scratch_names or 'not monitored'}.",
         "",
         (
-            "| Sample | Generation | Flush | Scratch write | Write latency | "
+            "| Sample | Generation | Scratch write | Write latency | "
             "Queue | Busy | Other write | CPU busy | Dirty cache | Lazy writes | "
             "Defender CPU |"
         ),
         (
-            "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: "
+            "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: "
             "| ---: | ---: |"
         ),
         *rows,
@@ -1916,6 +2041,8 @@ def collect_results(
             if metric in collected:
                 raise PerformanceError(f"duplicate collected metric: {metric}")
             collected[metric] = value
+    if OPENVMM_BACKENDS.get(platform) in RESTORE_STABILITY_BACKENDS:
+        _validate_restore_stability(_shell_snapshot_restore_logs(input_dir))
 
     lifecycle = (
         read_lifecycle_data(platform, lifecycle_input)
@@ -2301,15 +2428,38 @@ def _committed_results(top: Path, revision: str, relative: str) -> list[Result]:
         return read_results(path)
 
 
+# A commit ID names the same file forever, so a batch that checks the results of
+# many commits against one history reads each of its versions once.
+@functools.cache
 def _dimension_counts(
     top: Path,
     revision: str,
     relative: str,
 ) -> Counter[tuple[str, int, int, str]]:
+    """Return the rows of each dimension of ``relative`` at the commit ID
+    ``revision``. Callers must not modify the cached counts."""
     return Counter(
         _dimension_key(result, "")
         for result in _committed_results(top, revision, relative)
     )
+
+
+@functools.cache
+def _measurement_line(top: Path, measured: str, head: str) -> frozenset[str]:
+    """Return the commits on the path from the commit ID ``measured`` to the
+    commit ID ``head``: those that descend from ``measured``, itself included,
+    and lead to ``head``."""
+    ancestor = subprocess.run(
+        ["git", "-C", str(top), "merge-base", "--is-ancestor", measured, head],
+        check=False,
+        capture_output=True,
+    )
+    if ancestor.returncode != 0:
+        raise PerformanceError(
+            f"result commit {measured} is not an ancestor of the target history"
+        )
+    later = _git(top, "rev-list", "--ancestry-path", f"{measured}..{head}").split()
+    return frozenset([measured, *later])
 
 
 def _reset_dimensions_since(
@@ -2330,65 +2480,39 @@ def _reset_dimensions_since(
         relative = history_path.resolve().relative_to(top).as_posix()
     except ValueError as error:
         raise PerformanceError(f"{history_path} is outside the git checkout") from error
-    ancestor = subprocess.run(
-        ["git", "-C", str(top), "merge-base", "--is-ancestor", commit, "HEAD"],
-        check=False,
-        capture_output=True,
-    )
-    if ancestor.returncode != 0:
-        raise PerformanceError(
-            f"result commit {commit} is not an ancestor of the target history"
-        )
+    head = _git(top, "rev-parse", "--verify", "HEAD^{commit}").strip()
+    line = _measurement_line(top, commit, head)
     # Compare each commit with its own parents: a side branch forked before
     # ``commit`` can hold fewer rows than ``commit`` without having reset them.
+    # Only a commit whose history differs from a parent's can drop rows, and
+    # --full-history lists each such commit, merges included, however few
+    # of the other commits change the history.
     later = _git(
         top,
         "log",
         "--reverse",
         "--full-history",
-        "--sparse",
         "--format=%H %P",
-        f"{commit}..HEAD",
+        f"{commit}..{head}",
         "--",
         relative,
     ).splitlines()
     resets: set[tuple[str, int, int, str]] = set()
-    for line in later:
-        revision, *parents = line.split()
+    for entry in later:
+        revision, *parents = entry.split()
         # Ignore commits on side branches that are not part of the history
         # leading from the measurement to HEAD, even if later merged/reverted.
-        if not _on_measurement_line(top, revision, commit):
+        if revision not in line:
             continue
         current = _dimension_counts(top, revision, relative)
         for parent in parents:
             # A branch that neither predates nor follows the measurement can drop rows
             # that were already reset before it, so only the measurement's line counts.
-            if not _on_measurement_line(top, parent, commit):
+            if parent not in line:
                 continue
             before = _dimension_counts(top, parent, relative)
             resets.update(key for key, count in before.items() if current[key] < count)
     return resets
-
-
-def _on_measurement_line(top: Path, revision: str, measured: str) -> bool:
-    """Return whether ``revision`` is on the path from ``measured`` to HEAD."""
-    return all(
-        subprocess.run(
-            [
-                "git",
-                "-C",
-                str(top),
-                "merge-base",
-                "--is-ancestor",
-                ancestor,
-                descendant,
-            ],
-            check=False,
-            capture_output=True,
-        ).returncode
-        == 0
-        for ancestor, descendant in ((measured, revision), (revision, "HEAD"))
-    )
 
 
 def _without_reset_rows(
@@ -2441,7 +2565,11 @@ def persist_results(
     excluded_metrics: Iterable[str] = (),
     require_host: bool = False,
     git_checkout: Path | None = None,
+    host_dir: Path | None = None,
 ) -> None:
+    """Append the results in ``source_dir`` that ``history_dir`` lacks to its
+    history, once their hosts match the expected hosts of ``host_dir``, by
+    default ``history_dir``'s own."""
     source_files = sorted(source_dir.glob("*.csv"))
     if not source_files:
         raise PerformanceError(f"no result CSV files found in {source_dir}")
@@ -2453,11 +2581,16 @@ def persist_results(
     _validate_result_files(source_files, loaded)
     _verify_result_hosts(
         source_dir,
-        history_dir,
+        history_dir if host_dir is None else host_dir,
         {result.platform for results in loaded.values() for result in results},
         require_host,
     )
 
+    # Every file's rows are worked out and validated before any of them is
+    # appended: a file that fails validation must not leave the files before it
+    # written, or a corrected retry finds their old rows already in the history
+    # and skips them.
+    planned: list[tuple[Path, list[Result], list[Result]]] = []
     for source_path in source_files:
         source_results = loaded[source_path]
         current = [result for result in source_results if result.metric not in excluded]
@@ -2495,10 +2628,11 @@ def persist_results(
                     f"metric metadata changed for {result.metric} in {history_path}: "
                     f"{expected} -> {actual}"
                 )
+        planned.append((history_path, existing, current))
 
-        new_results = current
+    for history_path, existing, new_results in planned:
         if not new_results:
-            print(f"No new performance rows to persist for {source_path.name}")
+            print(f"No new performance rows to persist for {history_path.name}")
             continue
         write_results(history_path, [*existing, *new_results])
         print(f"Persisted {len(new_results)} row(s) to {history_path}")
@@ -2522,6 +2656,15 @@ def _dimension_label(result: Result, fallback_platform: str) -> str:
     if result.microvm_abi_version == 1 and result.processors == 1:
         return platform
     return f"{platform}/microvm-v{result.microvm_abi_version}/{result.processors}vcpu"
+
+
+def _exceeds(value: float, limit: float) -> bool:
+    """Whether value is beyond limit, not just a floating-point error above it.
+
+    (70.2 - 46.8) / 46.8 * 100 is 50.000000000000014, so a value exactly at the
+    documented limit would otherwise fail the gate.
+    """
+    return value > limit and not math.isclose(value, limit, rel_tol=1e-9, abs_tol=1e-9)
 
 
 def gate_results(
@@ -2683,8 +2826,9 @@ def gate_results(
                 if target.direction == "lower" and target.unit == "ms"
                 else None
             )
-            regressed = delta > threshold and (
-                absolute_delta_ms is None or absolute_delta_ms > absolute_tolerance_ms
+            regressed = _exceeds(delta, threshold) and (
+                absolute_delta_ms is None
+                or _exceeds(absolute_delta_ms, absolute_tolerance_ms)
             )
             regressions += int(regressed)
             status = "REGRESSION" if regressed else "OK"
@@ -2893,6 +3037,38 @@ def check_host(
     return 1 if changed else 0
 
 
+def save_storage_events(
+    since: dt.datetime, output_dir: Path, scratch_dir: Path | None = None
+) -> int:
+    """Save the storage events of a Windows job's window, from ``since`` to
+    now, in ``output_dir``, print their summary, and warn of slow I/O and of
+    an unreadable log. A failed job saves them as diagnostics, so an
+    unreadable log doesn't fail the save; other hosts have no such events."""
+    if sys.platform != "win32":
+        print("ERROR: storage events are recorded only on Windows", file=sys.stderr)
+        return 2
+
+    def volumes() -> dict[str, Path]:
+        # Resolving a path on a stalled volume can wait for it, so this runs
+        # only after the export, and within its bound.
+        volumes = benchmark_host.benchmark_volumes(scratch_dir)
+        system_root = os.environ.get("SystemRoot")
+        if system_root:
+            volumes["system"] = Path(system_root)
+        return volumes
+
+    report = storage_events.save_storage_events(since, output_dir, volumes)
+    for line in report.lines():
+        print(line)
+    if report.unsaved:
+        print(f"Saved only part of the storage events in {output_dir}")
+    else:
+        print(f"Saved the storage events in {output_dir}")
+    for title, message in report.warnings():
+        print(_annotation("warning", title, message))
+    return 0
+
+
 def _non_negative_float(value: str) -> float:
     parsed = float(value)
     if not math.isfinite(parsed) or parsed < 0:
@@ -2941,6 +3117,13 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         type=Path,
         help="append the validation outcome to this lifecycle attempt log",
     )
+
+    validate_workload = commands.add_parser(
+        "validate-workload",
+        help="check workload logs for series that a transient host stall split",
+    )
+    validate_workload.add_argument("--platform", required=True)
+    validate_workload.add_argument("--input-dir", type=Path, required=True)
 
     collect_openvmm = commands.add_parser(
         "collect-openvmm", help="convert an OpenVMM benchmark JSON result to p50 CSV"
@@ -3033,6 +3216,26 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         "--output", type=Path, help="write this host as a host file to this path"
     )
     check.add_argument("--summary", type=Path)
+
+    events = commands.add_parser(
+        "storage-events",
+        help=("save the Windows storage events of a job's window and warn of slow I/O"),
+    )
+    events.add_argument(
+        "--since",
+        type=storage_events.parse_utc,
+        required=True,
+        help="start of the window, an ISO 8601 time with a UTC offset or Z",
+    )
+    events.add_argument("--output-dir", type=Path, required=True)
+    events.add_argument(
+        "--scratch-dir",
+        type=Path,
+        help=(
+            "benchmark scratch directory, whose volume the summary names "
+            "(default: the system temporary directory)"
+        ),
+    )
     parser.set_defaults(handler=command_performance)
 
 
@@ -3060,7 +3263,7 @@ def command_performance(args: argparse.Namespace) -> int:
             try:
                 read_lifecycle_data(args.platform, args.input)
             except UnstablePerformanceError as error:
-                status, message = UNSTABLE_LIFECYCLE_EXIT_CODE, str(error)
+                status, message = UNSTABLE_EXIT_CODE, str(error)
             except PerformanceError as error:
                 status, message = 2, str(error)
             if message is not None:
@@ -3074,6 +3277,14 @@ def command_performance(args: argparse.Namespace) -> int:
                     f"({attempt.status}) in {args.attempt_log}"
                 )
             return status
+        if args.performance_command == "validate-workload":
+            try:
+                validate_workload_stability(args.platform, args.input_dir)
+            except UnstablePerformanceError as error:
+                for line in str(error).splitlines():
+                    print(f"ERROR: {line}", file=sys.stderr)
+                return UNSTABLE_EXIT_CODE
+            return 0
         if args.performance_command == "collect-openvmm":
             collect_openvmm_results(
                 args.platform,
@@ -3102,6 +3313,8 @@ def command_performance(args: argparse.Namespace) -> int:
                 output=args.output,
                 summary_path=args.summary,
             )
+        if args.performance_command == "storage-events":
+            return save_storage_events(args.since, args.output_dir, args.scratch_dir)
         persist_results(
             args.source_dir,
             args.history_dir,
