@@ -2751,16 +2751,29 @@ class PerformanceTests(unittest.TestCase):
             )
             performance.write_results(
                 source / "linux-kvm.csv",
-                [performance.Result("beef12345678", "throughput", "MB/s", "higher", 20.0)],
+                [
+                    performance.Result(
+                        "beef12345678", "throughput", "MB/s", "higher", 20.0
+                    )
+                ],
             )
             performance.write_results(
                 source / "windows-hyperv.csv",
-                [performance.Result("cafe12345678", "latency", "seconds", "lower", 1.0)],
+                [
+                    performance.Result(
+                        "cafe12345678", "latency", "seconds", "lower", 1.0
+                    )
+                ],
             )
-            with self.assertRaisesRegex(performance.PerformanceError, "metadata changed"):
+            with self.assertRaisesRegex(
+                performance.PerformanceError, "metadata changed"
+            ):
                 performance.persist_results(source, history)
             self.assertEqual(
-                [(row.metric, row.p50) for row in performance.read_results(history / "linux-kvm.csv")],
+                [
+                    (row.metric, row.p50)
+                    for row in performance.read_results(history / "linux-kvm.csv")
+                ],
                 [("latency", 10.0)],
             )
 
