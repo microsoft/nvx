@@ -434,7 +434,7 @@ class BuildConstantsTests(unittest.TestCase):
         }
         # Versions of shipped crates that only the tests use: proptest's
         # chacha20 takes cpufeatures 0.3, and sha2 the cpufeatures that ships.
-        unshipped_versions = {("cpufeatures", "0.3.1")}
+        unshipped_versions = {("cpufeatures", "0.3.2")}
         lock = (BuildConstants.REPO_ROOT / "nvx" / "Cargo.lock").read_text(
             encoding="utf-8"
         )
