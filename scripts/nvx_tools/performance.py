@@ -2586,6 +2586,11 @@ def persist_results(
         require_host,
     )
 
+    # Every file's rows are worked out and validated before any of them is
+    # appended: a file that fails validation must not leave the files before it
+    # written, or a corrected retry finds their old rows already in the history
+    # and skips them.
+    planned: list[tuple[Path, list[Result], list[Result]]] = []
     for source_path in source_files:
         source_results = loaded[source_path]
         current = [result for result in source_results if result.metric not in excluded]
@@ -2623,10 +2628,11 @@ def persist_results(
                     f"metric metadata changed for {result.metric} in {history_path}: "
                     f"{expected} -> {actual}"
                 )
+        planned.append((history_path, existing, current))
 
-        new_results = current
+    for history_path, existing, new_results in planned:
         if not new_results:
-            print(f"No new performance rows to persist for {source_path.name}")
+            print(f"No new performance rows to persist for {history_path.name}")
             continue
         write_results(history_path, [*existing, *new_results])
         print(f"Persisted {len(new_results)} row(s) to {history_path}")
