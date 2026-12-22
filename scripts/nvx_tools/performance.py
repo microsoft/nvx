@@ -2586,8 +2586,26 @@ def persist_results(
         require_host,
     )
 
-    for source_path in source_files:
-        source_results = loaded[source_path]
+    # A retry skips rows already in history. Stage each file alongside the
+    # history so a later validation error cannot leave earlier rows behind.
+    with tempfile.TemporaryDirectory(dir=history_dir) as temporary:
+        staging = Path(temporary)
+        updates = _stage_results(loaded, history_dir, staging, excluded, git_checkout)
+        for path, count in updates.items():
+            (staging / path.name).replace(path)
+            print(f"Persisted {count} row(s) to {path}")
+
+
+def _stage_results(
+    loaded: dict[Path, list[Result]],
+    history_dir: Path,
+    staging: Path,
+    excluded: frozenset[str],
+    git_checkout: Path | None,
+) -> dict[Path, int]:
+    """Prepare one history file at a time and return the row counts to publish."""
+    updates: dict[Path, int] = {}
+    for source_path, source_results in loaded.items():
         current = [result for result in source_results if result.metric not in excluded]
         history_path = history_dir / source_path.name
         existing = read_results(history_path) if history_path.exists() else []
@@ -2624,12 +2642,12 @@ def persist_results(
                     f"{expected} -> {actual}"
                 )
 
-        new_results = current
-        if not new_results:
+        if not current:
             print(f"No new performance rows to persist for {source_path.name}")
             continue
-        write_results(history_path, [*existing, *new_results])
-        print(f"Persisted {len(new_results)} row(s) to {history_path}")
+        write_results(staging / source_path.name, [*existing, *current])
+        updates[history_path] = len(current)
+    return updates
 
 
 def _format_value(value: float, unit: str) -> str:
