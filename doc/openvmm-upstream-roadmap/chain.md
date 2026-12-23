@@ -29,7 +29,8 @@ The physical branch is one first-parent chain:
   -> PR33 [244]
   -> 00f9fdac0 (mapped tip)
   -> FileDisk I/O on a virtio-blk queue's thread [245-247]
-  -> 0cbac6f75 (NVX pin)
+  -> VP worker ideal-processor hints [248-249]
+  -> 9f06ab3be (NVX pin)
 ```
 
 For upstream review, the [submission plan](plan.md) repacks the commits by how critical they are to
@@ -83,10 +84,13 @@ reorganization](releases/v12.0.md).
 
 ## Commits after the mapped tip
 
-The NVX pin extends the chain past the mapped tip, position 244, without merges, by 3 commits:
-positions 245-247, which microsoft/openvmm#5655 proposes, form an optional T3 group in the
+The NVX pin extends the chain past the mapped tip, position 244, without merges, by 5 commits:
+positions 245-247, which microsoft/openvmm#5655 landed, and positions 248-249, which
+microsoft/openvmm#5659 proposes, form an optional T3 group in the
 [submission plan](plan.md#optional-pr-groups), though they remain unassigned to a numbered roadmap
-PR. The v12.0 mapping assigned every position up to the mapped tip to a PR. The v12.0 reorganization folded v11.0
+PR. Positions 248-249 depend on 245-247; the placement change at 248 needs adaptation before it
+can apply to upstream main. Position 249 fixes its macOS clippy qualification. The
+v12.0 mapping assigned every position up to the mapped tip to a PR. The v12.0 reorganization folded v11.0
 positions 248 and 249, PR28's fixups, which followed the v11.0 mapped tip, into 116, and the
 remarks of their rows moved into [Where the v11.0 commits
 went](releases/v12.0.md#where-the-v110-commits-went). A later pin's commits go in the table below,
@@ -100,6 +104,8 @@ them positions 127-424, which were here until the v9.1 mapping assigned them to 
 | 245 | `606f32f57` | vmcore: report whether the current thread is a target VP's own (microsoft/openvmm#5655) |
 | 246 | `66c87544b` | disk_file: run serialized Windows I/O on a target VP's thread (microsoft/openvmm#5655) |
 | 247 | `0cbac6f75` | virtio_blk: grant inline file I/O only to a queue's own disk (microsoft/openvmm#5655) |
+| 248 | `3c22c5059` | vmcore: align target-VP worker ideal processors (microsoft/openvmm#5659) |
+| 249 | `9f06ab3be` | vmcore: fix macOS clippy qualification (microsoft/openvmm#5659) |
 
 Position 245 adds `vm_task::thread::is_dedicated_thread()`, which reports whether the current thread
 is one that `ThreadDriverBackend` dedicates to a driver with a target VP. Position 223 also changes
@@ -127,3 +133,20 @@ earlier chain commit changes `virtio_blk`'s device or tests. Its `Cargo.lock` ch
 Positions 245-247 apply to upstream main at `1f64ee1b6` as they are, and `disk_backend`,
 `disk_file`, `virtio_blk`, and `vmcore` type-check on the merged tree for Windows and Linux, so they
 can go upstream on their own.
+
+Position 248 records the ideal processor of each VP thread before binding and gives that soft hint
+to existing and future target-VP device workers on Windows. It also calls the new driver-source hook
+from `openvmm_core` before the VP binds. Positions 223, 245, and 247 also change `vm_task.rs`, but
+248 adds a separate hook and Windows-only worker tracking; it does not change their behavior.
+Positions 007, 010, 012-013, 029-031, 041-043, 047, 051, 055-056, 060-061, 074, 078-081, 116, 136,
+142, and 237 also change `openvmm_core/src/worker/dispatch.rs`; 248 adds the hook before VP binding
+without revising those changes. Earlier positions 006, 009, 012, 014, 021, 024, 032, 036, 046,
+055-057, 071, 075, 080, 084, 089, 093, 096, 100, 105, 115-116, 129-130, 132, 139-140, 142, 183,
+211-212, 215, 218, 223, 239, and 246-247 also change `Cargo.lock`; 248 only adds the Windows
+dependency for `vmcore`. Position 248 conflicts with upstream main at `1f64ee1b6` in
+`openvmm_core/src/worker/dispatch.rs` and `vm/vmcore/src/vm_task.rs`; it must be adapted and
+type-checked on the merged tree before it can go upstream on its own.
+
+Position 249 uses the existing `io` import for the macOS process-wait result type, fixing the
+unnecessary-qualification clippy error introduced by position 248 without changing behavior. It
+belongs with position 248 and does not resolve that placement change's upstream conflicts.

@@ -33,13 +33,15 @@ say when it changes.
   submission plan's withdrawals asked, which leaves PR14 without a commit, and folded v11.0
   positions 248 and 249, PR28's fixups past the v11.0 mapped tip, into 116; see [The v12.0
   reorganization](releases/v12.0.md).
-- NVX's pinned OpenVMM revision: `0cbac6f7537a10516501fd2743a2a2c6aa46b85f`, position 247, three
-  commits past the mapped tip. microsoft/openvmm#5655 proposes positions 245-247 on `00f9fdac0`,
-  the mapped tip and the head of `feature/microvm/dev`. The plan groups all three as an optional T3
-  submission: 245 tells a task whether it runs on a thread that a VM task driver dedicates to a
-  target VP, 246 has `FileDisk` run the I/O that Windows serializes inline on such a thread, and 247
-  limits that to a virtio-blk queue's thread, which serves one disk; see [Commits after the mapped
-  tip](chain.md#commits-after-the-mapped-tip) and [Optional PR groups](plan.md#optional-pr-groups).
+- NVX's pinned OpenVMM revision: `9f06ab3be138f088c5457eb4e5a79bdb8a94bfbc`, position 249, five
+  commits past the mapped tip. microsoft/openvmm#5655 landed positions 245-247 at
+  `0cbac6f7537a10516501fd2743a2a2c6aa46b85f`, the current head of `feature/microvm/dev`.
+  microsoft/openvmm#5659 proposes positions 248-249 on that base: Windows soft ideal-processor
+  hints for target-VP device workers and a macOS clippy correction. Positions 245-249 are optional
+  T3 work; 248-249 depend on 245-247, and the placement change conflicts with upstream main in
+  `dispatch.rs` and `vm_task.rs`, so it needs adaptation and merged-tree checks before upstream
+  submission. See [Commits after the mapped tip](chain.md#commits-after-the-mapped-tip)
+  and [Optional PR groups](plan.md#optional-pr-groups).
   Positions 001-244 reorganize the v11.0 line through its last NVX pin,
   `b9b0416dff02abbba87501629627a61220ed52b4`, and carry the changes of four open upstream pull
   requests. Five more open upstream pull requests, opened on 2026-12-07 and 2026-12-10, propose
