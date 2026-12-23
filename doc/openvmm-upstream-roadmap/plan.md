@@ -34,8 +34,11 @@ folded PR28's v11.0 positions 248-249 into current position 116.
 
 Current position 242 backports upstream microsoft/openvmm#4267 and is not in a submission group.
 Position 243 builds on PR31's session tests and is grouped with PR31:195-200, 214, and 243.
-Position 244 applies to upstream main alone and is not placed yet. Positions 245-247, past the
-mapped tip, form an optional T3 group: they apply together to upstream main and type-check there.
+Position 244 applies to upstream main alone and is not placed yet. Positions 245-249, past the
+mapped tip, form an optional T3 group. Positions 245-247 apply together to upstream main and
+type-check there; position 248 depends on them but conflicts with upstream main and needs
+adaptation and merged-tree checks before submission. Position 249 fixes the macOS clippy
+qualification introduced by 248 and belongs with that placement change.
 Position 011, the v10.1 fixup of OpenHCL's VPCI relay, extends PR09:010's failed-start handling
 and can follow it upstream.
 Position 008 changes only upstream KVM code but conflicts beside PR30, so it needs rebasing on
@@ -235,6 +238,7 @@ positions 059, 075, and 123, which stay with the microVM profile.
 | PR09:140 | T3 | 140 (PR09) | A log of the units that a state change still waits for | PR09:010 | failed at 140 | Not checked |
 | PR33:241 | T3 | 241 (PR33) | Where a fault outside `trycopy`'s recovery regions happened, written to stderr before the process ends | PR33:130, 132, 165, 218, 223, 231, 238, and 240 | applies, applies | Windows and Linux passed |
 | Post-tip (microsoft/openvmm#5655) | T3 | 245-247 | Windows `FileDisk` I/O inline on a virtio-blk queue's thread | main | not replayed on v9.1; applies to upstream main at `1f64ee1b6` | Windows and Linux passed on merged main tree `a104600ee` |
+| Post-tip (microsoft/openvmm#5659) | T3 | 248-249 | Windows soft ideal-processor hints for target-VP device workers and the macOS clippy correction | 245-247 | not replayed on v9.1; the placement change conflicts on upstream main in `dispatch.rs` and `vm_task.rs` | Windows and Linux checks passed on the fork; macOS clippy is left to CI; merged-main checks need adaptation |
 
 Upstream declined 007 in microsoft/openvmm#4607, but PR28's MSHV time ABI registers its CPUID on the
 BSP that 007 creates, so the fork keeps it until PR28 needs it no more. PR11:026 leaves 026's profiling
@@ -244,9 +248,11 @@ which needs both. PR09:140's changes to the lines of PR17's 059 and PR25's 107 m
 as [PR09](prs/pr09.md) says; the v10.0 reorganization rebased it onto PR09:010 and the v10.0 PR09
 position 012 input gate. PR33:241 needs the PR33 host-fix group
 only for 240, which passes the faults that it reports to the previous handler.
-Positions 245-247 are a standalone performance improvement, not a microVM prerequisite; they apply
-to Windows file-backed virtio-blk users generally and can go upstream on `main` without the
-microVM chain.
+Positions 245-249 are optional performance work, not a microVM prerequisite. Position 248 builds on
+245-247 and proposes a Windows scheduling hint without hard affinity. Position 249 fixes a macOS
+clippy qualification in that change without altering its behavior. Unlike 245-247, the placement
+change conflicts with upstream `main` and is not ready to go upstream without adaptation and
+merged-tree checks.
 
 ### Withdrawn from the upstream plan
 
