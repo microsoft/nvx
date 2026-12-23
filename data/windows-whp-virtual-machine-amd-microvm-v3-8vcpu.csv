@@ -87,3 +87,8 @@ windows-whp-virtual-machine-amd,3,8,3fcbafaa9e6b300adf02dc2a082aa750f876d3c7,she
 windows-whp-virtual-machine-amd,3,8,c38db3c7c9dcd3b7b87bd441f089f57fc89dc189,shell_snapshot_restore_512_mib,ms,lower,129.7
 windows-whp-virtual-machine-amd,3,8,5f41b8b97acd7d0f0f1466645ab248b4354a6816,shell_snapshot_restore_512_mib,ms,lower,131.9
 windows-whp-virtual-machine-amd,3,8,ce29402fe272736fb2edb30e6e27a1ea84d7794e,shell_snapshot_restore_512_mib,ms,lower,124.1
+windows-whp-virtual-machine-amd,3,8,7cc75ff7579ab9a46b217f2468d6bcae633c76f2,shell_snapshot_restore_512_mib,ms,lower,138
+windows-whp-virtual-machine-amd,3,8,501cdea46899081d279df60162be31d1445796f6,shell_snapshot_restore_512_mib,ms,lower,124.1
+windows-whp-virtual-machine-amd,3,8,0e334d0552fb81e8fcaa5c6273df26f96d528eb6,shell_snapshot_restore_512_mib,ms,lower,127.3
+windows-whp-virtual-machine-amd,3,8,8729515256866c5c4bce4e34b6184c35c00052b7,shell_snapshot_restore_512_mib,ms,lower,129.1
+windows-whp-virtual-machine-amd,3,8,e5d6ef54c000fa886be9e696bc1ded9e38bea1f7,shell_snapshot_restore_512_mib,ms,lower,112.3
