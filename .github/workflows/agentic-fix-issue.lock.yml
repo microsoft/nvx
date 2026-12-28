@@ -123,7 +123,7 @@ jobs:
     steps:
       - name: Setup Scripts
         id: setup
-        uses: github/gh-aw-actions/setup@a5fbd5748c0b601934c93f552f0290a7ce16c494 # v1.4.12
+        uses: github/gh-aw-actions/setup@4bcc7135c236032df66ab735a059a9e6f0c23ac2 # v1.5.2
         with:
           destination: ${{ runner.temp }}/gh-aw/actions
           job-name: ${{ github.job }}
@@ -602,7 +602,7 @@ jobs:
     steps:
       - name: Setup Scripts
         id: setup
-        uses: github/gh-aw-actions/setup@a5fbd5748c0b601934c93f552f0290a7ce16c494 # v1.4.12
+        uses: github/gh-aw-actions/setup@4bcc7135c236032df66ab735a059a9e6f0c23ac2 # v1.5.2
         with:
           destination: ${{ runner.temp }}/gh-aw/actions
           job-name: ${{ github.job }}
@@ -1544,7 +1544,7 @@ jobs:
     steps:
       - name: Setup Scripts
         id: setup
-        uses: github/gh-aw-actions/setup@a5fbd5748c0b601934c93f552f0290a7ce16c494 # v1.4.12
+        uses: github/gh-aw-actions/setup@4bcc7135c236032df66ab735a059a9e6f0c23ac2 # v1.5.2
         with:
           destination: ${{ runner.temp }}/gh-aw/actions
           job-name: ${{ github.job }}
@@ -1908,7 +1908,7 @@ jobs:
     steps:
       - name: Setup Scripts
         id: setup
-        uses: github/gh-aw-actions/setup@a5fbd5748c0b601934c93f552f0290a7ce16c494 # v1.4.12
+        uses: github/gh-aw-actions/setup@4bcc7135c236032df66ab735a059a9e6f0c23ac2 # v1.5.2
         with:
           destination: ${{ runner.temp }}/gh-aw/actions
           job-name: ${{ github.job }}
@@ -2284,7 +2284,7 @@ jobs:
     steps:
       - name: Setup Scripts
         id: setup
-        uses: github/gh-aw-actions/setup@a5fbd5748c0b601934c93f552f0290a7ce16c494 # v1.4.12
+        uses: github/gh-aw-actions/setup@4bcc7135c236032df66ab735a059a9e6f0c23ac2 # v1.5.2
         with:
           destination: ${{ runner.temp }}/gh-aw/actions
           job-name: ${{ github.job }}
@@ -2369,7 +2369,7 @@ jobs:
     steps:
       - name: Setup Scripts
         id: setup
-        uses: github/gh-aw-actions/setup@a5fbd5748c0b601934c93f552f0290a7ce16c494 # v1.4.12
+        uses: github/gh-aw-actions/setup@4bcc7135c236032df66ab735a059a9e6f0c23ac2 # v1.5.2
         with:
           destination: ${{ runner.temp }}/gh-aw/actions
           job-name: ${{ github.job }}
