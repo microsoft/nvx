@@ -2614,20 +2614,24 @@ def persist_results(
             for result in existing
         }
         for result in current:
-            expected = metadata.get(
-                (
-                    result.platform,
-                    result.microvm_abi_version,
-                    result.processors,
-                    result.metric,
-                )
+            key = (
+                result.platform,
+                result.microvm_abi_version,
+                result.processors,
+                result.metric,
             )
+            expected = metadata.get(key)
             actual = (result.unit, result.direction)
             if expected is not None and expected != actual:
                 raise PerformanceError(
                     f"metric metadata changed for {result.metric} in {history_path}: "
                     f"{expected} -> {actual}"
                 )
+            # A series that the history does not hold yet has nothing to compare
+            # its own rows with, so the batch is compared with itself too: the
+            # first row of a series sets what the rest must match, which is what
+            # importing the same rows one commit at a time does.
+            metadata[key] = actual
         planned.append((history_path, existing, current))
 
     for history_path, existing, new_results in planned:
