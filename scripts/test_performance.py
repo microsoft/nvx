@@ -2736,6 +2736,31 @@ class PerformanceTests(unittest.TestCase):
                 len(performance.read_results(history / "linux-kvm.csv")), 4
             )
 
+    def test_persist_refuses_metadata_that_conflicts_within_one_batch(self):
+        # A series the history does not hold yet has no row to compare with, so
+        # a batch that changes the unit or direction partway through used to be
+        # written whole. Importing the same rows one commit at a time refuses
+        # the second one, and a batch has to refuse it too.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            history = root / "history"
+            performance.write_results(
+                source / "linux-kvm.csv",
+                [
+                    performance.Result("commit-1", "latency", "ms", "lower", 10.0),
+                    performance.Result("commit-2", "latency", "us", "lower", 90.0),
+                ],
+            )
+
+            with self.assertRaises(performance.PerformanceError) as refused:
+                performance.persist_results(source, history)
+
+            self.assertIn(
+                "metric metadata changed for latency", str(refused.exception)
+            )
+            self.assertFalse((history / "linux-kvm.csv").exists())
+
     def test_persist_appends_nothing_when_a_later_file_fails_validation(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary)
